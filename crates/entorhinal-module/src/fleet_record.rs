@@ -99,6 +99,12 @@ pub(super) struct SealedBody {
     ciphertext: String,
 }
 
+impl SealedBody {
+    pub(super) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
 #[cfg(test)]
 impl SealedBody {
     pub(super) fn fixture_ciphertext(&self) -> (u64, &str) {

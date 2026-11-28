@@ -142,7 +142,37 @@ fn row_key(row: &SharedRow, keys: &[String]) -> SharedRow {
         .collect()
 }
 
+pub(crate) fn restore_join_roots(
+    tx: &Transaction<'_>,
+    table: &str,
+    rows: &[SharedRow],
+) -> rusqlite::Result<()> {
+    let (names, _) = columns(tx, table)?;
+    let sql = format!(
+        "INSERT INTO {table}({}) VALUES({})",
+        names.join(","),
+        vec!["?"; names.len()].join(",")
+    );
+    for row in rows {
+        validate_row(row, &names, table)?;
+        tx.execute(
+            &sql,
+            params_from_iter(
+                names
+                    .iter()
+                    .map(|name| sql_value(&row[name]))
+                    .collect::<rusqlite::Result<Vec<_>>>()?,
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 impl SharedState {
+    pub(crate) fn rows(&self, table: &str) -> &[SharedRow] {
+        &self.0[table]
+    }
+
     pub(crate) fn canonical_bytes(&self) -> Result<Vec<u8>, serde_json::Error> {
         // The map keys and each table's rows already have a deterministic order.
         serde_json::to_vec(&self.0)
@@ -777,6 +807,8 @@ mod tests {
                     "hub_log_writer",
                     "hub_log_entry",
                     "hub_move_admission",
+                    "pending_join",
+                    "hub_join_result",
                     "hub_committed_epoch",
                     "hub_seed_epoch_marker",
                     "hub_epoch_requeue",

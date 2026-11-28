@@ -1,0 +1,929 @@
+use super::{hub_move::*, *};
+use crate::{
+    fleet_record::{vault::EpochVault, SealedBody},
+    hub_join::{self, JoinKeys, Sealed},
+};
+
+const DIRECT: crate::RouteKey = (81, 1);
+
+fn direct(handler: &ProjectsHandler) {
+    handler.route_admissions().insert(
+        DIRECT,
+        crate::RouteAdmission::from_bind(Some(subc_protocol::Principal::Direct), None),
+    );
+}
+
+async fn served(handler: &ProjectsHandler, op: &str, params: Value) -> HandlerOutcome {
+    handler
+        .handle_served_request(&body(op, params), DIRECT)
+        .await
+}
+
+async fn sample(
+    handler: &ProjectsHandler,
+    op: &str,
+    params: Value,
+    refusal: Option<&str>,
+    records: &mut Vec<String>,
+) -> Value {
+    let outcome = served(handler, op, params.clone()).await;
+    crate::served_vectors::hub_join_vector(op, params, outcome, refusal, records)
+}
+
+fn code(outcome: HandlerOutcome) -> String {
+    match outcome {
+        HandlerOutcome::Error { code, .. } | HandlerOutcome::ErrorWithDetail { code, .. } => code,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+struct ScopedKeys {
+    old: String,
+    new: String,
+    old_keys: Arc<TestKeys>,
+    new_keys: Arc<TestKeys>,
+    state: StdMutex<Scope>,
+}
+
+#[derive(Default)]
+struct Scope {
+    named: bool,
+    requested: bool,
+    adopted: bool,
+    old_dropped: bool,
+    interrupt_drop: bool,
+    drops: Vec<String>,
+}
+
+impl ScopedKeys {
+    fn current(&self) -> &TestKeys {
+        if self.state.lock().unwrap().adopted {
+            &self.new_keys
+        } else {
+            &self.old_keys
+        }
+    }
+
+    fn named(&self) -> Result<std::sync::MutexGuard<'_, Scope>, HandlerError> {
+        let scope = self.state.lock().unwrap();
+        if scope.named {
+            Ok(scope)
+        } else {
+            Err(HandlerError::new(
+                "fleet_unnamed",
+                "current fleet name not set",
+            ))
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl JoinKeys for ScopedKeys {
+    async fn name_current(&self, fleet: &str) -> Result<(), HandlerError> {
+        let mut state = self.state.lock().unwrap();
+        let current = if state.adopted { &self.new } else { &self.old };
+        assert_eq!(fleet, current);
+        state.named = true;
+        Ok(())
+    }
+
+    async fn request(&self, fleet: &str) -> Result<(), HandlerError> {
+        assert_eq!(fleet, self.new);
+        self.named()?.requested = true;
+        Ok(())
+    }
+
+    async fn status(&self, fleet: &str) -> Result<Vec<u64>, HandlerError> {
+        assert_eq!(fleet, self.new);
+        let state = self.named()?;
+        Ok(if state.requested || state.adopted {
+            vec![1]
+        } else {
+            vec![]
+        })
+    }
+
+    async fn open(
+        &self,
+        fleet: &str,
+        epoch: u64,
+        sealed: Sealed<'_>,
+    ) -> Result<Vec<u8>, HandlerError> {
+        assert_eq!(self.status(fleet).await?, [epoch]);
+        self.new_keys.open(sealed.aad, sealed.body).await
+    }
+
+    async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
+        assert_eq!(fleet, self.new);
+        let mut state = self.named()?;
+        assert!(state.requested || state.adopted);
+        state.adopted = true;
+        Ok(())
+    }
+
+    async fn drop(&self, fleet: &str) -> Result<(), HandlerError> {
+        let mut state = self.named()?;
+        if fleet == self.old {
+            if std::mem::take(&mut state.interrupt_drop) {
+                return Err(hub_join::unavailable());
+            }
+            assert!(state.adopted);
+            state.old_dropped = true;
+        } else {
+            assert_eq!(fleet, self.new);
+            state.requested = false;
+        }
+        state.drops.push(fleet.into());
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl EpochVault for ScopedKeys {
+    async fn seal(&self, aad: &[u8], plain: &[u8]) -> Result<SealedBody, HandlerError> {
+        self.current().seal(aad, plain).await
+    }
+
+    async fn open(&self, aad: &[u8], body: &SealedBody) -> Result<Vec<u8>, HandlerError> {
+        self.current().open(aad, body).await
+    }
+}
+
+fn activate_scoped(handler: &ProjectsHandler, leaf: Arc<Leaf>, keys: &Arc<ScopedKeys>) {
+    handler.health.hub.movement.join_keys.set(keys.clone());
+    let auth = keys.old_keys.clone();
+    let log = handler
+        .activate_hub_identity_log(
+            leaf.box_id.clone(),
+            Link {
+                transport: leaf,
+                trust: auth.clone(),
+                signer: Arc::new(ClaustrumCredentialResolver::with_target(auth.clone(), 0)),
+                vault: keys.clone(),
+                peers: Arc::new(crate::hub_membership::tests::Roster(
+                    [A, B, C]
+                        .map(|id| crate::hub_membership::tests::anchor(id, &auth))
+                        .to_vec(),
+                )),
+            },
+        )
+        .unwrap();
+    *handler.hub_shared_log.lock().unwrap() = Some(Arc::new(log));
+}
+
+async fn append(node: &Node, body: Value) {
+    let operation = body["op"].clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let expected = node.log.log_head(deadline).await.unwrap();
+    let key = format!("join-fixture-{expected}");
+    let writer_ep = node.log.writer_episode(deadline).await.unwrap();
+    let landed = node
+        .log
+        .append(
+            PlannedAppend {
+                request_key: &key,
+                params_digest: &key,
+                expected,
+                writer_ep,
+                body,
+            },
+            |_, body| Ok(Replanned::Body(body.clone())),
+            deadline,
+        )
+        .await
+        .unwrap();
+    assert_eq!(landed.position, Some(expected + 1));
+    tokio::time::timeout(Duration::from_secs(5), through(&node.handler, expected + 1))
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{operation} at sequence {} did not apply; log_state={}",
+                expected + 1,
+                node.handler.health.log_state.load(Ordering::Relaxed)
+            )
+        });
+}
+
+fn project(id: &str, name: &str, workspace: &str, root_key: &str) -> Value {
+    json!({"op":"project.shared","tables":{
+        "project":{"upsert":[{"project_id":id,"name":name,"implicit":0,"seed_identity":null,"created_at":700,"updated_at":700}],"delete":[]},
+        "project_workspace":{"upsert":[{"project_id":id,"workspace_id":workspace}],"delete":[]},
+        "project_root_key":{"upsert":[{"project_id":id,"kind":"remote","root_key":root_key,"created_at":700}],"delete":[]}
+    }})
+}
+
+async fn add_agent(node: &Node, id: u64, name: &str, extra: Value) -> String {
+    let mut operation = AgentOperation::create(id, name.into());
+    operation
+        .params
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let new = operation.new_id.clone().unwrap();
+    let body = node
+        .handler
+        .with_store(|store| {
+            Ok(operation
+                .preview(store, operation.time, Some(&new))
+                .unwrap())
+        })
+        .unwrap();
+    append(node, body).await;
+    new
+}
+
+async fn pin(node: &Node, agent_id: &str) {
+    use entorhinal_core::catalog_agent::{pin_digest, CatalogPin, CatalogPinSet};
+    let pin: CatalogPin = serde_json::from_value(json!({
+        "name":"@example/item","version":"1.0.0","kind":"skill","manifest_sha256":"a".repeat(64),
+        "archive_sha256":"b".repeat(64),"publisher_fingerprint":"c".repeat(64),"root":true,"range":"^1.0.0"
+    })).unwrap();
+    let pins = vec![pin];
+    append(
+        node,
+        json!(CatalogPinSet {
+            op: "catalog.pin".into(),
+            agent_id: agent_id.into(),
+            pin_digest: pin_digest(&pins).unwrap(),
+            pins
+        }),
+    )
+    .await;
+}
+
+async fn first_id(rig: &IdentityRig) -> String {
+    let first = rig.stream.direct_get(1).await.unwrap();
+    UnverifiedRecord::parse(LOG_SUBJECT, &first.payload)
+        .unwrap()
+        .header()
+        .entry_id
+        .clone()
+}
+
+use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
+
+struct Prompt {
+    answer: StdMutex<Result<(), OperatorConfirmError>>,
+    questions: StdMutex<Vec<String>>,
+    writer: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[async_trait::async_trait]
+impl OperatorConfirmer for Prompt {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        route: crate::RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        assert_eq!(route, DIRECT);
+        assert!(
+            self.writer.try_lock().is_ok(),
+            "writer is held across presence confirmation"
+        );
+        self.questions.lock().unwrap().push(summary.into());
+        *self.answer.lock().unwrap()
+    }
+}
+
+const OLD_PROJECT: &str = "pj-0000000000000001";
+const FLEET_PROJECT: &str = "pj-0000000000000002";
+const SIDE_PROJECT: &str = "pj-0000000000000003";
+
+async fn seed_registry(node: &Node, box_id: &str, computer: &str, doc: &str) {
+    append(
+        node,
+        json!({"op":"member.set_name","author":box_id,"display_name":computer}),
+    )
+    .await;
+    append(node, json!({"op":"project.shared","tables":{
+        "workspace":{"upsert":[{"workspace_id":"Work","name":"Work","created_at":700,"updated_at":700}],"delete":[]},
+        "workspace_document":{"upsert":[{"workspace_id":"Work","revision":1,"charter":"Charter","document":doc,"sha256":entorhinal_core::document_sha256("Charter", doc),"accepted_at_ms":700,"accepted_via":"direct"}],"delete":[]}
+    }})).await;
+    append(
+        node,
+        json!({"op":"user.set","field":"name","value":computer,"principal":"direct"}),
+    )
+    .await;
+}
+
+async fn chosen_leaf(fleet: &mut IdentityRig, handler: &ProjectsHandler, name: &str) -> Arc<Leaf> {
+    leaf(
+        &mut fleet._processes,
+        fleet.leaf_port,
+        name,
+        A,
+        handler.health.clone(),
+    )
+    .await
+}
+
+async fn pending(node: &Node) {
+    within(async {
+        loop {
+            let state = move_status(node)["state"].clone();
+            assert_ne!(state, "fenced");
+            if state == "join_pending" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+async fn leave_unsettled(node: &Node) -> u64 {
+    node.handler.stop_hub_tail().await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let expected = node.log.log_head(deadline).await.unwrap();
+    let writer_ep = node.log.writer_episode(deadline).await.unwrap();
+    let (sent, seen) = oneshot::channel();
+    let (_release, held) = oneshot::channel();
+    *node.leaf.gate.lock().unwrap() = Some(Gate::LoseAck(sent, held));
+    let body = json!({"op":"member.set_name","author":A,"display_name":"Workshop"});
+    let append = node.log.append(
+        PlannedAppend {
+            request_key: "held-for-join",
+            params_digest: "held-for-join",
+            expected,
+            writer_ep,
+            body,
+        },
+        |_, body| Ok(Replanned::Body(body.clone())),
+        deadline,
+    );
+    tokio::pin!(append);
+    within(async {
+        tokio::select! {
+            sent = seen => sent.unwrap(),
+            reply = &mut append => panic!("write settled before switch: {reply:?}"),
+        }
+    })
+    .await;
+    expected + 1
+}
+
+#[tokio::test]
+async fn hub_join_live_report_digest_decline_and_resume() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    let (mut reports, mut applies, mut statuses) = (vec![], vec![], vec![]);
+    direct(&local.a.handler);
+    sample(
+        &local.a.handler,
+        hub_join::REPORT,
+        json!({}),
+        Some("no_join_pending"),
+        &mut reports,
+    )
+    .await;
+    sample(
+        &local.a.handler,
+        hub_join::APPLY,
+        json!({"report_digest":"0".repeat(64)}),
+        Some("no_join_pending"),
+        &mut applies,
+    )
+    .await;
+    assert_eq!(
+        sample(
+            &local.a.handler,
+            hub_join::STATUS,
+            json!({}),
+            None,
+            &mut statuses
+        )
+        .await,
+        json!({"state":"none","hub_id":null,"id_changes":[]})
+    );
+    start_on_old_hub(&local).await;
+    seed_registry(&local.a, A, "Workshop", "Local notes").await;
+    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    append(&fleet.b, json!({"op":"project.shared","tables":{"workspace":{"upsert":[{"workspace_id":"Other","name":"Other","created_at":700,"updated_at":700}],"delete":[]}}})).await;
+    let remote = "github.com/example/work";
+    append(
+        &local.a,
+        project(OLD_PROJECT, "Local project", "Work", remote),
+    )
+    .await;
+    append(
+        &fleet.b,
+        project(FLEET_PROJECT, "Fleet project", "Other", remote),
+    )
+    .await;
+    append(
+        &local.a,
+        project(
+            SIDE_PROJECT,
+            "Side project",
+            "Work",
+            "github.com/example/side",
+        ),
+    )
+    .await;
+    let old_head = add_agent(
+        &local.a,
+        10,
+        "Local head",
+        json!({"role":"head","project_id":OLD_PROJECT}),
+    )
+    .await;
+    let chosen_head = add_agent(
+        &fleet.b,
+        20,
+        "Fleet head",
+        json!({"role":"head","project_id":FLEET_PROJECT}),
+    )
+    .await;
+    let renamed = add_agent(
+        &local.a,
+        11,
+        "Robin",
+        json!({"role":"workspace_head","workspace_id":"Work"}),
+    )
+    .await;
+    add_agent(
+        &fleet.b,
+        21,
+        "Robin",
+        json!({"role":"workspace_head","workspace_id":"Work"}),
+    )
+    .await;
+    add_agent(
+        &fleet.b,
+        22,
+        "Robin-Workshop",
+        json!({"role":"workspace_head","workspace_id":"Work"}),
+    )
+    .await;
+    let retired = add_agent(&local.a, 12, "Retired", json!({})).await;
+    pin(&local.a, &old_head).await;
+    pin(&local.a, &renamed).await;
+    let retire = AgentOperation {
+        method: "agent.dispose",
+        params: json!({"agent_id":retired,"request_key":"retire"}),
+        time: 701,
+        new_id: None,
+    };
+    let row = retire
+        .preview(&local.a.log.sql.test_store(), 701, None)
+        .unwrap();
+    append(&local.a, row).await;
+    local.a.handler.with_store(|store| store.apply_entry("fixture.root", "{}", "test", None, |tx| {
+        tx.execute("INSERT INTO project_root(canonical_root,project_id,added_at) VALUES('/local/checkout',?1,700)", [OLD_PROJECT])?;
+        Ok(())
+    })).unwrap();
+    let prompt = Arc::new(Prompt {
+        answer: StdMutex::new(Err(OperatorConfirmError::Declined)),
+        questions: StdMutex::default(),
+        writer: local.a.handler.writer.clone(),
+    });
+    local.a.handler.operator_confirmer = prompt.clone();
+    let node = &local.a;
+    direct(&node.handler);
+    let keys = Arc::new(ScopedKeys {
+        old: first_id(&local).await,
+        new: first_id(&fleet).await,
+        old_keys: local.keys.clone(),
+        new_keys: fleet.keys.clone(),
+        state: StdMutex::default(),
+    });
+    let settlement = leave_unsettled(node).await;
+    let landed = chosen_leaf(&mut fleet, &node.handler, "joining-review").await;
+    observe_hub(node, "cd", 2);
+    activate_scoped(&node.handler, landed.clone(), &keys);
+    pending(node).await;
+    sample(
+        &node.handler,
+        hub_join::STATUS,
+        json!({}),
+        None,
+        &mut statuses,
+    )
+    .await;
+    let ledger = sample(
+        &node.handler,
+        hub_join::REPORT,
+        json!({}),
+        Some("pending_writes"),
+        &mut reports,
+    )
+    .await;
+    assert_eq!(ledger["detail"]["count"], 1);
+    sample(
+        &node.handler,
+        hub_join::APPLY,
+        json!({"report_digest":"0".repeat(64)}),
+        Some("pending_writes"),
+        &mut applies,
+    )
+    .await;
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "ab", 3);
+    activate_scoped(&node.handler, node.leaf.clone(), &keys);
+    within(through(&node.handler, settlement)).await;
+    within(async {
+        while node
+            .handler
+            .with_store(RegistryStore::require_hub_join_settled)
+            .is_err()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "cd", 4);
+    let production_log = activate(&node.handler, landed.clone(), &local.keys);
+    *node.handler.hub_shared_log.lock().unwrap() = Some(production_log);
+    node.handler.health.hub.movement.join_keys.reset();
+    pending(node).await;
+    sample(
+        &node.handler,
+        hub_join::REPORT,
+        json!({}),
+        Some("join_keys_pending"),
+        &mut reports,
+    )
+    .await;
+    let log = node.handler.hub_shared_log.lock().unwrap().take();
+    sample(
+        &node.handler,
+        hub_join::REPORT,
+        json!({}),
+        Some("hub_unavailable"),
+        &mut reports,
+    )
+    .await;
+    *node.handler.hub_shared_log.lock().unwrap() = log;
+    node.handler.stop_hub_tail().await;
+    activate_scoped(&node.handler, landed, &keys);
+    pending(node).await;
+    keys.state.lock().unwrap().drops.clear();
+    let report = sample(
+        &node.handler,
+        hub_join::REPORT,
+        json!({}),
+        None,
+        &mut reports,
+    )
+    .await;
+    assert_eq!(report["state"], "review");
+    assert_eq!(report["fleet_computers"], json!(["Studio"]));
+    assert_eq!(
+        report["summary"][0],
+        "Add this computer's 3 agents and 2 projects to the fleet with Studio?"
+    );
+    assert_eq!(
+        report["workspaces"],
+        json!([{"workspace_id":"Work","merged":true,"document_dropped":true}])
+    );
+    assert_eq!(
+        report["projects"],
+        json!([
+            {"old_id":OLD_PROJECT,"new_id":FLEET_PROJECT,"name":"Local project","matched":true,"placement_changed":true},
+            {"old_id":SIDE_PROJECT,"new_id":SIDE_PROJECT,"name":"Side project","matched":false,"placement_changed":false},
+        ])
+    );
+    assert_eq!(report["agents"][0]["merged_into"], chosen_head);
+    assert_eq!(report["agents"][1]["renamed_to"], "Robin-Workshop-2");
+    assert_eq!(report["profile_differs"], true);
+    assert_eq!(
+        report["dropped_pins"],
+        json!([{"agent_id":old_head,"packages":["@example/item@1.0.0"]}])
+    );
+    let mut structured = report.clone();
+    for field in ["state", "summary", "report_digest"] {
+        structured.as_object_mut().unwrap().remove(field);
+    }
+    let actual = report["report_digest"].clone();
+    assert_eq!(
+        actual,
+        entorhinal_catalog::sha256_hex(entorhinal_core::shared_entry::canonical_bytes(&structured))
+    );
+    sample(
+        &node.handler,
+        hub_join::APPLY,
+        json!({"report_digest":"0".repeat(64)}),
+        Some("join_report_changed"),
+        &mut applies,
+    )
+    .await;
+    assert!(prompt.questions.lock().unwrap().is_empty());
+    let request = json!({"report_digest":actual});
+    let before = node.handler.with_store(RegistryStore::generation).unwrap();
+    sample(
+        &node.handler,
+        hub_join::APPLY,
+        request.clone(),
+        Some("operator_declined"),
+        &mut applies,
+    )
+    .await;
+    assert_eq!(
+        node.handler.with_store(RegistryStore::generation).unwrap(),
+        before
+    );
+    assert_eq!(move_status(node)["state"], "join_pending");
+    assert!(!keys.state.lock().unwrap().adopted);
+    assert_eq!(
+        keys.state.lock().unwrap().drops,
+        std::slice::from_ref(&keys.new)
+    );
+    assert_eq!(prompt.questions.lock().unwrap()[0], report["summary"][0]);
+    *prompt.answer.lock().unwrap() = Err(OperatorConfirmError::PresenceUnavailable);
+    sample(
+        &node.handler,
+        hub_join::APPLY,
+        request.clone(),
+        Some("operator_presence_unavailable"),
+        &mut applies,
+    )
+    .await;
+
+    *prompt.answer.lock().unwrap() = Ok(());
+    keys.state.lock().unwrap().interrupt_drop = true;
+    assert_eq!(
+        code(served(&node.handler, hub_join::APPLY, request.clone()).await),
+        "hub_unavailable"
+    );
+    assert_eq!(
+        sample(
+            &node.handler,
+            hub_join::STATUS,
+            json!({}),
+            None,
+            &mut statuses
+        )
+        .await["state"],
+        "applying"
+    );
+    let applied = node
+        .handler
+        .with_store(|store| store.identity_log_status())
+        .unwrap()
+        .last_applied_position;
+    node.handler.stop_hub_tail().await;
+    *node.handler.store.lock().unwrap() = None;
+    let descriptor = store_descriptor(&local._processes, "box-a");
+    let restarted = ProjectsHandler::with_runtime(A.into(), || 700);
+    let store = RegistryStore::open(&descriptor).unwrap();
+    *restarted.store.lock().unwrap() = Some(store);
+    direct(&restarted);
+    let leaf = chosen_leaf(&mut fleet, &restarted, "joining-restart").await;
+    restarted
+        .health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState {
+            hub: Some(crate::hub_move::HubRef {
+                id: "cd".repeat(32),
+                generation: 4,
+            }),
+            moving: false,
+        });
+    activate_scoped(&restarted, leaf, &keys);
+    let changes = json!([
+        {"kind":"project","old_id":OLD_PROJECT,"new_id":FLEET_PROJECT},
+        {"kind":"agent","old_id":old_head,"new_id":chosen_head},
+    ]);
+    assert_eq!(
+        sample(&restarted, hub_join::APPLY, request, None, &mut applies).await,
+        json!({"id_changes":changes})
+    );
+    assert_eq!(
+        restarted
+            .with_store(|store| store.identity_log_status())
+            .unwrap()
+            .last_applied_position,
+        applied
+    );
+    assert!(keys.state.lock().unwrap().old_dropped);
+    let store = restarted.hub_sql().test_store();
+    let alias = store.resolve_project_id(OLD_PROJECT).unwrap();
+    assert_eq!(
+        (alias.project_id.as_str(), alias.via.as_str()),
+        (FLEET_PROJECT, "alias")
+    );
+    assert_eq!(
+        store.resolve("/local/checkout").unwrap().project_id,
+        FLEET_PROJECT
+    );
+    assert_eq!(
+        store.workspace_document("Work", None).unwrap().document,
+        "Fleet notes"
+    );
+    assert_eq!(store.catalog_pins(&renamed).unwrap().len(), 1);
+    assert!(store.catalog_pins(&old_head).unwrap().is_empty());
+    assert!(store.verify().unwrap().ok);
+    assert!(store.rebuild().unwrap().replay.ok);
+    assert!(store.verify().unwrap().ok);
+    let status = sample(&restarted, hub_join::STATUS, json!({}), None, &mut statuses).await;
+    assert_eq!(
+        status,
+        json!({"state":"done","hub_id":"cd".repeat(32),"id_changes":changes,"done_at_ms":700})
+    );
+    assert!(fleet
+        .kv
+        .get(format!("residence.{renamed}"))
+        .await
+        .unwrap()
+        .is_some());
+    assert!(fleet
+        .kv
+        .get(format!("residence.{old_head}"))
+        .await
+        .unwrap()
+        .is_none());
+    restarted.stop_hub_tail().await;
+    let mut moved = Replacement::new().await;
+    let moved_leaf = moved.leaf_for(&restarted, "joined-move", A).await;
+    restarted
+        .health
+        .hub
+        .movement
+        .observe(crate::hub_move::ConnectionState {
+            hub: Some(crate::hub_move::HubRef {
+                id: "ef".repeat(32),
+                generation: 5,
+            }),
+            moving: false,
+        });
+    activate_scoped(&restarted, moved_leaf, &keys);
+    within(async {
+        loop {
+            let status =
+                result(restarted.handle_request(&body(crate::hub_move::STATUS, json!({})), DIRECT));
+            assert_ne!(status["state"], "join_pending");
+            assert_ne!(status["state"], "fenced");
+            if status["installed_hub_id"] == "ef".repeat(32) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(
+        result(served(&restarted, hub_join::STATUS, json!({})).await),
+        status
+    );
+    restarted.stop_hub_tail().await;
+    drop(store);
+    drop(restarted);
+    let after = ProjectsHandler::with_runtime(A.into(), || 900);
+    *after.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+    assert_eq!(
+        result(served(&after, hub_join::STATUS, json!({})).await),
+        status
+    );
+    for (name, records) in [
+        ("join-report.json", reports),
+        ("join-apply.json", applies),
+        ("join-status.json", statuses),
+    ] {
+        crate::served_vectors::published_file("hub-join-v1", name, records);
+    }
+}
+
+#[tokio::test]
+async fn hub_join_empty_registry_completes_without_a_review() {
+    let Some(local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    start_on_old_hub(&local).await;
+    append(
+        &local.a,
+        json!({"op":"member.set_name","author":A,"display_name":"Empty computer"}),
+    )
+    .await;
+    add_agent(&fleet.b, 42, "Fleet agent", json!({})).await;
+    let keys = Arc::new(ScopedKeys {
+        old: first_id(&local).await,
+        new: first_id(&fleet).await,
+        old_keys: local.keys.clone(),
+        new_keys: fleet.keys.clone(),
+        state: StdMutex::default(),
+    });
+    let node = &local.a;
+    direct(&node.handler);
+    let selected = chosen_leaf(&mut fleet, &node.handler, "empty-join").await;
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "cd", 2);
+    activate_scoped(&node.handler, selected, &keys);
+    pending(node).await;
+    let mut records = vec![];
+    let report = sample(
+        &node.handler,
+        hub_join::REPORT,
+        json!({}),
+        None,
+        &mut records,
+    )
+    .await;
+    assert_eq!(report["state"], "done");
+    for key in [
+        "summary",
+        "agents",
+        "projects",
+        "workspaces",
+        "dropped_pins",
+    ] {
+        assert_eq!(report[key], json!([]));
+    }
+    assert!(keys.state.lock().unwrap().old_dropped);
+    assert_eq!(
+        result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
+        "done"
+    );
+    crate::served_vectors::published_file("hub-join-v1", "join-report-empty.json", records);
+}
+
+fn move_status(node: &Node) -> Value {
+    result(
+        node.handler
+            .handle_request(&body(crate::hub_move::STATUS, json!({})), (99, 1)),
+    )
+}
+
+#[tokio::test]
+async fn hub_join_detection_fences_writes_without_seeding_and_can_switch_back() {
+    let Some(local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    start_on_old_hub(&local).await;
+    for (node, index, name) in [(&local.a, 1, "Local"), (&fleet.b, 2, "Fleet")] {
+        AgentOperation::create(index, name.into())
+            .plan(node)
+            .append()
+            .await
+            .unwrap();
+        through(&node.handler, 1).await;
+    }
+    let node = &local.a;
+    let generation = node.handler.with_store(RegistryStore::generation).unwrap();
+    let fleet_first = fleet.stream.direct_get(1).await.unwrap().payload;
+    let landed = leaf(
+        &mut fleet._processes,
+        fleet.leaf_port,
+        "joining-leaf",
+        A,
+        node.handler.health.clone(),
+    )
+    .await;
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "cd", 2);
+    let log = activate(&node.handler, landed, &local.keys);
+    within(async {
+        loop {
+            let state = move_status(node)["state"].clone();
+            assert_ne!(
+                state, "fenced",
+                "independent logs are not a shared-prefix breach"
+            );
+            if state == "join_pending" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(move_status(node)["installed_hub_id"], "ab".repeat(32));
+    assert_eq!(move_status(node)["moves_held"], true);
+    let error = log
+        .writer_episode(Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "hub_not_ready");
+    assert_eq!(error.message, "joining another hub");
+    assert_eq!(
+        node.handler.with_store(RegistryStore::generation).unwrap(),
+        generation
+    );
+    assert_eq!(
+        fleet.stream.direct_get(1).await.unwrap().payload,
+        fleet_first
+    );
+    assert!(fleet.stream.direct_get(2).await.is_err());
+    assert!(fleet.kv.get("epoch").await.unwrap().is_none());
+
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "ab", 3);
+    let log = activate(&node.handler, node.leaf.clone(), &local.keys);
+    within(async {
+        while !log.membership_ready() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // This rig has fixed epoch keys and no committed epoch register to backfill.
+    assert_eq!(move_status(node)["state"], "backfill_incomplete");
+    assert_eq!(
+        log.writer_episode(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap(),
+        0
+    );
+}

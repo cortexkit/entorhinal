@@ -255,6 +255,22 @@ pub(crate) async fn transfer<T: LogTransport, U: Trust + Send + Sync + 'static>(
     expected: Option<&HubSnapshot>,
     deadline: Instant,
 ) -> Result<bool, HandlerError> {
+    transfer_inner(log, expected, deadline, true).await
+}
+
+pub(crate) async fn transfer_join<T: LogTransport, U: Trust + Send + Sync + 'static>(
+    log: &std::sync::Arc<IdentityLog<T, U>>,
+    deadline: Instant,
+) -> Result<bool, HandlerError> {
+    transfer_inner(log, None, deadline, false).await
+}
+
+async fn transfer_inner<T: LogTransport, U: Trust + Send + Sync + 'static>(
+    log: &std::sync::Arc<IdentityLog<T, U>>,
+    expected: Option<&HubSnapshot>,
+    deadline: Instant,
+    bootstrap_key: bool,
+) -> Result<bool, HandlerError> {
     let frame = expected.map(Framed::new).transpose()?;
     if expected.is_some_and(|snapshot| !valid_image(snapshot)) {
         return Err(mismatch("local snapshot image is invalid"));
@@ -262,7 +278,7 @@ pub(crate) async fn transfer<T: LogTransport, U: Trust + Send + Sync + 'static>(
     loop {
         let head = log.log_head(deadline).await?;
         log.discover_bootstrap_membership(head, deadline).await?;
-        if head > 0 {
+        if head > 0 && bootstrap_key {
             log.ensure_bootstrap_key(deadline).await?;
         }
         let prefix = open_prefix(log, frame.as_ref(), head, deadline).await?;

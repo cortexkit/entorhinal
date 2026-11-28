@@ -1816,6 +1816,8 @@ pub(crate) fn replay_with_observer(
         if origin == "here" && op != "project.shared" && op != "shared.snapshot" {
             if op == crate::pending::HUB_LOCAL {
                 crate::pending::replay_hub_local(tx, request)?;
+            } else if op == crate::hub_join::LOCAL_ROOTS {
+                crate::hub_join::replay_roots(tx, request, seq)?;
             } else if op == "member.set_name" {
                 super::shared_entry::replay_member_name(tx, request)?;
             } else if op == "member.set_box" {

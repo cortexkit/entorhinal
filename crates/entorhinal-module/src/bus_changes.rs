@@ -412,6 +412,7 @@ impl Worker {
 
     async fn run(self, mut sink: impl Sink) {
         let mut last = Values::new();
+        let mut published_join_change = 0;
         let mut backoff = INITIAL_BACKOFF;
         let mut failed_attempts = 0u64;
         let mut daemon_catalog = self.providers.catalog_changes();
@@ -431,6 +432,15 @@ impl Worker {
             if self.store.strong_count() == 0 {
                 return;
             }
+            let join_change = self
+                .health
+                .hub
+                .movement
+                .join_changes
+                .load(Ordering::Acquire);
+            if join_change != published_join_change {
+                last.remove("registry");
+            }
             let markers = match self.snapshot().await {
                 Ok(Some(values)) => publish(&mut sink, &mut last, values, &self.health).await,
                 Ok(None) => {
@@ -439,6 +449,9 @@ impl Worker {
                 }
                 Err(error) => Err(error.into()),
             };
+            if markers.is_ok() {
+                published_join_change = join_change;
+            }
             // Try both outputs even when one fails: a missing KV bucket must
             // not strand facts, and an EVENT outage must not strand markers.
             // Drain the whole fact backlog in this pass, because a marker

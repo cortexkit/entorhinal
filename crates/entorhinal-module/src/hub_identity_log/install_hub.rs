@@ -10,6 +10,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         hub: HubRef,
     ) -> Result<(), HandlerError> {
         let deadline = Instant::now() + READ_BUDGET;
+        let session = self
+            .link
+            .transport
+            .seed_session(deadline)
+            .await?
+            .ok_or_else(slot_changed)?;
+        self.require_install_target(&hub)?;
+        if self.sequence() != 0 {
+            if let Some(landed) = session.seed_log_entry(1, deadline).await? {
+                let local = self.seed_bytes(1, deadline).await?;
+                if landed != local {
+                    return Err(self.landed_difference(1, &local, &landed, &hub)?);
+                }
+            }
+        }
         let needs_epoch = self.epoch.is_some();
         let values = self
             .sql
@@ -24,12 +39,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                 Ok(values)
             })
             .await?;
-        let session = self
-            .link
-            .transport
-            .seed_session(deadline)
-            .await?
-            .ok_or_else(slot_changed)?;
         self.require_install_target(&hub)?;
 
         let mut compare_existing = false;
@@ -43,7 +52,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             if compare_existing {
                 if let Some(landed) = session.seed_log_entry(sequence, deadline).await? {
                     if landed != bytes {
-                        return Err(position_conflict());
+                        return Err(self.landed_difference(sequence, &bytes, &landed, &hub)?);
                     }
                     continue;
                 }
@@ -64,7 +73,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                         .await?
                     {
                         Some(landed) if landed == bytes => (),
-                        Some(_) => return Err(position_conflict()),
+                        Some(landed) => {
+                            return Err(self.landed_difference(sequence, &bytes, &landed, &hub)?);
+                        }
                         None if error.code == "hub_write_unsettled" => return Err(error),
                         None => return Err(position_conflict()),
                     }
@@ -128,7 +139,33 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         Ok(())
     }
 
-    async fn seed_bytes(&self, sequence: u64, deadline: Instant) -> Result<Vec<u8>, HandlerError> {
+    fn landed_difference(
+        &self,
+        sequence: u64,
+        local: &[u8],
+        landed: &[u8],
+        hub: &HubRef,
+    ) -> Result<HandlerError, HandlerError> {
+        self.require_install_target(hub)?;
+        if sequence == 1 {
+            let old_fleet = fleet_id(local).ok_or_else(position_conflict)?;
+            if let Some(fleet) = fleet_id(landed).filter(|fleet| *fleet != old_fleet) {
+                self.set_join_target(Some(crate::hub_join::Target {
+                    hub: hub.clone(),
+                    fleet,
+                    old_fleet,
+                }));
+                return Ok(HandlerError::new("join_pending", "joining another hub"));
+            }
+        }
+        Ok(position_conflict())
+    }
+
+    pub(super) async fn seed_bytes(
+        &self,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
         let position = registry_position(self.base, sequence)?;
         self.sql
             .run(deadline, "hub_log_wire", move |store| {
@@ -228,6 +265,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             }
         }
     }
+}
+
+pub(super) fn fleet_id(bytes: &[u8]) -> Option<String> {
+    Some(
+        UnverifiedRecord::parse(LOG_KEY, bytes)
+            .ok()?
+            .header()
+            .entry_id
+            .clone(),
+    )
 }
 
 fn should_replace(key: &str, local: &Value, landed: &Value) -> Result<bool, HandlerError> {

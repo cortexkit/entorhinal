@@ -205,6 +205,8 @@ impl Gauges {
                 "identity_log_stalled",
                 "hub identity-log tail has stopped",
             ))
+        } else if self.movement.join_target().is_some() {
+            Err(HandlerError::new("hub_not_ready", "joining another hub"))
         } else if self.movement.seeding() {
             Err(HandlerError::new("hub_not_ready", "hub is moving"))
         } else {

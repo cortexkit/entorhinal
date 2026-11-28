@@ -1,0 +1,325 @@
+//! Joining a different registry must not replace the current keys at review time.
+
+use std::{
+    sync::{atomic::Ordering, Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use entorhinal_core::hub_join::{JoinPlan, PendingJoin};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::time::{timeout_at, Instant};
+
+use crate::{fleet_record::SealedBody, hub_move::HubRef, HandlerError, ProjectsHandler, RouteKey};
+
+pub(super) const REPORT: &str = "hub.join_report";
+pub(super) const APPLY: &str = "hub.join_apply";
+pub(super) const STATUS: &str = "hub.join_status";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Target {
+    pub hub: HubRef,
+    pub fleet: String,
+    pub old_fleet: String,
+}
+
+// The production key provider is not connected yet. The fake opens the sealed
+// body only when its associated data matches the authenticated record header.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) struct Sealed<'a> {
+    pub aad: &'a [u8],
+    pub body: &'a SealedBody,
+}
+
+#[async_trait]
+pub(super) trait JoinKeys: Send + Sync {
+    async fn name_current(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn request(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn status(&self, fleet: &str) -> Result<Vec<u64>, HandlerError>;
+    async fn open(
+        &self,
+        fleet: &str,
+        epoch: u64,
+        sealed: Sealed<'_>,
+    ) -> Result<Vec<u8>, HandlerError>;
+    async fn adopt(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn drop(&self, fleet: &str) -> Result<(), HandlerError>;
+}
+
+pub(super) fn keys_pending() -> HandlerError {
+    HandlerError::new(
+        "join_keys_pending",
+        "waiting for keys from a computer in the fleet",
+    )
+}
+
+struct Unavailable;
+
+#[async_trait]
+impl JoinKeys for Unavailable {
+    async fn name_current(&self, _fleet: &str) -> Result<(), HandlerError> {
+        Ok(())
+    }
+
+    async fn request(&self, _fleet: &str) -> Result<(), HandlerError> {
+        Err(keys_pending())
+    }
+
+    async fn status(&self, _fleet: &str) -> Result<Vec<u64>, HandlerError> {
+        Err(keys_pending())
+    }
+
+    async fn open(
+        &self,
+        _fleet: &str,
+        _epoch: u64,
+        _sealed: Sealed<'_>,
+    ) -> Result<Vec<u8>, HandlerError> {
+        Err(keys_pending())
+    }
+
+    async fn adopt(&self, _fleet: &str) -> Result<(), HandlerError> {
+        Err(keys_pending())
+    }
+
+    async fn drop(&self, _fleet: &str) -> Result<(), HandlerError> {
+        Ok(())
+    }
+}
+
+pub(super) struct KeySource(Mutex<Arc<dyn JoinKeys>>);
+
+impl Default for KeySource {
+    fn default() -> Self {
+        Self(Mutex::new(Arc::new(Unavailable)))
+    }
+}
+
+impl KeySource {
+    pub fn get(&self) -> Arc<dyn JoinKeys> {
+        self.0.lock().unwrap().clone()
+    }
+
+    #[cfg(test)]
+    pub fn set(&self, keys: Arc<dyn JoinKeys>) {
+        *self.0.lock().unwrap() = keys;
+    }
+
+    #[cfg(test)]
+    pub fn reset(&self) {
+        self.set(Arc::new(Unavailable));
+    }
+}
+
+pub(super) fn scoped_refusal(error: HandlerError) -> HandlerError {
+    if matches!(
+        error.code.as_str(),
+        "fleet_unnamed" | "epoch_key_unavailable"
+    ) {
+        keys_pending()
+    } else {
+        error
+    }
+}
+
+pub(super) fn unavailable() -> HandlerError {
+    HandlerError::new("hub_unavailable", "the selected hub is unavailable")
+}
+
+pub(super) fn changed() -> HandlerError {
+    HandlerError::new(
+        "join_report_changed",
+        "the join report changed; review it again",
+    )
+}
+
+fn no_join() -> HandlerError {
+    HandlerError::new("no_join_pending", "there is no hub join waiting for review")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    report_digest: String,
+}
+
+impl ProjectsHandler {
+    pub(super) fn hub_join_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let movement = &self.health.hub.movement;
+        let (pending, done) =
+            self.with_store(|store| Ok((store.pending_hub_join()?, store.hub_join_result()?)))?;
+        let result = if let Some(pending) = pending {
+            json!({"state":"applying","hub_id":pending.hub_id,"id_changes":[]})
+        } else if let Some(target) = movement.join_target() {
+            json!({"state":"join_pending","hub_id":target.hub.id,"id_changes":[]})
+        } else if let Some(done) = done {
+            json!({"state":"done","hub_id":done.hub_id,"id_changes":done.id_changes,"done_at_ms":done.done_at_ms})
+        } else {
+            json!({"state":"none","hub_id":null,"id_changes":[]})
+        };
+        crate::encode_result(result)
+    }
+
+    pub(super) async fn hub_join_report(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit(REPORT, key)?;
+        let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let deadline = received + crate::catch_up::READ_DEADLINE;
+        if let Some(pending) = self.with_store(|s| s.pending_hub_join())? {
+            let mut report = pending.plan["report"].clone();
+            report["state"] = "applying".into();
+            return crate::encode_result(report);
+        }
+        if self.health.hub.movement.join_target().is_none() {
+            let done = self
+                .with_store(|s| s.hub_join_result())?
+                .ok_or_else(no_join)?;
+            return crate::encode_result(done.report);
+        }
+        let (target, mut plan) = self.build_join_report(deadline).await?;
+        if ["agents", "projects", "workspaces"]
+            .iter()
+            .all(|key| plan.report[key].as_array().is_some_and(Vec::is_empty))
+        {
+            plan.report["summary"] = json!([]);
+            let pending = self.save_hub_join(&target, plan, deadline).await?;
+            Box::pin(self.run_hub_join(pending)).await?;
+            let done = self
+                .with_store(|s| s.hub_join_result())?
+                .ok_or_else(no_join)?;
+            return crate::encode_result(done.report);
+        }
+        crate::encode_result(plan.report)
+    }
+
+    async fn build_join_report(
+        &self,
+        deadline: Instant,
+    ) -> Result<(Target, JoinPlan), HandlerError> {
+        let movement = &self.health.hub.movement;
+        let target = movement.join_target().ok_or_else(no_join)?;
+        if movement.connection().hub.as_ref() != Some(&target.hub) {
+            return Err(unavailable());
+        }
+        self.served_hub_sql()
+            .run(deadline, "hub_join_pending_writes", |s| {
+                Ok(s.require_hub_join_settled()?)
+            })
+            .await?;
+        let log = self
+            .hub_shared_log
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(unavailable)?;
+        let plan = log.join_plan(&target, (self.clock)(), deadline).await?;
+        if movement.join_target().as_ref() != Some(&target)
+            || movement.connection().hub.as_ref() != Some(&target.hub)
+        {
+            return Err(changed());
+        }
+        Ok((target, plan))
+    }
+
+    pub(super) async fn hub_join_apply(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit(APPLY, key)?;
+        let request: Apply = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        if let Some(pending) = self.with_store(|s| s.pending_hub_join())? {
+            if pending.plan["report"]["report_digest"] != request.report_digest {
+                return Err(changed());
+            }
+            return Box::pin(self.run_hub_join(pending)).await;
+        }
+        let (target, plan) = self
+            .build_join_report(received + crate::catch_up::READ_DEADLINE)
+            .await?;
+        if plan.report["report_digest"] != request.report_digest {
+            return Err(changed());
+        }
+        let summary = plan.report["summary"][0].as_str().ok_or_else(changed)?;
+        let confirmation = match self.confirm_move_control(summary, key, received).await {
+            Ok(confirmation) => confirmation,
+            Err(error) => {
+                if error.code == "operator_declined" {
+                    let keys = self.health.hub.movement.join_keys.get();
+                    if let Err(error) = JoinKeys::drop(keys.as_ref(), &target.fleet).await {
+                        tracing::warn!(code = %error.code, "could not release preview keys after a declined join");
+                    }
+                }
+                return Err(error);
+            }
+        };
+        let recheck = Instant::now() + crate::catch_up::READ_DEADLINE;
+        let (same_target, plan) = self.build_join_report(recheck).await?;
+        if same_target != target || plan.report["report_digest"] != request.report_digest {
+            return Err(changed());
+        }
+        if *confirmation.cancelled.borrow() {
+            return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
+        }
+        let pending = self.save_hub_join(&target, plan, recheck).await?;
+        if pending.plan["report"]["report_digest"] != request.report_digest {
+            return Err(changed());
+        }
+        Box::pin(self.run_hub_join(pending)).await
+    }
+
+    async fn save_hub_join(
+        &self,
+        target: &Target,
+        plan: JoinPlan,
+        deadline: Instant,
+    ) -> Result<PendingJoin, HandlerError> {
+        let _guard = timeout_at(deadline, self.writer.lock())
+            .await
+            .map_err(|_| unavailable())?;
+        if self.health.hub.movement.join_target().as_ref() != Some(target)
+            || self.health.hub.movement.connection().hub.as_ref() != Some(&target.hub)
+        {
+            return Err(changed());
+        }
+        let saved = json!(plan);
+        let pending = self
+            .with_store(|s| {
+                s.begin_hub_join(&target.hub.id, &target.fleet, &target.old_fleet, &saved)?;
+                s.pending_hub_join()
+            })?
+            .ok_or_else(changed)?;
+        let movement = &self.health.hub.movement;
+        movement.join_applying.store(true, Ordering::Release);
+        movement.join_changes.fetch_add(1, Ordering::Release);
+        self.commits.notify_waiters();
+        Ok(pending)
+    }
+
+    async fn run_hub_join(&self, pending: PendingJoin) -> Result<Vec<u8>, HandlerError> {
+        let runtime = crate::hub_switch::Runtime::new(self);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let active = self.hub_shared_log.lock().unwrap().clone();
+        let result = match (&self.hub_switch, active) {
+            (Some(switch), _) => Box::pin(switch.resume_join(&runtime, pending, deadline)).await,
+            (None, Some(log)) => log.resume_join(&runtime, pending, deadline).await,
+            (None, None) => Err(unavailable()),
+        };
+        if result.is_err() {
+            self.start_catch_up();
+            self.catch_up_wake.notify_one();
+        }
+        crate::encode_result(json!({"id_changes":result?}))
+    }
+}

@@ -113,12 +113,13 @@ type DaemonLog = IdentityLog<Hub, BootstrapTrust>;
 #[derive(Clone)]
 pub(super) struct Runtime {
     pub(super) sql: crate::hub_write::HubSql,
-    health: Arc<HealthGauges>,
-    writer: Arc<tokio::sync::Mutex<()>>,
-    commits: Arc<tokio::sync::Notify>,
-    tail: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    shared: Arc<Mutex<Option<Arc<dyn crate::hub_identity_log::SharedLog>>>>,
+    pub(super) health: Arc<HealthGauges>,
+    pub(super) writer: Arc<tokio::sync::Mutex<()>>,
+    pub(super) commits: Arc<tokio::sync::Notify>,
+    pub(super) tail: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub(super) shared: Arc<Mutex<Option<Arc<dyn crate::hub_identity_log::SharedLog>>>>,
     residence: crate::hub_residence::Runtime,
+    pub(super) clock: fn() -> i64,
 }
 
 impl Runtime {
@@ -131,11 +132,44 @@ impl Runtime {
             tail: handler.hub_tail_task.clone(),
             shared: handler.hub_shared_log.clone(),
             residence: handler.hub_residence_runtime(),
+            clock: handler.clock,
         }
+    }
+
+    pub(super) async fn stop_for_join(&self) {
+        let tail = self.tail.lock().unwrap().take();
+        if let Some(tail) = tail {
+            tail.abort();
+            let _ = tail.await;
+        }
+        self.residence.stop().await;
+        self.sql.wait().await;
     }
 }
 
 impl Switch {
+    pub(super) async fn resume_join(
+        &self,
+        runtime: &Runtime,
+        pending: entorhinal_core::hub_join::PendingJoin,
+        deadline: Instant,
+    ) -> Result<serde_json::Value, HandlerError> {
+        self.probe.activate();
+        let log = self.identity_log(runtime, 0, deadline).await?;
+        let changes = Box::pin(log.continue_join(runtime, pending, deadline)).await?;
+        // The join tail intentionally runs without the ordinary residence and
+        // epoch watchers until replay and fresh claims have both completed.
+        runtime.stop_for_join().await;
+        runtime.shared.lock().unwrap().take();
+        if let Some(base) = runtime
+            .sql
+            .run(deadline, "hub_join_base", |store| Ok(store.hub_log_base()?))
+            .await?
+        {
+            self.start_installed(runtime, base, deadline).await?;
+        }
+        Ok(changes)
+    }
     #[cfg(test)]
     pub(super) fn with_probe(probe: Arc<dyn Probe>) -> Self {
         Self { probe }

@@ -109,6 +109,7 @@ mod fake_participant;
 mod fleet_record;
 mod hub_epoch;
 mod hub_identity_log;
+mod hub_join;
 mod hub_membership;
 mod hub_move;
 mod hub_moves;
@@ -814,6 +815,7 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.set_lid_close_moves",
     hub_move::ADMIT,
     hub_move::CANCEL,
+    hub_join::APPLY,
     permissions::REVOKE,
     permissions::SET_CAP,
 ];
@@ -899,6 +901,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || method == "move_root_to_new_project"
         || method == "identity_log.enable"
         || hub_move::WRITES.contains(&method)
+        || method == hub_join::APPLY
         || catalog_ops::WRITES.contains(&method)
         || method == catalog_publish::PUBLISH
         || method == catalog_seed::SEED
@@ -1182,6 +1185,21 @@ impl ProjectsHandler {
         permissions::admit(method, admission.principal.as_ref())?;
         refuse_flow_write(method, admission.flow_id.as_deref())?;
         authorize_write(method, admission.principal.as_ref())?;
+        if self
+            .health
+            .hub
+            .movement
+            .join_applying
+            .load(Ordering::Acquire)
+            && MUTATING_METHODS.contains(&method)
+            && method != hub_join::APPLY
+        {
+            return Err(if method == move_admission::MOVE {
+                hub_move::moving()
+            } else {
+                HandlerError::new("hub_not_ready", "joining another hub")
+            });
+        }
         if matches!(
             method,
             catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION
@@ -1604,6 +1622,12 @@ impl ProjectsHandler {
         if let Err(error) = self.admit_store_method(&request.method) {
             return error.into_outcome();
         }
+        if request.method == hub_join::REPORT {
+            return match Box::pin(self.hub_join_report(request.params, key, received)).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if matches!(
             request.method.as_str(),
             role_leases::ACK | role_leases::RELEASE | role_leases::YIELD
@@ -1692,6 +1716,8 @@ impl ProjectsHandler {
         } else if hub_move::WRITES.contains(&request.method.as_str()) {
             self.hub_move_write(&request.method, request.params, key, received)
                 .await
+        } else if request.method == hub_join::APPLY {
+            Box::pin(self.hub_join_apply(request.params, key, received)).await
         } else if request.method == move_ops::ABORT {
             self.abort_move(request.params, key, received).await
         } else if request.method == move_ops::SET_LID {
@@ -1957,6 +1983,11 @@ impl ProjectsHandler {
             )),
             move_ops::STATUS => self.move_status(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
+            hub_join::STATUS => self.hub_join_status(request.params),
+            hub_join::REPORT | hub_join::APPLY => Err(HandlerError::new(
+                "hub_unavailable",
+                "hub join needs the asynchronous serving path",
+            )),
             move_ops::REFS => self.move_refs(request.params),
             move_ops::MOVES => self.moves(request.params),
             method if agent_ops::MUTATING_METHODS.contains(&method) => {
@@ -2710,6 +2741,9 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new agent moves while the operator changes the hub; Direct only, with no prompt."),
                 management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct only, with no prompt."),
                 management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new agent moves are held."),
+                management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
+                management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
+                management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and agent identifiers changed by the join."),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(agent_ops::MUTATING_METHODS.iter().map(|method| {
@@ -3547,6 +3581,7 @@ mod tests {
                 || *method == "move_root_to_new_project"
                 || *method == "identity_log.enable"
                 || hub_move::WRITES.contains(method)
+                || *method == hub_join::APPLY
                 || *method == "placement.backfill"
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
@@ -3647,6 +3682,8 @@ mod tests {
             "journal_tail",
             "verify",
             hub_move::STATUS,
+            hub_join::REPORT,
+            hub_join::STATUS,
         ] {
             for principal in [Some(reserved("aft")), Some(Principal::Unverified), None] {
                 assert!(
@@ -5148,6 +5185,9 @@ mod tests {
             (hub_move::ADMIT, "mutate"),
             (hub_move::CANCEL, "mutate"),
             (hub_move::STATUS, "query"),
+            (hub_join::REPORT, "query"),
+            (hub_join::APPLY, "mutate"),
+            (hub_join::STATUS, "query"),
             ("catalog.agent_generation", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),

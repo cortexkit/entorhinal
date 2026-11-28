@@ -58,12 +58,21 @@ impl Replacement {
     }
 
     pub(super) async fn leaf(&mut self, node: &Node, name: &str, id: &str) -> Arc<Leaf> {
+        self.leaf_for(&node.handler, name, id).await
+    }
+
+    pub(super) async fn leaf_for(
+        &mut self,
+        handler: &ProjectsHandler,
+        name: &str,
+        id: &str,
+    ) -> Arc<Leaf> {
         leaf(
             &mut self.rig,
             self.leaf_port,
             name,
             id,
-            node.handler.health.clone(),
+            handler.health.clone(),
         )
         .await
     }
@@ -97,7 +106,7 @@ pub(super) async fn installed(node: &Node, tag: &str) {
     .await;
 }
 
-async fn start_on_old_hub(rig: &IdentityRig) {
+pub(super) async fn start_on_old_hub(rig: &IdentityRig) {
     for node in [&rig.a, &rig.b] {
         node.handler.stop_hub_tail().await;
         observe_hub(node, "ab", 1);
@@ -354,10 +363,25 @@ async fn hub_move_mismatched_prefix_fences_without_appending() {
     rig.a.handler.stop_hub_tail().await;
     let mut target = Replacement::new().await;
     let a = target.leaf(&rig.a, "conflict", A).await;
+    let first = rig.stream.direct_get(1).await.unwrap();
+    let first_id = UnverifiedRecord::parse(LOG_SUBJECT, &first.payload)
+        .unwrap()
+        .header()
+        .entry_id
+        .clone();
+    a.session()
+        .seed_append(
+            first.payload.to_vec(),
+            0,
+            &first_id,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
     a.session()
         .seed_append(
             b"different bytes".to_vec(),
-            0,
+            1,
             "not-local",
             Instant::now() + Duration::from_secs(5),
         )
@@ -372,7 +396,7 @@ async fn hub_move_mismatched_prefix_fences_without_appending() {
     })
     .await;
     assert_eq!(status(&rig.a)["installed_hub_id"], "ab".repeat(32));
-    assert!(target.stream.direct_get(2).await.is_err());
+    assert!(target.stream.direct_get(3).await.is_err());
 }
 
 async fn cache_value(

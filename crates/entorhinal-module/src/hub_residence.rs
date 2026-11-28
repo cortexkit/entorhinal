@@ -425,9 +425,16 @@ impl ProjectsHandler {
     }
 
     pub(super) async fn stop_hub_residence(&self) {
+        self.hub_residence_runtime().stop().await;
+        self.hub_sql.wait().await;
+    }
+}
+
+impl Runtime {
+    pub(super) async fn stop(&self) {
         self.role_leases.attach(None);
         self.move_wake.attach_hub(None);
-        let running = self.hub_residence.lock().unwrap().take();
+        let running = self.slot.lock().unwrap().take();
         if let Some(mut running) = running {
             running.watch.abort();
             running.recovery.abort();
@@ -446,7 +453,6 @@ impl ProjectsHandler {
                 let _ = epoch.await;
             }
         }
-        self.hub_sql.wait().await;
     }
 }
 

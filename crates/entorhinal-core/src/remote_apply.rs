@@ -148,7 +148,9 @@ pub fn snapshot_supersedes_through(entries: &[RemoteEntry]) -> Result<Option<u64
 /// with claims in claim_id order. It reads through the same loaders as the
 /// agent reads, so the comparison with a received snapshot can't drift from
 /// how agents are stored.
-fn stored_agent_entries(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<AgentChangeEntry>> {
+pub(crate) fn stored_agent_entries(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<AgentChangeEntry>> {
     let ids = conn
         .prepare("SELECT agent_id FROM agent ORDER BY agent_id")?
         .query_map([], |r| r.get::<_, String>(0))?

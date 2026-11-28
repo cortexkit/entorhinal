@@ -109,6 +109,10 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 
 **A move** is admitted in one transaction that records a checkpoint only if no new session started. On the source, the move driver has every participant freeze and export the agent's data, seals the cut in engram's session door, and publishes the move. The receiver sees the move on the hub watch and stages the cut through its participants. The source hands residence to the receiver, which then activates the staged data. Only after activation does the source release its copy. Each step is recorded before the next, is idempotent and survives a restart. `docs/agent-move-contract.md` defines every step and refusal.
 
+**A hub join** starts when a new hub already has a different first identity-log entry. A common first entry followed by a mismatch is instead a fenced log breach. While a join awaits review, the tail does not install or seed the selected hub, and reads still use the old registry. The report replays the selected fleet into a separate leased store and compares the result with the local registry. The first log entry identifies the fleet even if its hub moves. Scoped preview keys never replace the old keys before confirmation.
+
+After presence confirmation and a fresh digest check, the join saves its plan before it adopts the selected fleet’s keys or resets the old log. It replays the selected log, publishes the saved records as shared writes, restores local roots through a local journal row, and creates fresh residence claims for the carried live agents. `pending_join` checkpoints let startup resume without rebuilding the plan; the machine-local result records id changes for consumers of `hub.join_status`.
+
 **A package install** is two tool calls. `catalog_prepare` resolves, fetches and verifies the closure and asks each consumer module to check it, building a stored plan. `catalog_install` then shows the consent card and writes the pins, the catalog generation and any publisher grant in one transaction. Core activates the generation with `catalog.ack_activation`.
 
 ## Background tasks
@@ -116,13 +120,13 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 All start after HELLO_ACK. Each holds the store weakly and takes a handle only for one blocking job, so none keeps the database open across a network wait.
 
 - **Hub log and KV**: tail `HUB_IDLOG` and watch `KV_residence`. Reconnects re-establish the streams and reconcile the local view before serving fresh claims. The only periodic hub requests during healthy idle operation are renewals for held role leases, each a CAS preceded by a fleet epoch read.
-- **Hub setup and recovery** (`catch_up.rs`): resumes a saved bootstrap plan, joins an existing hub from an empty registry, or starts the installed log tail.
+- **Hub setup and recovery** (`catch_up.rs`): resumes a confirmed join or saved bootstrap plan, joins an existing hub from an empty registry, or starts the installed log tail.
 - **Move driver** (`move_driver.rs`): watches for hub move records, drives local checkpoints and releases finished cuts.
 - **Session liveness** (`liveness_bus.rs`): watches `prefrontal.session-liveness`, replays its rows and reconciliation marker, and clears and retries the mirror after an outage.
 - **Session upkeep** (`session_upkeep.rs`): writes end times from observed authoritative bucket deletes and prunes bindings that ended more than 30 days ago.
 - **Catalog status poll** (`catalog_poll.rs`): refreshes package status for the registry scopes agents' pins use, at startup and then hourly at a stored random offset, backing off up to 6 h after failures. Live flows requiring capabilities also refresh every ten minutes, retry failures after one minute (doubling to ten), and become stale after fifteen minutes without confirmation.
 - **Starter bundle seed** (`catalog_seed.rs`): seeds the content store once if a starter bundle is present and the store is empty.
-- **Bus change publisher** (`bus_changes.rs`): keeps six revision markers in the account-local `entorhinal.changes` KV bucket current after journal commits, catalog status changes and changes to the cached fleet epoch view; retries bus outages without delaying reads.
+- **Bus change publisher** (`bus_changes.rs`): keeps six revision markers in the account-local `entorhinal.changes` KV bucket current after journal commits, hub join transitions, catalog status changes and changes to the cached fleet epoch view; retries bus outages without delaying reads.
 
 ## Rules that bite
 

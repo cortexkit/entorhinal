@@ -36,6 +36,11 @@ pub(super) struct MoveState {
     clock: Mutex<Option<(Instant, i64)>>,
     changed: tokio::sync::Notify,
     installs: AtomicU64,
+    join_target: Mutex<Option<crate::hub_join::Target>>,
+    pub join_keys: crate::hub_join::KeySource,
+    pub join_changes: AtomicU64,
+    pub join_applying: AtomicBool,
+    pub join_worker: tokio::sync::Mutex<()>,
     pub breach: AtomicBool,
     preference_warnings: Mutex<std::collections::BTreeSet<(String, String)>>,
     pub residence_apply: tokio::sync::Mutex<()>,
@@ -71,6 +76,20 @@ impl MoveState {
         self.set_installed(Some(id));
     }
 
+    pub fn set_join_target(&self, hub: Option<crate::hub_join::Target>) -> bool {
+        let mut target = self.join_target.lock().unwrap();
+        if *target == hub {
+            return false;
+        }
+        *target = hub;
+        self.join_changes.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    pub fn join_target(&self) -> Option<crate::hub_join::Target> {
+        self.join_target.lock().unwrap().clone()
+    }
+
     pub fn first_preference_warning(&self, hub_id: &str, role: &str) -> bool {
         self.preference_warnings
             .lock()
@@ -89,7 +108,7 @@ impl MoveState {
     }
 
     pub fn moves_held(&self) -> bool {
-        self.connection().moving || self.seeding()
+        self.connection().moving || self.seeding() || self.join_applying.load(Ordering::Acquire)
     }
 
     pub async fn wait_seeding(&self, seeding: bool) {
@@ -240,6 +259,10 @@ impl ProjectsHandler {
                 4..=6
             ) {
             "fenced"
+        } else if hub.movement.join_target().is_some()
+            || hub.movement.join_applying.load(Ordering::Acquire)
+        {
+            "join_pending"
         } else if hub.movement.seeding() {
             "seeding"
         } else if !saved.backfill_complete {
