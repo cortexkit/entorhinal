@@ -36,6 +36,7 @@ use crate::{
 const READ_BUDGET: Duration = Duration::from_secs(25);
 
 mod install_hub;
+mod join;
 
 pub(super) trait LogTransport: Transport + Send + Sync + 'static {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery>;
@@ -433,6 +434,24 @@ pub(super) type LocalReplan =
 
 #[async_trait::async_trait]
 pub(super) trait SharedLog: Send + Sync {
+    async fn resume_join(
+        &self,
+        _runtime: &crate::hub_switch::Runtime,
+        _pending: entorhinal_core::hub_join::PendingJoin,
+        _deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        Err(crate::hub_join::unavailable())
+    }
+
+    async fn join_plan(
+        &self,
+        target: &crate::hub_join::Target,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<entorhinal_core::hub_join::JoinPlan, HandlerError> {
+        let _ = (target, now, deadline);
+        Err(crate::hub_join::unavailable())
+    }
     async fn live_open_moves(&self, _deadline: Instant) -> Result<Vec<String>, HandlerError> {
         Err(HandlerError::new(
             "hub_unavailable",
@@ -460,6 +479,23 @@ pub(super) trait SharedLog: Send + Sync {
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLog<T, U> {
+    async fn resume_join(
+        &self,
+        runtime: &crate::hub_switch::Runtime,
+        pending: entorhinal_core::hub_join::PendingJoin,
+        deadline: Instant,
+    ) -> Result<Value, HandlerError> {
+        Box::pin(self.continue_join(runtime, pending, deadline)).await
+    }
+
+    async fn join_plan(
+        &self,
+        target: &crate::hub_join::Target,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<entorhinal_core::hub_join::JoinPlan, HandlerError> {
+        self.review_join(target, now, deadline).await
+    }
     async fn live_open_moves(&self, deadline: Instant) -> Result<Vec<String>, HandlerError> {
         self.health.hub.require_bucket()?;
         let mut moves = Vec::new();
@@ -1210,6 +1246,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                                 peer_retry = None;
                                 if let Some(epoch) = &self.epoch { epoch.membership_changed.notify_one(); }
                             }
+                            Err(error) if error.code == "join_pending" => {
+                                blocked = true;
+                            }
                             Err(error) if self.retryable(&error) => {
                                 retry_at = Some(Instant::now() + Duration::from_secs(1));
                             }
@@ -1318,6 +1357,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         hub_sequence(self.base, self.applied).expect("valid applied hub position")
     }
 
+    fn set_join_target(&self, target: Option<crate::hub_join::Target>) {
+        if self.health.hub.movement.set_join_target(target) {
+            self.commits.notify_waiters();
+        }
+    }
+
     fn retryable(&self, error: &HandlerError) -> bool {
         matches!(
             error.code.as_str(),
@@ -1366,6 +1411,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         self.health.hub.movement.set_installed(installed.clone());
         let head = self.link.transport.log_head(deadline).await?;
         if let Some(hub) = self.health.hub.movement.connection().hub {
+            if let Some(target) = self.health.hub.movement.join_target() {
+                if hub.id != target.hub.id {
+                    let keys = self.health.hub.movement.join_keys.get();
+                    crate::hub_join::JoinKeys::drop(keys.as_ref(), &target.fleet).await?;
+                    self.set_join_target(None);
+                }
+            }
             match installed {
                 None => {
                     let id = hub.id.clone();
@@ -1377,6 +1429,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
                     self.health.hub.movement.set_installed(Some(hub.id));
                 }
                 Some(old) if old != hub.id => {
+                    if self
+                        .health
+                        .hub
+                        .movement
+                        .join_applying
+                        .load(Ordering::Acquire)
+                    {
+                        return Err(crate::hub_join::unavailable());
+                    }
+                    if self.sequence() > 0 {
+                        self.name_current_fleet(deadline).await?;
+                    }
                     self.install_new_hub(old, hub).await?;
                     return Ok(());
                 }
@@ -1391,6 +1455,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         }
         self.membership.discover(head, deadline).await?;
         self.backfill().await?;
+        if self.sequence() > 0 {
+            self.name_current_fleet(deadline).await?;
+        }
         if self.highest_epoch.is_none() {
             // Unsealed membership entries don't carry an epoch. Recover the
             // highest applied epoch from the last sealed entry at the cursor.
@@ -1411,6 +1478,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         }
         self.connected_head = Some(head);
         Ok(())
+    }
+
+    async fn name_current_fleet(&self, deadline: Instant) -> Result<(), HandlerError> {
+        let first = self.seed_bytes(1, deadline).await?;
+        let fleet = install_hub::fleet_id(&first).ok_or_else(position_conflict)?;
+        self.health
+            .hub
+            .movement
+            .join_keys
+            .get()
+            .name_current(&fleet)
+            .await
     }
 
     async fn backfill(&mut self) -> Result<(), HandlerError> {

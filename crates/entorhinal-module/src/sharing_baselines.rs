@@ -546,6 +546,17 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "{name}: workspace approval schema"
     );
     assert!(rows(&conn, "SELECT * FROM workspace_root_approval").is_empty());
+    // Joining retains the captured projections and starts with no join history.
+    let count = after_schema.len();
+    after_schema
+        .retain(|item| !matches!(item[2].as_str(), Some("pending_join" | "hub_join_result")));
+    assert_eq!(count - after_schema.len(), 2, "{name}: hub join schema");
+    for table in ["pending_join", "hub_join_result"] {
+        assert!(
+            rows(&conn, &format!("SELECT * FROM {table}")).is_empty(),
+            "{name}: {table}"
+        );
+    }
     // Replacing a hub has no effect on captured journal or projection bytes.
     // Check the new local tables separately before comparing the old schema.
     let count = after_schema.len();

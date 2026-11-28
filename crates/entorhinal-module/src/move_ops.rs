@@ -157,7 +157,7 @@ impl ProjectsHandler {
         encode_result(json!({"moves":views}))
     }
 
-    async fn confirm_move_control(
+    pub(super) async fn confirm_move_control(
         &self,
         summary: &str,
         key: RouteKey,

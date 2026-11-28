@@ -40,6 +40,8 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "session_network",
     "session_binding",
     "pending_entry",
+    "pending_join",
+    "hub_join_result",
     "consent_write_plan",
     "consent_request",
     "consent_feed_cursor",

@@ -32,8 +32,11 @@ pub mod context;
 pub mod folder_approval;
 mod memory;
 pub mod workspace_approval;
-pub use memory::{SetProjectDomainRequest, SetWorkspaceDocumentRequest, WorkspaceDocument};
+pub use memory::{
+    document_sha256, SetProjectDomainRequest, SetWorkspaceDocumentRequest, WorkspaceDocument,
+};
 pub mod enable_state;
+pub mod hub_join;
 pub mod hub_move;
 pub mod hub_store;
 mod legacy_sharing;
@@ -241,7 +244,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 30] = [
+const MIGRATIONS: [Migration; 31] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -361,6 +364,10 @@ const MIGRATIONS: [Migration; 30] = [
     Migration {
         version: 30,
         statements: hub_store::V30_HUB_MOVE,
+    },
+    Migration {
+        version: 31,
+        statements: hub_join::V31_HUB_JOIN,
     },
 ];
 

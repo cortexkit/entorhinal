@@ -104,7 +104,7 @@ owning operation for data.
 
 | Key | Value | Owning operation |
 |---|---|---|
-| `registry` | `{"generation":N,"incarnation":"…"}` | `enumerate`: journal head and process incarnation; any journal write may advance it. |
+| `registry` | `{"generation":N,"incarnation":"…"}` | `enumerate`: journal head and process incarnation. Also re-published on a change to `hub.join_status`, even if the journal did not advance. |
 | `agents` | `{"generation":N,"incarnation":"…"}` | `agent.changes`: newest identity-change journal sequence, excluding project-only writes. |
 | `profile` | `{"token":"…"}` | Unscoped `user.get`: exactly its content-derived change token. |
 | `role.connector_home` | `{"epoch":0}` | Compatibility marker. It does not track hub role epochs; read `role.read` for the role's current view. |
@@ -499,7 +499,18 @@ are not open to every caller.
 |---|---|---|---|
 | `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new agent moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
 | `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new agent moves. Replies `{cleared: bool}`. |
-| `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, or `backfill_incomplete`; `hold_until_ms` is omitted without a hold. |
+| `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
+| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, and dropped pins. An empty registry joins without review and reports `done`. |
+| `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [{kind, old_id, new_id}]}`. |
+| `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
+
+Join report refusals are `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
+and `pending_writes` (`detail.count`; return to the old hub to settle those writes).
+Apply additionally refuses `join_report_changed`, `operator_declined`, or
+`operator_presence_unavailable`. Declining leaves the old registry intact. A
+`join_keys_pending` caller can retry every two seconds for up to a minute; a
+computer already in the selected fleet must be awake and connected to serve keys.
+See [hub join samples](../test-vectors/hub-join-v1/README.md).
 
 The `entorhinal/hub-move` peer share exposes only `hub.move_status` to paired
 computers. Callosum carries a paired computer's call on a route whose caller is

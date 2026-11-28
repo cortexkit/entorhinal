@@ -258,6 +258,35 @@ fn refusal(outcome: HandlerOutcome) -> Value {
     }
 }
 
+pub(super) fn hub_join_vector(
+    op: &str,
+    request: Value,
+    outcome: HandlerOutcome,
+    expected_error: Option<&str>,
+    records: &mut Vec<String>,
+) -> Value {
+    let reply = match outcome {
+        HandlerOutcome::Response(bytes) => {
+            assert!(expected_error.is_none(), "{op} succeeded unexpectedly");
+            String::from_utf8(bytes).unwrap()
+        }
+        outcome => {
+            let value = refusal(outcome);
+            assert_eq!(value["code"].as_str(), expected_error, "{op}: {value}");
+            value.to_string()
+        }
+    };
+    records.push(format!(
+        "  {{\"op\":{},\"request\":{request},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{reply}}}", json!(op)
+    ));
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    if expected_error.is_some() {
+        reply
+    } else {
+        reply["result"].clone()
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn hub_move_served_vectors_and_monotonic_hold() {
     use crate::hub_move::{ConnectionState, HubRef, ADMIT, CANCEL, STATUS};

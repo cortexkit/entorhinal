@@ -29,7 +29,7 @@ impl ProjectsHandler {
             return;
         };
         let mut task = self.catch_up_task.lock().unwrap();
-        if task.is_none() {
+        if task.as_ref().is_none_or(|task| task.is_finished()) {
             let worker = Worker {
                 health: self.health.clone(),
                 hub_switch: switch.clone(),
@@ -81,11 +81,40 @@ impl Worker {
                     if installed && hub_retry.is_some() => {},
             }
             let deadline = Instant::now() + READ_DEADLINE;
+            let sql = &self.hub_runtime.sql;
+            match sql
+                .run(deadline, "pending_hub_join", |store| {
+                    Ok(store.pending_hub_join()?)
+                })
+                .await
+            {
+                Ok(Some(pending)) => {
+                    self.health
+                        .hub
+                        .movement
+                        .join_applying
+                        .store(true, Ordering::Release);
+                    self.health.hub_membership.store(1, Ordering::Release);
+                    let result = self
+                        .hub_switch
+                        .resume_join(&self.hub_runtime, pending, deadline)
+                        .await;
+                    log_switch_result(&mut switch_error, &result);
+                    if result.is_ok() {
+                        break;
+                    }
+                    hub_retry = Some(Instant::now() + backoff);
+                    backoff = (backoff * 2).min(Duration::from_secs(60));
+                    continue;
+                }
+                Ok(None) => (),
+                Err(_) if !sql.available() => break,
+                Err(_) => continue,
+            }
             let Ok(_writer) = timeout_at(deadline, self.writer.lock()).await else {
                 hub_retry = Some(Instant::now() + backoff);
                 continue;
             };
-            let sql = &self.hub_runtime.sql;
             if !sql.available() {
                 break;
             }
@@ -161,6 +190,22 @@ impl Worker {
                 };
                 self.observe_switch(&result);
                 if result.is_ok() {
+                    if let Some(hub) = self.health.hub.movement.connection().hub {
+                        let now = (self.hub_runtime.clock)();
+                        if let Ok(true) = sql
+                            .run(deadline, "record_empty_hub_join", move |store| {
+                                Ok(store.record_empty_hub_join(&hub.id, now)?)
+                            })
+                            .await
+                        {
+                            self.health
+                                .hub
+                                .movement
+                                .join_changes
+                                .fetch_add(1, Ordering::Release);
+                            self.hub_runtime.commits.notify_waiters();
+                        }
+                    }
                     self.wake.notify_one();
                 }
                 log_switch_result(&mut gate_error, &result);
