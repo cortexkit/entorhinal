@@ -110,6 +110,7 @@ mod fleet_record;
 mod hub_epoch;
 mod hub_identity_log;
 mod hub_membership;
+mod hub_move;
 mod hub_moves;
 mod hub_residence;
 mod hub_switch;
@@ -692,6 +693,7 @@ struct ProjectsHandler {
 #[derive(Clone, Debug, Default)]
 struct RouteAdmission {
     principal: Option<Principal>,
+    bind_harness: Option<String>,
     providers: Arc<sessions::RouteProviders>,
     /// The daemon's authority stamp, never a caller-supplied tool argument.
     scope: Option<ScopeStamp>,
@@ -706,12 +708,29 @@ impl RouteAdmission {
     fn from_bind(principal: Option<Principal>, scope: Option<&ScopeStamp>) -> Self {
         Self {
             principal,
+            bind_harness: None,
             providers: Arc::default(),
             scope: scope.cloned(),
             call_mode: None,
             flow_id: scope.and_then(|stamp| stamp.attributes.flow_id.clone()),
             handle: None,
         }
+    }
+
+    fn admit_peer_hub_move(&self, method: Option<&str>) -> Result<(), HandlerError> {
+        if matches!(&self.principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
+            && self
+                .bind_harness
+                .as_deref()
+                .is_some_and(|harness| harness.starts_with("fed-computer:"))
+            && method != Some(hub_move::STATUS)
+        {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "paired computers may only read hub move status",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -793,6 +812,8 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.move",
     "agent.move_abort",
     "agent.set_lid_close_moves",
+    hub_move::ADMIT,
+    hub_move::CANCEL,
     permissions::REVOKE,
     permissions::SET_CAP,
 ];
@@ -877,6 +898,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || method == "placement.backfill"
         || method == "move_root_to_new_project"
         || method == "identity_log.enable"
+        || hub_move::WRITES.contains(&method)
         || catalog_ops::WRITES.contains(&method)
         || method == catalog_publish::PUBLISH
         || method == catalog_seed::SEED
@@ -1153,6 +1175,7 @@ impl ProjectsHandler {
     ) -> Result<(RouteAdmission, Option<sessions::SessionRole>), HandlerError> {
         self.admit_store_method(method)?;
         let admission = self.admission_for(key);
+        admission.admit_peer_hub_move(Some(method))?;
         if matches!(method, user_profile::GET | user_profile::SET) {
             user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
@@ -1267,11 +1290,16 @@ impl ModuleHandler for ProjectsHandler {
 
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let started_us = (self.request_clock)();
+        let key = route_key(&ctx.route_handle());
+        let method = serde_json::from_slice::<WireRequest>(&body).ok();
+        let peer = self
+            .admission_for(key)
+            .admit_peer_hub_move(method.as_ref().map(|r| r.method.as_str()));
         let outcome = if let Some(error) = self.startup_refusal() {
             HandlerError::new("store_unavailable", error).into_outcome()
-        } else if serde_json::from_slice::<WireRequest>(&body)
-            .is_ok_and(|request| watches::is_watch(&request.method))
-        {
+        } else if let Err(error) = peer {
+            error.into_outcome()
+        } else if method.is_some_and(|request| watches::is_watch(&request.method)) {
             self.serve_watch(&ctx, &body, route_key(&ctx.route_handle()))
                 .await
         } else {
@@ -1287,6 +1315,7 @@ impl ModuleHandler for ProjectsHandler {
             route_key(&request.handle),
             RouteAdmission {
                 handle: Some(request.handle),
+                bind_harness: Some(request.identity.harness.clone()),
                 call_mode: Some(request.call_mode.clone()),
                 ..RouteAdmission::from_bind(request.principal.clone(), request.scope.as_ref())
             },
@@ -1414,6 +1443,8 @@ impl ModuleHandler for ProjectsHandler {
             || self.health.move_inbox_rejected.load(Ordering::Relaxed) != 0
             || self.health.move_task_panics.load(Ordering::Relaxed) != 0
             || bus_unreachable
+            || self.health.hub.movement.seeding()
+            || self.health.hub.bucket_was_reset()
         {
             HealthStatus::Degraded
         } else {
@@ -1428,6 +1459,14 @@ impl ModuleHandler for ProjectsHandler {
             ))
         } else if !failed && bus_unreachable {
             Some("bus_unreachable".to_string())
+        } else if self.health.hub.movement.breach.load(Ordering::Acquire) {
+            Some("hub_invariant_breach".to_string())
+        } else if self.health.hub.movement.seeding()
+            && !matches!(self.health.log_state.load(Ordering::Relaxed), 4..=6)
+        {
+            Some("hub_seeding".to_string())
+        } else if self.health.hub.bucket_was_reset() {
+            Some("hub_bucket_reset".to_string())
         } else {
             None
         };
@@ -1550,6 +1589,12 @@ impl ProjectsHandler {
             Ok(request) => request,
             Err(_) => return self.handle_request_unmeasured(body, key),
         };
+        if let Err(error) = self
+            .admission_for(key)
+            .admit_peer_hub_move(Some(&request.method))
+        {
+            return error.into_outcome();
+        }
         if request.method == store_origin::ADOPT {
             return match self.adopt_store(request.params, key, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -1644,6 +1689,9 @@ impl ProjectsHandler {
                 self.move_wake.notify_one();
             }
             result
+        } else if hub_move::WRITES.contains(&request.method.as_str()) {
+            self.hub_move_write(&request.method, request.params, key, received)
+                .await
         } else if request.method == move_ops::ABORT {
             self.abort_move(request.params, key, received).await
         } else if request.method == move_ops::SET_LID {
@@ -1899,11 +1947,16 @@ impl ProjectsHandler {
                 "served_path_required",
                 "claim refresh requires the asynchronous served path",
             )),
-            move_admission::MOVE | move_ops::ABORT | move_ops::SET_LID => Err(HandlerError::new(
+            move_admission::MOVE
+            | move_ops::ABORT
+            | move_ops::SET_LID
+            | hub_move::ADMIT
+            | hub_move::CANCEL => Err(HandlerError::new(
                 "served_path_required",
                 "move writes require the asynchronous served path",
             )),
             move_ops::STATUS => self.move_status(request.params),
+            hub_move::STATUS => self.hub_move_status(request.params),
             move_ops::REFS => self.move_refs(request.params),
             move_ops::MOVES => self.moves(request.params),
             method if agent_ops::MUTATING_METHODS.contains(&method) => {
@@ -2654,6 +2707,9 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Query,
                     "Show the project a path belongs to and each root's identity and approval.",
                 ),
+                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new agent moves while the operator changes the hub; Direct only, with no prompt."),
+                management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct only, with no prompt."),
+                management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new agent moves are held."),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(agent_ops::MUTATING_METHODS.iter().map(|method| {
@@ -2702,6 +2758,15 @@ fn manifest() -> ModuleManifest {
             // their task outside that lock and are capped by the module.
             concurrency: Concurrency::ModuleManaged,
         }, tool_provider::provider_role(), participant_discovery::provider_role()])
+    .role_declarations(std::collections::BTreeMap::from([(
+        "peer-sharing/v1".to_owned(),
+        serde_json::Map::from_iter([("shares".to_owned(), json!([{
+            "id": "hub-move",
+            "label": "Hub move status for your other computers",
+            "operations": [hub_move::STATUS],
+            "peer_classes": ["computer"],
+        }]))]),
+    )]))
     // Entorhinal serves requests but emits no autonomous self-signals.
     .self_signals(None)
     // Which source commit and wire version this binary is, so `ck provenance
@@ -3363,6 +3428,62 @@ mod tests {
         assert!(handler.admission_for(key).handle.is_none());
     }
 
+    #[tokio::test]
+    async fn hub_move_admission_table_limits_callosum_to_computer_status() {
+        let handler = ProjectsHandler::new().unwrap();
+        for (harness, paired_computer) in [
+            ("fed-computer:012345", true),
+            ("fed-phone:012345", false),
+            ("local", false),
+        ] {
+            let handle = RouteHandle::detached(7, 3);
+            let request = RouteBindRequest::new(
+                handle,
+                subc_protocol::RouteTarget::ToolProvider {
+                    module_id: MODULE_ID.into(),
+                },
+                subc_protocol::BindIdentity::new(harness, "peer"),
+            )
+            .with_principal(reserved("callosum"));
+            handler.on_bind(&request).await;
+            let key = route_key(&handle);
+            assert!(handler.admit(hub_move::STATUS, key).is_ok(), "{harness}");
+            let location = handler.admit("agent.where", key);
+            if paired_computer {
+                assert_eq!(location.unwrap_err().code, "caller_forbidden");
+            } else {
+                assert!(location.is_ok(), "{harness}");
+            }
+            for method in [hub_move::ADMIT, hub_move::CANCEL] {
+                assert_eq!(
+                    handler.admit(method, key).unwrap_err().code,
+                    if paired_computer {
+                        "caller_forbidden"
+                    } else {
+                        "write_not_permitted"
+                    },
+                    "{harness} {method}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hub_move_manifest_shares_only_the_status_query_with_computers() {
+        let manifest = serde_json::to_value(manifest()).unwrap();
+        let shares = manifest["role_declarations"]["peer-sharing/v1"]["shares"]
+            .as_array()
+            .unwrap();
+        assert_eq!(shares.len(), 1);
+        assert_eq!(shares[0]["id"], "hub-move");
+        assert_eq!(
+            shares[0]["label"],
+            "Hub move status for your other computers"
+        );
+        assert_eq!(shares[0]["operations"], json!([hub_move::STATUS]));
+        assert_eq!(shares[0]["peer_classes"], json!(["computer"]));
+    }
+
     pub(super) fn reserved(module_id: &str) -> Principal {
         Principal::Reserved {
             module_id: module_id.to_string(),
@@ -3425,6 +3546,7 @@ mod tests {
                 )
                 || *method == "move_root_to_new_project"
                 || *method == "identity_log.enable"
+                || hub_move::WRITES.contains(method)
                 || *method == "placement.backfill"
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
@@ -3524,6 +3646,7 @@ mod tests {
             "enumerate",
             "journal_tail",
             "verify",
+            hub_move::STATUS,
         ] {
             for principal in [Some(reserved("aft")), Some(Principal::Unverified), None] {
                 assert!(
@@ -5022,6 +5145,9 @@ mod tests {
             ("agent.moves", "query"),
             ("agent.move_abort", "mutate"),
             ("agent.set_lid_close_moves", "mutate"),
+            (hub_move::ADMIT, "mutate"),
+            (hub_move::CANCEL, "mutate"),
+            (hub_move::STATUS, "query"),
             ("catalog.agent_generation", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),

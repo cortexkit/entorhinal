@@ -25,7 +25,7 @@ use crate::{
     fleet_record::{vault::EpochVault, UnverifiedRecord, VerifiedRecord, LOG_KEY},
     hub_epoch::EpochReader,
     hub_membership::{AnchorSource, Membership, PeerKeysRead, Sight},
-    hub_transport::{Feed, FeedEvent, Hub, KvDelivery, LogDelivery},
+    hub_transport::{Feed, FeedEvent, Hub, KvDelivery, LogDelivery, Session},
     hub_write::{
         self, HubSql, LogReplan, Payload, Replanned, Step, Transport, Trust, Writer,
         PROJECTION_SNAPSHOT_KIND as SNAPSHOT,
@@ -35,8 +35,17 @@ use crate::{
 
 const READ_BUDGET: Duration = Duration::from_secs(25);
 
+mod install_hub;
+
 pub(super) trait LogTransport: Transport + Send + Sync + 'static {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery>;
+
+    fn seed_session(
+        &self,
+        _deadline: Instant,
+    ) -> impl std::future::Future<Output = Result<Option<Session>, HandlerError>> + Send {
+        async { Ok(None) }
+    }
 
     fn kv_published_at(
         &self,
@@ -68,6 +77,10 @@ pub(super) trait LogTransport: Transport + Send + Sync + 'static {
 impl LogTransport for Hub {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
         self.tail(applied)
+    }
+
+    async fn seed_session(&self, deadline: Instant) -> Result<Option<Session>, HandlerError> {
+        self.session(deadline).await.map(Some)
     }
 
     fn epoch_watch(self: &Arc<Self>, own_box: String) -> Option<Feed<KvDelivery>> {
@@ -298,6 +311,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         };
         self.health.hub_membership.store(1, Ordering::Release);
         self.health.log_state.store(0, Ordering::Relaxed);
+        self.health
+            .hub
+            .movement
+            .breach
+            .store(false, Ordering::Release);
         self.health.hub.set_writer_hold(None);
         tokio::spawn(tail.run(feed))
     }
@@ -415,6 +433,12 @@ pub(super) type LocalReplan =
 
 #[async_trait::async_trait]
 pub(super) trait SharedLog: Send + Sync {
+    async fn live_open_moves(&self, _deadline: Instant) -> Result<Vec<String>, HandlerError> {
+        Err(HandlerError::new(
+            "hub_unavailable",
+            "fleet move scan unavailable",
+        ))
+    }
     async fn start_installed_tail(
         &self,
         deadline: Instant,
@@ -436,6 +460,54 @@ pub(super) trait SharedLog: Send + Sync {
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLog<T, U> {
+    async fn live_open_moves(&self, deadline: Instant) -> Result<Vec<String>, HandlerError> {
+        self.health.hub.require_bucket()?;
+        let mut moves = Vec::new();
+        let keys = self.link.transport.join_keys("move.", deadline).await?;
+        for key in keys {
+            let Some(cut) = key.strip_prefix("move.") else {
+                continue;
+            };
+            let Some(bytes) = self
+                .kv_fence_entry(&key, deadline)
+                .await?
+                .and_then(|entry| entry.value)
+            else {
+                continue;
+            };
+            let verified = async {
+                let known = self
+                    .verify_kv(&key, &bytes, Sight::FirstOrAfterGap, deadline)
+                    .await?;
+                let record: crate::hub_moves::Move =
+                    serde_json::from_value(known.body).map_err(crate::invalid_params)?;
+                record.judge(cut, &known.record.header().writer, None, true)?;
+                Ok::<_, HandlerError>(record)
+            }
+            .await;
+            match verified {
+                Ok(record) if !record.state.terminal() => moves.push(cut.to_owned()),
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "record_invalid"
+                            | "signature_invalid"
+                            | "invalid_params"
+                            | "move_state_conflict"
+                    ) =>
+                {
+                    tracing::warn!(
+                        cut,
+                        code = error.code,
+                        "ignoring an invalid fleet move in the hub admission scan"
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(moves)
+    }
     async fn start_installed_tail(
         &self,
         deadline: Instant,
@@ -1250,6 +1322,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         matches!(
             error.code.as_str(),
             "hub_unavailable"
+                | "hub_write_unsettled"
                 | "credential_unavailable"
                 | "vault_unavailable"
                 | "epoch_key_unavailable"
@@ -1268,13 +1341,48 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             _ => 6,
         };
         self.health.log_state.store(state, Ordering::Relaxed);
+        if matches!(
+            error.code.as_str(),
+            "hub_log_position_conflict" | "hub_invariant_breach"
+        ) {
+            self.health
+                .hub
+                .movement
+                .breach
+                .store(true, Ordering::Release);
+        }
         self.commits.notify_waiters();
         tracing::warn!(target: "identity_log", sequence, code = error.code, message = error.message, "hub identity-log tail stopped");
     }
 
     async fn reconnect(&mut self) -> Result<(), HandlerError> {
         let deadline = Instant::now() + READ_BUDGET;
+        let installed = self
+            .sql
+            .run(deadline, "installed_hub_id", |store| {
+                Ok(store.installed_hub_id()?)
+            })
+            .await?;
+        self.health.hub.movement.set_installed(installed.clone());
         let head = self.link.transport.log_head(deadline).await?;
+        if let Some(hub) = self.health.hub.movement.connection().hub {
+            match installed {
+                None => {
+                    let id = hub.id.clone();
+                    self.sql
+                        .run(deadline, "record_first_hub_id", move |store| {
+                            Ok(store.record_first_hub_id(&id)?)
+                        })
+                        .await?;
+                    self.health.hub.movement.set_installed(Some(hub.id));
+                }
+                Some(old) if old != hub.id => {
+                    self.install_new_hub(old, hub).await?;
+                    return Ok(());
+                }
+                Some(_) => {}
+            }
+        }
         if head < self.sequence() {
             return Err(HandlerError::new(
                 "hub_log_gap",

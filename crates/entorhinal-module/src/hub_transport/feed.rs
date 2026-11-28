@@ -103,6 +103,8 @@ pub(crate) struct Feed<T> {
     backoff: Duration,
     retry_at: Option<Instant>,
     outage: Outage,
+    installs: u64,
+    paused_for_move: bool,
 }
 
 pub(crate) enum FeedEvent<T> {
@@ -153,6 +155,7 @@ impl<T> Feed<T> {
         F: FnMut(Option<u64>) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Subscription<T>, Failure>> + Send + 'static,
     {
+        let installs = health.hub.movement.installs();
         Self {
             health,
             kind,
@@ -163,6 +166,8 @@ impl<T> Feed<T> {
             backoff: INITIAL_BACKOFF,
             retry_at: None,
             outage: Outage::default(),
+            installs,
+            paused_for_move: false,
         }
     }
 
@@ -232,18 +237,45 @@ impl<T> Feed<T> {
     pub(crate) async fn next_event(&mut self) -> FeedEvent<T> {
         if matches!(self.kind, Kind::Kv | Kind::Epoch) {
             let health = self.health.clone();
-            tokio::select! {
+            if self.paused_for_move {
+                health.hub.movement.wait_seeding(false).await;
+                self.paused_for_move = false;
+            }
+            if self.reset_for_new_hub() {
+                return FeedEvent::Disconnected;
+            }
+            let event = tokio::select! {
                 biased;
                 () = health.hub.wait_for_bucket_reset() => {
                     self.subscription = None;
                     self.set_live(false);
                     FeedEvent::BucketReset
                 }
+                () = health.hub.movement.wait_seeding(true) => {
+                    self.replay();
+                    self.paused_for_move = true;
+                    FeedEvent::Disconnected
+                }
                 event = self.next_event_inner() => event,
+            };
+            if self.reset_for_new_hub() {
+                FeedEvent::Disconnected
+            } else {
+                event
             }
         } else {
             self.next_event_inner().await
         }
+    }
+
+    fn reset_for_new_hub(&mut self) -> bool {
+        let installs = self.health.hub.movement.installs();
+        if self.installs == installs {
+            return false;
+        }
+        self.installs = installs;
+        self.replay();
+        true
     }
 
     async fn next_event_inner(&mut self) -> FeedEvent<T> {

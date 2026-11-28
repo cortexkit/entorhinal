@@ -162,10 +162,7 @@ mod tests {
                 RouteAdmission {
                     principal,
                     flow_id: flow.map(str::to_string),
-                    handle: None,
-                    scope: None,
-                    call_mode: None,
-                    providers: Default::default(),
+                    ..RouteAdmission::default()
                 },
             );
             store

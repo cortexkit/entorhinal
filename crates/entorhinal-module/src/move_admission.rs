@@ -82,9 +82,18 @@ impl ProjectsHandler {
         {
             return Ok(bytes);
         }
+        if self.health.hub.movement.moves_held() {
+            return Err(crate::hub_move::moving());
+        }
         let agent_id = request.agent_id.clone();
         let agent = self
             .move_sql(received, move |handler| {
+                if handler.with_store(|store| {
+                    let now = handler.hub_move_clock_ms(store)?;
+                    store.hub_move_held(now)
+                })? {
+                    return Err(crate::hub_move::moving());
+                }
                 if !handler.with_store(RegistryStore::move_authority_cut_over)? {
                     return Err(HandlerError::new(
                         "authority_not_cut_over",
@@ -394,7 +403,11 @@ impl ProjectsHandler {
                 if confirmation.as_ref().is_some_and(|g| *g.cancelled.borrow()) {
                     return Err(OperatorConfirmError::Declined.into());
                 }
-                handler.with_agent_store(|s| s.admit_agent_move(&row, &refs))
+                if handler.health.hub.movement.moves_held() {
+                    return Err(crate::hub_move::moving());
+                }
+                let now = handler.with_store(|store| handler.hub_move_clock_ms(store))?;
+                handler.with_agent_store(|s| s.admit_agent_move_at(&row, &refs, now))
             })
             .await?;
         reply(&row)

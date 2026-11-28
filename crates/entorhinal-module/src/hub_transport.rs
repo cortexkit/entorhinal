@@ -116,6 +116,7 @@ pub(super) fn check_kv_size(key: &str, len: usize) -> Result<(), HandlerError> {
 
 #[derive(Default)]
 pub(super) struct Gauges {
+    pub(super) movement: crate::hub_move::MoveState,
     active: AtomicBool,
     connected: AtomicBool,
     log_tail_live: AtomicBool,
@@ -123,6 +124,7 @@ pub(super) struct Gauges {
     failures: AtomicU64,
     bucket_reset: AtomicBool,
     reset_notified: Notify,
+    installed_notified: Notify,
     pub(super) kv_records_refused: AtomicU64,
     pub(super) epoch_held: AtomicU64,
     writer_hold: std::sync::RwLock<Option<String>>,
@@ -174,9 +176,37 @@ impl Gauges {
         self.bucket_reset.load(Ordering::Acquire)
     }
 
+    pub(super) fn finish_move(&self, id: String) {
+        self.bucket_reset.store(false, Ordering::Release);
+        self.movement.installed_new_hub(id);
+        self.installed_notified.notify_waiters();
+    }
+
+    pub(super) async fn wait_for_new_bucket(&self) {
+        let mut notified = std::pin::pin!(self.installed_notified.notified());
+        notified.as_mut().enable();
+        if self.bucket_was_reset() {
+            notified.await;
+        }
+    }
+
     pub(super) fn require_bucket(&self) -> Result<(), HandlerError> {
+        self.require_not_seeding()?;
         if self.bucket_was_reset() {
             Err(bucket_reset_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn require_not_seeding(&self) -> Result<(), HandlerError> {
+        if self.movement.breach.load(Ordering::Acquire) {
+            Err(HandlerError::new(
+                "identity_log_stalled",
+                "hub identity-log tail has stopped",
+            ))
+        } else if self.movement.seeding() {
+            Err(HandlerError::new("hub_not_ready", "hub is moving"))
         } else {
             Ok(())
         }
@@ -283,13 +313,23 @@ impl Hub {
             *bus = None;
         }
         if bus.is_none() {
-            *bus = Some(Arc::new(
-                HubClient::connect(self.bus_consumer().await?, Self::bus_options())
-                    .await
-                    .map_err(Self::bus_failure)?,
-            ));
+            let connected =
+                HubClient::connect(self.bus_consumer().await?, Self::bus_options()).await;
+            self.health
+                .hub
+                .movement
+                .observe(Self::move_state(&connected));
+            *bus = Some(Arc::new(connected.map_err(Self::bus_failure)?));
         }
         Ok(bus.as_ref().expect("initialized bus client").clone())
+    }
+
+    fn move_state(
+        _connection: &Result<HubClient, cortexkit_bus_client::Error>,
+    ) -> crate::hub_move::ConnectionState {
+        // The linked bus-client does not yet expose the configured hub id or
+        // distinguish a move from other hub outages.
+        crate::hub_move::ConnectionState::default()
     }
 
     pub(super) fn require_bucket(&self) -> Result<(), HandlerError> {
@@ -735,6 +775,50 @@ impl Session {
         self.confirm_hub(deadline, async {
             Ok(self.log().await?.cached_info().state.last_sequence)
         })
+        .await
+    }
+
+    pub(super) async fn seed_log_entry(
+        &self,
+        sequence: u64,
+        deadline: Instant,
+    ) -> Result<Option<Vec<u8>>, HandlerError> {
+        self.confirm_hub(deadline, async {
+            let stream = self
+                .js
+                .get_stream_no_info(LOG_STREAM)
+                .await
+                .map_err(|error| Failure::kind("log_stream", error.kind()))?;
+            // The leader sees a winning append immediately, unlike a replica
+            // serving DIRECT.GET just after a losing compare-and-set.
+            match stream.get_raw_message(sequence).await {
+                Ok(message) => Ok(Some(message.payload.to_vec())),
+                Err(error) if error.kind() == RawMessageErrorKind::NoMessageFound => Ok(None),
+                Err(error) => Err(Failure::kind("seed_log_entry", error.kind())),
+            }
+        })
+        .await
+    }
+
+    pub(super) async fn seed_append(
+        &self,
+        bytes: Vec<u8>,
+        expected: u64,
+        op_id: &str,
+        deadline: Instant,
+    ) -> Result<u64, HandlerError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(NATS_EXPECTED_LAST_SEQUENCE, HeaderValue::from(expected));
+        // Sequence CAS is enough for idempotence. A duplicate-id ACK could
+        // otherwise mask different bytes already occupying this position.
+        self.publish(
+            LOG_SUBJECT.into(),
+            headers,
+            bytes,
+            op_id,
+            "head_moved",
+            deadline,
+        )
         .await
     }
 

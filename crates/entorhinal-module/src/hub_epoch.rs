@@ -156,6 +156,13 @@ impl Epoch {
     }
 }
 
+pub(super) fn committed_seed_epoch(body: &Value) -> Result<u64, HandlerError> {
+    let epoch: Epoch =
+        serde_json::from_value(body.clone()).map_err(|_| invalid("invalid epoch body"))?;
+    epoch.validate()?;
+    Ok(epoch.committed_key().map_or(0, |(e, _)| e))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemovalEvent {
@@ -265,9 +272,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             box_id,
             removal_id: Some(event.removal_id),
         };
+        self.rotate_for_removal(&observed, &removal, &event.fingerprint, applied, deadline)
+            .await
+    }
+
+    async fn rotate_for_removal(
+        &self,
+        observed: &Observed,
+        removal: &DropBox,
+        fingerprint: &str,
+        applied: u64,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
         if let Some((_, epoch, None)) = self.reader.membership.removed_at(&removal.box_id, applied)
         {
-            return self.append_removal(&removal, epoch, deadline).await;
+            return self.append_removal(removal, epoch, deadline).await;
         }
         if observed.epoch.state == State::Pending {
             return Err(HandlerError::new(
@@ -275,20 +294,62 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                 "removal will be retried after the pending mint",
             ));
         }
-        self.reconcile(Some(&observed), deadline).await?;
-        self.append_missing(&observed, deadline).await?;
+        self.reconcile(Some(observed), deadline).await?;
+        self.append_missing(observed, deadline).await?;
         if !observed.epoch.recipients.contains(&removal.box_id) {
             return self
-                .append_removal(&removal, observed.epoch.e, deadline)
+                .append_removal(removal, observed.epoch.e, deadline)
                 .await;
         }
-        self.reader.ensure(&observed, deadline).await?;
-        self.rotate(
-            Some(&observed),
-            Some((&removal, &event.fingerprint)),
-            deadline,
-        )
-        .await
+        self.reader.ensure(observed, deadline).await?;
+        self.rotate(Some(observed), Some((removal, fingerprint)), deadline)
+            .await
+    }
+
+    async fn retry_reseed_removals(&self, deadline: Instant) -> Result<(), HandlerError> {
+        let removals = self
+            .reader
+            .sql
+            .run(deadline, "requeued_hub_removals", |store| {
+                Ok(store.requeued_hub_removals()?)
+            })
+            .await?;
+        if removals.is_empty() {
+            return Ok(());
+        }
+        let _guard = timeout_at(deadline, self.changing.lock())
+            .await
+            .map_err(|_| busy())?;
+        for queued in removals {
+            let removal: DropBox = serde_json::from_value(queued.clone())
+                .map_err(|_| invalid("invalid requeued removal"))?;
+            let observed = self.reader.read(deadline).await?.ok_or_else(unavailable)?;
+            let applied = self.caught_up(deadline).await?;
+            if !(observed.epoch.state == State::Committed
+                && observed.epoch.removed.contains(&removal))
+                && !self.reader.membership.removal_applied(
+                    &removal.box_id,
+                    observed.epoch.e,
+                    removal.removal_id.as_deref(),
+                    applied,
+                )
+            {
+                let fingerprint = self
+                    .reader
+                    .membership
+                    .current_anchor(&removal.box_id)
+                    .map_or_else(|| removal.box_id.clone(), |peer| peer.fingerprint);
+                self.rotate_for_removal(&observed, &removal, &fingerprint, applied, deadline)
+                    .await?;
+            }
+            self.reader
+                .sql
+                .run(deadline, "finish_requeued_hub_removal", move |store| {
+                    Ok(store.finish_requeued_hub_removal(&queued)?)
+                })
+                .await?;
+        }
+        Ok(())
     }
 
     /// Mint the first shared key epoch. Only the hub switch may call this (the
@@ -446,6 +507,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         event: Option<(&DropBox, &str)>,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
+        let installed = self.reader.health.hub.movement.installed_id();
         self.log.writer_episode(deadline).await?;
         let applied = self.caught_up(deadline).await?;
         let own_box = &self.reader.own_box;
@@ -586,6 +648,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             return Err(invalid("vault minted an unexpected epoch or recipients"));
         }
         let expected = previous.map_or(0, |old| old.revision);
+        if let (Some(installed), Some(base)) = (installed, pending.base_e) {
+            let mint_id = mint.mint_id.clone();
+            self.reader
+                .sql
+                .run(deadline, "note_hub_seed_mint", move |store| {
+                    Ok(store.note_hub_seed_mint(&installed, base, &mint_id)?)
+                })
+                .await?;
+        }
         let revision = match self
             .put(
                 &format!("epoch.pending:{}", mint.mint_id),
@@ -915,6 +986,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         let mut awaiting_writer_key = false;
         let mut anchors = self.reader.membership.changes();
         let mut joins = JoinQueue::default();
+        let mut hub_installs = self.reader.health.hub.movement.installs();
         loop {
             if !self.reader.sql.available() {
                 return;
@@ -925,8 +997,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             let changed = tokio::select! {
                 biased;
                 event = feed.next_event() => match event {
-                    FeedEvent::BucketReset => return,
-                    FeedEvent::Disconnected => {
+                    event @ (FeedEvent::BucketReset | FeedEvent::Disconnected) => {
+                        if matches!(event, FeedEvent::BucketReset) {
+                            self.reader.health.hub.wait_for_new_bucket().await;
+                            feed.replay();
+                        }
                         live = false;
                         observed = None;
                         retry_on_membership = false;
@@ -935,7 +1010,19 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                         false
                     }
                     FeedEvent::Connected => false,
-                    FeedEvent::Item(KvDelivery::CaughtUp) => { live = true; observed = None; joins.wake(None); true }
+                    FeedEvent::Item(KvDelivery::CaughtUp) => {
+                        live = true;
+                        observed = None;
+                        joins.wake(None);
+                        let installs = self.reader.health.hub.movement.installs();
+                        if installs != hub_installs {
+                            hub_installs = installs;
+                            if let Err(error) = self.joins(Instant::now() + BUDGET).await {
+                                tracing::debug!(code = error.code, "fleet joins will retry on the new hub");
+                            }
+                        }
+                        true
+                    }
                     FeedEvent::Item(KvDelivery::Entry(entry)) => {
                         if entry.key == KEY {
                             joins.wake_all();
@@ -985,7 +1072,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     if live && join_deadline.is_some() => {
                     let (peer, job) = join.expect("scheduled join");
                     joins.pending.remove(&peer);
-                    if let Err(error) = self.join_work(peer.as_deref(), Instant::now() + BUDGET).await {
+                    let work = async {
+                        let deadline = Instant::now() + BUDGET;
+                        self.join_work(peer.as_deref(), deadline).await?;
+                        if peer.is_none() {
+                            self.retry_reseed_removals(deadline).await?;
+                        }
+                        Ok::<_, HandlerError>(())
+                    };
+                    if let Err(error) = work.await {
                         tracing::debug!(code = error.code, box_id = peer.as_deref().unwrap_or(&self.reader.own_box), "fleet join reconciliation deferred");
                         if !matches!(error.code.as_str(), "record_invalid" | "signature_invalid" | "member_episode_invalid") {
                             joins.pending.insert(peer, JoinJob {
@@ -1273,6 +1368,15 @@ impl<T: Transport> EpochReader<T> {
         observed
     }
 
+    pub(super) async fn pause_reads_for_install(
+        &self,
+        deadline: Instant,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, HandlerError> {
+        timeout_at(deadline, self.reading.lock())
+            .await
+            .map_err(|_| busy())
+    }
+
     async fn read_record(&self, deadline: Instant) -> Result<Option<Observed>, HandlerError> {
         let previous = self.sql.cached(KEY, deadline).await?;
         let Some(entry) = self.transport.kv_fence_entry(KEY, deadline).await? else {
@@ -1343,24 +1447,48 @@ impl<T: Transport> EpochReader<T> {
                     && old.state == State::Committed
                     && epoch.state == State::Committed
             });
-            if (!join && epoch.state == State::Pending && record.header().writer != epoch.minter)
-                || old.as_ref().is_some_and(|old| !old.accepts(&epoch))
-            {
+            if !join && epoch.state == State::Pending && record.header().writer != epoch.minter {
                 return Err(invalid("invalid epoch transition"));
             }
+            let reseed = if let Some(old) = old.as_ref().filter(|old| !old.accepts(&epoch)) {
+                Some(
+                    self.reseed_race(old, &epoch, deadline)
+                        .await?
+                        .ok_or_else(|| invalid("invalid epoch transition"))?,
+                )
+            } else {
+                None
+            };
             let bytes = bytes.clone();
             let body = body.clone();
             let revision = entry.revision;
-            self.sql
+            let queued = self
+                .sql
                 .run(deadline, "record_hub_kv", move |store| {
-                    Ok(store.record_hub_kv(
+                    if let Some(race) = reseed {
+                        if store.record_hub_epoch_after_reseed(
+                            revision,
+                            &bytes,
+                            &body,
+                            crate::unix_millis(),
+                            &race,
+                        )? {
+                            return Ok(true);
+                        }
+                        return Err(invalid("epoch reseed marker changed"));
+                    }
+                    store.record_hub_kv(
                         KEY,
                         revision,
                         Some((&bytes, Some(&body))),
                         crate::unix_millis(),
-                    )?)
+                    )?;
+                    Ok(false)
                 })
                 .await?;
+            if queued {
+                self.ready.notify_one();
+            }
             Ok(Some(Observed {
                 revision: entry.revision,
                 epoch,
@@ -1388,6 +1516,53 @@ impl<T: Transport> EpochReader<T> {
             }
         }
         decoded
+    }
+
+    async fn reseed_race(
+        &self,
+        old: &Epoch,
+        winner: &Epoch,
+        deadline: Instant,
+    ) -> Result<Option<entorhinal_core::hub_move::HubEpochReseedRace>, HandlerError> {
+        let Some(base) = old.base_e else {
+            return Ok(None);
+        };
+        // Only our pending mint started from the just-installed hub's saved
+        // base can lose to a different committed mint at the same epoch.
+        // Requeue unabsorbed removals in the transaction accepting the winner
+        // so neither a failed retry nor a restart can lose an exclusion.
+        if old.state != State::Pending
+            || old.minter != self.own_box
+            || winner.state != State::Committed
+            || old.e != winner.e
+            || old.mint_id == winner.mint_id
+            || old.base_e != winner.base_e
+            || old.base_mint_id != winner.base_mint_id
+            || old.base_recipients != winner.base_recipients
+        {
+            return Ok(None);
+        }
+        let mint_id = old.mint_id.clone();
+        let check = mint_id.clone();
+        if !self
+            .sql
+            .run(deadline, "matches_hub_seed_mint", move |store| {
+                Ok(store.matches_hub_seed_mint(base, &check)?)
+            })
+            .await?
+        {
+            return Ok(None);
+        }
+        Ok(Some(entorhinal_core::hub_move::HubEpochReseedRace {
+            base,
+            mint_id,
+            removals: old
+                .removed
+                .iter()
+                .filter(|removed| !winner.removed.contains(removed))
+                .map(|removed| json!(removed))
+                .collect(),
+        }))
     }
 
     pub(super) async fn fence(&self, deadline: Instant) -> Result<u64, HandlerError> {

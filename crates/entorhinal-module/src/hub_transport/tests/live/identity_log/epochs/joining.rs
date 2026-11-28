@@ -390,6 +390,283 @@ async fn hub_join_wiped_paired_box_imports_256_epochs_from_one_manifest() {
 }
 
 #[tokio::test]
+async fn hub_move_restarts_join_requests_and_a_non_minter_serves_the_missing_key() {
+    use super::super::hub_move::{installed, observe_hub, Replacement};
+
+    let Some(mut rig) = IdentityRig::new().await else {
+        return;
+    };
+    let (fleet, a, mut holder) = devices(&rig).await;
+    let leaf_port = rig.leaf_port;
+    let joining_leaf = leaf(
+        &mut rig._processes,
+        leaf_port,
+        "joining-old",
+        C,
+        Arc::new(HealthGauges::default()),
+    )
+    .await;
+    let mut joiner = EpochNode::new(&rig, "new-hub-joiner", joining_leaf, fleet, None).await;
+    assert!(joiner.vault.state.lock().unwrap().held.is_empty());
+    let cached = holder
+        .node
+        .log
+        .sql
+        .test_store()
+        .hub_kv_cached("epoch")
+        .unwrap()
+        .unwrap();
+    assert_eq!(cached.body.as_ref().unwrap()["minter"], A);
+    joiner
+        .node
+        .log
+        .sql
+        .test_store()
+        .record_hub_kv(
+            "epoch",
+            cached.revision,
+            Some((cached.value.as_deref().unwrap(), cached.body.as_ref())),
+            700,
+        )
+        .unwrap();
+    let mut target = Replacement::new().await;
+    let mut watches = Vec::new();
+    for (node, name, id) in [(&mut holder, "holder", B), (&mut joiner, "joining", C)] {
+        stop(node).await;
+        node.node
+            .handler
+            .with_store(|store| store.record_first_hub_id(&"ab".repeat(32)))
+            .unwrap();
+        node.node
+            .handler
+            .health
+            .hub
+            .movement
+            .set_installed(Some("ab".repeat(32)));
+        let transport = target.leaf(&node.node, name, id).await;
+        let (entered, waiting) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        *transport.head_gate.lock().unwrap() = Some((entered, released));
+        observe_hub(&node.node, "cd", 2);
+        node.node.leaf = transport;
+        node.node.log = EpochNode::activate(&rig, &node.node.handler, &node.node.leaf, &node.vault);
+        node.controller = Controller::new(node.node.log.clone()).unwrap();
+        within(waiting).await.unwrap();
+        watches.push(node.watch());
+        release.send(()).unwrap();
+        installed(&node.node, "cd").await;
+    }
+    within(async {
+        while joiner.vault.state.lock().unwrap().joins_imported.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(joiner.fence().await, 1);
+    assert_eq!(holder.vault.state.lock().unwrap().joins_served.len(), 1);
+    assert!(a.vault.state.lock().unwrap().joins_served.is_empty());
+    assert!(joiner
+        .node
+        .leaf
+        .join_keys("wrap.", deadline())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(target.kv.get("epoch").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn hub_move_epoch_seed_compares_pending_base_and_requeues_the_losing_removal() {
+    use super::super::hub_move::{installed, observe_hub, Replacement};
+
+    async fn move_to(
+        rig: &IdentityRig,
+        replacement: &mut Replacement,
+        node: &mut EpochNode,
+        name: &str,
+    ) {
+        stop(node).await;
+        node.node
+            .handler
+            .with_store(|store| store.record_first_hub_id(&"ab".repeat(32)))
+            .unwrap();
+        let id = node.vault.own.clone();
+        let transport = replacement.leaf(&node.node, name, &id).await;
+        observe_hub(&node.node, "cd", 2);
+        node.node.leaf = transport;
+        node.node.log = EpochNode::activate(rig, &node.node.handler, &node.node.leaf, &node.vault);
+        node.controller = Controller::new(node.node.log.clone()).unwrap();
+        installed(&node.node, "cd").await;
+        if id != C {
+            within(async {
+                while !node.node.log.membership_ready() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+    }
+
+    let Some(mut rig) = IdentityRig::new().await else {
+        return;
+    };
+    let (fleet, mut ahead, mut stale) = devices(&rig).await;
+    fleet.supports_excluded.store(true, Ordering::Release);
+    let leaf_port = rig.leaf_port;
+    let low_leaf = leaf(
+        &mut rig._processes,
+        leaf_port,
+        "low-old",
+        C,
+        Arc::new(HealthGauges::default()),
+    )
+    .await;
+    let mut low = EpochNode::new(&rig, "low-before-cut", low_leaf, fleet, None).await;
+    assert_eq!(low.fence().await, 1);
+    let mut target = Replacement::new().await;
+    move_to(&rig, &mut target, &mut stale, "stale-first").await;
+
+    // The old hub reaches epoch 2 without the first installer seeing it.
+    ahead
+        .controller
+        .deliver(&event(C, "old-hub-removal"), deadline())
+        .await
+        .unwrap();
+    assert_eq!(ahead.fence().await, 2);
+
+    let (parked, parked_rx) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    let (cas, cas_rx) = oneshot::channel();
+    *stale.node.leaf.epoch_gate.lock().unwrap() = Some((
+        "epoch.commit:".into(),
+        Gate::HoldKv {
+            held: parked,
+            release: release_rx,
+            settled: cas,
+        },
+    ));
+    let worker = stale.controller.clone();
+    let rotation = tokio::spawn(async move {
+        worker
+            .deliver(&event(D, "requeued-removal"), deadline())
+            .await
+    });
+    within(parked_rx).await.unwrap();
+    assert_eq!(stale.fence().await, 1);
+    let pending = target.kv.get("epoch").await.unwrap().unwrap();
+    let losing = UnverifiedRecord::parse("epoch", &pending)
+        .unwrap()
+        .unsealed()
+        .unwrap()["mint_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // A computer with only the base epoch must not interrupt a new-hub mint.
+    move_to(&rig, &mut target, &mut low, "equal-base").await;
+    assert_eq!(target.kv.get("epoch").await.unwrap().unwrap(), pending);
+
+    // A newer committed epoch supersedes the stale mint at the same epoch number.
+    move_to(&rig, &mut target, &mut ahead, "higher-seed").await;
+    let winning = target.kv.get("epoch").await.unwrap().unwrap();
+    let record = UnverifiedRecord::parse("epoch", &winning).unwrap();
+    let epoch = record.unsealed().unwrap();
+    assert_eq!(epoch["e"], 2);
+    assert_eq!(epoch["state"], "committed");
+    assert_ne!(epoch["mint_id"], losing);
+    release.send(()).unwrap();
+    assert_eq!(within(cas_rx).await.unwrap().unwrap_err(), "revision_moved");
+    assert!(within(rotation).await.unwrap().is_err());
+    assert_eq!(stale.vault.state.lock().unwrap().discards, [losing]);
+    assert!(!stale.vault.state.lock().unwrap().commits.contains(&2));
+    assert_eq!(
+        stale
+            .node
+            .log
+            .sql
+            .test_store()
+            .requeued_hub_removals()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let _watches = [ahead.watch(), stale.watch()];
+    let committed = within(async {
+        loop {
+            let bytes = target.kv.get("epoch").await.unwrap().unwrap();
+            let record = UnverifiedRecord::parse("epoch", &bytes).unwrap();
+            let body = record.unsealed().unwrap();
+            if body["e"] == 3 && body["state"] == "committed" {
+                break body.clone();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(
+        committed["removed"],
+        json!([{"box":D,"removal_id":"requeued-removal"}])
+    );
+    assert!(!committed["recipients"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(D)));
+    let mint = committed["mint_id"].as_str().unwrap();
+    assert!(target
+        .kv
+        .get(format!("wrap.3.{mint}.{D}"))
+        .await
+        .unwrap()
+        .is_none());
+    within(async {
+        while !stale.vault.state.lock().unwrap().commits.contains(&3) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
+    // Accepting a newer epoch consumed the install marker. A subsequent
+    // rotation must still reject a same-epoch winner that drops a removal.
+    let (parked, parked_rx) = oneshot::channel();
+    let (release, release_rx) = oneshot::channel();
+    let (cas, _cas_rx) = oneshot::channel();
+    *stale.node.leaf.epoch_gate.lock().unwrap() = Some((
+        "epoch.commit:".into(),
+        Gate::HoldKv {
+            held: parked,
+            release: release_rx,
+            settled: cas,
+        },
+    ));
+    let worker = stale.controller.clone();
+    let outside =
+        tokio::spawn(async move { worker.deliver(&event(A, "later-removal"), deadline()).await });
+    within(parked_rx).await.unwrap();
+    assert_eq!(stale.fence().await, 3);
+    let pending = target.kv.get("epoch").await.unwrap().unwrap();
+    let record = UnverifiedRecord::parse("epoch", &pending).unwrap();
+    let mut body = record.unsealed().unwrap().clone();
+    body["mint_id"] = json!(URL_SAFE_NO_PAD.encode([0xee; 16]));
+    body["minter"] = json!(A);
+    body["state"] = json!("committed");
+    body["removed"] = json!([]);
+    body["recipients"] = body["base_recipients"].clone();
+    target
+        .kv
+        .put(
+            "epoch",
+            signed_kv(&rig, &ahead, "epoch", 0, &body).await.into(),
+        )
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let error = within(outside).await.unwrap().unwrap_err();
+    assert_eq!(error.code, "record_invalid");
+    assert_eq!(stale.vault.state.lock().unwrap().discards.len(), 1);
+}
+
+#[tokio::test]
 async fn hub_join_two_rotations_before_import_trigger_a_fresh_request() {
     let Some(rig) = IdentityRig::new().await else {
         return;

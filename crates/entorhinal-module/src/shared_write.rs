@@ -118,11 +118,7 @@ mod tests {
                     principal: Some(Principal::Reserved {
                         module_id: WRITER_MODULE.into(),
                     }),
-                    flow_id: None,
-                    handle: None,
-                    scope: None,
-                    call_mode: None,
-                    providers: Default::default(),
+                    ..RouteAdmission::default()
                 },
             );
             handler
@@ -430,11 +426,7 @@ mod tests {
                 DIRECT,
                 RouteAdmission {
                     principal: Some(Principal::Direct),
-                    flow_id: None,
-                    handle: None,
-                    scope: None,
-                    call_mode: None,
-                    providers: Default::default(),
+                    ..RouteAdmission::default()
                 },
             );
         }
@@ -2342,6 +2334,7 @@ impl ProjectsHandler {
         if hub {
             drop(store);
             drop(writer);
+            self.health.hub.require_not_seeding()?;
             if !self.residence().is_some_and(|residence| residence.ready()) {
                 return Err(HandlerError::new(
                     "hub_not_ready",

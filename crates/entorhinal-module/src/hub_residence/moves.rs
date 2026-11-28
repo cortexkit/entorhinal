@@ -377,8 +377,13 @@ impl Residence {
             return Ok(());
         }
         let expected = previous.as_ref().map_or(0, |row| row.revision);
-        // Reuse the recorded timestamp and payload on retry, including a restart.
-        let request_key = format!("node.advertise:{}:{expected}", self.box_id);
+        // Revisions can repeat on a new hub. A retry on the same hub reuses
+        // its timestamp, but the first advertisement on a new hub must land.
+        let attempt_id = self.health.hub.movement.installed_id().map_or_else(
+            || self.box_id.clone(),
+            |hub| format!("{hub}:{}", self.box_id),
+        );
+        let request_key = format!("node.advertise:{attempt_id}:{expected}");
         let deadline = Instant::now() + BUDGET;
         let body = if let Some(attempt) = self.sql.attempt(&request_key, deadline).await? {
             self.backend
@@ -395,7 +400,7 @@ impl Residence {
             })
         };
         self.write_move_step(
-            &self.box_id,
+            &attempt_id,
             Step {
                 name: "node.advertise".into(),
                 key,

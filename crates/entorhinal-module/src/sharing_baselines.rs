@@ -485,6 +485,11 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     let conn = file.read();
     check_legacy_rows(&conn, name);
     let before_schema = schema(&conn);
+    let committed_epoch = rows(
+        &conn,
+        "SELECT 1,value,body FROM hub_kv_cache
+        WHERE key='epoch' AND value IS NOT NULL AND json_extract(body,'$.state')='committed'",
+    );
     let mut expected_schema = before_schema.clone();
     expected_schema
         .retain(|item| !matches!(item[2].as_str(), Some("role_take_request" | "claim_cache")));
@@ -541,6 +546,32 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "{name}: workspace approval schema"
     );
     assert!(rows(&conn, "SELECT * FROM workspace_root_approval").is_empty());
+    // Replacing a hub has no effect on captured journal or projection bytes.
+    // Check the new local tables separately before comparing the old schema.
+    let count = after_schema.len();
+    let local = [
+        "hub_log_entry",
+        "hub_move_admission",
+        "hub_committed_epoch",
+        "hub_seed_epoch_marker",
+        "hub_epoch_requeue",
+    ];
+    after_schema.retain(|item| !item[2].as_str().is_some_and(|table| local.contains(&table)));
+    assert_eq!(count - after_schema.len(), 7, "{name}: hub move schema");
+    for table in local
+        .into_iter()
+        .filter(|table| *table != "hub_committed_epoch")
+    {
+        assert!(
+            rows(&conn, &format!("SELECT * FROM {table}")).is_empty(),
+            "{name}: {table}"
+        );
+    }
+    assert_eq!(
+        rows(&conn, "SELECT * FROM hub_committed_epoch"),
+        committed_epoch,
+        "{name}: retained epoch"
+    );
     // SQLite rewrites these two CREATE TABLE texts. Compare their retained
     // columns below, but compare every other schema object byte-for-byte.
     for items in [&mut expected_schema, &mut after_schema] {
@@ -557,11 +588,25 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     }
     assert_eq!(after_schema, expected_schema, "{name}: migrated schema");
     for (table, (columns, data)) in before {
-        assert_eq!(
-            table_info(&conn, &table),
-            columns,
-            "{name}: {table} columns"
-        );
+        let mut actual_columns = table_info(&conn, &table);
+        if table == "identity_log_state" {
+            let names = actual_columns.split_off(columns.len());
+            assert_eq!(
+                names
+                    .iter()
+                    .map(|col| col[1].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                ["installed_hub_id", "hub_move_hold_until_ms"]
+            );
+            assert_eq!(
+                rows(
+                    &conn,
+                    "SELECT installed_hub_id, hub_move_hold_until_ms FROM identity_log_state"
+                ),
+                vec![vec![Value::Null, Value::Null]]
+            );
+        }
+        assert_eq!(actual_columns, columns, "{name}: {table} columns");
         if table == "cortexkit_fence" {
             continue;
         }

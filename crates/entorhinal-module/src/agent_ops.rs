@@ -1389,6 +1389,7 @@ pub(crate) mod tests {
                         || *method == "placement.backfill"
                         || *method == "move_root_to_new_project"
                         || *method == "workspace.set_document"
+                        || crate::hub_move::WRITES.contains(method)
                         || crate::catalog_ops::WRITES
                             .iter()
                             .chain(std::iter::once(&crate::catalog_publish::PUBLISH))

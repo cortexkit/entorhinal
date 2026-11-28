@@ -120,6 +120,20 @@ CREATE TABLE hub_move_admission (
     request_key TEXT PRIMARY KEY NOT NULL,
     hold_until_ms INTEGER NOT NULL
 );
+CREATE TABLE hub_committed_epoch (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    value BLOB NOT NULL,
+    body TEXT NOT NULL
+);
+INSERT INTO hub_committed_epoch SELECT 1,value,body FROM hub_kv_cache
+ WHERE key='epoch' AND value IS NOT NULL AND json_extract(body,'$.state')='committed';
+CREATE TABLE hub_seed_epoch_marker (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    hub_id TEXT NOT NULL,
+    epoch INTEGER NOT NULL,
+    own_mint TEXT NULL
+);
+CREATE TABLE hub_epoch_requeue (removal TEXT PRIMARY KEY NOT NULL);
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,16 +199,7 @@ pub(crate) fn retain_hub_log_entry(
 
 impl RegistryStore {
     pub fn hub_log_wire_complete(&self) -> Result<bool, RegistryError> {
-        self.read(|conn| {
-            conn.query_row(
-                "SELECT COALESCE(last_applied_position - hub_log_base = (
-                     SELECT COUNT(*) FROM hub_log_entry
-                      WHERE position > hub_log_base AND position <= last_applied_position
-                 ), state = 'disabled') FROM identity_log_state WHERE id=1",
-                [],
-                |row| row.get(0),
-            )
-        })
+        self.read(log_wire_complete)
     }
 
     pub fn hub_log_wire(&self, position: i64) -> Result<Option<Vec<u8>>, RegistryError> {
@@ -242,6 +247,17 @@ impl RegistryStore {
             })
             .map_err(RegistryError::Store)
     }
+}
+
+pub(crate) fn log_wire_complete(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COALESCE(last_applied_position - hub_log_base = (
+             SELECT COUNT(*) FROM hub_log_entry
+              WHERE position > hub_log_base AND position <= last_applied_position
+         ), state = 'disabled') FROM identity_log_state WHERE id=1",
+        [],
+        |row| row.get(0),
+    )
 }
 
 pub(crate) fn agent_creator(
@@ -615,8 +631,41 @@ impl RegistryStore {
         accepted: Option<(&[u8], Option<&Value>)>,
         now: i64,
     ) -> Result<bool, RegistryError> {
+        self.record_hub_kv_with_reseed(key, revision, accepted, now, None)
+    }
+
+    pub fn record_hub_epoch_after_reseed(
+        &self,
+        revision: u64,
+        value: &[u8],
+        body: &Value,
+        now: i64,
+        race: &crate::hub_move::HubEpochReseedRace,
+    ) -> Result<bool, RegistryError> {
+        self.record_hub_kv_with_reseed(
+            "epoch",
+            revision,
+            Some((value, Some(body))),
+            now,
+            Some(race),
+        )
+    }
+
+    fn record_hub_kv_with_reseed(
+        &self,
+        key: &str,
+        revision: u64,
+        accepted: Option<(&[u8], Option<&Value>)>,
+        now: i64,
+        race: Option<&crate::hub_move::HubEpochReseedRace>,
+    ) -> Result<bool, RegistryError> {
         self.with_where_changes(|tx| {
             if let Some((value, body)) = accepted {
+                if let Some(race) = race {
+                    if !crate::hub_move::seed_mint_matches(tx, race.base, &race.mint_id)? {
+                        return Ok(false);
+                    }
+                }
                 let updated = tx.execute(
                     "INSERT INTO hub_kv_cache(key,revision,accepted_revision,value,body,read_at_ms,integrity_failed)
                      VALUES(?1,?2,?2,?3,?4,?5,0)
@@ -628,6 +677,21 @@ impl RegistryStore {
                 if updated {
                     if let (Some(role), Some(gen)) = (key.strip_prefix("role."), body.and_then(|v| v["gen"].as_i64())) {
                         crate::role_cache::raise_gen(tx, role, gen)?;
+                    }
+                    if let Some(body) = body.filter(|body| key == "epoch" && body["state"] == "committed") {
+                        tx.execute(
+                            "INSERT INTO hub_committed_epoch VALUES(1,?1,?2)
+                             ON CONFLICT(id) DO UPDATE SET value=excluded.value, body=excluded.body",
+                            params![value, body.to_string()],
+                        )?;
+                        if let Some(race) = race {
+                            for removal in &race.removals {
+                                tx.execute("INSERT OR IGNORE INTO hub_epoch_requeue VALUES(?1)", [removal.to_string()])?;
+                            }
+                        }
+                        if let Some(epoch) = body["e"].as_u64() {
+                            tx.execute("DELETE FROM hub_seed_epoch_marker WHERE epoch<?1", [epoch])?;
+                        }
                     }
                 }
                 Ok(updated)

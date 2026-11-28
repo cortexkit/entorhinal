@@ -777,6 +777,9 @@ mod tests {
                     "hub_log_writer",
                     "hub_log_entry",
                     "hub_move_admission",
+                    "hub_committed_epoch",
+                    "hub_seed_epoch_marker",
+                    "hub_epoch_requeue",
                     "hub_attempt",
                     "hub_attempt_send",
                     // Cached replies include machine-local paths and consent outcomes.

@@ -598,6 +598,15 @@ impl RegistryStore {
         row: &AgentMove,
         checked_refs: &[MoveRef],
     ) -> Result<AgentMove, AgentMutationError> {
+        self.admit_agent_move_at(row, checked_refs, row.created_at_ms)
+    }
+
+    pub fn admit_agent_move_at(
+        &self,
+        row: &AgentMove,
+        checked_refs: &[MoveRef],
+        hold_clock_ms: i64,
+    ) -> Result<AgentMove, AgentMutationError> {
         let outcome = self.with_where_move_changes(|tx| {
             let check = || -> Result<AgentMove, AgentMutationError> {
                 if row.side != MoveSide::Source
@@ -628,6 +637,9 @@ impl RegistryStore {
                             None,
                         ))
                     };
+                }
+                if crate::hub_move::active_hold(tx, hold_clock_ms)?.is_some() {
+                    return Err(crate::session_refusal("hub_moving", "hub is moving", None));
                 }
                 if bound_refs(tx, &row.agent_id)? != checked_refs {
                     return Err(crate::session_refusal(

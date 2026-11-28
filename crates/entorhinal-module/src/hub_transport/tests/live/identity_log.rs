@@ -97,6 +97,10 @@ impl Leaf {
 }
 
 impl LogTransport for Leaf {
+    async fn seed_session(&self, _deadline: Instant) -> Result<Option<Session>, HandlerError> {
+        Ok(Some(self.session()))
+    }
+
     async fn kv_published_at(
         &self,
         key: &str,
@@ -674,6 +678,7 @@ impl IdentityRig {
 
 mod avatar_manifest;
 mod epochs;
+mod hub_move;
 mod residence;
 
 #[tokio::test(flavor = "current_thread")]

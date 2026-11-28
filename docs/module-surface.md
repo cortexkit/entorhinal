@@ -493,6 +493,23 @@ Refusals: `permissions_operator_required`, `audit_operator_required`,
 `direct_caller_required`, `caller_forbidden`. These permission and catalog reads
 are not open to every caller.
 
+## Hub moves
+
+| Operation | Kind | Who | What it does |
+|---|---|---|---|
+| `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new agent moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
+| `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new agent moves. Replies `{cleared: bool}`. |
+| `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, or `backfill_incomplete`; `hold_until_ms` is omitted without a hold. |
+
+The `entorhinal/hub-move` peer share exposes only `hub.move_status` to paired
+computers. Only Callosum's daemon-stamped `fed-computer:` routes use this share;
+they cannot admit or cancel a move or call any other operation.
+
+The hold also clears when a different hub is installed or after 30 minutes.
+New agent moves refuse `hub_moving` during the hold, while the bus reports a
+move, or when a different hub is being installed. While seeding, reads keep
+serving and shared writes refuse `hub_not_ready` with the message "hub is moving".
+
 ## Sessions, claims and roles
 
 Claims say which of the operator's machines holds an agent or a role. The

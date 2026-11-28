@@ -34,6 +34,7 @@ mod memory;
 pub mod workspace_approval;
 pub use memory::{SetProjectDomainRequest, SetWorkspaceDocumentRequest, WorkspaceDocument};
 pub mod enable_state;
+pub mod hub_move;
 pub mod hub_store;
 mod legacy_sharing;
 mod log_schema;

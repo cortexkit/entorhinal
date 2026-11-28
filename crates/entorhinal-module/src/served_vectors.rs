@@ -258,6 +258,252 @@ fn refusal(outcome: HandlerOutcome) -> Value {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn hub_move_served_vectors_and_monotonic_hold() {
+    use crate::hub_move::{ConnectionState, HubRef, ADMIT, CANCEL, STATUS};
+
+    async fn sample(
+        fixture: &Fixture,
+        route: RouteKey,
+        op: &str,
+        request: Value,
+        code: Option<&str>,
+        records: &mut Vec<String>,
+    ) -> Value {
+        let outcome = fixture.outcome(route, op, request.clone()).await;
+        let reply = match outcome {
+            HandlerOutcome::Response(bytes) => {
+                assert!(code.is_none(), "{op} succeeded unexpectedly");
+                String::from_utf8(bytes).unwrap()
+            }
+            outcome => {
+                let value = refusal(outcome);
+                assert_eq!(value["code"].as_str(), code, "{op}: {value}");
+                value.to_string()
+            }
+        };
+        let principal = if route == DIRECT {
+            json!({"kind":"direct"})
+        } else {
+            json!({"kind":"reserved","moduleId":READER_MODULE})
+        };
+        records.push(format!(
+            "  {{\"op\":{},\"request\":{request},\"principal\":{principal},\"reply\":{reply}}}",
+            json!(op)
+        ));
+        serde_json::from_str(&reply).unwrap()
+    }
+
+    let fixture = Fixture::new("hub-move-vectors").await;
+    let mut admit = vec![];
+    let mut cancel = vec![];
+    let mut status = vec![];
+    let old_id = "11".repeat(32);
+    let new_id = "22".repeat(32);
+    fixture
+        .handler
+        .with_store(|store| store.record_first_hub_id(&old_id))
+        .unwrap();
+    let movement = &fixture.handler.health.hub.movement;
+    movement.set_installed(Some(old_id.clone()));
+    let request = json!({"request_key":"hub-move-1"});
+    let accepted = sample(&fixture, DIRECT, ADMIT, request.clone(), None, &mut admit).await;
+    let hold_until = accepted["result"]["hold_until_ms"].as_i64().unwrap();
+    assert_eq!(hold_until, 1_800_700);
+    let held = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(
+        held["result"],
+        json!({"installed_hub_id":old_id,"state":"installed","moves_held":true,"hold_until_ms":hold_until})
+    );
+    assert_eq!(
+        refusal(
+            fixture
+                .outcome(
+                    DIRECT,
+                    "agent.move",
+                    json!({"agent_id":"agent_missing","to":"studio","request_key":"agent-move-1"})
+                )
+                .await
+        )["code"],
+        "hub_moving"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(1_800)).await;
+    let expired = sample(&fixture, DIRECT, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(
+        expired["result"],
+        json!({"installed_hub_id":old_id,"state":"installed","moves_held":false})
+    );
+    let replay = sample(&fixture, DIRECT, ADMIT, request, None, &mut admit).await;
+    assert_eq!(replay, accepted);
+    assert_eq!(
+        sample(&fixture, DIRECT, CANCEL, json!({}), None, &mut cancel).await["result"]["cleared"],
+        false
+    );
+    assert_eq!(
+        sample(
+            &fixture,
+            DIRECT,
+            ADMIT,
+            json!({"request_key":"hub-move-2"}),
+            None,
+            &mut admit
+        )
+        .await["result"]["admitted"],
+        true
+    );
+    assert_eq!(
+        sample(&fixture, DIRECT, CANCEL, json!({}), None, &mut cancel).await["result"]["cleared"],
+        true
+    );
+
+    movement.observe(ConnectionState {
+        hub: None,
+        moving: true,
+    });
+    assert_eq!(
+        refusal(
+            fixture
+                .outcome(
+                    DIRECT,
+                    "agent.move",
+                    json!({"agent_id":"agent_missing","to":"studio","request_key":"agent-move-2"})
+                )
+                .await
+        )["code"],
+        "hub_moving"
+    );
+    movement.observe(ConnectionState {
+        hub: Some(HubRef {
+            id: new_id,
+            generation: 2,
+        }),
+        moving: false,
+    });
+    assert_eq!(
+        sample(&fixture, READER, STATUS, json!({}), None, &mut status).await["result"]["state"],
+        "seeding"
+    );
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(6, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        sample(&fixture, READER, STATUS, json!({}), None, &mut status).await["result"]["state"],
+        "fenced"
+    );
+    fixture
+        .handler
+        .health
+        .log_state
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    movement.observe(ConnectionState::default());
+
+    fixture.handler.with_store(|store| store.apply_entry("fixture", "{}", "test", None, |tx| {
+        tx.execute("UPDATE identity_log_state SET state='enabled', hub_log_base=0,last_applied_position=1", [])?;
+        Ok(())
+    })).unwrap();
+    assert_eq!(
+        sample(&fixture, READER, STATUS, json!({}), None, &mut status).await["result"]["state"],
+        "backfill_incomplete"
+    );
+    sample(
+        &fixture,
+        DIRECT,
+        ADMIT,
+        json!({"request_key":"no-wire"}),
+        Some("backfill_incomplete"),
+        &mut admit,
+    )
+    .await;
+    fixture
+        .handler
+        .with_store(|store| {
+            store.record_hub_kv(
+                "move.00000000000000000000000000000001",
+                1,
+                Some((b"fixture", Some(&json!({"state":"published"})))),
+                700,
+            )
+        })
+        .unwrap();
+    let open = sample(
+        &fixture,
+        DIRECT,
+        ADMIT,
+        json!({"request_key":"cut-open"}),
+        Some("agent_move_open"),
+        &mut admit,
+    )
+    .await;
+    assert_eq!(
+        open["detail"]["moves"],
+        json!(["00000000000000000000000000000001"])
+    );
+    sample(
+        &fixture,
+        READER,
+        ADMIT,
+        json!({"request_key":"forbidden"}),
+        Some("write_not_permitted"),
+        &mut admit,
+    )
+    .await;
+    sample(
+        &fixture,
+        READER,
+        CANCEL,
+        json!({}),
+        Some("write_not_permitted"),
+        &mut cancel,
+    )
+    .await;
+    sample(
+        &fixture,
+        DIRECT,
+        ADMIT,
+        json!({"request_key":""}),
+        Some("invalid_request"),
+        &mut admit,
+    )
+    .await;
+    sample(
+        &fixture,
+        DIRECT,
+        ADMIT,
+        json!({}),
+        Some("invalid_params"),
+        &mut admit,
+    )
+    .await;
+    sample(
+        &fixture,
+        DIRECT,
+        CANCEL,
+        json!({"unknown":true}),
+        Some("invalid_params"),
+        &mut cancel,
+    )
+    .await;
+    sample(
+        &fixture,
+        READER,
+        STATUS,
+        json!({"unknown":true}),
+        Some("invalid_params"),
+        &mut status,
+    )
+    .await;
+
+    for (name, records) in [
+        ("admit-move.json", admit),
+        ("cancel-move.json", cancel),
+        ("move-status.json", status),
+    ] {
+        published_file("hub-move-v1", name, records);
+    }
+}
+
 fn seed_agent(
     source: &Connection,
     id: &str,

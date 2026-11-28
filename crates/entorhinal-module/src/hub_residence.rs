@@ -464,6 +464,7 @@ fn deferred(error: &HandlerError) -> bool {
     matches!(
         error.code.as_str(),
         "hub_unavailable"
+            | "hub_not_ready"
             | "hub_membership_stale"
             | "epoch_key_unavailable"
             | "vault_unavailable"
@@ -489,7 +490,7 @@ impl Residence {
     }
 
     fn ready_with(&self, watched: &Watched) -> bool {
-        !self.health.hub.bucket_was_reset()
+        self.health.hub.require_bucket().is_ok()
             && self.snapshot.hub_ready()
             && self.backend.membership_ready()
             && watched.initial
@@ -506,7 +507,7 @@ impl Residence {
         }
         let key = key(agent);
         let watched = self.watched.read().unwrap();
-        !self.health.hub.bucket_was_reset()
+        self.health.hub.require_bucket().is_ok()
             && watched.initial
             && !watched.held.contains(&key)
             && revision.is_none_or(|revision| watched.revisions.get(&key) == Some(&revision))
@@ -615,6 +616,7 @@ impl Residence {
         tokio::pin!(committed);
         committed.as_mut().enable();
         let mut ready = false;
+        let mut hub_installs = self.health.hub.movement.installs();
         loop {
             if !self.sql.available() {
                 return;
@@ -629,10 +631,19 @@ impl Residence {
                     FeedEvent::BucketReset => {
                         self.reset_role_watch();
                         self.resync_where();
-                        return;
+                        self.health.hub.wait_for_new_bucket().await;
+                        pending.clear();
+                        feed.replay();
                     }
                     FeedEvent::Connected | FeedEvent::Disconnected => {
-                        pending.retain(|key, _| role_key_name(key).is_none() && !key.starts_with("move.") && !key.starts_with("node."));
+                        let installs = self.health.hub.movement.installs();
+                        if installs != hub_installs {
+                            hub_installs = installs;
+                            pending.clear();
+                            self.watched.write().unwrap().role_seen.clear();
+                        } else {
+                            pending.retain(|key, _| role_key_name(key).is_none() && !key.starts_with("move.") && !key.starts_with("node."));
+                        }
                         self.reset_role_watch();
                     }
                     FeedEvent::Item(KvDelivery::CaughtUp) => self.finish_initial_watch(),
@@ -814,6 +825,10 @@ impl Residence {
         arrival_head: &mut Option<u64>,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
+        let _apply = timeout_at(deadline, self.health.hub.movement.residence_apply.lock())
+            .await
+            .map_err(|_| not_ready())?;
+        self.health.hub.require_bucket()?;
         let key = entry.key.as_str();
         let revision = entry.revision;
         let value: &[u8] = match entry.operation {

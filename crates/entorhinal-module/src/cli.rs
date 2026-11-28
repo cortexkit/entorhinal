@@ -4424,11 +4424,7 @@ mod agent_tests {
                 (91, 1),
                 RouteAdmission {
                     principal: Some(Principal::Direct),
-                    flow_id: None,
-                    handle: None,
-                    scope: None,
-                    call_mode: None,
-                    providers: Default::default(),
+                    ..RouteAdmission::default()
                 },
             );
             Self {

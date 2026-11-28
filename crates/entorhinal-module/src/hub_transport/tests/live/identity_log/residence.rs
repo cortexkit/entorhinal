@@ -509,6 +509,10 @@ async fn hub_bucket_reset_fences_both_feeds_and_keeps_verified_reads_stale() {
         .await;
     let store = store_of(handler);
     let cached = store.hub_kv_cached(&key).unwrap().unwrap();
+    let id = "ab".repeat(32);
+    store.record_first_hub_id(&id).unwrap();
+    handler.health.hub.movement.set_installed(Some(id.clone()));
+    super::hub_move::observe_hub(&rig.b, "ab", 2);
     let admin = jetstream::new(
         async_nats::connect(format!("127.0.0.1:{}", rig.hub_port))
             .await
@@ -560,6 +564,10 @@ async fn hub_bucket_reset_fences_both_feeds_and_keeps_verified_reads_stale() {
     assert_eq!(metrics["hubBucketResets"], 1);
     assert_eq!(metrics["hubResetBucket"], BUCKET);
     assert_eq!(metrics["hubKvWatchLive"], false);
+    let status: Value =
+        serde_json::from_slice(&handler.hub_move_status(json!({})).unwrap()).unwrap();
+    assert_eq!(status["result"]["installed_hub_id"], id);
+    assert_eq!(status["result"]["state"], "fenced");
 }
 
 #[tokio::test]
@@ -1607,6 +1615,45 @@ async fn served_role_lease_v1_hub_first_take_matches_published_file() {
     }
     module.shutdown().await;
     crate::served_vectors::published_file("role-lease-v1", "hub-first-take.json", records);
+}
+
+pub(super) async fn retake_role(handler: ProjectsHandler, role: &str) -> i64 {
+    use crate::role_leases::{ACK, WATCH};
+
+    let served = OpenStore(handler.into_served());
+    let mut module = ModuleHarness::start(move |_| served, []).await;
+    let route = module
+        .bind_route(
+            RouteBindRequest::new(
+                RouteHandle::detached(1832, 1),
+                RouteTarget::ManagementSurface {
+                    module_id: crate::MODULE_ID.into(),
+                },
+                BindIdentity::new("test", "hub-move"),
+            )
+            .with_principal(crate::tests::reserved("magic-context")),
+        )
+        .await;
+    let watch = module
+        .send_request(route, body(WATCH, json!({"role":role})))
+        .await;
+    let generation = loop {
+        let frame = within(module.next_frame()).await.unwrap();
+        assert_eq!(frame.header.corr, watch);
+        assert_eq!(frame.header.ty, FrameType::StreamData);
+        let notice: Value = serde_json::from_slice(&frame.body).unwrap();
+        if notice["holding"] == true {
+            break notice["gen"].as_i64().unwrap();
+        }
+        let ack = module
+            .send_request(route, body(ACK, json!({"role":role,"seq":notice["seq"]})))
+            .await;
+        let reply = within(module.next_frame()).await.unwrap();
+        assert_eq!(reply.header.corr, ack);
+        assert_eq!(reply.header.ty, FrameType::Response);
+    };
+    module.shutdown().await;
+    generation
 }
 
 mod moves;
