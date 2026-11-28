@@ -272,7 +272,7 @@ mod tests {
         };
         struct InjectedFault;
         let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            store.apply_hub_remote_entry(&entry, 2).unwrap();
+            store.apply_hub_remote_entry(&entry, 2, b"fixture").unwrap();
             std::panic::panic_any(InjectedFault);
         }));
         assert!(fault.unwrap_err().is::<InjectedFault>());

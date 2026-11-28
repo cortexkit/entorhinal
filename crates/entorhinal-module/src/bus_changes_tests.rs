@@ -197,7 +197,7 @@ fn placement_commit(
         kind: "change".into(),
         entry: preview.lock().unwrap().take().expect("placement preview"),
     };
-    store.apply_hub_remote_entry(&entry, 1).unwrap();
+    store.apply_hub_remote_entry(&entry, 1, b"fixture").unwrap();
 }
 
 fn backfill(f: &Fixture) {
@@ -420,7 +420,7 @@ async fn bus_changes_placement_remote_apply_wakes_publisher() {
         envelope_version: 1,
         kind: "change".into(),
         entry: serde_json::to_vec(&json!({"op":"project.shared","tables":{"placement_fact":{"upsert":[row],"delete":[]}}})).unwrap(),
-    }, 1).unwrap();
+    }, 1, b"fixture").unwrap();
     f.handler.commits.notify_waiters();
     drop(store);
     let (id, body) = published.event().await;

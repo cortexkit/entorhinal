@@ -240,7 +240,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 29] = [
+const MIGRATIONS: [Migration; 30] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -356,6 +356,10 @@ const MIGRATIONS: [Migration; 29] = [
     Migration {
         version: 29,
         statements: workspace_approval::V29_WORKSPACE_ROOT_APPROVAL,
+    },
+    Migration {
+        version: 30,
+        statements: hub_store::V30_HUB_MOVE,
     },
 ];
 

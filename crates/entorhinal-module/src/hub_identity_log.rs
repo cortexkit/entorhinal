@@ -1072,6 +1072,7 @@ struct Snapshot {
     // Held only until all parts can be installed in one store transaction.
     entries: Vec<RemoteEntry>,
     records: Vec<VerifiedRecord>,
+    bytes: Vec<Vec<u8>>,
     identity: Option<(String, u64)>,
 }
 
@@ -1281,6 +1282,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             ));
         }
         self.membership.discover(head, deadline).await?;
+        self.backfill().await?;
         if self.highest_epoch.is_none() {
             // Unsealed membership entries don't carry an epoch. Recover the
             // highest applied epoch from the last sealed entry at the cursor.
@@ -1300,6 +1302,88 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             }
         }
         self.connected_head = Some(head);
+        Ok(())
+    }
+
+    async fn backfill(&mut self) -> Result<(), HandlerError> {
+        if self
+            .sql
+            .run(
+                Instant::now() + READ_BUDGET,
+                "hub_log_wire_complete",
+                |store| Ok(store.hub_log_wire_complete()?),
+            )
+            .await?
+        {
+            return Ok(());
+        }
+        let mut floor = None;
+        // The base counts positions inherited from Engram, which were never
+        // published to the hub. The first hub snapshot part starts at base + 1.
+        for sequence in 1..=self.sequence() {
+            let deadline = Instant::now() + READ_BUDGET;
+            let position = registry_position(self.base, sequence)?;
+            let bytes = self
+                .link
+                .transport
+                .log_entry(sequence, deadline)
+                .await?
+                .ok_or_else(position_conflict)?;
+            let parsed =
+                UnverifiedRecord::parse(LOG_KEY, &bytes).map_err(|_| position_conflict())?;
+            let (_, record) = self
+                .membership
+                .verify_log(parsed, sequence, deadline)
+                .await
+                .map_err(|error| {
+                    if self.retryable(&error) {
+                        error
+                    } else {
+                        position_conflict()
+                    }
+                })?;
+            reject_rollback(floor, record.epoch()).map_err(|_| position_conflict())?;
+            if let (Some(reader), Some(epoch)) = (&self.epoch, record.epoch()) {
+                reader.require_for_open(epoch, deadline).await?;
+            }
+            let plain = timeout_at(deadline, record.open(self.link.vault.as_ref()))
+                .await
+                .map_err(|_| {
+                    HandlerError::new("hub_unavailable", "opening applied hub entry timed out")
+                })?
+                .map_err(|error| {
+                    if self.retryable(&error) {
+                        error
+                    } else {
+                        position_conflict()
+                    }
+                })?;
+            let body: Value = serde_json::from_slice(&plain).map_err(|_| position_conflict())?;
+            let header = record.header().clone();
+            if header.kind != SNAPSHOT
+                && !entorhinal_core::hub_store::MEMBERSHIP_OPS.contains(&header.kind.as_str())
+                && op(&body).ok() != Some(header.kind.as_str())
+            {
+                return Err(position_conflict());
+            }
+            if !self
+                .sql
+                .run(deadline, "backfill_hub_log_wire", move |store| {
+                    Ok(store.backfill_hub_log_wire(
+                        position,
+                        &header.entry_id,
+                        &header.writer,
+                        header.writer_ep,
+                        &bytes,
+                    )?)
+                })
+                .await?
+            {
+                return Err(position_conflict());
+            }
+            floor = record.epoch().or(floor);
+        }
+        self.highest_epoch = floor;
         Ok(())
     }
 
@@ -1571,6 +1655,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             }
             self.snapshot.entries.push(entry);
             self.snapshot.records.push(record);
+            self.snapshot.bytes.push(delivery.bytes);
             if part != count {
                 return Ok(false);
             }
@@ -1588,7 +1673,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             let entries = self
                 .sql
                 .apply(deadline, "apply_hub_remote_snapshot", move |store| {
-                    store.apply_hub_remote_snapshot(&snapshot.entries, &episodes)?;
+                    store.apply_hub_remote_snapshot(
+                        &snapshot.entries,
+                        &episodes,
+                        &snapshot.bytes,
+                    )?;
                     refresh_committed(&health, store);
                     Ok(snapshot.entries)
                 })
@@ -1608,7 +1697,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
             let writer_ep = header.writer_ep;
             self.sql
                 .apply(deadline, "apply_hub_remote_entry", move |store| {
-                    store.apply_hub_remote_entry(&entry, writer_ep)?;
+                    store.apply_hub_remote_entry(&entry, writer_ep, &delivery.bytes)?;
                     refresh_committed(&health, store);
                     Ok(())
                 })

@@ -1092,8 +1092,14 @@ mod tests {
             kind: "change".into(),
             entry: bytes,
         };
-        local.store.apply_hub_remote_entry(&entry, 0).unwrap();
-        follower.store.apply_hub_remote_entry(&entry, 0).unwrap();
+        local
+            .store
+            .apply_hub_remote_entry(&entry, 0, b"fixture")
+            .unwrap();
+        follower
+            .store
+            .apply_hub_remote_entry(&entry, 0, b"fixture")
+            .unwrap();
         assert_eq!(follower.store.root_count("P").unwrap(), 0);
         let state = || {
             local

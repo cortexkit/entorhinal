@@ -109,6 +109,19 @@ CREATE TABLE hub_epoch_status (
 
 const ATTEMPT_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 
+pub(crate) const V30_HUB_MOVE: &str = r#"
+CREATE TABLE hub_log_entry (
+    position INTEGER PRIMARY KEY,
+    bytes BLOB NOT NULL
+);
+ALTER TABLE identity_log_state ADD COLUMN installed_hub_id TEXT NULL;
+ALTER TABLE identity_log_state ADD COLUMN hub_move_hold_until_ms INTEGER NULL;
+CREATE TABLE hub_move_admission (
+    request_key TEXT PRIMARY KEY NOT NULL,
+    hold_until_ms INTEGER NOT NULL
+);
+"#;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubAnchor {
     pub box_id: String,
@@ -156,6 +169,79 @@ pub(crate) fn record_log_writer(
         params![entry.position, entry.entry_id, entry.author, episode],
     )?;
     Ok(())
+}
+
+pub(crate) fn retain_hub_log_entry(
+    tx: &Transaction<'_>,
+    position: i64,
+    bytes: &[u8],
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO hub_log_entry(position,bytes) VALUES(?1,?2)",
+        params![position, bytes],
+    )?;
+    Ok(())
+}
+
+impl RegistryStore {
+    pub fn hub_log_wire_complete(&self) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT COALESCE(last_applied_position - hub_log_base = (
+                     SELECT COUNT(*) FROM hub_log_entry
+                      WHERE position > hub_log_base AND position <= last_applied_position
+                 ), state = 'disabled') FROM identity_log_state WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+        })
+    }
+
+    pub fn hub_log_wire(&self, position: i64) -> Result<Option<Vec<u8>>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT bytes FROM hub_log_entry WHERE position=?1",
+                [position],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+    }
+
+    pub fn backfill_hub_log_wire(
+        &self,
+        position: i64,
+        entry_id: &str,
+        writer: &str,
+        episode: u64,
+        bytes: &[u8],
+    ) -> Result<bool, RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                let matches: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM hub_log_writer
+                 WHERE position=?1 AND entry_id=?2 AND box=?3 AND episode=?4)",
+                    params![position, entry_id, writer, episode],
+                    |row| row.get(0),
+                )?;
+                if !matches {
+                    return Ok(false);
+                }
+                let stored: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT bytes FROM hub_log_entry WHERE position=?1",
+                        [position],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(stored) = stored {
+                    return Ok(stored == bytes);
+                }
+                retain_hub_log_entry(tx, position, bytes)?;
+                Ok(true)
+            })
+            .map_err(RegistryError::Store)
+    }
 }
 
 pub(crate) fn agent_creator(

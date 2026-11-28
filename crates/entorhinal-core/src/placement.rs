@@ -426,7 +426,9 @@ mod tests {
                 kind: "change".into(),
                 entry,
             };
-            f.store.apply_hub_remote_entry(&entry, 0).unwrap();
+            f.store
+                .apply_hub_remote_entry(&entry, 0, b"fixture")
+                .unwrap();
         } else {
             result.unwrap();
         }

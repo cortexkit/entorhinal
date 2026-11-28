@@ -5880,7 +5880,7 @@ async fn served_vectors_placement_facts_v1() {
                 kind: "change".into(),
                 entry,
             };
-            store.apply_hub_remote_entry(&entry, 0).unwrap();
+            store.apply_hub_remote_entry(&entry, 0, b"fixture").unwrap();
         } else {
             result.unwrap();
         };

@@ -322,21 +322,22 @@ impl RegistryStore {
         &self,
         entries: &[RemoteEntry],
         writer_episodes: &[u64],
+        wire_entries: &[Vec<u8>],
     ) -> Result<i64, RegistryError> {
-        if entries.len() != writer_episodes.len() {
+        if entries.len() != writer_episodes.len() || entries.len() != wire_entries.len() {
             return Err(domain(
                 "apply_failed",
-                "snapshot writer episodes are incomplete",
+                "snapshot transport metadata is incomplete",
             ));
         }
-        self.install_snapshot(entries, None, Some(writer_episodes))
+        self.install_snapshot(entries, None, Some((writer_episodes, wire_entries)))
     }
 
     fn install_snapshot(
         &self,
         entries: &[RemoteEntry],
         self_author: Option<&str>,
-        writer_episodes: Option<&[u64]>,
+        hub: Option<(&[u64], &[Vec<u8>])>,
     ) -> Result<i64, RegistryError> {
         let parts = entries
             .iter()
@@ -476,8 +477,9 @@ impl RegistryStore {
                         entry: canonical_bytes(if i == 0 { &merged } else { &empty }),
                     };
                     seq = apply(tx, &replay_entry)?;
-                    if let Some(episodes) = writer_episodes {
+                    if let Some((episodes, bytes)) = hub {
                         crate::hub_store::record_log_writer(tx, entry, episodes[i])?;
+                        crate::hub_store::retain_hub_log_entry(tx, entry.position, &bytes[i])?;
                     }
                     let payload: String = tx.query_row(
                         "SELECT payload_json FROM registry_journal WHERE seq=?1",
@@ -523,17 +525,18 @@ impl RegistryStore {
         &self,
         entry: &RemoteEntry,
         writer_ep: u64,
+        bytes: &[u8],
     ) -> Result<i64, RegistryError> {
-        self.apply_remote_entry_with_writer(entry, None, Some(writer_ep))
+        self.apply_remote_entry_with_writer(entry, None, Some((writer_ep, bytes)))
     }
 
     fn apply_remote_entry_with_writer(
         &self,
         entry: &RemoteEntry,
         self_author: Option<&str>,
-        writer_ep: Option<u64>,
+        hub: Option<(u64, &[u8])>,
     ) -> Result<i64, RegistryError> {
-        let bindings = if writer_ep.is_some() {
+        let bindings = if hub.is_some() {
             self.check_hub_bindings(entry)?
         } else {
             vec![]
@@ -542,8 +545,9 @@ impl RegistryStore {
         let result = self.with_where_changes(|tx| {
             (|| {
                 let seq = apply(tx, entry)?;
-                if let Some(episode) = writer_ep {
+                if let Some((episode, bytes)) = hub {
                     crate::hub_store::record_log_writer(tx, entry, episode)?;
+                    crate::hub_store::retain_hub_log_entry(tx, entry.position, bytes)?;
                     crate::pending::apply_hub_local(tx, entry, &bindings)?;
                 }
                 learn_identity(tx, self_author)?;
@@ -1110,10 +1114,15 @@ mod tests {
             }
             envelope(part, &value, true)
         };
+        let raw = [b"part one".to_vec(), b"part two".to_vec()];
         assert!(snapshot_part_info(&snapshot(1, name.clone())).is_err());
         assert!(f
             .store
-            .apply_hub_remote_snapshot(&[snapshot(1, name), snapshot(2, Value::Null)], &[0, 0])
+            .apply_hub_remote_snapshot(
+                &[snapshot(1, name), snapshot(2, Value::Null)],
+                &[0, 0],
+                &raw
+            )
             .is_err());
         let name = json!({"author":"01".repeat(16),"display_name":"Studio"});
         assert!(snapshot_part_info(&snapshot(2, name.clone())).is_err());
@@ -1121,7 +1130,8 @@ mod tests {
             .store
             .apply_hub_remote_snapshot(
                 &[snapshot(1, Value::Null), snapshot(2, name.clone())],
-                &[0, 0]
+                &[0, 0],
+                &raw,
             )
             .is_err());
         assert_eq!(
@@ -1129,7 +1139,11 @@ mod tests {
             0
         );
         f.store
-            .apply_hub_remote_snapshot(&[snapshot(1, name), snapshot(2, Value::Null)], &[0, 0])
+            .apply_hub_remote_snapshot(
+                &[snapshot(1, name), snapshot(2, Value::Null)],
+                &[0, 0],
+                &raw,
+            )
             .unwrap();
         assert_eq!(
             f.store.identity_log_status().unwrap().last_applied_position,
@@ -1543,7 +1557,7 @@ mod tests {
             .unwrap();
         for position in [1, 2] {
             f.store
-                .apply_hub_remote_entry(&envelope(position, &empty_project(), false), 0)
+                .apply_hub_remote_entry(&envelope(position, &empty_project(), false), 0, b"fixture")
                 .unwrap();
             let status = f.store.identity_log_status().unwrap();
             assert_eq!(status.last_applied_position, position);

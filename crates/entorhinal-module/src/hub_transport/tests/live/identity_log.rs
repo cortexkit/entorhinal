@@ -762,6 +762,64 @@ async fn hub_tail_network_wait_does_not_keep_handler_store_open() {
 }
 
 #[tokio::test]
+async fn hub_move_backfill_retains_applied_wire_bytes_and_fences_a_mismatch() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    AgentOperation::create(1, "Retained".into())
+        .plan(&rig.a)
+        .append()
+        .await
+        .unwrap();
+    let position = BASE + 1;
+    let bytes = rig.stream.direct_get(1).await.unwrap().payload;
+    for node in [&rig.a, &rig.b] {
+        through(&node.handler, 1).await;
+        assert_eq!(
+            node.handler
+                .with_store(|store| store.hub_log_wire(position))
+                .unwrap()
+                .as_deref(),
+            Some(bytes.as_ref()),
+        );
+        node.handler.stop_hub_tail().await;
+    }
+
+    for name in ["box-a", "box-b"] {
+        let path = rig._processes.dir.join(name).join("store.db");
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute("DELETE FROM hub_log_entry", []).unwrap();
+        if name == "box-b" {
+            conn.execute("UPDATE hub_log_writer SET box=?1", [B])
+                .unwrap();
+        }
+    }
+    let a = activate(&rig.a.handler, rig.a.leaf.clone(), &rig.keys);
+    let b = activate(&rig.b.handler, rig.b.leaf.clone(), &rig.keys);
+    within(async {
+        while !a.membership_ready() || rig.b.handler.health.log_state.load(Ordering::Relaxed) != 6 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(!b.membership_ready());
+    assert_eq!(
+        rig.a
+            .handler
+            .with_store(|store| store.hub_log_wire(position))
+            .unwrap()
+            .as_deref(),
+        Some(bytes.as_ref()),
+    );
+    assert!(rig
+        .b
+        .handler
+        .with_store(|store| store.hub_log_wire(position))
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
 async fn hub_identity_log_two_leaf_rig_applies_and_wakes_then_rebases_and_settles_lost_ack() {
     let Some(mut rig) = IdentityRig::new().await else {
         return;
