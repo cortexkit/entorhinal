@@ -502,8 +502,12 @@ are not open to every caller.
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, or `backfill_incomplete`; `hold_until_ms` is omitted without a hold. |
 
 The `entorhinal/hub-move` peer share exposes only `hub.move_status` to paired
-computers. Only Callosum's daemon-stamped `fed-computer:` routes use this share;
-they cannot admit or cancel a move or call any other operation.
+computers. Callosum carries a paired computer's call on a route whose caller is
+`reserved:callosum` and whose harness, set by the daemon from Callosum's verified
+registration rather than by the peer, is `fed-computer:<that computer's fingerprint>`.
+Such a route may call only `hub.move_status`; it cannot admit or cancel a move or call
+any other operation. Callosum's local routes and the phone and desktop app routes keep
+their usual admission.
 
 The hold also clears when a different hub is installed or after 30 minutes.
 New agent moves refuse `hub_moving` during the hold, while the bus reports a
