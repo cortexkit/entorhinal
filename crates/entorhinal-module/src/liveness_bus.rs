@@ -243,7 +243,7 @@ impl BusSource {
                 BusClientOptions::new(module_id).map_err(|e| Failure::new("options", e))?;
             let client = self
                 .reachability
-                .connect(BusClient::connect(consumer, options))
+                .connect_bus(BusClient::connect(consumer, options))
                 .await
                 .map_err(Failure::connect)?;
             self.changes = Some(client.connection_changes());

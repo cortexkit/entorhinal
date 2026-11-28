@@ -50,6 +50,14 @@ impl MoveState {
         }
     }
 
+    pub fn observe_moving(&self) {
+        let mut connection = self.connection.lock().unwrap();
+        if !connection.moving {
+            connection.moving = true;
+            self.changed.notify_waiters();
+        }
+    }
+
     pub fn connection(&self) -> ConnectionState {
         self.connection.lock().unwrap().clone()
     }

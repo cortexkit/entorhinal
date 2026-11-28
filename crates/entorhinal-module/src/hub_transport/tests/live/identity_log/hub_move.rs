@@ -1,9 +1,10 @@
-use super::*;
+use super::{super::watch_credentials, *};
 use crate::hub_move::{ConnectionState, HubRef, STATUS};
 
 pub(super) struct Replacement {
     rig: Rig,
     leaf_port: u16,
+    client_port: u16,
     stream: jetstream::stream::Stream,
     pub(super) kv: kv::Store,
 }
@@ -52,6 +53,7 @@ impl Replacement {
         Self {
             rig,
             leaf_port: ports.leaf.unwrap(),
+            client_port: ports.client,
             stream,
             kv,
         }
@@ -152,10 +154,36 @@ async fn hub_move_two_caught_up_computers_seed_and_verify() {
     let mut target = Replacement::new().await;
     let a = target.leaf(&rig.a, "new-a", A).await;
     let b = target.leaf(&rig.b, "new-b", B).await;
-    for node in [&rig.a, &rig.b] {
-        node.handler.stop_hub_tail().await;
-        observe_hub(node, "cd", 2);
-    }
+    rig.a.handler.stop_hub_tail().await;
+    rig.b.handler.stop_hub_tail().await;
+    let replacement = "cd".repeat(32);
+    let (_reply, replies) = watch::channel(watch_credentials::HubReply::Named {
+        id: replacement.clone(),
+        generation: 2,
+    });
+    // HubClient shares credentials process-wide by module id. Give each fake
+    // daemon a separate module so live tests can run together.
+    let module = "entorhinal_move_install";
+    let (_issuer, connector) = watch_credentials::start_with_hub(
+        &target.rig.dir,
+        target.client_port,
+        A,
+        module,
+        Some(replies),
+        None,
+    )
+    .await;
+    let transport = Hub::new(connector, rig.a.handler.health.clone());
+    transport.connect_hub(module).await.unwrap();
+    assert_eq!(status(&rig.a)["state"], "seeding");
+    assert_eq!(
+        rig.a.handler.health.hub.movement.connection().hub,
+        Some(HubRef {
+            id: replacement,
+            generation: 2
+        }),
+    );
+    observe_hub(&rig.b, "cd", 2);
     let (entered, waiting) = oneshot::channel();
     let (release, released) = oneshot::channel();
     *a.head_gate.lock().unwrap() = Some((entered, released));
@@ -209,6 +237,72 @@ async fn hub_move_two_caught_up_computers_seed_and_verify() {
         "0"
     );
     assert!(target.stream.direct_get(2).await.is_err());
+}
+
+#[tokio::test]
+async fn hub_move_credential_refusal_holds_moves_until_the_hub_reconnects() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    let node = &rig.a;
+    let named = |generation| watch_credentials::HubReply::Named {
+        id: "ab".repeat(32),
+        generation,
+    };
+    let (reply, replies) = watch::channel(named(1));
+    let (renew, renew_now) = oneshot::channel();
+    let module = "entorhinal_move_refusal";
+    let (_issuer, connector) = watch_credentials::start_with_hub(
+        &rig._processes.dir,
+        rig.hub_port,
+        A,
+        module,
+        Some(replies),
+        Some(renew_now),
+    )
+    .await;
+    let hub = Hub::new(connector, node.handler.health.clone());
+    let client = hub.connect_hub(module).await.unwrap();
+    assert_eq!(status(node)["moves_held"], false);
+
+    reply.send_replace(watch_credentials::HubReply::Moving);
+    renew.send(()).unwrap();
+    within(async {
+        while !matches!(
+            client.client(),
+            Err(BusError::HubUnavailable(HubUnavailableReason::Moving))
+        ) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let failure = hub
+        .binding()
+        .await
+        .err()
+        .expect("recovering hub must refuse");
+    assert_eq!(failure.0, "hub_unavailable");
+    assert_eq!(status(node)["moves_held"], true);
+
+    reply.send_replace(named(2));
+    within(async {
+        while status(node)["moves_held"] == true {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(client.client().is_ok());
+    assert_eq!(
+        node.handler
+            .health
+            .hub
+            .movement
+            .connection()
+            .hub
+            .unwrap()
+            .generation,
+        2
+    );
 }
 
 #[tokio::test]

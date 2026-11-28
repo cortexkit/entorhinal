@@ -1,15 +1,18 @@
 use std::{
     future::Future,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::Duration,
 };
 
-use tokio::time::Instant;
+use cortexkit_bus_client::{BusClient, ConnectionState};
+use tokio::{sync::watch, time::Instant};
 
 const DEGRADE_AFTER: Duration = Duration::from_secs(60);
 
-/// Tracks explicit connect outcomes from all local account-bus clients. The
-/// bus SDK does not expose failures inside its automatic reconnect loop.
+/// Tracks failed connects and automatic reconnects of local account-bus clients.
 pub(super) struct Tracker {
     origin: Instant,
     origin_unix_ms: i64,
@@ -17,6 +20,12 @@ pub(super) struct Tracker {
     // origin plus one. The grace period uses monotonic time even if the
     // system clock changes.
     first_failure: AtomicU64,
+    connections: Mutex<Vec<ConnectionWatch>>,
+}
+
+struct ConnectionWatch {
+    state: watch::Receiver<ConnectionState>,
+    maintenance: watch::Receiver<u64>,
 }
 
 impl Default for Tracker {
@@ -25,6 +34,7 @@ impl Default for Tracker {
             origin: Instant::now(),
             origin_unix_ms: super::unix_millis(),
             first_failure: AtomicU64::new(0),
+            connections: Mutex::default(),
         }
     }
 }
@@ -35,6 +45,21 @@ pub(super) struct Outage {
 }
 
 impl Tracker {
+    pub(super) async fn connect_bus<E>(
+        &self,
+        attempt: impl Future<Output = Result<BusClient, E>>,
+    ) -> Result<BusClient, E> {
+        let client = self.connect(attempt).await?;
+        self.watch(client.connection_state(), client.connection_changes());
+        Ok(client)
+    }
+
+    fn watch(&self, state: watch::Receiver<ConnectionState>, maintenance: watch::Receiver<u64>) {
+        let mut connections = self.connections.lock().unwrap();
+        connections.retain(|watch| watch.maintenance.has_changed().is_ok());
+        connections.push(ConnectionWatch { state, maintenance });
+    }
+
     pub(super) async fn connect<T, E>(
         &self,
         attempt: impl Future<Output = Result<T, E>>,
@@ -59,12 +84,41 @@ impl Tracker {
     }
 
     pub(super) fn outage(&self) -> Option<Outage> {
-        let nanos = self.first_failure.load(Ordering::Relaxed).checked_sub(1)?;
-        let since = Duration::from_nanos(nanos);
-        Some(Outage {
-            since_ms: self.origin_unix_ms + since.as_millis() as i64,
-            degraded: self.origin.elapsed().saturating_sub(since) >= DEGRADE_AFTER,
-        })
+        let elapsed = self.origin.elapsed();
+        let mut connections = self.connections.lock().unwrap();
+        // The maintenance watch closes when the BusClient is dropped; a last
+        // state snapshot from a closed client is not an ongoing reconnect.
+        connections.retain(|watch| watch.maintenance.has_changed().is_ok());
+        let reconnect = connections
+            .iter()
+            .filter_map(|watch| match *watch.state.borrow() {
+                ConnectionState::Reconnecting { since_unix_ms } => {
+                    i64::try_from(since_unix_ms).ok()
+                }
+                _ => None,
+            })
+            .min();
+        let failed_connect = self
+            .first_failure
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+            .map(Duration::from_nanos)
+            .map(|since| Outage {
+                since_ms: self.origin_unix_ms + since.as_millis() as i64,
+                degraded: elapsed.saturating_sub(since) >= DEGRADE_AFTER,
+            });
+        // Compare the bus client's wall timestamp to the same monotonic clock
+        // used for failed connects, without changing the timestamp in the metric.
+        let now_ms = self
+            .origin_unix_ms
+            .saturating_add(elapsed.as_millis() as i64);
+        failed_connect
+            .into_iter()
+            .chain(reconnect.map(|since_ms| Outage {
+                since_ms,
+                degraded: now_ms.saturating_sub(since_ms) >= DEGRADE_AFTER.as_millis() as i64,
+            }))
+            .min_by_key(|outage| outage.since_ms)
     }
 }
 
@@ -77,6 +131,50 @@ mod tests {
 
     use super::*;
     use crate::ProjectsHandler;
+
+    #[tokio::test(start_paused = true)]
+    async fn local_bus_health_tracks_the_sdk_reconnect_timestamp() {
+        let handler = ProjectsHandler::with_runtime("local-bus-reconnect".into(), || 7);
+        handler.health.store_ready.store(true, Ordering::Relaxed);
+        let bus = &handler.health.local_bus;
+        let (state, receiver) = watch::channel(ConnectionState::Connected);
+        let (maintenance, changes) = watch::channel(0);
+        bus.watch(receiver, changes);
+
+        let since = bus.origin_unix_ms;
+        state.send_replace(ConnectionState::Reconnecting {
+            since_unix_ms: since as u64,
+        });
+        advance(Duration::from_secs(59)).await;
+        let report = handler.health().await;
+        assert_eq!(report.status, HealthStatus::Ok);
+        advance(Duration::from_secs(2)).await;
+        let report = handler.health().await;
+        assert_eq!(report.status, HealthStatus::Degraded);
+        assert_eq!(report.detail.as_deref(), Some("bus_unreachable"));
+        assert_eq!(report.metrics.unwrap()["busUnreachableSinceMs"], since);
+
+        state.send_replace(ConnectionState::Connected);
+        let report = handler.health().await;
+        assert_eq!(report.status, HealthStatus::Ok);
+        assert!(report
+            .metrics
+            .unwrap()
+            .get("busUnreachableSinceMs")
+            .is_none());
+
+        state.send_replace(ConnectionState::Reconnecting {
+            since_unix_ms: since as u64,
+        });
+        drop(maintenance);
+        let report = handler.health().await;
+        assert_eq!(report.status, HealthStatus::Ok);
+        assert!(report
+            .metrics
+            .unwrap()
+            .get("busUnreachableSinceMs")
+            .is_none());
+    }
 
     #[tokio::test(start_paused = true)]
     async fn local_bus_health_waits_60s_and_recovers_on_the_next_success() {

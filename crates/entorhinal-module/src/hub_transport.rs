@@ -27,7 +27,10 @@ use async_nats::{
     },
     HeaderMap, HeaderValue,
 };
-use cortexkit_bus_client::{BucketItem, BusClient, BusClientOptions, Error as BusError, HubClient};
+use cortexkit_bus_client::{
+    BucketItem, BusClient, BusClientOptions, ConnectionState as BusState, Error as BusError,
+    HubClient, HubUnavailableReason,
+};
 use cortexkit_bus_naming::federation::{BoxId, RESIDENCE_STREAM};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -245,9 +248,14 @@ impl Failure {
 
 pub(super) struct Hub {
     connector: SubcConnector,
-    bus: Mutex<Option<Arc<HubClient>>>,
+    bus: Mutex<Option<HubConnection>>,
     local_bus: Mutex<Option<BusClient>>,
     health: Arc<HealthGauges>,
+}
+
+struct HubConnection {
+    client: Arc<HubClient>,
+    changes: watch::Receiver<u64>,
 }
 
 impl Hub {
@@ -285,9 +293,8 @@ impl Hub {
         Ok(crate::fleet_record::vault::SubcEpochVault::new(consumer))
     }
 
-    fn bus_options() -> BusClientOptions {
-        let mut options =
-            BusClientOptions::new(crate::MODULE_ID).expect("valid entorhinal module id");
+    fn bus_options(module: &str) -> BusClientOptions {
+        let mut options = BusClientOptions::new(module).expect("valid entorhinal module id");
         options.request_timeout = REQUEST_TIMEOUT;
         options
     }
@@ -295,7 +302,7 @@ impl Hub {
     fn bus_failure(error: cortexkit_bus_client::Error) -> Failure {
         use cortexkit_bus_client::Error;
         match error {
-            Error::HubUnavailable => Failure::code("hub_unavailable"),
+            Error::HubUnavailable(_) => Failure::code("hub_unavailable"),
             Error::HubNotGranted => Failure::code("hub_not_granted"),
             Error::Refused(code) => Failure(code),
             Error::Reply(_) => Failure::code("invalid_credential_reply"),
@@ -304,32 +311,90 @@ impl Hub {
         }
     }
 
-    async fn hub_client(&self) -> Result<Arc<HubClient>, Failure> {
-        let mut bus = self.bus.lock().await;
-        if bus
-            .as_ref()
-            .is_some_and(|client| client.connection_changes().has_changed().is_err())
-        {
-            *bus = None;
+    fn observe_hub_error(health: &HealthGauges, error: &BusError) {
+        if matches!(
+            error,
+            BusError::HubUnavailable(HubUnavailableReason::Moving)
+        ) {
+            health.hub.movement.observe_moving();
         }
-        if bus.is_none() {
-            let connected =
-                HubClient::connect(self.bus_consumer().await?, Self::bus_options()).await;
-            self.health
-                .hub
-                .movement
-                .observe(Self::move_state(&connected));
-            *bus = Some(Arc::new(connected.map_err(Self::bus_failure)?));
-        }
-        Ok(bus.as_ref().expect("initialized bus client").clone())
     }
 
-    fn move_state(
-        _connection: &Result<HubClient, cortexkit_bus_client::Error>,
-    ) -> crate::hub_move::ConnectionState {
-        // The linked bus-client does not yet expose the configured hub id or
-        // distinguish a move from other hub outages.
-        crate::hub_move::ConnectionState::default()
+    fn hub_failure(&self, error: BusError) -> Failure {
+        Self::observe_hub_error(&self.health, &error);
+        Self::bus_failure(error)
+    }
+
+    fn observe_ready_hub(health: &HealthGauges, client: &HubClient) {
+        use crate::hub_move::{ConnectionState, HubRef};
+
+        if let Err(error) = client.client() {
+            Self::observe_hub_error(health, &error);
+        } else if *client.connection_state().borrow() == BusState::Connected {
+            health.hub.movement.observe(ConnectionState {
+                hub: client.hub().map(|hub| HubRef {
+                    id: hub.id().to_owned(),
+                    generation: hub.generation(),
+                }),
+                moving: false,
+            });
+        }
+    }
+
+    fn watch_hub(&self, client: &Arc<HubClient>) {
+        let mut state = client.connection_state();
+        let mut changes = client.connection_changes();
+        Self::observe_ready_hub(&self.health, client);
+        let weak = Arc::downgrade(client);
+        let health = self.health.clone();
+        tokio::spawn(async move {
+            // A reconnect can reuse the credential; a new credential can
+            // replace the connection without the state leaving Connected.
+            loop {
+                let result = tokio::select! {
+                    result = state.changed() => result,
+                    result = changes.changed() => result,
+                };
+                if result.is_err() {
+                    break;
+                }
+                let Some(client) = weak.upgrade() else { break };
+                Self::observe_ready_hub(&health, &client);
+            }
+        });
+    }
+
+    async fn hub_client(&self) -> Result<Arc<HubClient>, Failure> {
+        self.connect_hub(crate::MODULE_ID).await
+    }
+
+    async fn connect_hub(&self, module: &str) -> Result<Arc<HubClient>, Failure> {
+        let mut bus = self.bus.lock().await;
+        if let Some(connection) = bus.as_mut() {
+            match connection.changes.has_changed() {
+                Ok(replaced) => {
+                    // A reader may get a new binding before the observer runs.
+                    // Publish the ready hub id before binding to its data.
+                    if replaced {
+                        connection.changes.borrow_and_update();
+                        Self::observe_ready_hub(&self.health, &connection.client);
+                    }
+                    return Ok(connection.client.clone());
+                }
+                Err(_) => *bus = None,
+            }
+        }
+        let client = HubClient::connect(self.bus_consumer().await?, Self::bus_options(module))
+            .await
+            .map_err(|error| self.hub_failure(error))?;
+        let client = Arc::new(client);
+        let changes = client.connection_changes();
+        self.watch_hub(&client);
+        *bus = Some(HubConnection {
+            client: client.clone(),
+            changes,
+        });
+        Ok(client)
     }
 
     pub(super) fn require_bucket(&self) -> Result<(), HandlerError> {
@@ -340,8 +405,8 @@ impl Hub {
         let bus = self.hub_client().await?;
         let mut changes = bus.connection_changes();
         changes.borrow_and_update();
-        let client = bus.client().map_err(Self::bus_failure)?;
-        let mut js = bus.jetstream().map_err(Self::bus_failure)?;
+        let client = bus.client().map_err(|error| self.hub_failure(error))?;
+        let mut js = bus.jetstream().map_err(|error| self.hub_failure(error))?;
         js.set_timeout(REQUEST_TIMEOUT);
         Ok(Binding {
             session: Session {
@@ -369,11 +434,14 @@ impl Hub {
                 *bus = Some(
                     self.health
                         .local_bus
-                        .connect(async {
-                            timeout_at(deadline, BusClient::connect(consumer, Self::bus_options()))
-                                .await
-                                .map_err(|_| Failure::code("bus_connect_timeout"))?
-                                .map_err(Self::bus_failure)
+                        .connect_bus(async {
+                            timeout_at(
+                                deadline,
+                                BusClient::connect(consumer, Self::bus_options(crate::MODULE_ID)),
+                            )
+                            .await
+                            .map_err(|_| Failure::code("bus_connect_timeout"))?
+                            .map_err(Self::bus_failure)
                         })
                         .await?,
                 );
@@ -433,14 +501,17 @@ impl Hub {
             .await
             .map_err(|_| Failure::code("bus_connect_timeout"))??;
         if own_box.is_none() {
-            let js = bus.jetstream().map_err(Self::bus_failure)?;
+            let js = bus.jetstream().map_err(|error| self.hub_failure(error))?;
             let kv = js
                 .get_key_value(BUCKET)
                 .await
                 .map_err(|error| Failure::kind("kv_bucket", error.kind()))?;
             check_bucket_config(&kv).await?;
         }
-        let watch = bus.watch_bucket(BUCKET).await.map_err(bucket_failure)?;
+        let watch = bus.watch_bucket(BUCKET).await.map_err(|error| {
+            Self::observe_hub_error(&self.health, &error);
+            bucket_failure(error)
+        })?;
         let deliveries =
             futures_util::stream::unfold((watch, own_box), |(mut watch, own_box)| async move {
                 let delivery = loop {
@@ -491,7 +562,10 @@ impl Hub {
     ) -> Result<Vec<String>, HandlerError> {
         let listing = async {
             let client = self.hub_client().await?;
-            let mut watch = client.watch_bucket(BUCKET).await.map_err(bucket_failure)?;
+            let mut watch = client.watch_bucket(BUCKET).await.map_err(|error| {
+                Self::observe_hub_error(&self.health, &error);
+                bucket_failure(error)
+            })?;
             let mut keys = std::collections::BTreeSet::new();
             loop {
                 match watch.next().await.map_err(bucket_failure)? {

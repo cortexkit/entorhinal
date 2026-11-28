@@ -21,6 +21,22 @@ pub(super) async fn start(
     nats_port: u16,
     box_id: &str,
 ) -> (Issuer, SubcConnector) {
+    start_with_hub(dir, nats_port, box_id, crate::MODULE_ID, None, None).await
+}
+
+pub(super) enum HubReply {
+    Named { id: String, generation: u64 },
+    Moving,
+}
+
+pub(super) async fn start_with_hub(
+    dir: &std::path::Path,
+    nats_port: u16,
+    box_id: &str,
+    module_id: &'static str,
+    hub: Option<watch::Receiver<HubReply>>,
+    mut renew_now: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> (Issuer, SubcConnector) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let info = ConnectionInfo {
         schema: SCHEMA_VERSION,
@@ -52,6 +68,7 @@ pub(super) async fn start(
             let (ty, bytes) = match frame.header.ty {
                 FrameType::Ping => (FrameType::Pong, Vec::new()),
                 FrameType::Request => {
+                    let mut reply_type = FrameType::Response;
                     let request: Value = serde_json::from_slice(&frame.body).unwrap();
                     let reply = if frame.header.channel == 0 {
                         match request["op"].as_str().unwrap() {
@@ -68,17 +85,41 @@ pub(super) async fn start(
                             op => panic!("unexpected credential server operation {op}"),
                         }
                     } else {
-                        let exp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() + 3600;
+                        // A short initial lease makes the SDK renew immediately;
+                        // the gate lets the test choose when the reply arrives.
+                        let ttl = if renew_now.is_some() { 60 } else { 3600 };
+                        let exp = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() + ttl;
                         let mut fields = json!({
                             "jwt":"fixture", "credential_public":"UFIXTURE", "exp":exp,
-                            "inbox_prefix":format!("ckdel.{box_id}.{}", crate::MODULE_ID),
+                            "inbox_prefix":format!("ckdel.{box_id}.{module_id}"),
                             "server_url":format!("nats://127.0.0.1:{nats_port}"),
                         });
-                        match request["method"].as_str().unwrap() {
-                            "ckbus.hub_credential" => {
+                        let method = request["method"].as_str().unwrap();
+                        let mut refusal = None;
+                        match method {
+                            "ckbus.hub_credential" | "ckbus.hub_credential_renew" => {
+                                if let ("ckbus.hub_credential_renew", Some(gate)) =
+                                    (method, renew_now.as_mut())
+                                {
+                                    gate.await.unwrap();
+                                    renew_now = None;
+                                }
                                 fields["acct"] = json!(format!("fed_{box_id}"));
                                 fields["domain"] = json!(DOMAIN);
                                 fields["box_id"] = json!(box_id);
+                                if let Some(hub) = &hub {
+                                    match &*hub.borrow() {
+                                        HubReply::Named { id, generation } => {
+                                            fields["hub"] = json!({"id":id,"generation":generation.to_string()});
+                                        }
+                                        HubReply::Moving => {
+                                            reply_type = FrameType::Error;
+                                            refusal = Some(
+                                                json!({"code":"hub_unavailable","message":"hub is moving","detail":{"reason":"moving"}}),
+                                            );
+                                        }
+                                    }
+                                }
                             }
                             "ckbus.credential" => fields["acct"] = json!(format!("box_{box_id}")),
                             "ckbus.nonce_sign" => {
@@ -87,9 +128,9 @@ pub(super) async fn start(
                             }
                             method => panic!("unexpected credential method {method}"),
                         }
-                        json!({"result":fields})
+                        refusal.unwrap_or_else(|| json!({"result":fields}))
                     };
-                    (FrameType::Response, serde_json::to_vec(&reply).unwrap())
+                    (reply_type, serde_json::to_vec(&reply).unwrap())
                 }
                 _ => continue,
             };

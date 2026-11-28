@@ -151,7 +151,7 @@ impl BusSink {
             let options = BusClientOptions::new(module_id).map_err(|e| e.to_string())?;
             let client = self
                 .reachability
-                .connect(BusClient::connect(consumer, options))
+                .connect_bus(BusClient::connect(consumer, options))
                 .await
                 .map_err(Failure::connect)?;
             self.changes = Some(client.connection_changes());
