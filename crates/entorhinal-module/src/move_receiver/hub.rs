@@ -3,6 +3,8 @@
 use super::*;
 use crate::door_client::{DoorError, TakeoverState};
 
+const RECEIVER_DISK_FULL: &str = "receiver_disk_full";
+
 fn conflict() -> Failure {
     let mut failure = Failure::hold("move_state_conflict", json!({"op":"hub.move"}));
     failure.violation = true;
@@ -86,7 +88,15 @@ impl Receiver {
                     .door
                     .takeover_hub(&self.cut, &published.writer, &published.body.cut)
                     .await
-                    .map_err(|error| cut_failure("cut.takeover", error, false))?
+                    .map_err(|error| {
+                        if matches!(&error, DoorError::Refused { code, .. } if code == RECEIVER_DISK_FULL)
+                        {
+                            progress.takeover_sent = false;
+                            cut_hold("cut.takeover", &error)
+                        } else {
+                            cut_failure("cut.takeover", error, false)
+                        }
+                    })?
             }
         };
         match takeover.state {
@@ -108,8 +118,6 @@ impl Receiver {
                 Ok(true)
             }
             TakeoverState::Failed => {
-                // A failed job is terminal even if its code, when returned by a
-                // door call instead of a completed job, would allow a retry.
                 let code = takeover.code.unwrap_or_else(|| "failed".into());
                 let mut failure = Failure::hold(
                     &code,
@@ -117,7 +125,11 @@ impl Receiver {
                         &json!({"op":"cut.takeover","code":code,"detail":takeover.detail}),
                     ),
                 );
-                failure.reason = Some(MoveReason::from(code));
+                if code == RECEIVER_DISK_FULL {
+                    progress.takeover_sent = false;
+                } else {
+                    failure.reason = Some(MoveReason::from(code));
+                }
                 failure.refusal = Some(Box::new(PeerRefusal { message: None }));
                 Err(failure)
             }

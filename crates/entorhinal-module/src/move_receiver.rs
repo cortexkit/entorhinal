@@ -127,6 +127,8 @@ struct Progress {
     contract_violation: Option<Value>,
     #[serde(default)]
     activation_fork: Option<Value>,
+    /// Check the last takeover's status before resending. A disk-full refusal
+    /// or failed job clears this flag so the next retry resumes the job.
     #[serde(default)]
     takeover_sent: bool,
     /// Plan participants this machine leaves out of the whole receiver side of the

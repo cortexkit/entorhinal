@@ -183,6 +183,7 @@ Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
    `door_refused`. A refusal code the contract does not allow for that
    operation is a contract violation and is never retried. An import digest
    mismatch aborts the move.
+   The receiver retries `cut.takeover` on `receiver_disk_full`, whether the call is refused or the job reports failure.
 6. **Task failure.** A move task that panics records a hold with code
    `move_task_failed` and is driven again after a backoff that doubles from one
     second up to five minutes.

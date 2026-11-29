@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    door_client::Request as DoorRequest,
+    door_client::{Request as DoorRequest, TakeoverProgress, TakeoverState},
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     fake_door::{Effect as DoorEffect, FakeDoor},
     fake_participant::{Effect as ParticipantEffect, FakeParticipant},
@@ -886,6 +886,104 @@ async fn hub_move_key_unavailable_aborts_at_takeover() {
     assert!(f.from.frozen().is_empty());
 }
 
+async fn assert_disk_full_takeover_retry(mut f: Moving, status_failure: bool) {
+    f.receiver.clock = controlled_clock;
+    set_controlled_now(crate::unix_millis());
+    f.publish().await;
+    let door = f.receiver_door();
+    if status_failure {
+        door.script(
+            "cut.takeover",
+            DoorEffect::Takeover(TakeoverProgress {
+                state: TakeoverState::InProgress,
+                session_ref: None,
+                code: None,
+            }),
+        );
+        door.script(
+            "cut.status",
+            DoorEffect::HubTakeoverFailed("receiver_disk_full".into(), None),
+        );
+    } else {
+        door.script(
+            "cut.takeover",
+            DoorEffect::Refuse("receiver_disk_full".into()),
+        );
+    }
+    poll_hub(&f.receiver, &f.b).await.unwrap();
+    f.receiver_tick().await;
+    if status_failure {
+        f.receiver_tick().await;
+        assert_eq!(f.door_count(B, "cut.status"), 1);
+    }
+    let row = f.receiver.row(CUT).await.unwrap();
+    assert_eq!(row.step, MoveStep::PickedUp);
+    assert!(
+        row.abort_requested.is_none(),
+        "disk-full must not request abort"
+    );
+    let node = &f.rig.b;
+    bind(&node.handler, subc_protocol::Principal::Direct);
+    let sample = cutover_sample(&node.handler, "agent.where", json!({"agent_id":MIGRATED})).await;
+    let reply: Value = serde_json::from_str(&sample).unwrap();
+    assert_eq!(
+        reply["reply"]["result"]["moving"]["hold"]["code"],
+        "receiver_disk_full"
+    );
+
+    door.script(
+        "cut.takeover",
+        DoorEffect::Takeover(TakeoverProgress {
+            state: TakeoverState::Taken,
+            session_ref: None,
+            code: None,
+        }),
+    );
+    advance_controlled(999);
+    f.receiver_tick().await;
+    assert_eq!(f.door_count(B, "cut.takeover"), 1);
+    advance_controlled(1);
+    f.receiver_tick().await;
+    assert_eq!(f.door_count(B, "cut.takeover"), 2);
+    let calls = f.door.calls();
+    let requests: Vec<_> = calls
+        .iter()
+        .filter(|call| call.author == B && call.request.op() == "cut.takeover")
+        .map(|call| &call.request)
+        .collect();
+    assert_eq!(requests[0], requests[1]);
+    assert_eq!(f.receiver.row(CUT).await.unwrap().step, MoveStep::Imported);
+
+    f.receiver_tick().await;
+    f.watch(State::Staged).await;
+    f.source_tick().await;
+    f.watch(State::Handed).await;
+    f.receiver_tick().await;
+    f.receiver_tick().await;
+    f.watch(State::Activated).await;
+    let row = f.receiver.row(CUT).await.unwrap();
+    assert_eq!(row.step, MoveStep::Activated);
+    assert!(row.hold.is_none());
+    assert_eq!(f.door_count(B, "cut.takeover"), 2);
+    assert_eq!(f.door_count(B, "cut.abort"), 0);
+}
+
+#[tokio::test]
+async fn hub_move_failed_takeover_retries_disk_full_refusal() {
+    let Some(f) = Moving::new().await else {
+        return;
+    };
+    assert_disk_full_takeover_retry(f, false).await;
+}
+
+#[tokio::test]
+async fn hub_move_failed_takeover_retries_disk_full_status() {
+    let Some(f) = Moving::new().await else {
+        return;
+    };
+    assert_disk_full_takeover_retry(f, true).await;
+}
+
 #[tokio::test]
 async fn hub_move_failed_takeover_status_aborts_with_door_detail() {
     let Some(f) = Moving::new().await else {
@@ -895,8 +993,8 @@ async fn hub_move_failed_takeover_status_aborts_with_door_detail() {
     let door = f.receiver_door();
     door.script(
         "cut.takeover",
-        DoorEffect::Takeover(crate::door_client::TakeoverProgress {
-            state: crate::door_client::TakeoverState::InProgress,
+        DoorEffect::Takeover(TakeoverProgress {
+            state: TakeoverState::InProgress,
             session_ref: None,
             code: None,
         }),
@@ -908,6 +1006,7 @@ async fn hub_move_failed_takeover_status_aborts_with_door_detail() {
     poll_hub(&f.receiver, &f.b).await.unwrap();
     f.receiver_tick().await;
     f.receiver_tick().await;
+    assert!(f.receiver.row(CUT).await.unwrap().abort_requested.is_some());
     f.finish_receiver_abort().await;
     let row = f.receiver.row(CUT).await.unwrap();
     assert_eq!(row.reason.as_deref(), Some("unavailable"));
