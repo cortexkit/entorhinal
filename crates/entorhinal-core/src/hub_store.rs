@@ -3,7 +3,11 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
-use crate::{shared_entry::decode_error, RegistryError, RegistryStore};
+use crate::{
+    shared_entry::decode_error,
+    sql_integer::{optional_unsigned, to_i64, unsigned},
+    RegistryError, RegistryStore,
+};
 
 // NULL hub_log_base leaves a legacy store on its current backend. Zero is a
 // real base: a hub log started without engram history.
@@ -180,7 +184,12 @@ pub(crate) fn record_log_writer(
 ) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO hub_log_writer(position,entry_id,box,episode) VALUES(?1,?2,?3,?4)",
-        params![entry.position, entry.entry_id, entry.author, episode],
+        params![
+            entry.position,
+            entry.entry_id,
+            entry.author,
+            to_i64(episode)?
+        ],
     )?;
     Ok(())
 }
@@ -226,7 +235,7 @@ impl RegistryStore {
                 let matches: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM hub_log_writer
                  WHERE position=?1 AND entry_id=?2 AND box=?3 AND episode=?4)",
-                    params![position, entry_id, writer, episode],
+                    params![position, entry_id, writer, to_i64(episode)?],
                     |row| row.get(0),
                 )?;
                 if !matches {
@@ -271,7 +280,7 @@ pub(crate) fn agent_creator(
           WHERE j.op='agent.create' AND json_extract(j.payload_json,'$.entry.agent_id')=?1 AND w.position<=?2
           ORDER BY w.position LIMIT 1",
         params![id, through],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, unsigned(row, 1)?)),
     )
     .optional()
 }
@@ -294,8 +303,8 @@ pub(crate) fn kv_cached(conn: &Connection, key: &str) -> rusqlite::Result<Option
         |row| {
             let body = row.get::<_, Option<String>>(3)?;
             Ok(HubKvCached {
-                revision: row.get(0)?,
-                accepted_revision: row.get(1)?,
+                revision: unsigned(row, 0)?,
+                accepted_revision: optional_unsigned(row, 1)?,
                 value: row.get(2)?,
                 body: body
                     .as_deref()
@@ -379,7 +388,7 @@ fn load_attempt(conn: &Connection, request_key: &str) -> rusqlite::Result<Option
                         request_key: request_key.into(),
                         params_digest: row.get(0)?,
                         key: row.get(1)?,
-                        expected: row.get(2)?,
+                        expected: unsigned(row, 2)?,
                         value: row.get(3)?,
                         step: row.get(4)?,
                     },
@@ -397,7 +406,7 @@ fn load_attempt(conn: &Connection, request_key: &str) -> rusqlite::Result<Option
             .query_map([request_key], |row| {
                 Ok(HubAttemptSend {
                     op_id: row.get(0)?,
-                    sent_at_ms: row.get(1)?,
+                    sent_at_ms: unsigned(row, 1)?,
                     process: row.get(2)?,
                 })
             })?
@@ -433,7 +442,7 @@ pub(crate) fn record_attempt_outcome(
             write.request_key,
             write.params_digest,
             write.key,
-            write.expected,
+            to_i64(write.expected)?,
             write.step,
             serde_json::to_string(&outcome.value).map_err(decode_error)?,
             outcome.op_id,
@@ -458,7 +467,7 @@ fn save_attempt(
             write.request_key,
             write.params_digest,
             write.key,
-            write.expected,
+            to_i64(write.expected)?,
             write.value,
             write.step
         ],
@@ -468,7 +477,12 @@ fn save_attempt(
     tx.execute(
         "INSERT INTO hub_attempt_send(request_key,op_id,sent_at_ms,process) VALUES(?1,?2,?3,?4)
          ON CONFLICT(request_key,op_id) DO NOTHING",
-        params![write.request_key, send.op_id, send.sent_at_ms, send.process],
+        params![
+            write.request_key,
+            send.op_id,
+            to_i64(send.sent_at_ms)?,
+            send.process
+        ],
     )?;
     Ok(())
 }
@@ -545,10 +559,10 @@ impl RegistryStore {
                 [],
                 |row| {
                     Ok(HubOwnMint {
-                        epoch: row.get(0)?,
+                        epoch: unsigned(row, 0)?,
                         mint_id: row.get(1)?,
                         committed: row.get::<_, String>(2)? == "committed",
-                        revision: row.get(3)?,
+                        revision: unsigned(row, 3)?,
                     })
                 },
             )
@@ -562,7 +576,7 @@ impl RegistryStore {
                 "INSERT INTO hub_epoch_status(id,epoch,state,mint_id,revision) VALUES(1,?1,?2,?3,?4)
                  ON CONFLICT(id) DO UPDATE SET epoch=?1,state=?2,mint_id=?3,revision=?4
                  WHERE hub_epoch_status.revision<=?4",
-                params![mint.epoch, if mint.committed { "committed" } else { "pending" }, mint.mint_id, mint.revision],
+                params![to_i64(mint.epoch)?, if mint.committed { "committed" } else { "pending" }, mint.mint_id, to_i64(mint.revision)?],
             )?;
             Ok(())
         }).map_err(RegistryError::Store)
@@ -573,7 +587,7 @@ impl RegistryStore {
             .with_conn_fenced(|tx| {
                 tx.execute(
                     "DELETE FROM hub_epoch_status WHERE id=1 AND epoch=?1 AND mint_id=?2",
-                    params![epoch, mint_id],
+                    params![to_i64(epoch)?, mint_id],
                 )?;
                 Ok(())
             })
@@ -592,7 +606,7 @@ impl RegistryStore {
                     tx.execute(
                         "INSERT INTO hub_held_epoch(epoch,source_kind,source_id) VALUES(?1,?2,?3)
                      ON CONFLICT(epoch,source_kind,source_id) DO NOTHING",
-                        params![epoch, kind, id],
+                        params![to_i64(*epoch)?, kind, id],
                     )?;
                 }
                 Ok(())
@@ -606,7 +620,7 @@ impl RegistryStore {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM hub_held_epoch WHERE epoch=?1 AND
                             (source_kind='join' OR (source_kind='mint' AND source_id=?2)))",
-                params![epoch, mint_id],
+                params![to_i64(epoch)?, mint_id],
                 |row| row.get(0),
             )
         })
@@ -616,7 +630,7 @@ impl RegistryStore {
         self.read(|conn| {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM hub_held_epoch WHERE epoch=?1)",
-                [epoch],
+                [to_i64(epoch)?],
                 |row| row.get(0),
             )
         })
@@ -672,7 +686,7 @@ impl RegistryStore {
                      ON CONFLICT(key) DO UPDATE SET revision=?2,accepted_revision=?2,value=?3,body=?4,read_at_ms=?5,integrity_failed=0
                       WHERE revision<?2 OR (revision=?2 AND integrity_failed=0
                         AND (accepted_revision IS NOT revision OR value=?3))",
-                    params![key, revision, value, body.map(Value::to_string), now],
+                    params![key, to_i64(revision)?, value, body.map(Value::to_string), now],
                 )? != 0;
                 if updated {
                     if let (Some(role), Some(gen)) = (key.strip_prefix("role."), body.and_then(|v| v["gen"].as_i64())) {
@@ -690,7 +704,7 @@ impl RegistryStore {
                             }
                         }
                         if let Some(epoch) = body["e"].as_u64() {
-                            tx.execute("DELETE FROM hub_seed_epoch_marker WHERE epoch<?1", [epoch])?;
+                            tx.execute("DELETE FROM hub_seed_epoch_marker WHERE epoch<?1", [to_i64(epoch)?])?;
                         }
                     }
                 }
@@ -700,7 +714,7 @@ impl RegistryStore {
                     "INSERT INTO hub_kv_cache(key,revision,integrity_failed,read_at_ms) VALUES(?1,?2,1,?3)
                      ON CONFLICT(key) DO UPDATE SET revision=?2,integrity_failed=1
                      WHERE revision<?2 OR (revision=?2 AND integrity_failed=0)",
-                    params![key, revision, now],
+                    params![key, to_i64(revision)?, now],
                 )? != 0)
             }
         })
@@ -715,7 +729,7 @@ impl RegistryStore {
                 "INSERT INTO hub_kv_cache(key,revision,integrity_failed) VALUES(?1,?2,0)
                  ON CONFLICT(key) DO UPDATE SET revision=?2,integrity_failed=0
                  WHERE revision<?2",
-                params![key, revision],
+                params![key, to_i64(revision)?],
             )?;
             Ok(())
         })
@@ -745,7 +759,7 @@ impl RegistryStore {
                 candidates: Vec::new(),
             };
             for row in rows.query_map([], |row| {
-                Ok((row.get::<_, u64>(0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+                Ok((unsigned(row, 0)?, row.get::<_, Option<Vec<u8>>>(1)?))
             })? {
                 let (sequence, candidate) = row?;
                 scan.through = sequence;
@@ -764,6 +778,7 @@ impl RegistryStore {
     ) -> Result<(), RegistryError> {
         self.db
             .with_conn_fenced(|tx| {
+                let through = to_i64(through)?;
                 tx.execute(
                     "DELETE FROM hub_membership_scan WHERE candidate IS NULL AND sequence < ?1",
                     [through],
@@ -772,7 +787,7 @@ impl RegistryStore {
                     tx.execute(
                         "INSERT INTO hub_membership_scan(sequence,candidate) VALUES(?1,?2)
                      ON CONFLICT(sequence) DO NOTHING",
-                        params![sequence, value],
+                        params![to_i64(*sequence)?, value],
                     )?;
                 }
                 tx.execute(
@@ -791,7 +806,7 @@ impl RegistryStore {
                 .query_map([], |r| {
                     Ok(HubAnchor {
                         box_id: r.get(0)?,
-                        episode: r.get(1)?,
+                        episode: unsigned(r, 1)?,
                         version: r.get(2)?,
                         public_key: r.get(3)?,
                     })
@@ -810,7 +825,7 @@ impl RegistryStore {
                      WHERE hub_anchor.pub=excluded.pub",
                         params![
                             anchor.box_id,
-                            anchor.episode,
+                            to_i64(anchor.episode)?,
                             anchor.version,
                             anchor.public_key
                         ],

@@ -2132,16 +2132,8 @@ mod tests {
         reroll["genome"] = json!("b".repeat(2048));
         reroll["request_key"] = json!("reroll");
         call(&f, "agent.set_avatar", reroll, 50);
-        let db_path = f.root.join("store.db");
+        let descriptor = f.store.descriptor.clone();
         drop(f.store);
-        let descriptor = cortexkit_store::StorageDescriptor {
-            module_id: "restart".into(),
-            storage_namespace: "tests".into(),
-            isolation: cortexkit_store::Isolation::Module,
-            backend: cortexkit_store::StorageBackend::Sqlite {
-                path: db_path.to_string_lossy().into_owned(),
-            },
-        };
         f.store = RegistryStore::open(&descriptor).unwrap();
         seed["genome"] = json!("c".repeat(2048));
         let head = f.store.generation().unwrap();

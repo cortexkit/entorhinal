@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+use crate::sql_integer::to_i64;
 use crate::{RegistryError, RegistryStore};
 
 const HOLD_MS: i64 = 30 * 60 * 1_000;
@@ -40,7 +41,7 @@ pub(crate) fn seed_mint_matches(
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM hub_seed_epoch_marker m JOIN identity_log_state s USING(id)
           WHERE m.hub_id=s.installed_hub_id AND m.epoch=?1 AND m.own_mint=?2)",
-        params![base, mint_id],
+        params![to_i64(base)?, mint_id],
         |r| r.get(0),
     )
 }
@@ -205,7 +206,7 @@ impl RegistryStore {
                 tx.execute(
                     "UPDATE hub_seed_epoch_marker SET own_mint=?2 WHERE epoch=?1 AND hub_id=?3
                  AND hub_id=(SELECT installed_hub_id FROM identity_log_state WHERE id=1)",
-                    params![base, mint_id, installed],
+                    params![to_i64(base)?, mint_id, installed],
                 )?;
                 Ok(())
             })

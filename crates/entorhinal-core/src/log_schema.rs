@@ -286,7 +286,7 @@ mod tests {
                     |row| {
                         Ok((
                             row.get::<_, String>(0)?,
-                            row.get::<_, u64>(1)?,
+                            crate::sql_integer::unsigned::<u64>(row, 1)?,
                             row.get::<_, String>(2)?,
                         ))
                     },

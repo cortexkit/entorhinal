@@ -654,8 +654,9 @@ impl RegistryStore {
     pub fn catalog_poll_offset(&self, candidate: u64) -> Result<u64, RegistryError> {
         self.catalog_transaction(|tx| {
             tx.execute_batch("CREATE TABLE IF NOT EXISTS catalog_poll_clock(id INTEGER PRIMARY KEY CHECK(id=1), offset_ms INTEGER NOT NULL CHECK(offset_ms>=0 AND offset_ms<3600000))").map_err(store_error)?;
-            tx.execute("INSERT OR IGNORE INTO catalog_poll_clock VALUES(1,?1)", [candidate % 3_600_000]).map_err(store_error)?;
-            tx.query_row("SELECT offset_ms FROM catalog_poll_clock WHERE id=1", [], |r| r.get(0)).map_err(store_error)
+            let offset = crate::sql_integer::to_i64(candidate % 3_600_000).map_err(store_error)?;
+            tx.execute("INSERT OR IGNORE INTO catalog_poll_clock VALUES(1,?1)", [offset]).map_err(store_error)?;
+            tx.query_row("SELECT offset_ms FROM catalog_poll_clock WHERE id=1", [], |r| crate::sql_integer::unsigned(r, 0)).map_err(store_error)
         }).map_err(registry_error)
     }
     pub fn catalog_save_prepared(

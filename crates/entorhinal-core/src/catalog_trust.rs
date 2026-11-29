@@ -1,6 +1,7 @@
 //! Local catalog storage: verification reads and writes share one SQLite
 //! transaction, so concurrent status or registry changes cannot be overwritten.
 use crate::catalog::{read_registries, registry_for_scope, CatalogRegistry, CatalogWriteError};
+use crate::sql_integer::{to_i64, unsigned};
 use crate::RegistryStore;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -55,7 +56,7 @@ impl RegistryStore {
                 let registry = read_registries(tx).map_err(sql)?.into_iter().find(|r| r.url == url)
                     .ok_or_else(|| E::from(CatalogWriteError::Refused("registry_unknown")))?;
                 let statuses = read_statuses(tx, Some(&url)).map_err(sql)?;
-                let feed: Option<u64> = tx.query_row("SELECT feed_seq FROM catalog_feed WHERE scope=?1 AND registry_url=?2", params![scope,url], |r| r.get(0)).optional().map_err(sql)?;
+                let feed = tx.query_row("SELECT feed_seq FROM catalog_feed WHERE scope=?1 AND registry_url=?2", params![scope,url], |r| unsigned(r, 0)).optional().map_err(sql)?;
                 let (value, write) = action(&registry, &statuses, feed)?;
                 if let Some(keys) = write.keys {
                     tx.execute("DELETE FROM catalog_registry_key WHERE registry_url=?1", [&url]).map_err(sql)?;
@@ -79,6 +80,7 @@ impl RegistryStore {
                     }
                 }
                 if let Some(seq) = write.feed_seq {
+                    let seq = to_i64(seq).map_err(sql)?;
                     tx.execute("INSERT INTO catalog_feed(scope,registry_url,feed_seq,etag) VALUES(?1,?2,?3,?4) ON CONFLICT(scope) DO UPDATE SET registry_url=excluded.registry_url,feed_seq=excluded.feed_seq,etag=excluded.etag", params![scope,url,seq,write.feed_etag]).map_err(sql)?;
                 }
                 Ok(value)
@@ -136,7 +138,7 @@ impl RegistryStore {
             conn.query_row(
                 "SELECT feed_seq FROM catalog_feed WHERE scope=?1",
                 [scope],
-                |r| r.get(0),
+                |r| unsigned(r, 0),
             )
             .optional()
         })
@@ -158,7 +160,7 @@ fn read_statuses(
     url: Option<&str>,
 ) -> rusqlite::Result<Vec<CatalogStatus>> {
     conn.prepare("SELECT s.name,s.version,s.registry_url,s.sequence,s.changed_at,s.published_at,s.signer_index,s.canonical,s.signature,p.proof FROM catalog_status s LEFT JOIN catalog_starter_proof p USING(name,version) WHERE ?1 IS NULL OR registry_url=?1 OR registry_url IS NULL ORDER BY s.name,s.version")?
-        .query_map([url], |r| Ok(CatalogStatus { name:r.get(0)?, version:r.get(1)?, registry_url:r.get::<_,Option<String>>(2)?.unwrap_or_default(), sequence:r.get(3)?, changed_at:r.get(4)?, published_at:r.get(5)?, signer_index:r.get(6)?, canonical:r.get(7)?, signature:r.get(8)?, starter_proof:r.get(9)? }))?
+        .query_map([url], |r| Ok(CatalogStatus { name:r.get(0)?, version:r.get(1)?, registry_url:r.get::<_,Option<String>>(2)?.unwrap_or_default(), sequence:unsigned(r, 3)?, changed_at:r.get(4)?, published_at:r.get(5)?, signer_index:unsigned(r, 6)?, canonical:r.get(7)?, signature:r.get(8)?, starter_proof:r.get(9)? }))?
         .collect()
 }
 
@@ -168,7 +170,9 @@ fn write_statuses(
 ) -> rusqlite::Result<()> {
     for row in statuses {
         let url = (!row.registry_url.is_empty()).then_some(&row.registry_url);
-        tx.execute("INSERT INTO catalog_status VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(name,version) DO UPDATE SET registry_url=excluded.registry_url,sequence=excluded.sequence,changed_at=excluded.changed_at,published_at=excluded.published_at,signer_index=excluded.signer_index,canonical=excluded.canonical,signature=excluded.signature", params![row.name,row.version,url,row.sequence,row.changed_at,row.published_at,row.signer_index,row.canonical,row.signature])?;
+        let sequence = to_i64(row.sequence)?;
+        let signer_index = to_i64(row.signer_index)?;
+        tx.execute("INSERT INTO catalog_status VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(name,version) DO UPDATE SET registry_url=excluded.registry_url,sequence=excluded.sequence,changed_at=excluded.changed_at,published_at=excluded.published_at,signer_index=excluded.signer_index,canonical=excluded.canonical,signature=excluded.signature", params![row.name,row.version,url,sequence,row.changed_at,row.published_at,signer_index,row.canonical,row.signature])?;
         tx.execute(
             "DELETE FROM catalog_starter_proof WHERE name=?1 AND version=?2",
             params![row.name, row.version],
