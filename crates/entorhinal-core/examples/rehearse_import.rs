@@ -16,6 +16,7 @@
 //!   (`<hash>.lease` beside the live store) must be copied beside it too.
 //!   Without it the copy claims a fresh writer epoch, and every write is
 //!   refused as fenced by a newer writer.
+//!   This rehearsal only opens copies owned by `entorhinal/default`.
 //! - `<core agent snapshot>`: a SQLite file holding core's `agent` and
 //!   `agent_name_claim` tables, exported table by table. A full online backup
 //!   of core's store never finishes while core is writing.

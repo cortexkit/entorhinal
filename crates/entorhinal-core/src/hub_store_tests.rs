@@ -142,7 +142,7 @@ fn hub_store_migration_preserves_legacy_progress_and_requires_snapshot_for_downg
                 "hub_epoch_status",
             ] {
                 let count = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
-                    r.get::<_, usize>(0)
+                    r.get::<_, i64>(0)
                 })?;
                 assert_eq!(count, 0, "{table} must start empty");
             }

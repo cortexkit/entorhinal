@@ -1,6 +1,8 @@
 //! Machine-local checkpoints for importing a registry into a different fleet.
 
-use cortexkit_store_types::{StorageBackend, StorageDescriptor};
+use std::path::Path;
+
+use cortexkit_store_types::StorageBackend;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
 
@@ -190,19 +192,17 @@ impl RegistryStore {
 
     /// Take a consistent SQLite copy through the leased store. All writes used
     /// to replay the selected fleet are then made against this separate file.
-    pub fn open_hub_join_preview(
-        &self,
-        descriptor: &StorageDescriptor,
-    ) -> Result<RegistryStore, RegistryError> {
-        let StorageBackend::Sqlite { path } = &descriptor.backend else {
-            return Err(RegistryError::Database(
-                "hub join preview needs a SQLite file".into(),
-            ));
-        };
+    pub fn open_hub_join_preview(&self, path: &Path) -> Result<RegistryStore, RegistryError> {
+        let path = path.to_str().ok_or_else(|| {
+            RegistryError::Database("hub join preview path is not valid UTF-8".into())
+        })?;
+        // VACUUM INTO preserves the source's owner row, so only change the path.
+        let mut descriptor = (*self.descriptor).clone();
+        descriptor.backend = StorageBackend::Sqlite { path: path.into() };
         self.db
             .with_conn(|conn| conn.execute("VACUUM INTO ?1", [path]))
             .map_err(RegistryError::Store)?;
-        let preview = RegistryStore::open(descriptor)?;
+        let preview = RegistryStore::open(&descriptor)?;
         preview
             .db
             .with_conn_fenced(reset)

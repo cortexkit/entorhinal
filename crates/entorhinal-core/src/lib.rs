@@ -57,6 +57,7 @@ pub mod session_network;
 mod session_notify;
 pub mod session_residence;
 pub mod shared_entry;
+mod sql_integer;
 pub mod store_origin;
 pub mod user_profile;
 mod where_notify;
@@ -378,6 +379,7 @@ pub const SCHEMA_VERSION: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
 #[derive(Clone)]
 pub struct RegistryStore {
     db: Arc<SqliteStore>,
+    descriptor: Arc<StorageDescriptor>,
     store_folder: std::path::PathBuf,
     reader: Arc<read_connection::ReadConnection>,
     /// Whether replies carry the root-record fields and walk ancestors. Off,
@@ -508,6 +510,7 @@ impl RegistryStore {
             .ok_or_else(|| RegistryError::Database("store has no parent directory".into()))?
             .to_path_buf();
         Ok(Self {
+            descriptor: Arc::new(descriptor.clone()),
             store_folder,
             reader: Arc::new(read_connection::ReadConnection::open(descriptor)?),
             db: Arc::new(db),
@@ -2118,6 +2121,46 @@ mod tests {
                 path: scratch.root.join(file).to_string_lossy().into_owned(),
             },
         }
+    }
+
+    #[test]
+    fn opened_store_sqlite_has_the_wal_reset_fix() {
+        let scratch = TestStore::new("sqlite-version");
+        let version: String = scratch
+            .store
+            .db
+            .with_conn(|conn| conn.query_row("SELECT sqlite_version()", [], |r| r.get(0)))
+            .unwrap();
+        let parts: Vec<u32> = version
+            .split('.')
+            .map(|part| part.parse().unwrap())
+            .collect();
+        assert!(
+            parts.as_slice() >= &[3, 51, 3],
+            "SQLite {version} is older than the WAL-reset fix in 3.51.3"
+        );
+    }
+
+    #[test]
+    fn hub_join_preview_opens_the_vacuum_copy_with_its_source_owner() {
+        let scratch = TestStore::new("hub-join-owner");
+        let descriptor = legacy_descriptor(&scratch, "source.db");
+        let source = RegistryStore::open(&descriptor).unwrap();
+        let dir = scratch.root.join("hub-join-op");
+        fs::create_dir(&dir).unwrap();
+
+        let preview = source.open_hub_join_preview(&dir.join("store.db")).unwrap();
+        let owner: (String, String) = preview
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT module_id, storage_namespace FROM cortexkit_owner WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(owner, (descriptor.module_id, descriptor.storage_namespace));
     }
 
     #[test]

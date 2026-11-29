@@ -1925,7 +1925,7 @@ fn snapshot_table(conn: &Connection, table: &str) -> rusqlite::Result<TableSnaps
         .prepare(&format!("PRAGMA table_info({table})"))?
         .query_map([], |r| {
             Ok((
-                r.get::<_, usize>(0)?,
+                crate::sql_integer::unsigned(r, 0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, i64>(5)?,
             ))

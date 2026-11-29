@@ -196,8 +196,8 @@ impl RegistryStore {
     /// Machine-local delivery checkpoints do not travel with the shared facts.
     pub fn placement_publication(&self) -> Result<PublicationState, RegistryError> {
         self.read(|conn| {
-            let unpublished = conn.query_row("SELECT count(*) FROM placement_fact f WHERE NOT EXISTS (SELECT 1 FROM placement_fact_published p WHERE p.fact_id=f.fact_id)", [], |r| r.get(0))?;
-            let published = conn.query_row("SELECT count(*) FROM placement_fact f JOIN placement_fact_published p USING(fact_id)", [], |r| r.get(0))?;
+            let unpublished = conn.query_row("SELECT count(*) FROM placement_fact f WHERE NOT EXISTS (SELECT 1 FROM placement_fact_published p WHERE p.fact_id=f.fact_id)", [], |r| crate::sql_integer::unsigned(r, 0))?;
+            let published = conn.query_row("SELECT count(*) FROM placement_fact f JOIN placement_fact_published p USING(fact_id)", [], |r| crate::sql_integer::unsigned(r, 0))?;
             let next = conn.query_row("SELECT fact_id,supersedes,project_id,workspace_id,effective_from_ms,recorded_at_ms FROM placement_fact f WHERE NOT EXISTS (SELECT 1 FROM placement_fact_published p WHERE p.fact_id=f.fact_id) ORDER BY pos LIMIT 1", [], |r| Ok(PlacementFact { fact_id:r.get(0)?,supersedes:r.get(1)?,project_id:r.get(2)?,workspace_id:r.get(3)?,effective_from_ms:r.get(4)?,recorded_at_ms:r.get(5)? })).optional()?;
             Ok(PublicationState { next, published, unpublished })
         })
@@ -254,8 +254,9 @@ impl RegistryStore {
             }
         };
         self.read(|conn| {
+            let fetch_limit = crate::sql_integer::to_i64(limit)? + 1;
             let mut rows = conn.prepare("SELECT pos,fact_id,supersedes,project_id,workspace_id,effective_from_ms,recorded_at_ms FROM placement_fact WHERE pos>?1 ORDER BY pos LIMIT ?2")?
-                .query_map(params![after,limit as i64+1], |r| Ok((r.get::<_,i64>(0)?, PlacementFact { fact_id:r.get(1)?,supersedes:r.get(2)?,project_id:r.get(3)?,workspace_id:r.get(4)?,effective_from_ms:r.get(5)?,recorded_at_ms:r.get(6)? })))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                .query_map(params![after,fetch_limit], |r| Ok((r.get::<_,i64>(0)?, PlacementFact { fact_id:r.get(1)?,supersedes:r.get(2)?,project_id:r.get(3)?,workspace_id:r.get(4)?,effective_from_ms:r.get(5)?,recorded_at_ms:r.get(6)? })))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let more = rows.len() > limit;
             rows.truncate(limit);
             let through = rows.last().map_or(after, |r| r.0);

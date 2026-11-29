@@ -1,7 +1,6 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 use async_trait::async_trait;
-use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
 use entorhinal_core::hub_join::{JoinPlan, PendingJoin};
 use serde_json::json;
 
@@ -46,15 +45,7 @@ impl Scratch {
         std::fs::create_dir(&dir)
             .map_err(|error| HandlerError::new("storage_error", error.to_string()))?;
         let scratch = Self(dir);
-        let descriptor = StorageDescriptor {
-            module_id: crate::MODULE_ID.into(),
-            storage_namespace: name,
-            isolation: Isolation::Module,
-            backend: StorageBackend::Sqlite {
-                path: scratch.0.join("store.db").to_string_lossy().into_owned(),
-            },
-        };
-        let copy = store.open_hub_join_preview(&descriptor)?;
+        let copy = store.open_hub_join_preview(&scratch.0.join("store.db"))?;
         Ok((scratch, copy))
     }
 }

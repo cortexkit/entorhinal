@@ -527,6 +527,22 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     let store = file.open();
     let conn = file.read();
     let mut after_schema = schema(&conn);
+    // A writer claims the copy's owner before running application migrations.
+    // Check that metadata separately so the captured schema stays unchanged.
+    let count = after_schema.len();
+    after_schema.retain(|item| item[2] != "cortexkit_owner");
+    assert_eq!(count - after_schema.len(), 1, "{name}: owner schema");
+    assert_eq!(
+        rows(
+            &conn,
+            "SELECT module_id, storage_namespace FROM cortexkit_owner"
+        ),
+        vec![vec![
+            json!(file.descriptor.module_id),
+            json!(file.descriptor.storage_namespace)
+        ]],
+        "{name}: owner"
+    );
     // Workspace approvals add these three objects without modifying any old
     // table or approving roots from the captured store.
     let count = after_schema.len();

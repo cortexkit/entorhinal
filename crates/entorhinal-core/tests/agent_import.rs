@@ -221,7 +221,7 @@ fn source_migration_columns_match_the_actual_import_select() {
         .unwrap();
     assert_eq!(columns.len(), 28);
     assert_eq!(
-        select.column_names(),
+        select.column_names().collect::<Vec<_>>(),
         columns,
         "core migration columns and import SELECT drifted"
     );

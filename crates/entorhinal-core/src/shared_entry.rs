@@ -763,6 +763,7 @@ mod tests {
                     "pending_entry",
                     "cortexkit_schema_version",
                     "cortexkit_fence",
+                    "cortexkit_owner",
                     "agent_move",
                     "move_setting",
                     "sqlite_sequence",

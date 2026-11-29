@@ -564,7 +564,7 @@ fn remap(row: &mut SharedRow, mapping: &BTreeMap<String, String>) {
 
 fn read_roots(conn: &Connection, table: &str) -> rusqlite::Result<Vec<SharedRow>> {
     let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1"))?;
-    let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+    let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let rows = stmt
         .query_map([], |row| {
             columns
