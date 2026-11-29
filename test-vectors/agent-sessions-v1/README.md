@@ -300,6 +300,17 @@ a backfill makes the data local.
   `agent.session_for_harness`; every row includes `role: "delegated"`.
 - **`register-session-unknown-role.json`**: unknown role `worker` refuses
   `invalid_request`, leaving the binding and its network history unchanged.
+- **`sessions-open-roles.json`**: one agent's `agent.sessions` page with
+  `open: true` holding a head session and a delegated session side by side.
+- **`sessions-watch-roles.json`**: the same pair behind
+  `agent.sessions_watch` with `open: true`: the opening resync lists both
+  rows, then ending the delegated session reports it as removed.
+
+List and watch rows carry `role` only as `"delegated"`; head rows omit the
+member entirely instead of sending `null`. Every row carries
+`registered_at_ms`; the head row registers first (older) while the
+newest-first order lists the delegated row first, so readers must use `role`,
+not position.
 
 ## SHA-256 hashes
 

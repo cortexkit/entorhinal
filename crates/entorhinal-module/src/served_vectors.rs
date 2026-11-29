@@ -4143,6 +4143,269 @@ async fn session_role_records_match_published_files() {
     );
 }
 
+/// Head and delegated rows side by side: the head session carries no `role`
+/// member at all, while the delegated session carries `"delegated"`. Both
+/// rows always carry `registered_at_ms`, with the head older so the
+/// newest-first order cannot stand in for the role.
+#[tokio::test]
+async fn session_roles_open_records_match_published_file() {
+    let mut fixture = SessionFixture::new("served-session-roles-open").await;
+    let source = fixture.snapshot();
+    seed_agent(&source, SESSION_AGENT, "Session Agent", None, false, false);
+    drop(source);
+    assert!(matches!(
+        fixture.import().await,
+        HandlerOutcome::Response(_)
+    ));
+    let head = json!({
+        "agent_id": SESSION_AGENT,
+        "ref_kind": "broca-session",
+        "ref": "roles-head-ref",
+        "harness": "broca",
+        "session_id": "roles-head",
+        "runner": "broca",
+        "project_root": "/fixture/project"
+    });
+    let (_, head_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.register_session",
+            head,
+        )
+        .await;
+    assert!(head_reply.get("result").is_some(), "{head_reply}");
+    assert!(
+        head_reply["result"].get("role").is_none(),
+        "head register reply must omit role: {head_reply}"
+    );
+    fixture.handler.clock = || 710;
+    let delegated = json!({
+        "agent_id": SESSION_AGENT,
+        "ref_kind": "broca-session",
+        "ref": "roles-delegated-ref",
+        "harness": "broca",
+        "session_id": "roles-delegated",
+        "runner": "broca",
+        "project_root": "/fixture/project",
+        "role": "delegated"
+    });
+    let (_, delegated_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.register_session",
+            delegated,
+        )
+        .await;
+    assert_eq!(
+        delegated_reply["result"]["role"], "delegated",
+        "{delegated_reply}"
+    );
+    let (record, reply) = fixture
+        .record(
+            SESSION_READER,
+            READER_MODULE,
+            "agent.sessions",
+            json!({"agent_id": SESSION_AGENT, "open": true}),
+        )
+        .await;
+    let sessions = reply["result"]["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{reply}");
+    assert_eq!(sessions[0]["session"], "roles-delegated", "{reply}");
+    assert_eq!(sessions[0]["role"], "delegated", "{reply}");
+    assert_eq!(sessions[0]["registered_at_ms"], 710, "{reply}");
+    assert_eq!(sessions[1]["session"], "roles-head", "{reply}");
+    assert!(
+        sessions[1].get("role").is_none(),
+        "head row must omit role, never null: {reply}"
+    );
+    assert_eq!(sessions[1]["registered_at_ms"], 700, "{reply}");
+    assert!(reply["result"]["next_cursor"].is_null(), "{reply}");
+    published_file(
+        "agent-sessions-v1",
+        "sessions-open-roles.json",
+        vec![record],
+    );
+}
+
+/// The same head/delegated pair behind `agent.sessions_watch`: the opening
+/// resync lists both rows, then ending the delegated session reports it as
+/// removed under the open-only filter.
+#[tokio::test(start_paused = true)]
+async fn session_roles_watch_records_match_published_file() {
+    use async_trait::async_trait;
+    use tokio::sync::mpsc;
+
+    struct RolesWatchSink {
+        sender: mpsc::UnboundedSender<Vec<u8>>,
+        cancel: tokio::sync::watch::Sender<bool>,
+    }
+
+    #[async_trait]
+    impl crate::watches::WatchTransport for RolesWatchSink {
+        async fn emit(&self, body: Vec<u8>) -> Result<(), crate::HandlerError> {
+            self.sender.send(body).unwrap();
+            Ok(())
+        }
+        async fn ended(&self) {
+            let _ = self.cancel.subscribe().wait_for(|value| *value).await;
+        }
+    }
+
+    async fn pending(future: std::pin::Pin<&mut impl std::future::Future>) {
+        let mut future = future;
+        loop {
+            std::future::poll_fn(|cx| {
+                assert!(
+                    future.as_mut().poll(cx).is_pending(),
+                    "watch ended unexpectedly"
+                );
+                std::task::Poll::Ready(())
+            })
+            .await;
+            if crate::agent_reads::READS_IN_FLIGHT.with(std::cell::Cell::get) == 0 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn debounce(future: std::pin::Pin<&mut impl std::future::Future>) {
+        let mut future = future;
+        pending(future.as_mut()).await;
+        tokio::time::advance(std::time::Duration::from_millis(200)).await;
+        pending(future).await;
+    }
+
+    fn notice(receiver: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> (String, Value) {
+        let body = receiver.try_recv().expect("watch notice");
+        assert!(body.len() <= 192 * 1024);
+        let text = String::from_utf8(body).unwrap();
+        let decoded: Value = serde_json::from_str(&text).unwrap();
+        (text, decoded)
+    }
+
+    let mut fixture = SessionFixture::new("served-session-roles-watch").await;
+    let source = fixture.snapshot();
+    seed_agent(&source, SESSION_AGENT, "Session Agent", None, false, false);
+    drop(source);
+    assert!(matches!(
+        fixture.import().await,
+        HandlerOutcome::Response(_)
+    ));
+    let head = json!({
+        "agent_id": SESSION_AGENT,
+        "ref_kind": "broca-session",
+        "ref": "roles-head-ref",
+        "harness": "broca",
+        "session_id": "roles-head",
+        "runner": "broca",
+        "project_root": "/fixture/project"
+    });
+    let (_, head_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.register_session",
+            head,
+        )
+        .await;
+    assert!(
+        head_reply["result"].get("role").is_none(),
+        "head register reply must omit role: {head_reply}"
+    );
+    fixture.handler.clock = || 710;
+    let delegated = json!({
+        "agent_id": SESSION_AGENT,
+        "ref_kind": "broca-session",
+        "ref": "roles-delegated-ref",
+        "harness": "broca",
+        "session_id": "roles-delegated",
+        "runner": "broca",
+        "project_root": "/fixture/project",
+        "role": "delegated"
+    });
+    let (_, delegated_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.register_session",
+            delegated,
+        )
+        .await;
+    assert_eq!(
+        delegated_reply["result"]["role"], "delegated",
+        "{delegated_reply}"
+    );
+    let params = json!({"agent_id": SESSION_AGENT, "open": true});
+    fixture.handler.clock = || 720;
+    let body =
+        serde_json::to_vec(&json!({"method": "agent.sessions_watch", "params": params})).unwrap();
+    let (sink, mut receiver) = {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (cancel, _) = tokio::sync::watch::channel(false);
+        (RolesWatchSink { sender, cancel }, receiver)
+    };
+    let watch = fixture.handler.serve_watch(&sink, &body, SESSION_READER);
+    tokio::pin!(watch);
+    pending(watch.as_mut()).await;
+    let (resync_text, resync) = notice(&mut receiver);
+    assert_eq!(resync["kind"], "resync", "{resync}");
+    let sessions = resync["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{resync}");
+    assert_eq!(sessions[0]["session"], "roles-delegated", "{resync}");
+    assert_eq!(sessions[0]["role"], "delegated", "{resync}");
+    assert_eq!(sessions[0]["registered_at_ms"], 710, "{resync}");
+    assert_eq!(sessions[1]["session"], "roles-head", "{resync}");
+    assert!(
+        sessions[1].get("role").is_none(),
+        "head row must omit role, never null: {resync}"
+    );
+    assert_eq!(sessions[1]["registered_at_ms"], 700, "{resync}");
+    let (_, end_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness": "broca", "session": "roles-delegated"}),
+        )
+        .await;
+    assert_eq!(
+        end_reply,
+        json!({"result": {"found": true, "ended_at_ms": 720}}),
+        "{end_reply}"
+    );
+    debounce(watch.as_mut()).await;
+    let (changes_text, changes) = notice(&mut receiver);
+    assert_eq!(changes["kind"], "changes", "{changes}");
+    assert_eq!(changes["sessions"], json!([]), "{changes}");
+    assert_eq!(
+        changes["removed"],
+        json!([{"harness": "broca", "session": "roles-delegated"}]),
+        "{changes}"
+    );
+    assert!(
+        matches!(receiver.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "watch emitted more than one change notice"
+    );
+    sink.cancel.send_replace(true);
+    assert!(matches!(watch.await, HandlerOutcome::Streamed));
+    let frames = format!(
+        "{{\"type\":\"StreamData\",\"body\":{resync_text}}},{{\"type\":\"StreamData\",\"body\":{changes_text}}}",
+    );
+    let record = format!(
+        "  {{\"op\":{},\"request\":{},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":\"callosum\"}},\"frames\":[{frames}]}}",
+        json!("agent.sessions_watch"),
+        params,
+    );
+    published_file(
+        "agent-sessions-v1",
+        "sessions-watch-roles.json",
+        vec![record],
+    );
+}
+
 #[test]
 fn session_role_round_trips_through_published_identity_types() {
     // Readers that re-encode replies (Magic Context's strict context reader)
