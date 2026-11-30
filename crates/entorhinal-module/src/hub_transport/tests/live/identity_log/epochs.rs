@@ -323,22 +323,44 @@ impl EpochNode {
     }
 
     fn watch(&self) -> WatchTask {
+        self.watch_with_startup_observer(None)
+    }
+
+    fn watch_with_startup_observer(&self, settled: Option<oneshot::Sender<()>>) -> WatchTask {
+        let wait_for_history = settled.is_some();
         let leaf = self.node.leaf.clone();
         let feed = Feed::epoch(self.node.handler.health.clone(), move |_| {
             let leaf = leaf.clone();
             async move {
-                Binding {
+                let own_box = leaf.box_id.to_string();
+                let binding = Binding {
                     session: leaf.session(),
                     changes: None,
+                };
+                if !wait_for_history {
+                    return binding.epoch_watch(&own_box).await;
                 }
-                .epoch_watch(&leaf.box_id.to_string())
-                .await
+                // The idle test seeds the bucket before watching. Wait for the
+                // last history entry rather than reporting an empty catch-up.
+                let kv = binding.session.kv().await?;
+                let watch = kv
+                    .watch_many_with_history([
+                        "epoch".to_owned(),
+                        "wrapreq.*".to_owned(),
+                        format!("wrapjoin.{own_box}.*"),
+                        format!("wrap.*.*.{own_box}"),
+                    ])
+                    .await
+                    .map_err(|error| Failure::kind("kv_watch", error.kind()))?;
+                Ok(Subscription::new(None, test_snapshot(watch, false)))
             }
         })
         .with_durable_cursor();
         let controller = self.controller.clone();
         WatchTask(tokio::spawn(async move {
-            controller.watch_for(feed, Duration::from_millis(750)).await;
+            controller
+                .watch_for(feed, Duration::from_millis(750), settled)
+                .await;
         }))
     }
 
