@@ -1875,6 +1875,7 @@ mod tests {
             "context.session",
             "workspace.document",
             "catalog.registry_list",
+            "catalog.defaults",
             "catalog.read_blob",
             "catalog.agent_generation",
             "permissions.list",

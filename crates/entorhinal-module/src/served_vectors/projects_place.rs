@@ -794,6 +794,197 @@ async fn project_writes_match_published_file() {
     f.publish("project-writes.json");
 }
 
+#[tokio::test]
+async fn domain_writes_match_published_file() {
+    const SET_DOMAIN: &str = "project.set_domain";
+    let mut f = Place::new("served-projects-place-domain").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+
+    for (case, domain) in [
+        ("set-domain", Some("@example/cartography")),
+        ("change-domain", Some("@example/navigation")),
+        ("clear-domain", None),
+    ] {
+        let params = json!({"project_id":PROJECT,"domain":domain,"request_key":case});
+        let outcome = f
+            .during_prompt(SET_DOMAIN, params.clone(), async { Some(Ok(())) })
+            .await;
+        let reply = f.record_outcome(case, DIRECT, SET_DOMAIN, params, None, outcome);
+        assert_eq!(reply["result"].get("domain"), Some(&json!(domain)));
+    }
+
+    for (case, project, domain, code) in [
+        (
+            "unknown-project",
+            MISSING,
+            "@example/cartography",
+            "project_unknown",
+        ),
+        ("invalid-domain", PROJECT, "cartography", "invalid_domain"),
+    ] {
+        f.record(
+            case,
+            DIRECT,
+            SET_DOMAIN,
+            json!({
+                "project_id":project,"domain":domain,"request_key":case,
+            }),
+            Some(code),
+        )
+        .await;
+    }
+
+    let params = json!({"project_id":PROJECT,"domain":"@example/cartography","request_key":"restore-domain"});
+    let cancelled = f
+        .during_prompt(SET_DOMAIN, params.clone(), async {
+            Some(Err(OperatorConfirmError::Declined))
+        })
+        .await;
+    f.record_outcome(
+        "domain-cancel",
+        DIRECT,
+        SET_DOMAIN,
+        params.clone(),
+        Some("operator_declined"),
+        cancelled,
+    );
+
+    let stale = f
+        .during_prompt(SET_DOMAIN, params.clone(), async {
+            // The confirmation names the project, so a concurrent rename invalidates it.
+            f.store()
+                .with_principal("direct")
+                .register_at(
+                    entorhinal_core::RegisterRequest {
+                        project_id: Some(PROJECT.into()),
+                        name: "Atlas Maps".into(),
+                        ..Default::default()
+                    },
+                    700,
+                )
+                .unwrap();
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "domain-stale",
+        DIRECT,
+        SET_DOMAIN,
+        params,
+        Some("operator_approval_stale"),
+        stale,
+    );
+
+    f.publish("domain-writes.json");
+}
+
+#[tokio::test]
+async fn catalog_defaults_matches_published_file() {
+    const METHOD: &str = "catalog.defaults";
+    const REGISTRY: &str = "https://catalog.cortexkit.io";
+    let mut f = Place::new("served-projects-place-defaults").await;
+    let store = f.store();
+    if let Some(url) = store.catalog_registry_for_scope("@cortexkit").unwrap() {
+        store.catalog_registry_remove(&url).unwrap();
+    }
+    let empty = f
+        .record("no-held-defaults", DIRECT, METHOD, json!({}), None)
+        .await;
+    assert_eq!(empty["result"], json!({"registry":null,"defaults":[]}));
+
+    let vectors = super::project_pack_defaults_tests::defaults_vectors();
+    let genesis = &vectors["key_chain"]["keys"][0];
+    let key = &genesis["statement"];
+    store
+        .catalog_registry_add(
+            REGISTRY,
+            &["@cortexkit".into()],
+            false,
+            key["key_id"].as_str().unwrap(),
+            key["public_key"].as_str().unwrap(),
+            700,
+        )
+        .unwrap();
+    assert_eq!(
+        f.fixture.success(READER, METHOD, json!({})).await,
+        empty["result"]
+    );
+    let registry = store
+        .catalog_registries()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.url == REGISTRY)
+        .unwrap();
+    let http = &vectors["cases"]["two_domains"]["http"];
+    store
+        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None, genesis)
+        .unwrap();
+
+    let held = f
+        .record("verified-defaults", READER, METHOD, json!({}), None)
+        .await;
+    assert_eq!(
+        held["result"],
+        json!({
+            "registry":REGISTRY,"seq":1,"issued_at":"2030-10-08T09:00:00Z",
+            "defaults":[
+                {"domain":"@cortexkit/domain-research","pack":"@cortexkit/memory-research"},
+                {"domain":"@cortexkit/domain-software","pack":"@cortexkit/memory-swe"},
+            ],
+        })
+    );
+    f.publish("catalog-defaults.json");
+}
+
+#[tokio::test]
+async fn pack_request_keys_match_published_file() {
+    use super::project_pack_tests::{connect, registry, PACK};
+    use crate::project_pack::SET;
+
+    let mut f = Place::new("served-projects-place-pack-keys").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+    let (registry, pack) = registry().await;
+    connect(&mut f.fixture.handler, &registry);
+
+    let args = |key: &str, version: &str| {
+        json!({
+            "project_id":PROJECT,"name":PACK,"version":version,"request_key":key,
+        })
+    };
+    let committed = f
+        .fixture
+        .success(DIRECT, SET, args("pack-key", "1.0.0"))
+        .await;
+    assert_eq!(committed["pack"], pack);
+    f.record(
+        "set-pack-changed-arguments",
+        DIRECT,
+        SET,
+        args("pack-key", "2.0.0"),
+        Some("request_key_conflict"),
+    )
+    .await;
+
+    f.fixture
+        .success(
+            CORE,
+            "project.set_domain",
+            json!({
+                "project_id":PROJECT,"domain":"@example/cartography","request_key":"domain-key",
+            }),
+        )
+        .await;
+    f.record(
+        "set-pack-key-from-different-op",
+        DIRECT,
+        SET,
+        args("domain-key", "1.0.0"),
+        Some("request_key_reused_across_ops"),
+    )
+    .await;
+    f.publish("pack-request-keys.json");
+}
+
 fn replace_checkout_token(root: &str) {
     std::fs::write(
         Path::new(root).join(".git/cortexkit-root-incarnation"),

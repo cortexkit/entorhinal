@@ -1,0 +1,4 @@
+[
+  {"case":"no-held-defaults","request":{"method":"catalog.defaults","params":{}},"principal":{"kind":"direct"},"reply":{"result":{"defaults":[],"registry":null}}},
+  {"case":"verified-defaults","request":{"method":"catalog.defaults","params":{}},"principal":{"kind":"reserved","moduleId":"phone"},"reply":{"result":{"defaults":[{"domain":"@cortexkit/domain-research","pack":"@cortexkit/memory-research"},{"domain":"@cortexkit/domain-software","pack":"@cortexkit/memory-swe"}],"issued_at":"2030-10-08T09:00:00Z","registry":"https://catalog.cortexkit.io","seq":1}}}
+]

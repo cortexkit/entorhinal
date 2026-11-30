@@ -401,6 +401,7 @@ workspace documents, coherent reads, digest encodings and fleet upgrade order.
 | `workspace.document` | query | any | Read an accepted revision, latest by default. |
 | `context.project` | query | any | Resolve a folder and read its memory policy, document metadata, membership digest and stamp in one snapshot. |
 | `context.session` | query | any | Read agent resolution, memory/persona pins, catalog generations, whereabouts and stamp in one snapshot. |
+| `catalog.defaults {}` | query | any | Read the held, verified `@cortexkit` defaults statement from the local read connection, without contacting the registry. Returns `{registry, seq, issued_at, defaults: [{domain, pack}]}` sorted by domain, or `{registry: null, defaults: []}` when no statement is held. |
 
 Direct `register` also asks for operator confirmation when a supplied domain differs from
 the stored value (including a new project's first domain). Omission or the same

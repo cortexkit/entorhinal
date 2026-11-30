@@ -27,6 +27,8 @@ and neither a domain nor a pack. Its domain and pack reads return
 | Search by name and folder | `enumerate` | Filter the returned `.name` and `.roots[*]` locally; the unfiltered call sends `{}` |
 | Project domain | `context.project` | `$.result.domain`, with `$.result.project_id` identifying the project; the request uses `folder` |
 | Project memory pack | `project.get_pack` | `$.result.state`, `.pack`, `.local`, `.status`; the request uses `project_id` |
+| Pick a domain | `catalog.defaults` | `$.result.defaults[*].domain`; entries are sorted by domain |
+| Default pack for a domain | `catalog.defaults` | `$.result.defaults[*].pack` on the entry with the selected `.domain` |
 | Workspace head | `agent.fleet_identity` | `$.result.agents[*]` with `.role == "workspace_head"` and `.workspace.id` matching `workspaceId`; use `.agentId` and `.displayName` |
 | Project head and hirees | `agent.fleet_identity` | `$.result.agents[*]` with `.project.id` matching `projectId`; show `.role == "head"` first, then `.role == "hiree"` in the same project, using `.agentId` and `.displayName` |
 
@@ -37,12 +39,18 @@ link. No watch is a notification that the `enumerate` list changed.
 `agent.fleet_identity_watch` covers fleet identity, not the project and
 workspace listing. Re-read `enumerate` to refresh that listing.
 
+[`catalog-defaults.json`](catalog-defaults.json) shows `catalog.defaults {}`
+both without a held statement and with a verified statement from the
+`@cortexkit` registry. The query never fetches a list. No read browses packs
+beyond the defaults; `project.get_pack` reports `.local` for the project's
+actual pack, not for a defaults entry.
+
 ## Writes and admission
 
 A plain local `Direct` bind is sufficient for the admitted operations below.
-Entorhinal does not require a daemon application stamp. A presence prompt is
-separate from route admission. The four list reads also admit ordinary
-non-Direct principals and do not prompt.
+Entorhinal does not require a daemon application stamp. An admitted write may
+still require a presence prompt before it can commit. The list reads and
+`catalog.defaults` also admit non-Direct principals and do not prompt.
 
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
@@ -52,6 +60,9 @@ non-Direct principals and do not prompt.
 | Assign or move a project | `assign_workspace` | Direct; prompts when carrying live agent name claims. The reserved executive (`prefrontal`) may write without prompting. | Assign and move; unknown project, conflicting agent name, stale approval, and an unrelated reserved principal refused |
 | Clear project placement | No method | Not supported | `assign_workspace` requires a string `workspaceId`; `null` gets `invalid_params`. An empty string is not a clear operation and should not be sent. |
 | Set or clear a workspace folder | `set_workspace_root` | Direct only; prompts on set, not clear | Set and clear (`root: null`); non-Direct, unknown workspace, relative/missing path, path naming a file, and stale approval |
+| Change domain | `project.set_domain` | Direct with presence, or reserved executive without presence | [Set, change, clear (`domain: null`), unknown project, invalid domain, stale approval, and cancellation](domain-writes.json). A non-null domain must be a canonical catalog package name (`@scope/name`). |
+| Change pack (set) | `project.set_pack` | Direct only; prompts before a change | Existing [confirmed set reply](../memory-pack-v1/set-pack-reply.json) and [pre-confirmation refusals](../memory-pack-v1/README.md). [Request-key refusals](pack-request-keys.json) cover changed arguments (`request_key_conflict`) and a key already used by another operation (`request_key_reused_across_ops`). |
+| Change pack (clear) | `project.clear_pack` | Direct only; prompts before a change | Existing [confirmed clear reply](../memory-pack-v1/clear-pack-reply.json). An already-unset pack is a no-op. |
 | Rename an Alfonso | `agent.rename` | Direct with presence, or reserved executive without presence | Confirmed rename; unknown or retired agent, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
 | Retire an Alfonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired agent succeeds with the same `gone` value and a new generation. Unknown agent, stale approval, and unrelated reserved principal refused. |
 | Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Reserved executive only | Direct gets `direct_identity_write_not_admitted` before validation of the avatar `type` or the character count of its encoded `genome` string. No Direct success, stale approval, or avatar validation outcomes are reachable on this method. |
@@ -76,9 +87,8 @@ project and agent IDs, and writes fixed checkout markers. To make records
 portable, it substitutes
 `/fixture/...` paths, fixed filesystem IDs, and fixed registration epochs for
 the corresponding scratch values without reserializing the served reply.
-`project-writes.json` and `alfonso-writes.json` use separate scratch stores
-from the list and each other. `SHA256SUMS` lists the digests of the JSON
-files relative to this directory.
+Each JSON file uses a separate scratch store. `SHA256SUMS` lists the digests
+of the JSON files relative to this directory.
 
 From the repository root, regenerate with:
 
