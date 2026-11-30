@@ -191,7 +191,36 @@ impl Worker {
         }))
         .await
         .map_err(|e| e.code)?;
-        self.scopes(scopes).await
+        let statuses = self.scopes(scopes).await;
+        let defaults = self.defaults().await;
+        statuses.and(defaults)
+    }
+
+    async fn defaults(&self) -> Result<(), &'static str> {
+        let store = self.store().ok_or("store_unavailable")?;
+        let sources = self.sources.clone();
+        let trust = crate::catalog_sql::run(self.sql.tracked(move || {
+            use entorhinal_core::catalog_defaults::SCOPE;
+            if store
+                .catalog_defaults()
+                .map_err(|error| {
+                    crate::catalog_blob::CatalogError::new("storage_error", error.to_string())
+                })?
+                .is_none()
+            {
+                return Ok(None);
+            }
+            sources(store, SCOPE).map(Some)
+        }))
+        .await
+        .map_err(|error| error.code)?;
+        if let Some(mut trust) = trust {
+            trust.use_weak_store(self.store.clone());
+            trust.sql = self.sql.clone();
+            trust.clock = self.clock;
+            trust.poll_defaults().await.map_err(|error| error.code())?;
+        }
+        Ok(())
     }
     async fn fast_scopes(&self) -> Result<Vec<String>, &'static str> {
         let store = self.store().ok_or("store_unavailable")?;

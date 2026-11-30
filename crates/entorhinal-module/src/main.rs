@@ -761,6 +761,8 @@ const MUTATING_METHODS: &[&str] = &[
     "project.set_domain",
     project_pack::SET,
     project_pack::CLEAR,
+    project_pack::SET_DEFAULT,
+    project_pack::SEED,
     "workspace.set_document",
     "agent.repair_workspaces",
     "agent.apply_avatar_manifest",
@@ -911,6 +913,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || catalog_ops::WRITES.contains(&method)
         || method == catalog_publish::PUBLISH
         || method == catalog_seed::SEED
+        || matches!(method, project_pack::PREVIEW_SEED | project_pack::SEED)
     {
         return match principal {
             Some(Principal::Direct) => Ok(()),
@@ -1690,6 +1693,12 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == project_pack::PREVIEW_SEED {
+            return match self.preview_pack_seed(request.params, key, received).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if !MUTATING_METHODS.contains(&request.method.as_str()) {
             return self.handle_request_wait(body, key).await;
         }
@@ -1698,6 +1707,8 @@ impl ProjectsHandler {
                 .await
         } else if request.method == "agent.dispose_many" {
             self.dispose_many(request.params, key, received).await
+        } else if request.method == project_pack::SEED {
+            self.seed_packs(request.params, key, received).await
         } else if request.method == catalog_publish::PUBLISH {
             self.catalog_publish(request.params, key, received).await
         } else if request.method == catalog_seed::SEED {
@@ -1851,6 +1862,12 @@ impl ProjectsHandler {
                 self.memory_read(method, request.params)
             }
             project_pack::GET => self.project_pack_read(request.params),
+            project_pack::PREVIEW_SEED | project_pack::SEED | project_pack::SET_DEFAULT => {
+                Err(HandlerError::new(
+                    "served_path_required",
+                    "default pack operations require the asynchronous served path",
+                ))
+            }
             method if memory_context::WRITES.contains(&method) => {
                 self.memory_write(method, request.params, &principal)
             }
@@ -2545,6 +2562,9 @@ fn manifest() -> ModuleManifest {
                 management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct requires operator confirmation, executive may relay."),
                 management_operation(project_pack::GET, ManagementOperationKind::Query, "Read the recorded memory pack and machine-local availability for a project."),
                 management_operation(project_pack::SET, ManagementOperationKind::Mutate, "Verify and set an exact project memory pack after Direct operator confirmation."),
+                management_operation(project_pack::SET_DEFAULT, ManagementOperationKind::Mutate, "Record the signed first-party default for a project that has a domain and no pack record, without a prompt."),
+                management_operation(project_pack::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with a domain and no pack record, with each eligible default or skip reason and the plan digest."),
+                management_operation(project_pack::SEED, ManagementOperationKind::Mutate, "Record defaults from an unchanged preview after one Direct operator confirmation."),
                 management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after Direct operator confirmation."),
                 management_operation("workspace.set_document", ManagementOperationKind::Mutate, "Accept a versioned workspace charter and document with optimistic revision checking (confirmed Direct only)."),
                 management_operation("workspace.document", ManagementOperationKind::Query, "Read one accepted workspace document revision, latest when omitted."),
@@ -3602,6 +3622,7 @@ mod tests {
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
                 || *method == catalog_seed::SEED
+                || *method == project_pack::SEED
             {
                 assert_eq!(executive.unwrap_err().code, "write_not_permitted");
             } else if matches!(

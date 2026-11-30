@@ -124,7 +124,7 @@ The operation travels in the shared identity log but is excluded from
 | `consent_grant`, `consent_request`, `consent_write_plan`, `consent_feed_cursor` | Consent state. |
 | `agent_audit` | The agent tool audit. |
 | `project_hire_cap` | Per-project hire caps. No row means the default of 10. |
-| `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and publisher authority. |
+| `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
 | `catalog_plan`, `catalog_generation`, `catalog_transition` | Local catalog preparation, activation and transition receipts (each applied plan or generation transition's argument digest and original result, so a repeat returns the same result); never journaled or exported. |
 
 Tests: `consent_state_is_local_persistent_and_not_rebuilt_or_exported`,

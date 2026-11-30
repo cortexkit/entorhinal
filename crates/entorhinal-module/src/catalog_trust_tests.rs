@@ -294,7 +294,7 @@ async fn registry_removal_preserves_status_history_and_explains_repin() {
     assert_eq!(wire.code, "registry_has_status");
     assert!(wire
         .message
-        .contains("status history that protects against rollback"));
+        .contains("discard accepted status or defaults history and allow rollback"));
     assert!(wire.message.contains("ck packages registry repin"));
     assert_eq!(store.catalog_registries().unwrap(), keys);
     assert_eq!(

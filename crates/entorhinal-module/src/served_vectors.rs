@@ -6105,6 +6105,9 @@ async fn memory_pack_v1_records_match_published_files() {
 #[path = "project_pack_tests.rs"]
 pub(crate) mod project_pack_tests;
 
+#[path = "project_pack_defaults_tests.rs"]
+mod project_pack_defaults_tests;
+
 #[test]
 fn memory_pack_v1_checksums_match_published_files() {
     let directory =
@@ -6117,6 +6120,11 @@ fn memory_pack_v1_checksums_match_published_files() {
         "project-pack-set-local.json",
         "project-pack-set-missing.json",
         "project-pack-unset.json",
+        "seed-packs-reply.json",
+        "set-default-pack-already-set.json",
+        "set-default-pack-no-default.json",
+        "set-default-pack-no-domain.json",
+        "set-default-pack-reply.json",
         "set-pack-blocked-version.json",
         "set-pack-not-project-pack.json",
         "set-pack-reply.json",

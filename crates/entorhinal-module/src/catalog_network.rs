@@ -160,6 +160,7 @@ pub(crate) struct RegistryReply {
     pub bytes: Vec<u8>,
     pub etag: Option<String>,
     pub not_modified: bool,
+    pub unset: bool,
 }
 #[allow(dead_code)]
 impl RegistryClient {
@@ -255,7 +256,24 @@ impl RegistryClient {
     ) -> Result<RegistryReply, NetworkError> {
         tokio::time::timeout(
             self.limits.json_timeout,
-            self.download_reply(path, self.limits.json_bytes, "json_too_large", etag),
+            self.download_reply(path, self.limits.json_bytes, "json_too_large", etag, false),
+        )
+        .await
+        .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))?
+    }
+    pub(crate) async fn fetch_defaults(
+        &self,
+        etag: Option<&str>,
+    ) -> Result<RegistryReply, NetworkError> {
+        tokio::time::timeout(
+            self.limits.json_timeout,
+            self.download_reply(
+                "v1/registry/defaults",
+                self.limits.json_bytes,
+                "json_too_large",
+                etag,
+                true,
+            ),
         )
         .await
         .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))?
@@ -321,7 +339,10 @@ impl RegistryClient {
         cap: usize,
         cap_code: &'static str,
     ) -> Result<Vec<u8>, NetworkError> {
-        Ok(self.download_reply(path, cap, cap_code, None).await?.bytes)
+        Ok(self
+            .download_reply(path, cap, cap_code, None, false)
+            .await?
+            .bytes)
     }
     async fn download_reply(
         &self,
@@ -329,6 +350,7 @@ impl RegistryClient {
         cap: usize,
         cap_code: &'static str,
         etag: Option<&str>,
+        defaults: bool,
     ) -> Result<RegistryReply, NetworkError> {
         let mut base = self.registry.clone();
         base.set_path(&format!("{}/", base.path().trim_end_matches('/')));
@@ -355,6 +377,7 @@ impl RegistryClient {
                     bytes: vec![],
                     etag: etag.map(str::to_string),
                     not_modified: true,
+                    unset: false,
                 });
             }
             if response.status().is_redirection() {
@@ -375,6 +398,23 @@ impl RegistryClient {
                 continue;
             }
             let status = response.status();
+            if defaults && status == reqwest::StatusCode::NOT_FOUND {
+                let bytes = Self::read_reply(response, cap, cap_code).await?;
+                if std::str::from_utf8(&bytes)
+                    .is_ok_and(entorhinal_catalog::defaults::is_unset_reply)
+                {
+                    return Ok(RegistryReply {
+                        bytes: vec![],
+                        etag: None,
+                        not_modified: false,
+                        unset: true,
+                    });
+                }
+                return Err(NetworkError::new(
+                    "registry_http_error",
+                    format!("HTTP {status}"),
+                ));
+            }
             if !status.is_success() {
                 let retry = retry_after(
                     response.headers().get(reqwest::header::RETRY_AFTER),
@@ -414,6 +454,12 @@ impl RegistryClient {
                     format!("HTTP {status}"),
                 ));
             }
+            if defaults && status != reqwest::StatusCode::OK {
+                return Err(NetworkError::new(
+                    "registry_http_error",
+                    format!("HTTP {status}"),
+                ));
+            }
             let etag = response
                 .headers()
                 .get(reqwest::header::ETAG)
@@ -424,6 +470,7 @@ impl RegistryClient {
                 bytes: Self::read_reply(response, cap, cap_code).await?,
                 etag,
                 not_modified: false,
+                unset: false,
             });
         }
         Err(NetworkError::new(

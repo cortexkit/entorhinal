@@ -220,6 +220,26 @@ Both writes use `project_pack.set` in the shared log; a clear carries
 `pack: null`. Use `ck projects pack show|clear <project-id>` or
 `ck projects pack set <project-id> <name[@version]>`.
 
+`project.set_default_pack` needs no prompt and accepts only `reserved:prefrontal`
+and `Direct`. It records the signed default for a project with a domain and no
+pack record. A match requires the newest non-blocked version to be certified
+against the CortexKit root, have project role, and list the domain in
+`default_for`. It never replaces a record, even if the registry changes the
+default. `no_domain`, `pack_already_set`, and `no_default_pack` explain why no
+record was written. If the registry or archive cannot be reached, it keeps the
+catalog network refusal (for example, `registry_transport`, `registry_timeout`,
+or `status_unavailable`) instead of treating the check as `no_default_pack`.
+A repeat with the same request key returns the cached reply
+without writing. The shared record uses `set_by: "project.set_default_pack"`.
+
+`ck projects pack seed` prints every project with a domain and no pack record,
+including the default it would record or the reason it would skip that project.
+It submits the preview's digest; if the plan changed, the module refuses
+`operator_approval_stale` before prompting. One Direct presence prompt approves
+the unchanged plan. Each approved row is a separate shared write that still
+refuses to replace a pack set in the meantime. A plan with no eligible projects
+prints “nothing to seed” and does not prompt.
+
 | Operation | Kind | What it does |
 |---|---|---|
 | `resolve` | query | Resolve a filesystem path to its registered or implicit project identity. |
@@ -232,6 +252,7 @@ Both writes use `project_pack.set` in the shared log; a clear carries
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
+| `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write after confirmation, or clear it with `root: null` without a prompt. |
@@ -242,6 +263,8 @@ Both writes use `project_pack.set` in the shared log; a clear carries
 | `remove` | mutate | Remove a project registration; its id stops resolving. |
 | `set_pack` | mutate | Set the verified memory pack for `{request_key, project_id, name, version?}` after confirmation. |
 | `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` after confirmation. |
+| `set_default_pack` | mutate | Record an eligible signed default for `{request_key, project_id}`, with no prompt and no replacement. |
+| `seed_packs` | mutate | Direct only. Confirm the preview identified by `{request_key, plan_digest}` once and report each row. |
 | `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. |
 | `refresh_root_key` | mutate | Fill a registered root's missing repository key from its current owned remotes, preserving its binding and approval. |
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |

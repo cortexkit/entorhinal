@@ -164,11 +164,12 @@ impl RegistryStore {
     }
     pub fn catalog_registry_remove(&self, url: &str) -> Result<(), CatalogWriteError> {
         self.catalog_transaction(|tx| {
-            // Removing the signer chain would also erase accepted status history
-            // through cascading deletes, allowing old replies to undo revocations.
+            // Removing the signer chain would erase accepted history and allow
+            // old replies to undo revocations or restore superseded defaults.
             let has_status: bool = tx
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM catalog_status WHERE registry_url=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM catalog_status WHERE registry_url=?1)
+                         OR EXISTS(SELECT 1 FROM catalog_defaults WHERE registry_url=?1)",
                     [url],
                     |r| r.get(0),
                 )

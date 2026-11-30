@@ -249,7 +249,7 @@ impl ProjectsHandler {
         self.attach_incarnation(super::encode_result(report)?)
     }
 
-    async fn confirm_agent_batch(
+    pub(super) async fn confirm_agent_batch(
         &self,
         summary: &str,
         key: RouteKey,
@@ -1542,6 +1542,7 @@ pub(crate) mod tests {
                         || *method == "workspace.set_document"
                         || crate::hub_move::WRITES.contains(method)
                         || *method == crate::hub_join::APPLY
+                        || *method == crate::project_pack::SEED
                         || crate::catalog_ops::WRITES
                             .iter()
                             .chain(std::iter::once(&crate::catalog_publish::PUBLISH))

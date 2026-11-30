@@ -589,6 +589,28 @@ async fn gated_http_holds_neither_store_nor_handler_lease() {
 async fn hello_ack_starts_catalog_poll_once() {
     use subc_client_rs::ModuleHandler;
     let f = Fixture::new().await;
+    let builtin = crate::catalog_trust::CORTEXKIT_REGISTRY;
+    assert!(f
+        .slot
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .catalog_registry_bootstrap(
+            builtin.url,
+            builtin.scope,
+            builtin.key_id,
+            builtin.public_key,
+            clock(),
+        )
+        .unwrap());
+    f.fake.serve(
+        "/v1/registry/defaults",
+        Reply {
+            status: 404,
+            ..Reply::bytes(json!({"error":{"code":"defaults_unset"}}).to_string())
+        },
+    );
     let sources = f.worker().sources;
     f.slot.lock().unwrap().take();
     let mut handler = ProjectsHandler::with_runtime("0123456789abcdef".into(), clock);
@@ -599,6 +621,16 @@ async fn hello_ack_starts_catalog_poll_once() {
         .await;
     let first = completed_pass(&mut completions, 1, Ok(())).await;
     assert_eq!(first["catalogScopesPolled"], 1);
+    assert_eq!(
+        f.fake
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.as_str() == "/v1/registry/defaults")
+            .count(),
+        1
+    );
     handler.start_catalog_poll();
     assert_eq!(handler.health.catalog.report()["catalogScopesPolled"], 1);
     assert_eq!(

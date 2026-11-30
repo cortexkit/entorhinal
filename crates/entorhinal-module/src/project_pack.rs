@@ -5,6 +5,7 @@ use super::{
 use super::{encode_result, invalid_params, HandlerError, ProjectsHandler};
 use entorhinal_catalog::{names, semver::Version};
 use entorhinal_core::{
+    project_pack::defaults::{no_default, DefaultPrecheck, DefaultRequest, DefaultTarget},
     project_pack::{PackIdentity, Precheck, Request, SetRequest},
     RegistryStore,
 };
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub(super) const GET: &str = "project.get_pack";
 pub(super) const SET: &str = "project.set_pack";
 pub(super) const CLEAR: &str = "project.clear_pack";
+pub(super) use entorhinal_core::project_pack::defaults::SET_DEFAULT;
 pub(super) const CONFIRMED: &[&str] = &[SET, CLEAR];
 
 #[derive(Deserialize)]
@@ -72,24 +74,8 @@ impl ProjectsHandler {
         if let Some(version) = &req.version {
             return fetch(&mut trust, &req.name, version, None).await;
         }
-        let mut versions = trust
-            .versions(&req.name)
-            .await?
-            .into_iter()
-            .map(|text| text.parse::<Version>().map(|version| (version, text)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| {
-                HandlerError::new("invalid_reply", "registry listed an invalid version")
-            })?;
-        if versions.len() > 1024 {
-            return Err(HandlerError::new(
-                "resolution_limit",
-                "too many candidate versions",
-            ));
-        }
-        versions.sort_unstable();
         let mut blocked = None;
-        for (_, version) in versions.into_iter().rev() {
+        for (_, version) in version_order(&trust, &req.name).await? {
             match fetch(&mut trust, &req.name, &version, None).await {
                 Err(error)
                     if matches!(
@@ -104,6 +90,85 @@ impl ProjectsHandler {
         }
         Err(blocked.unwrap_or_else(|| HandlerError::new("version_unknown", "no version served")))
     }
+
+    pub(super) async fn precheck_default(
+        &self,
+        req: DefaultRequest,
+    ) -> Result<DefaultPrecheck, HandlerError> {
+        let db = self.with_store(|s| Ok(s.clone()))?;
+        catalog_sql::run(
+            self.catalog_sql
+                .tracked(move || Ok(db.precheck_project_default(&req)?)),
+        )
+        .await
+    }
+
+    pub(super) async fn resolve_default(
+        &self,
+        target: &DefaultTarget,
+    ) -> Result<PackIdentity, HandlerError> {
+        let mut trust = open_trust(
+            Arc::downgrade(&self.store),
+            &self.catalog_agent.sources,
+            &self.catalog_sql,
+            self.clock,
+            &target.pack_name,
+        )
+        .await?;
+        catalog_agent::refresh(&mut trust)
+            .await
+            .map_err(default_resolution_error)?;
+        for (_, version) in version_order(&trust, &target.pack_name)
+            .await
+            .map_err(default_resolution_error)?
+        {
+            match trust.verify_default_pack(target, &version).await {
+                Err(error) if matches!(error.code(), "version_revoked" | "version_tombstoned") => {
+                    continue
+                }
+                // Do not try an older version when the newest non-blocked pack fails a trust or manifest check.
+                Err(error) => return Err(default_resolution_error(error.into())),
+                Ok(package) => return Ok(PackIdentity::from_verified(&package)?),
+            }
+        }
+        Err(no_default().into())
+    }
+}
+
+fn default_resolution_error(error: HandlerError) -> HandlerError {
+    // Failure to contact the registry is not evidence that a domain has no default.
+    match error.code.as_str() {
+        "registry_transport"
+        | "registry_timeout"
+        | "registry_http_error"
+        | "status_unavailable"
+        | "status_key_unavailable"
+        | "publish_unavailable"
+        | "store_error"
+        | "storage_error"
+        | "store_unavailable" => error,
+        _ => no_default().into(),
+    }
+}
+
+async fn version_order(
+    trust: &CatalogTrust,
+    name: &str,
+) -> Result<Vec<(Version, String)>, HandlerError> {
+    let versions = trust.versions(name).await?;
+    if versions.len() > 1024 {
+        return Err(HandlerError::new(
+            "resolution_limit",
+            "too many candidate versions",
+        ));
+    }
+    let mut versions = versions
+        .into_iter()
+        .map(|text| text.parse::<Version>().map(|version| (version, text)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| HandlerError::new("invalid_reply", "registry listed an invalid version"))?;
+    versions.sort_unstable_by(|left, right| right.cmp(left));
+    Ok(versions)
 }
 
 async fn open_trust(
@@ -185,3 +250,6 @@ pub(super) async fn fetch_recorded(
     .await?;
     Ok(())
 }
+
+mod seed;
+pub(super) use seed::{admit_seed, PREVIEW_SEED, SEED};

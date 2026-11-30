@@ -652,6 +652,15 @@ days or feed rollback. A 304 changes no held status, cursor, ETag or generation.
 Prepare retains its existing immediate refresh for requested and pinned scopes;
 it does not enqueue a duplicate background pass.
 
+The hourly pass also fetches `/v1/registry/defaults` from the registry explicitly
+mapped to `@cortexkit`, even before any packages are pinned. It uses a separate
+ETag and stores the latest verified statement locally. Lower sequences or a
+different statement at the held sequence refuse `feed_rollback`. Duplicate
+statements, 304s, and `404 defaults_unset` replies leave the stored statement
+unchanged. A signed newer statement with an empty mapping clears the defaults.
+Registry removal refuses with `registry_has_status` if a defaults statement is
+held, just as it does for accepted status history.
+
 The hourly phase is a random millisecond offset in `[0, 3600000)`, saved once in
 machine-local `catalog_poll_clock` storage, not the shared identity journal. Startup
 polls immediately; subsequent successful passes align to that wall-clock phase.
@@ -664,13 +673,14 @@ for synchronous database work, never across an HTTP await.
 Health reads only atomic gauges: `catalogLastSuccessMs` (null before a successful
 pass), `catalogLastError` (null or a named code), `catalogConsecutiveFailures`
 (failed passes since the last successful pass), and `catalogScopesPolled`
-(cumulative scope attempts). A pass with no pinned scopes is successful local work.
+(cumulative scope attempts). With neither pinned scopes nor an explicit defaults
+registry, the pass succeeds without a network request.
 The last error is cleared on success. These gauges do not independently change the
 module's health status and do not include the foreground prepare refresh.
 
 Implementation decisions where the CortexKit catalog contract v1 leaves details
 open: one schedule and
-backoff apply to a whole pass; an empty pinned set is a successful pass; the first
+backoff apply to a whole pass; the first
 retry is 2 hours; success realigns to the hourly phase rather than retaining retry
 drift; the first blocked pin in closure order supplies a generation's single error
 while `pinned_status` lists all status news; an already degraded generation updates

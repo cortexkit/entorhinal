@@ -3,6 +3,7 @@
 
 pub mod archive;
 pub mod bundle;
+pub mod defaults;
 pub mod jcs;
 pub mod names;
 pub mod publish;

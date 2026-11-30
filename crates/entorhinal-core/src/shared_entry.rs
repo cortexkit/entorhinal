@@ -810,6 +810,7 @@ mod tests {
                     "catalog_registry_key",
                     "catalog_registry_opt_out",
                     "catalog_feed",
+                    "catalog_defaults",
                     "catalog_status",
                     // When this machine last confirmed a version's status, and
                     // which pinned flows it polls every ten minutes.

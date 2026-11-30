@@ -633,6 +633,23 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ],
         "{name}: project pack columns"
     );
+    // Defaults are machine-local and start empty when an old store opens.
+    let count = after_schema.len();
+    after_schema.retain(|item| item[2] != "catalog_defaults");
+    assert_eq!(
+        count - after_schema.len(),
+        2,
+        "{name}: catalog defaults schema"
+    );
+    assert!(rows(&conn, "SELECT * FROM catalog_defaults").is_empty());
+    assert_eq!(
+        table_info(&conn, "catalog_defaults")
+            .iter()
+            .map(|col| col[1].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["registry_url", "seq", "canonical", "signature", "etag"],
+        "{name}: catalog defaults columns"
+    );
     // SQLite rewrites these CREATE TABLE texts. Compare their retained
     // columns below, but compare every other schema object byte-for-byte.
     for items in [&mut expected_schema, &mut after_schema] {

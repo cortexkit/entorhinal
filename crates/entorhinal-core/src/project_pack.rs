@@ -223,6 +223,7 @@ pub struct ClearRequest {
 pub enum Request {
     Set(SetRequest),
     Clear(ClearRequest),
+    Default(defaults::DefaultRequest),
 }
 
 impl Request {
@@ -230,6 +231,7 @@ impl Request {
         match self {
             Self::Set(r) => &r.project_id,
             Self::Clear(r) => &r.project_id,
+            Self::Default(r) => &r.project_id,
         }
     }
 
@@ -237,6 +239,7 @@ impl Request {
         match self {
             Self::Set(r) => &r.request_key,
             Self::Clear(r) => &r.request_key,
+            Self::Default(r) => &r.request_key,
         }
     }
 
@@ -270,6 +273,7 @@ impl Request {
         resolved: Option<&PackIdentity>,
     ) -> bool {
         match self {
+            Self::Default(_) => false,
             Self::Clear(_) => current.is_none(),
             Self::Set(r) => current.is_some_and(|pack| {
                 pack.name == r.name
@@ -644,6 +648,8 @@ impl crate::JournalWriter<'_> {
         })
     }
 }
+
+pub mod defaults;
 
 #[cfg(test)]
 mod tests;

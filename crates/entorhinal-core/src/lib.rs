@@ -24,6 +24,7 @@ mod binding;
 pub mod catalog;
 pub mod catalog_agent;
 pub mod catalog_blob;
+pub mod catalog_defaults;
 pub mod catalog_freshness;
 pub mod catalog_grants;
 pub mod catalog_resolution;
@@ -247,7 +248,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 32] = [
+const MIGRATIONS: [Migration; 33] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -375,6 +376,10 @@ const MIGRATIONS: [Migration; 32] = [
     Migration {
         version: 32,
         statements: project_pack::V32_PROJECT_PACK,
+    },
+    Migration {
+        version: 33,
+        statements: catalog_defaults::V33_CATALOG_DEFAULTS,
     },
 ];
 

@@ -1451,6 +1451,15 @@ enum Write {
         entorhinal_core::project_pack::Request,
         Option<Box<entorhinal_core::project_pack::Plan>>,
     ),
+    DefaultPack(
+        entorhinal_core::project_pack::defaults::DefaultRequest,
+        Option<
+            Box<(
+                entorhinal_core::project_pack::defaults::DefaultTarget,
+                entorhinal_core::project_pack::PackIdentity,
+            )>,
+        >,
+    ),
     Document(entorhinal_core::SetWorkspaceDocumentRequest),
     Assign(AssignWorkspaceRequest),
     Upgrade(UpgradeImplicitRequest),
@@ -1477,6 +1486,10 @@ impl Write {
             super::project_pack::SET | super::project_pack::CLEAR => {
                 Self::Pack(super::project_pack::decode(method, params)?, None)
             }
+            super::project_pack::SET_DEFAULT => Self::DefaultPack(
+                serde_json::from_value(params).map_err(invalid_params)?,
+                None,
+            ),
             "workspace.set_document" => {
                 Self::Document(serde_json::from_value(params).map_err(invalid_params)?)
             }
@@ -1579,7 +1592,7 @@ impl Write {
                 return Ok(None);
             }
             Self::Domain(r) => Some(r.request_key.as_str()),
-            Self::Pack(..) => return Ok(None),
+            Self::Pack(..) | Self::DefaultPack(..) => return Ok(None),
             Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
@@ -1639,6 +1652,11 @@ impl Write {
                     )
                 })?;
                 writer.write_project_pack(&plan, approval, now)
+            }
+            Self::DefaultPack(req, candidate) => {
+                let (target, pack) =
+                    *candidate.ok_or_else(entorhinal_core::project_pack::defaults::no_default)?;
+                writer.write_project_default(&req, &target, &pack, now)
             }
             Self::Document(r) => writer.set_workspace_document_at(r, now),
             Self::Folder(r, plan) => {
@@ -1758,6 +1776,7 @@ fn shared_candidate(op: &str) -> bool {
         "project.set_domain"
             | super::project_pack::SET
             | super::project_pack::CLEAR
+            | super::project_pack::SET_DEFAULT
             | "placement.backfill"
             | "user.set"
             | "workspace.set_document"
@@ -1821,6 +1840,26 @@ async fn hub_or_local_sql<R: Send + 'static>(
 }
 
 impl ProjectsHandler {
+    pub(super) async fn seed_default_entry_wait(
+        &self,
+        req: entorhinal_core::project_pack::defaults::DefaultRequest,
+        target: entorhinal_core::project_pack::defaults::DefaultTarget,
+        pack: entorhinal_core::project_pack::PackIdentity,
+        key: RouteKey,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.write_wait_inner(
+            WireRequest {
+                method: super::project_pack::SET_DEFAULT.into(),
+                params: json!(req),
+            },
+            key,
+            Instant::now(),
+            Some(Write::DefaultPack(req, Some(Box::new((target, pack))))),
+            None,
+        )
+        .await
+    }
+
     pub(super) async fn avatar_manifest_entry_wait(
         &self,
         approval: Arc<agent_ops::AvatarBatchApproval>,
@@ -1961,7 +2000,10 @@ impl ProjectsHandler {
         if !direct && !agent_write {
             authorize_write(&request.method, admission.principal.as_ref())?;
         }
-        let principal = if agent_write {
+        let principal = if matches!(&consent, Some(Write::DefaultPack(..))) {
+            super::project_pack::admit_seed(super::project_pack::SEED, &admission)?;
+            principal_label(admission.principal.as_ref())
+        } else if agent_write {
             "agent".into()
         } else {
             principal_label(admission.principal.as_ref())
@@ -2181,6 +2223,27 @@ impl ProjectsHandler {
         } else {
             None
         };
+        if let Some(Write::DefaultPack(req, None)) = prepared.as_mut() {
+            use entorhinal_core::project_pack::defaults::DefaultPrecheck;
+            let req = req.clone();
+            drop(store.take());
+            let checked = self.precheck_default(req.clone()).await?;
+            let candidate = match checked {
+                DefaultPrecheck::Cached(body) => return Ok(body),
+                DefaultPrecheck::Resolve(target) => {
+                    let pack = timeout_at(early_deadline, self.resolve_default(&target))
+                        .await
+                        .map_err(|_| {
+                            HandlerError::new("registry_timeout", "default pack lookup timed out")
+                        })??;
+                    Box::new((target, pack))
+                }
+            };
+            if !hub {
+                store = Some(self.with_store(|s| Ok(s.clone()))?);
+            }
+            prepared = Some(Write::DefaultPack(req, Some(candidate)));
+        }
         let mut confirmation = None;
         let mut approval = None;
         let mut budget_start = received;
@@ -2483,7 +2546,13 @@ impl ProjectsHandler {
             self.commits.notify_waiters();
             return self.record_mutation(Ok(body));
         }
-        if approval.is_some() || creating || matches!(&prepared, Some(Write::Folder(_, Some(_)))) {
+        if approval.is_some()
+            || creating
+            || matches!(
+                &prepared,
+                Some(Write::Folder(_, Some(_)) | Write::DefaultPack(..))
+            )
+        {
             let before = store.generation().map_err(storage_error)?;
             let body = prepared.unwrap().run(
                 &store,
@@ -2493,7 +2562,7 @@ impl ProjectsHandler {
                 avatar,
                 approval.as_ref(),
             )?;
-            // Confirmed local commits wake the identity feed just like
+            // Prepared local commits wake the identity feed just like
             // execute does; a cached reply must not wake idle readers.
             let committed = store.generation().map_err(storage_error)? != before;
             if committed {

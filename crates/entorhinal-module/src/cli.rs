@@ -399,6 +399,7 @@ usage: ck projects <verb> [args] [--subc <connection file>] [--json]
   pack show|clear <project-id>
                            show or clear the recorded memory pack
   pack set <project-id> <name[@version]>
+  pack seed
                            verify and set a memory pack after operator confirmation
   remove <project>        remove a project from the registry
   add-root <project> <dir>
@@ -970,6 +971,10 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
 
 fn build_project_pack(args: &[String]) -> Result<(String, Value), String> {
     match args {
+        [verb] if verb == "seed" => Ok((
+            super::project_pack::SEED.into(),
+            json!({"request_key":project_pack_request_key()?}),
+        )),
         [verb, project_id] if verb == "show" => {
             Ok(("project.get_pack".into(), json!({"project_id": project_id})))
         }
@@ -996,14 +1001,20 @@ fn build_project_pack(args: &[String]) -> Result<(String, Value), String> {
             "project.clear_pack".into(),
             project_pack_write_params(project_id)?,
         )),
-        _ => Err("pack needs show|clear <project-id> or set <project-id> <name[@version]>".into()),
+        _ => Err(
+            "pack needs show|clear <project-id>, set <project-id> <name[@version]>, or seed".into(),
+        ),
     }
 }
 
 fn project_pack_write_params(project_id: &str) -> Result<Value, String> {
+    Ok(json!({"project_id": project_id, "request_key": project_pack_request_key()?}))
+}
+
+fn project_pack_request_key() -> Result<String, String> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes).map_err(|error| error.to_string())?;
-    Ok(json!({"project_id": project_id, "request_key": super::log_client::encode_hex(&bytes)}))
+    Ok(super::log_client::encode_hex(&bytes))
 }
 
 fn agent_write(method: &str) -> bool {
@@ -1530,6 +1541,60 @@ async fn execute_approve_projects(
         .map_err(CallFailure::display)
 }
 
+async fn execute_pack_seed(
+    caller: &impl CliCaller,
+    mut params: Value,
+    stderr: &mut impl std::io::Write,
+) -> Result<Value, (u8, String)> {
+    use super::project_pack::{PREVIEW_SEED, SEED};
+    let preview = caller
+        .call(
+            PREVIEW_SEED,
+            json!({}),
+            placement_call_options(PREVIEW_SEED),
+        )
+        .await
+        .map_err(CallFailure::display)?;
+    let invalid = || (EXIT_TRANSPORT, "invalid project pack seed preview".into());
+    let rows = preview["projects"].as_array().ok_or_else(invalid)?;
+    let digest = preview["plan_digest"].as_str().ok_or_else(invalid)?;
+    let output = |error: std::io::Error| {
+        (
+            EXIT_TRANSPORT,
+            format!("print project pack seed preview: {error}"),
+        )
+    };
+    let mut ready = false;
+    for row in rows {
+        let name = quote_folder(row["project_name"].as_str().ok_or_else(invalid)?);
+        let id = quote_folder(row["project_id"].as_str().ok_or_else(invalid)?);
+        match row["status"].as_str() {
+            Some("ready") => {
+                let pack = row["pack"]["name"].as_str().ok_or_else(invalid)?;
+                let version = row["pack"]["version"].as_str().ok_or_else(invalid)?;
+                ready = true;
+                writeln!(stderr, "to be seeded {name} ({id}): {pack}@{version}").map_err(output)?;
+            }
+            Some("skipped") => {
+                let reason = row["reason"].as_str().ok_or_else(invalid)?;
+                writeln!(stderr, "skipped {name} ({id}): {reason}").map_err(output)?;
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !ready {
+        writeln!(stderr, "nothing to seed").map_err(output)?;
+        return Ok(json!({"projects":rows}));
+    }
+    writeln!(stderr, "{AGENT_WRITE_NOTICE}").map_err(output)?;
+    stderr.flush().map_err(output)?;
+    params["plan_digest"] = json!(digest);
+    caller
+        .call(SEED, params, placement_call_options(SEED))
+        .await
+        .map_err(CallFailure::display)
+}
+
 async fn execute_move_root(
     caller: &impl CliCaller,
     mut params: Value,
@@ -1876,6 +1941,15 @@ fn call(
                 &mut std::io::stderr(),
             )
             .await
+        } else if method == super::project_pack::SEED {
+            execute_pack_seed(
+                &ConsumerCaller {
+                    consumer: &consumer,
+                },
+                params,
+                &mut std::io::stderr(),
+            )
+            .await
         } else if method == "move_root_to_new_project" {
             execute_move_root(
                 &ConsumerCaller {
@@ -1981,6 +2055,9 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             | "workspace.set_document"
             | "move_root_to_new_project"
             | "set_workspace_root"
+    ) || matches!(
+        method,
+        super::project_pack::PREVIEW_SEED | super::project_pack::SEED
     ) || super::CONFIRMED_FOLDER_WRITES.contains(&method)
     {
         return subc_client_rs::CallOptions {
@@ -2073,6 +2150,17 @@ fn render(command: &Command, value: &Value) {
     }
     match (command.face, command.verb.as_str()) {
         (Face::Projects, "refresh-key") => println!("{}", format_refresh_key(value)),
+        (Face::Projects, "pack") if command.args.first().is_some_and(|arg| arg == "seed") => {
+            let count = value["projects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["status"] == "set")
+                .count();
+            if count > 0 {
+                println!("Seeded {count} project memory pack(s).");
+            }
+        }
         (Face::Projects, "pack") => {
             let pack = &value["pack"];
             if value["state"] == "unset" {
@@ -3911,6 +3999,54 @@ mod agent_tests {
     fn batch_preview(id: &str, root: &str, identity: &str, state: &str) -> Value {
         json!({"projectId":id,"projectName":format!("Project {id}"),"via":"root",
             "rootRecords":[{"root":root,"identity":identity,"approval":{"state":state}}]})
+    }
+
+    #[tokio::test]
+    async fn catalog_defaults_seed_cli_shows_plan_and_submits_its_digest() {
+        use crate::project_pack::{PREVIEW_SEED, SEED};
+        let Invocation::Command(command) = parse(Face::Projects, &["pack".into(), "seed".into()])
+        else {
+            panic!("pack seed must parse");
+        };
+        let cwd = crate::tests::canonical_test_path(std::env::current_dir().unwrap());
+        let (method, params) = build_at(&command, cwd.to_str().unwrap()).unwrap();
+        assert_eq!(method, SEED);
+        assert!(!params["request_key"].as_str().unwrap().is_empty());
+        let skipped = json!({"project_id":"B","project_name":"Project B","status":"skipped","reason":"no_default_pack"});
+        let preview = json!({"plan_digest":"plan-a","projects":[
+            {"project_id":"A","project_name":"Project A","status":"ready","pack":{"name":"@cortexkit/memory-swe","version":"1.0.0"}}, skipped
+        ]});
+        let script = Script::new(vec![Ok(preview), Ok(json!({"projects":[]}))]);
+        let mut terminal = Vec::new();
+        execute_pack_seed(&script, params.clone(), &mut terminal)
+            .await
+            .unwrap();
+        assert_eq!(
+            script.calls(),
+            [
+                (PREVIEW_SEED.into(), json!({}), Duration::from_secs(300)),
+                (
+                    SEED.into(),
+                    json!({"request_key":params["request_key"],"plan_digest":"plan-a"}),
+                    Duration::from_secs(300)
+                ),
+            ]
+        );
+        let shown = String::from_utf8(terminal).unwrap();
+        assert!(shown.contains("to be seeded \"Project A\" (\"A\"): @cortexkit/memory-swe@1.0.0"));
+        assert!(shown.contains("skipped \"Project B\" (\"B\"): no_default_pack"));
+
+        let script = Script::new(vec![Ok(
+            json!({"plan_digest":"plan-b","projects":[skipped]}),
+        )]);
+        let mut terminal = Vec::new();
+        execute_pack_seed(&script, params, &mut terminal)
+            .await
+            .unwrap();
+        assert_eq!(script.calls().len(), 1);
+        assert!(String::from_utf8(terminal)
+            .unwrap()
+            .ends_with("nothing to seed\n"));
     }
 
     #[tokio::test]

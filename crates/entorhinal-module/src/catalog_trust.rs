@@ -319,6 +319,10 @@ impl CatalogTrust {
         self
     }
     pub async fn refresh_registry_keys(&mut self) -> Result<(), NetworkError> {
+        self.refresh_registry_key_links().await.map(drop)
+    }
+
+    async fn refresh_registry_key_links(&mut self) -> Result<Value, NetworkError> {
         let bytes = self.client.fetch_json("v1/registry/keys").await?;
         let reply = strict(&bytes)?;
         if reply["schema"] != "ck-registry-keys/v1" {
@@ -331,6 +335,7 @@ impl CatalogTrust {
             .as_array()
             .ok_or_else(|| CatalogError::new("invalid_reply", "missing registry keys"))?
             .clone();
+        let genesis = links.first().cloned().unwrap_or(Value::Null);
         let expected = self.registry.clone();
         let scope = self.scope.clone();
         // Accepted prefix links survive a later refusal. The refusal is returned
@@ -425,7 +430,7 @@ impl CatalogTrust {
             }
             return Err(e.into());
         }
-        Ok(())
+        Ok(genesis)
     }
     pub async fn scope_keys(
         &self,
@@ -478,6 +483,41 @@ impl CatalogTrust {
         let root = self.cortexkit_root.clone();
         self.verify_version_with_root(name, version, root.as_deref(), check)
             .await
+    }
+
+    pub(crate) async fn verify_default_pack(
+        &mut self,
+        target: &entorhinal_core::project_pack::defaults::DefaultTarget,
+        version: &str,
+    ) -> Result<record::VerifiedPackage, NetworkError> {
+        use entorhinal_catalog::defaults::{accepts, PackCandidate};
+        let no_default = || {
+            CatalogError::new(
+                "no_default_pack",
+                "no eligible default pack for the project domain",
+            )
+        };
+        let root = self
+            .cortexkit_root
+            .clone()
+            .filter(|_| {
+                self.scope == entorhinal_core::catalog_defaults::SCOPE
+                    && self.registry.url == target.registry_url
+            })
+            .ok_or_else(no_default)?;
+        self.verify_version_with_root(&target.pack_name, version, Some(&root), |package| {
+            // This callback runs only after the scoped publisher certificate and signed package verify.
+            let candidate = PackCandidate {
+                manifest: &package.manifest,
+                root_certified: true,
+                newest_non_blocked: true,
+            };
+            if !accepts(&target.project.domain, &target.pack_name, candidate) {
+                return Err(no_default());
+            }
+            Ok(())
+        })
+        .await
     }
     pub async fn versions(&self, name: &str) -> Result<Vec<String>, NetworkError> {
         let mapped = names::map_name(name)
@@ -670,6 +710,37 @@ impl CatalogTrust {
         .await?;
         Ok(verified)
     }
+    pub(crate) async fn poll_defaults(&mut self) -> Result<(), NetworkError> {
+        let store = self.store()?;
+        let expected = self.registry.clone();
+        let etag = sql(&self.sql, move || {
+            match store.catalog_defaults().map_err(store_error)? {
+                Some((url, held)) if url == expected.url => Ok(held.and_then(|held| held.etag)),
+                _ => Err(CatalogError::new(
+                    "registry_changed",
+                    "defaults registry changed",
+                )),
+            }
+        })
+        .await?;
+        let reply = self.client.fetch_defaults(etag.as_deref()).await?;
+        if reply.unset || reply.not_modified {
+            return Ok(());
+        }
+        let body = String::from_utf8(reply.bytes)
+            .map_err(|_| CatalogError::new("statement_invalid", "defaults reply is not UTF-8"))?;
+        // A refused key link can hide a newer epoch. Do not use the older chain.
+        let genesis = self.refresh_registry_key_links().await?;
+        let store = self.store()?;
+        let expected = self.registry.clone();
+        sql(&self.sql, move || {
+            store.accept_catalog_defaults(&expected, &body, reply.etag.as_deref(), &genesis)?;
+            Ok(())
+        })
+        .await?;
+        Ok(())
+    }
+
     pub async fn apply_scope_feed(&mut self) -> Result<FeedApply, NetworkError> {
         // A refused chain link leaves the registry's current signing epoch
         // unresolved. Do not accept a feed under a potentially retired key.
