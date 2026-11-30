@@ -176,6 +176,12 @@ confirmation. Domain changes
 have the additional confirmation rule below. [projects-and-roots.md](projects-and-roots.md) covers the
 concepts.
 
+`register`, `assign_workspace`, `upgrade_implicit`, `seed_import`, and the
+workspace-root writes trim supplied workspace IDs. An ID that is empty after
+trimming or longer than 512 UTF-8 bytes refuses with `invalid_workspace_id`
+before the write. Journal replay uses the IDs already recorded, even if a new
+request would refuse them.
+
 `register`, `attach_root`, `add_root`, `approve_root`, and `approve_project`
 require one presence prompt naming the project and folders. Validation comes
 first; if the checked target changes before committing (including checkout

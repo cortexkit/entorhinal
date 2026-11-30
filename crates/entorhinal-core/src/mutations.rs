@@ -43,6 +43,11 @@ impl RegisterRequest {
         if let Some(id) = self.project_id.as_ref().filter(|id| reserved(id)) {
             return Err(domain("reserved_project_id_namespace", id));
         }
+        self.workspace_id = self
+            .workspace_id
+            .as_deref()
+            .map(validate_workspace_id)
+            .transpose()?;
         for paths in [&mut self.roots, &mut self.derived_root_parents] {
             *paths = paths
                 .iter()
@@ -320,6 +325,11 @@ pub(crate) fn domain(code: &str, message: impl Into<String>) -> RegistryError {
     }
 }
 
+pub(crate) fn validate_workspace_id(raw: &str) -> Result<String, RegistryError> {
+    super::agent::validate_workspace_id(raw)
+        .map_err(|error| domain("invalid_workspace_id", error.to_string()))
+}
+
 fn reserved(id: &str) -> bool {
     let rest = id.strip_prefix("pj-implicit");
     rest.is_some_and(|r| {
@@ -444,8 +454,7 @@ impl super::JournalWriter<'_> {
         req: CreateWorkspaceRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
-        let workspace_id = super::agent::validate_workspace_id(&req.workspace_id)
-            .map_err(|e| domain("invalid_workspace_id", e.to_string()))?;
+        let workspace_id = validate_workspace_id(&req.workspace_id)?;
         let name = req.name.trim().to_owned();
         if name.is_empty() {
             return Err(domain("invalid_name", "workspace name must not be empty"));
@@ -1037,9 +1046,10 @@ impl super::JournalWriter<'_> {
 
     pub fn assign_workspace_at(
         &self,
-        req: AssignWorkspaceRequest,
+        mut req: AssignWorkspaceRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        req.workspace_id = validate_workspace_id(&req.workspace_id)?;
         let key = req.request_key.clone();
         let actor = req.actor.clone().unwrap_or_else(|| "module".into());
         let payload =
@@ -1149,9 +1159,10 @@ impl super::JournalWriter<'_> {
     /// the module's injected clock also governs machine-local workspace roots.
     pub fn set_workspace_root_at(
         &self,
-        req: SetWorkspaceRootRequest,
+        mut req: SetWorkspaceRootRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        req.workspace_id = validate_workspace_id(&req.workspace_id)?;
         // Validated before the transaction: the path checks read the
         // filesystem, and the journal must record exactly the value the
         // projection holds so `rebuild` reproduces it without re-reading disk.
@@ -1233,6 +1244,11 @@ impl super::JournalWriter<'_> {
                 return Err(domain("reserved_project_id_namespace", id));
             }
         }
+        req.workspace_id = req
+            .workspace_id
+            .as_deref()
+            .map(validate_workspace_id)
+            .transpose()?;
         if let Some(r) = req.root.take() {
             req.roots.push(r)
         }
@@ -1439,6 +1455,12 @@ impl super::JournalWriter<'_> {
     ) -> Result<Vec<u8>, RegistryError> {
         if req.source != "mc" {
             return Err(domain("invalid_source", &req.source));
+        }
+        for workspace in &mut req.payload.workspaces {
+            workspace.workspace_id = validate_workspace_id(&workspace.workspace_id)?;
+        }
+        for member in &mut req.payload.members {
+            member.workspace_id = validate_workspace_id(&member.workspace_id)?;
         }
         // Validate every consulted home before planning any journal or projection write.
         let homes = if req.exclude_home_scoped {
@@ -3184,6 +3206,58 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn assign_workspace_refuses_invalid_ids_without_writes() {
+        let f = Fixture::new("assign-invalid-id");
+        let root = f.dir("root");
+        register(&f, "p", root.clone());
+        let generation = f.store.generation().unwrap();
+        for id in ["", " \u{2003}\t", &"é".repeat(257)] {
+            let reply = f.store.assign_workspace(AssignWorkspaceRequest {
+                project_id: "p".into(),
+                workspace_id: id.into(),
+                request_key: Some("invalid-assignment".into()),
+                ..Default::default()
+            });
+            assert!(
+                matches!(reply, Err(RegistryError::Domain { ref code, .. }) if code == "invalid_workspace_id"),
+                "expected invalid_workspace_id for workspace ID {id:?}, got {:?}; workspaces: {:?}",
+                reply.map(|bytes| result(&bytes)),
+                f.store.enumerate(None).unwrap().workspaces,
+            );
+            assert!(f.store.enumerate(None).unwrap().workspaces.is_empty());
+            assert_eq!(f.store.resolve(&root).unwrap().workspace_id, None);
+            assert_eq!(f.store.generation().unwrap(), generation);
+        }
+    }
+
+    #[test]
+    fn assign_workspace_replays_historical_empty_id_verbatim() {
+        let f = Fixture::new("assign-legacy-id");
+        let root = f.dir("root");
+        register(&f, "p", root.clone());
+        // The old request path could write this payload before IDs were checked.
+        f.store
+            .apply_entry(
+                "assign_workspace",
+                r#"{"projectId":"p","workspaceId":""}"#,
+                "module",
+                None,
+                |_| Ok(()),
+            )
+            .unwrap();
+        f.store.rebuild().unwrap();
+        assert_eq!(
+            f.store.resolve(&root).unwrap().workspace_id.as_deref(),
+            Some("")
+        );
+        let reply = f.store.enumerate(Some("")).unwrap();
+        assert_eq!(reply.workspaces.len(), 1);
+        assert_eq!(reply.workspaces[0].workspace_id, "");
+        assert_eq!(reply.projects[0].project_id, "p");
+        assert!(f.store.verify().unwrap().ok);
+    }
+
     /// A project filed in the wrong workspace can be moved to another one.
     ///
     /// Asserts the move BOTH ways round: present under the new workspace AND
@@ -3245,7 +3319,7 @@ pub(crate) mod tests {
         let f = Fixture::new("assign_replay");
         let root = f.dir("root");
         register(&f, "p", root.clone());
-        for ws in ["w1", "w2"] {
+        for ws in ["w1", "\u{2003}w2 "] {
             f.store
                 .assign_workspace(AssignWorkspaceRequest {
                     project_id: "p".into(),

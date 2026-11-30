@@ -7,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::mutations::{append, canonical, Action};
+use crate::mutations::{append, canonical, validate_workspace_id, Action};
 use crate::{
     domain, file_id, Approval, JournalWriter, RegistryError, RegistryStore, SetWorkspaceRootRequest,
 };
@@ -137,11 +137,11 @@ impl WorkspaceRootWrite {
         }
     }
 
-    fn workspace_id(&self) -> &str {
-        match self {
+    fn workspace_id(&self) -> Result<String, RegistryError> {
+        validate_workspace_id(match self {
             Self::Set(req) => &req.workspace_id,
             Self::Approve(req) => &req.workspace_id,
-        }
+        })
     }
 
     pub fn request_key(&self) -> Option<&str> {
@@ -170,10 +170,10 @@ impl WorkspaceRootWrite {
         if let Some(body) = store.shared_request_cache(self.op(), self.request_key())? {
             return Ok(WorkspaceRootPrecheck::Cached(body));
         }
-        let id = self.workspace_id();
+        let id = self.workspace_id()?;
         let before = store
-            .read(|conn| workspace(conn, id))?
-            .ok_or_else(|| domain("not_found", id))?;
+            .read(|conn| workspace(conn, &id))?
+            .ok_or_else(|| domain("not_found", &id))?;
         let root = self.target(&before)?.to_owned();
         let file_id = current_file_id(&root);
         let action = match (self, &file_id) {
@@ -212,7 +212,7 @@ impl WorkspaceRootWrite {
         plan: &WorkspaceRootPlan,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
-        let id = self.workspace_id();
+        let id = self.workspace_id()?;
         let key = self.request_key();
         let actor = match self {
             Self::Set(req) => req.actor.as_deref().unwrap_or("operator"),
@@ -225,7 +225,7 @@ impl WorkspaceRootWrite {
                     "the workspace or folder changed after operator confirmation",
                 )
             };
-            let current = workspace(tx, id)?.ok_or_else(stale)?;
+            let current = workspace(tx, &id)?.ok_or_else(stale)?;
             if current != plan.workspace
                 || self.target(&current).is_err()
                 || current_file_id(&plan.root) != plan.file_id
@@ -244,14 +244,20 @@ impl WorkspaceRootWrite {
             let mut written = match self {
                 // Keep the set reply and its request key on the root operation,
                 // even when setting the same path only changes its approval.
-                Self::Set(req) if changed => Some(writer.write_workspace_root(tx, req, now)?),
+                Self::Set(req) if changed => {
+                    let req = SetWorkspaceRootRequest {
+                        workspace_id: id.clone(),
+                        ..req.clone()
+                    };
+                    Some(writer.write_workspace_root(tx, &req, now)?)
+                }
                 _ => None,
             };
             if needs_approval || needs_revocation {
                 let row = writer.write_workspace_approval(
                     tx,
                     ApprovalChange {
-                        workspace_id: id.into(),
+                        workspace_id: id.clone(),
                         root: plan.root.clone(),
                         file_id: plan.file_id.clone(),
                         actor: actor.into(),
@@ -308,7 +314,7 @@ impl JournalWriter<'_> {
         req: WorkspaceApprovalRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
-        let id = req.workspace_id;
+        let id = validate_workspace_id(&req.workspace_id)?;
         self.mutation(UNAPPROVE, None, |tx| {
             let current = workspace(tx, &id)?.ok_or_else(|| domain("not_found", &id))?;
             let (seq, payload) = if let Some(root) = current
@@ -430,8 +436,10 @@ mod tests {
         let root = f.dir("folder");
         let original = current_file_id(&root).unwrap();
         let mut req = set_request(Some(root.clone()));
+        req.workspace_id = " \u{2003}studio\t".into();
         req.actor = Some("Named operator".into());
         let reply = confirmed(&f.store, WorkspaceRootWrite::Set(req));
+        assert_eq!(reply["workspaceId"], "studio");
         let seq = reply["approval"]["journalSeq"].as_i64().unwrap();
         assert!(f.store.verify().unwrap().ok);
 
