@@ -450,6 +450,24 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
     m.clean_rebuild().await;
 }
 
+// Future layouts vary by target; the disabled workload above exercises the
+// actual stack on each platform.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn ordinary_write_future_keeps_default_pack_off_stack() {
+    let handler = ProjectsHandler::with_runtime("acceptance".into(), || 700);
+    let request = WireRequest {
+        method: "register".into(),
+        params: Value::Null,
+    };
+    let future = handler.write_wait(request, DIRECT, tokio::time::Instant::now());
+    let bytes = std::mem::size_of_val(&future);
+    assert!(
+        bytes <= 6_800,
+        "ordinary write future grew to {bytes} bytes"
+    );
+}
+
 mod moves {
     mod agent_data_request_vectors;
     mod basal_samples;

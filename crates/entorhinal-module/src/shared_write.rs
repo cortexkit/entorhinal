@@ -4,11 +4,14 @@
 use super::*;
 use entorhinal_core::agent::{AgentPrecheck, OperatorApproval};
 use entorhinal_core::folder_approval::{FolderPlan, FolderPrecheck, FolderWrite};
+use entorhinal_core::project_pack::defaults::{DefaultPrecheck, DefaultRequest};
 use entorhinal_core::workspace_approval::{
     self, WorkspaceRootPlan, WorkspaceRootPrecheck, WorkspaceRootWrite,
 };
 use entorhinal_core::RegistryStore;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
+use std::ops::ControlFlow;
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
 
@@ -1840,6 +1843,31 @@ async fn hub_or_local_sql<R: Send + 'static>(
 }
 
 impl ProjectsHandler {
+    // Construct the registry future outside the ordinary writer's stack frame,
+    // including the temporary value passed to Box::pin in unoptimized builds.
+    #[inline(never)]
+    fn prepare_default_pack(
+        &self,
+        req: DefaultRequest,
+        deadline: Instant,
+    ) -> BoxFuture<'_, Result<ControlFlow<Vec<u8>, Write>, HandlerError>> {
+        Box::pin(async move {
+            let target = match self.precheck_default(req.clone()).await? {
+                DefaultPrecheck::Cached(body) => return Ok(ControlFlow::Break(body)),
+                DefaultPrecheck::Resolve(target) => target,
+            };
+            let pack = timeout_at(deadline, self.resolve_default(&target))
+                .await
+                .map_err(|_| {
+                    HandlerError::new("registry_timeout", "default pack lookup timed out")
+                })??;
+            Ok(ControlFlow::Continue(Write::DefaultPack(
+                req,
+                Some(Box::new((target, pack))),
+            )))
+        })
+    }
+
     pub(super) async fn seed_default_entry_wait(
         &self,
         req: entorhinal_core::project_pack::defaults::DefaultRequest,
@@ -2224,25 +2252,16 @@ impl ProjectsHandler {
             None
         };
         if let Some(Write::DefaultPack(req, None)) = prepared.as_mut() {
-            use entorhinal_core::project_pack::defaults::DefaultPrecheck;
             let req = req.clone();
             drop(store.take());
-            let checked = self.precheck_default(req.clone()).await?;
-            let candidate = match checked {
-                DefaultPrecheck::Cached(body) => return Ok(body),
-                DefaultPrecheck::Resolve(target) => {
-                    let pack = timeout_at(early_deadline, self.resolve_default(&target))
-                        .await
-                        .map_err(|_| {
-                            HandlerError::new("registry_timeout", "default pack lookup timed out")
-                        })??;
-                    Box::new((target, pack))
-                }
+            let write = match self.prepare_default_pack(req, early_deadline).await? {
+                ControlFlow::Break(body) => return Ok(body),
+                ControlFlow::Continue(write) => write,
             };
             if !hub {
                 store = Some(self.with_store(|s| Ok(s.clone()))?);
             }
-            prepared = Some(Write::DefaultPack(req, Some(candidate)));
+            prepared = Some(write);
         }
         let mut confirmation = None;
         let mut approval = None;
