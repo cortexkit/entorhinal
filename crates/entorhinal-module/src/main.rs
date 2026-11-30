@@ -1877,6 +1877,7 @@ impl ProjectsHandler {
             "resolve_root_key" => self.resolve_root_key(request.params),
             "preview_attach_root" => self.preview_attach_root(request.params),
             catalog_ops::LIST => self.catalog_registry_list(request.params),
+            catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
             catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION => {
                 self.catalog_activation(&request.method, request.params, key)
             }
@@ -2575,6 +2576,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::REPIN, ManagementOperationKind::Mutate, "Append a replacement registry key (Direct only, operator confirmation)."),
                 management_operation(catalog_ops::REMOVE, ManagementOperationKind::Mutate, "Remove a registry, mappings and held state (Direct only, operator confirmation)."),
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
+                management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Core-only acknowledgement that a ready package generation was rendered at a session boundary."),
@@ -3901,6 +3903,13 @@ mod tests {
     /// the first's writer lease. Labels are restricted to portable filename
     /// characters because callers also use principal names such as `reserved:core`.
     pub(super) fn scratch_descriptor(name: &str) -> (PathBuf, StorageDescriptor) {
+        scratch_descriptor_in(&std::env::temp_dir(), name)
+    }
+
+    pub(super) fn scratch_descriptor_in(
+        root: &std::path::Path,
+        name: &str,
+    ) -> (PathBuf, StorageDescriptor) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name: String = name
             .chars()
@@ -3912,7 +3921,7 @@ mod tests {
                 }
             })
             .collect();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = root.join(format!(
             "entorhinal-{name}-{}-{}-{}",
             std::process::id(),
             unix_millis(),

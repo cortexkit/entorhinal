@@ -1,4 +1,4 @@
-//! Operator-confirmed, machine-local registry configuration and consumer blob reads.
+//! Machine-local registry configuration, cached defaults, and consumer blob reads.
 use super::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
     catalog_blob::{BlobStore, CatalogError},
@@ -9,6 +9,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use entorhinal_catalog::{key_fingerprint, names::map_name};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
 
@@ -16,6 +17,7 @@ pub const ADD: &str = "catalog.registry_add";
 pub const REPIN: &str = "catalog.registry_repin";
 pub const REMOVE: &str = "catalog.registry_remove";
 pub const LIST: &str = "catalog.registry_list";
+pub const DEFAULTS: &str = "catalog.defaults";
 pub const READ_BLOB: &str = "catalog.read_blob";
 pub const PUBLISHER_TRUST: &str = "catalog.publisher_trust";
 pub const WRITES: &[&str] = &[ADD, REPIN, REMOVE, PUBLISHER_TRUST];
@@ -44,6 +46,9 @@ impl From<entorhinal_core::catalog::CatalogWriteError> for HandlerError {
         }
     }
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -136,12 +141,40 @@ fn clock_second(now: i64) -> Result<String, HandlerError> {
 }
 impl ProjectsHandler {
     pub(super) fn catalog_registry_list(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Empty {}
         let _: Empty = parse(params)?;
         encode_result(json!({"registries": self.with_store(|s| s.catalog_registries())?}))
     }
+
+    pub(super) fn catalog_defaults(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        let _: Empty = parse(params)?;
+        let Some((registry, Some(held))) = self.with_store(|store| store.catalog_defaults())?
+        else {
+            return encode_result(json!({"registry":null,"defaults":[]}));
+        };
+
+        #[derive(Deserialize)]
+        struct Statement {
+            issued_at: String,
+            defaults: BTreeMap<String, String>,
+        }
+        // The store only accepts verified statements. Project the held snapshot
+        // rather than fetching it again to answer a read.
+        let statement: Statement = serde_json::from_str(&held.canonical).map_err(|error| {
+            HandlerError::new(
+                "storage_error",
+                format!("invalid held catalog defaults: {error}"),
+            )
+        })?;
+        let defaults: Vec<_> = statement
+            .defaults
+            .into_iter()
+            .map(|(domain, pack)| json!({"domain":domain,"pack":pack}))
+            .collect();
+        encode_result(json!({
+            "registry":registry,"seq":held.seq,"issued_at":statement.issued_at,"defaults":defaults,
+        }))
+    }
+
     pub(super) async fn catalog_registry_write(
         &self,
         method: &str,

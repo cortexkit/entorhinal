@@ -14,7 +14,7 @@ const PACK: &str = "@cortexkit/memory-swe";
 const DOMAIN: &str = "@cortexkit/domain-software";
 const DEFAULTS_PATH: &str = "/v1/registry/defaults";
 
-fn defaults_vectors() -> Value {
+pub(super) fn defaults_vectors() -> Value {
     serde_json::from_str(include_str!(
         "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/defaults/defaults.json"
     ))

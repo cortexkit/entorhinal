@@ -32,6 +32,9 @@ mod bus_changes_tests;
 #[path = "served_vectors/session_residence_tests.rs"]
 mod session_residence_tests;
 
+#[path = "served_vectors/projects_place.rs"]
+mod projects_place;
+
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);
 const READER: RouteKey = (903, 1);
@@ -97,8 +100,16 @@ impl Fixture {
         self.handler.catalog_sql.wait().await;
     }
 
-    fn empty(label: &str, confirmer: std::sync::Arc<Approve>) -> Self {
-        let (dir, descriptor) = crate::tests::scratch_descriptor(label);
+    fn empty(label: &str, confirmer: Arc<dyn crate::agent_ops::OperatorConfirmer>) -> Self {
+        Self::empty_in(&std::env::temp_dir(), label, confirmer)
+    }
+
+    fn empty_in(
+        root: &Path,
+        label: &str,
+        confirmer: Arc<dyn crate::agent_ops::OperatorConfirmer>,
+    ) -> Self {
+        let (dir, descriptor) = crate::tests::scratch_descriptor_in(root, label);
         let handler = ProjectsHandler::with_runtime(INCARNATION.into(), || 700)
             .with_operator_confirmer(confirmer);
         let mut store = RegistryStore::open(&descriptor).unwrap();

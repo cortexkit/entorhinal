@@ -1,0 +1,1145 @@
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use serde_json::json;
+use tokio::sync::oneshot;
+
+use super::{
+    expected_file_id, published_file, refusal, Fixture, HandlerOutcome, Path, RouteKey, Value,
+    CORE, DIRECT, HEAD, READER, READER_MODULE, RETIRED, UNKNOWN,
+};
+use crate::{
+    agent_ops::{OperatorConfirmError, OperatorConfirmer},
+    shared_write::OPERATOR_BOUND,
+    RegistryStore,
+};
+
+const DIRECTORY: &str = "projects-place-v1";
+const WORKSPACE: &str = "wk-studio";
+const OTHER_WORKSPACE: &str = "wk-annex";
+const PROJECT: &str = "pj-atlas";
+const UNPLACED: &str = "pj-notes";
+const WORKSPACE_HEAD: &str = "agent_0000000000000010";
+const HIREE: &str = "agent_0000000000000011";
+const OTHER_HEAD: &str = "agent_0000000000000012";
+const MISSING: &str = "missing";
+
+type Decision = Result<(), OperatorConfirmError>;
+type HeldPrompt = (oneshot::Sender<()>, oneshot::Receiver<Decision>);
+
+#[derive(Default)]
+struct Prompt {
+    next: Mutex<Option<HeldPrompt>>,
+}
+
+impl Prompt {
+    fn hold(&self) -> (oneshot::Receiver<()>, oneshot::Sender<Decision>) {
+        let (entered, wait) = oneshot::channel();
+        let (reply, decision) = oneshot::channel();
+        assert!(self
+            .next
+            .lock()
+            .unwrap()
+            .replace((entered, decision))
+            .is_none());
+        (wait, reply)
+    }
+}
+
+#[async_trait::async_trait]
+impl OperatorConfirmer for Prompt {
+    async fn confirm_operator(&self, _: &str, _: RouteKey) -> Decision {
+        let next = self.next.lock().unwrap().take();
+        if let Some((entered, decision)) = next {
+            entered.send(()).unwrap();
+            decision.await.unwrap()
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Place {
+    fixture: Fixture,
+    prompt: Arc<Prompt>,
+    paths: Vec<(String, String)>,
+    file_ids: Vec<(String, String)>,
+    records: Vec<String>,
+}
+
+impl Place {
+    async fn new(label: &str) -> Self {
+        let prompt = Arc::new(Prompt::default());
+        // Register prompts quote canonical paths. On macOS, the per-user
+        // temporary directory can exhaust the prompt budget even for one root.
+        let fixture = if cfg!(target_os = "macos") {
+            Fixture::empty_in(Path::new("/tmp"), label, prompt.clone())
+        } else {
+            Fixture::empty(label, prompt.clone())
+        };
+        fixture.settle_startup_jobs().await;
+        Self {
+            fixture,
+            prompt,
+            paths: vec![],
+            file_ids: vec![],
+            records: vec![],
+        }
+    }
+
+    fn store(&self) -> RegistryStore {
+        self.fixture
+            .handler
+            .with_store(|store| Ok(store.clone()))
+            .unwrap()
+    }
+
+    fn path(&mut self, label: &str) -> String {
+        let path = crate::tests::canonical_test_path(&self.fixture.dir).join(label);
+        let path = path.to_str().unwrap().to_owned();
+        self.paths.push((path.clone(), format!("/fixture/{label}")));
+        path
+    }
+
+    fn folder(&mut self, label: &str, checkout: bool) -> String {
+        let root = self.path(label);
+        if checkout {
+            let git = Path::new(&root).join(".git");
+            std::fs::create_dir_all(&git).unwrap();
+            std::fs::write(git.join("config"), "[core]\n").unwrap();
+            std::fs::write(
+                git.join("cortexkit-root-incarnation"),
+                format!("{}\n", "a".repeat(64)),
+            )
+            .unwrap();
+        } else {
+            std::fs::create_dir(&root).unwrap();
+        }
+        let id = expected_file_id(Path::new(&root));
+        self.file_ids
+            .push((id, format!("unix:1:{}", 100 + self.file_ids.len())));
+        root
+    }
+
+    fn seed(&self, project: &str, name: &str, workspace: Option<&str>, roots: &[&str]) {
+        self.fixture
+            .handler
+            .seed_project(
+                json!({"projectId":project,"name":name,"workspaceId":workspace,"roots":roots}),
+                "reserved:prefrontal",
+            )
+            .unwrap();
+    }
+
+    async fn cutover(&self) {
+        drop(self.fixture.snapshot());
+        let imported = self.fixture.import().await;
+        if !matches!(imported, HandlerOutcome::Response(_)) {
+            panic!("cutover failed: {}", refusal(imported));
+        }
+    }
+
+    fn agent(&self, id: &str, params: Value) {
+        self.store()
+            .with_principal("reserved:prefrontal")
+            .agent_mutation_with_id("agent.create", params, 700, Some(id))
+            .unwrap();
+    }
+
+    async fn record(
+        &mut self,
+        case: &str,
+        route: RouteKey,
+        method: &str,
+        params: Value,
+        code: Option<&str>,
+    ) -> Value {
+        let outcome = self.fixture.outcome(route, method, params.clone()).await;
+        self.record_outcome(case, route, method, params, code, outcome)
+    }
+
+    fn record_outcome(
+        &mut self,
+        case: &str,
+        route: RouteKey,
+        method: &str,
+        params: Value,
+        code: Option<&str>,
+        outcome: HandlerOutcome,
+    ) -> Value {
+        let (reply, decoded) = match outcome {
+            HandlerOutcome::Response(bytes) => {
+                assert_eq!(code, None, "{case} unexpectedly succeeded");
+                let decoded = serde_json::from_slice::<Value>(&bytes).unwrap();
+                (String::from_utf8(bytes).unwrap(), decoded)
+            }
+            other => {
+                let error = refusal(other);
+                assert_eq!(error["code"].as_str(), code, "{case}: {error}");
+                (error.to_string(), error)
+            }
+        };
+        let principal = match route {
+            DIRECT => json!({"kind":"direct"}),
+            READER => json!({"kind":"reserved","moduleId":READER_MODULE}),
+            _ => panic!("unknown sample route {route:?}"),
+        };
+        // Embed the served success bytes without reserializing the envelope.
+        let record = format!(
+            "  {{\"case\":{},\"request\":{},\"principal\":{principal},\"reply\":{reply}}}",
+            json!(case),
+            json!({"method":method,"params":params}),
+        );
+        self.records.push(self.normalize(record, &decoded));
+        decoded
+    }
+
+    fn normalize(&self, mut record: String, reply: &Value) -> String {
+        for (path, stable) in &self.paths {
+            record = record.replace(&super::json_string_contents(path), stable);
+        }
+        for (actual, stable) in &self.file_ids {
+            record = record.replace(&json!(actual).to_string(), &json!(stable).to_string());
+        }
+        let roots = reply["result"]["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|project| project["rootRecords"].as_array().into_iter().flatten());
+        for (index, entry) in std::iter::once(&reply["result"]).chain(roots).enumerate() {
+            if let Some(epoch) = entry["registrationEpoch"].as_str() {
+                assert_eq!(epoch.len(), 32);
+                assert!(epoch.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                record = record.replace(
+                    &json!(epoch).to_string(),
+                    &json!(format!("{:032x}", index + 1)).to_string(),
+                );
+            }
+        }
+        record
+    }
+
+    async fn during_prompt(
+        &self,
+        method: &str,
+        params: Value,
+        decide: impl Future<Output = Option<Decision>>,
+    ) -> HandlerOutcome {
+        let (entered, reply) = self.prompt.hold();
+        let mut call = Box::pin(self.fixture.outcome(DIRECT, method, params));
+        tokio::select! {
+            outcome = &mut call => panic!("{method} finished before prompting: {outcome:?}"),
+            entered = entered => entered.unwrap(),
+        }
+        match decide.await {
+            Some(decision) => {
+                reply.send(decision).unwrap();
+                call.await
+            }
+            None => {
+                let outcome = call.await;
+                drop(reply);
+                outcome
+            }
+        }
+    }
+
+    async fn prompt_cases(&mut self, method: &str, params: Value) {
+        for (case, decision, code) in [
+            (
+                "cancel",
+                Some(Err(OperatorConfirmError::Declined)),
+                "operator_declined",
+            ),
+            (
+                "cant-show",
+                Some(Err(OperatorConfirmError::PresenceUnavailable)),
+                "operator_presence_unavailable",
+            ),
+            ("timeout", None, "operator_declined"),
+        ] {
+            let outcome = self
+                .during_prompt(method, params.clone(), async {
+                    if decision.is_none() {
+                        tokio::time::pause();
+                        tokio::time::advance(OPERATOR_BOUND + Duration::from_secs(1)).await;
+                    }
+                    decision
+                })
+                .await;
+            if decision.is_none() {
+                tokio::time::resume();
+            }
+            let case = format!("{method}-{case}");
+            let refusal =
+                self.record_outcome(&case, DIRECT, method, params.clone(), Some(code), outcome);
+            assert!(refusal["detail"].is_null());
+        }
+    }
+
+    fn publish(self, file: &str) {
+        published_file(DIRECTORY, file, self.records);
+    }
+}
+
+#[tokio::test]
+async fn list_matches_published_file() {
+    let mut f = Place::new("served-projects-place-list").await;
+    let workspace_root = f.folder("studio", false);
+    let project_root = f.folder("atlas", true);
+    let pending_root = f.folder("notes", true);
+    f.store()
+        .with_principal("direct")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: WORKSPACE.into(),
+                name: "Studio".into(),
+            },
+            700,
+        )
+        .unwrap();
+    f.fixture
+        .success(
+            DIRECT,
+            "register",
+            json!({
+                "projectId":PROJECT,"name":"Atlas","workspaceId":WORKSPACE,
+                "roots":[project_root],"domain":"@example/atlas-domain",
+            }),
+        )
+        .await;
+    f.seed(UNPLACED, "Field Notes", None, &[&pending_root]);
+    f.store().bind_root(&pending_root, "fixture").unwrap();
+    f.fixture
+        .success(
+            DIRECT,
+            "set_workspace_root",
+            json!({"workspaceId":WORKSPACE,"root":workspace_root}),
+        )
+        .await;
+    f.cutover().await;
+    f.agent(
+        WORKSPACE_HEAD,
+        json!({"role":"workspace_head","name":"Morgan","tag":"Studio lead",
+        "workspace_id":WORKSPACE,"request_key":"studio-head"}),
+    );
+    f.agent(
+        HEAD,
+        json!({"role":"head","name":"Mira","tag":"Atlas lead",
+        "project_id":PROJECT,"request_key":"atlas-head"}),
+    );
+    f.agent(
+        HIREE,
+        json!({"role":"hiree","name":"Neri","tag":"Research helper",
+        "project_id":PROJECT,"supervisor_agent_id":HEAD,"request_key":"atlas-hiree"}),
+    );
+    let pack = json!({"name":"@example/atlas-memory","version":"1.0.0",
+        "manifest_sha256":"a".repeat(64),"archive_sha256":"b".repeat(64),
+        "publisher_fingerprint":"c".repeat(64)});
+    f.store()
+        .with_principal("operator")
+        .set_project_pack_for_test(json!({"op":"project_pack.set",
+        "project_id":PROJECT,"pack":pack,"set_at_ms":700,"set_by":"operator"}))
+        .unwrap();
+
+    let list = f.record("list", DIRECT, "enumerate", json!({}), None).await;
+    let workspace = &list["result"]["workspaces"][0];
+    assert_eq!(workspace["workspaceId"], WORKSPACE);
+    assert_eq!(workspace["name"], "Studio");
+    assert_eq!(
+        workspace["fileId"],
+        expected_file_id(Path::new(&workspace_root))
+    );
+    assert_eq!(workspace["approval"]["state"], "approved");
+    let projects = list["result"]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    for (id, root, state) in [
+        (PROJECT, &project_root, "approved"),
+        (UNPLACED, &pending_root, "unapproved"),
+    ] {
+        let project = projects.iter().find(|p| p["projectId"] == id).unwrap();
+        assert_eq!(
+            project.get("workspaceId").and_then(Value::as_str),
+            (id == PROJECT).then_some(WORKSPACE)
+        );
+        let root_record = &project["rootRecords"][0];
+        assert_eq!(root_record["fileId"], expected_file_id(Path::new(root)));
+        assert_eq!(root_record["approval"]["state"], state);
+    }
+    let fleet = f
+        .record("fleet", DIRECT, "agent.fleet_identity", json!({}), None)
+        .await;
+    let agents = fleet["result"]["agents"].as_array().unwrap();
+    for (id, role) in [
+        (HEAD, "head"),
+        (HIREE, "hiree"),
+        (WORKSPACE_HEAD, "workspace_head"),
+    ] {
+        let agent = agents.iter().find(|a| a["agentId"] == id).unwrap();
+        assert_eq!(agent["role"], role);
+        assert_eq!(agent["workspace"]["id"], WORKSPACE);
+        assert_eq!(
+            agent["project"]["id"].as_str(),
+            (id != WORKSPACE_HEAD).then_some(PROJECT)
+        );
+    }
+    let context = f
+        .record(
+            "domain",
+            DIRECT,
+            "context.project",
+            json!({"folder":project_root}),
+            None,
+        )
+        .await;
+    assert_eq!(context["result"]["domain"], "@example/atlas-domain");
+    let memory = f
+        .record(
+            "memory-pack",
+            DIRECT,
+            "project.get_pack",
+            json!({"project_id":PROJECT}),
+            None,
+        )
+        .await;
+    assert_eq!(memory["result"]["pack"], pack);
+    let unplaced_context = f
+        .fixture
+        .success(DIRECT, "context.project", json!({"folder":pending_root}))
+        .await;
+    assert!(unplaced_context["domain"].is_null());
+    let unplaced_pack = f
+        .fixture
+        .success(DIRECT, "project.get_pack", json!({"project_id":UNPLACED}))
+        .await;
+    assert_eq!(unplaced_pack["state"], "unset");
+    f.publish("list.json");
+}
+
+fn register(id: &str, name: &str, root: &str, workspace: Option<&str>) -> Value {
+    json!({"projectId":id,"name":name,"roots":[root],"workspaceId":workspace,"requestKey":id})
+}
+
+#[tokio::test]
+async fn project_writes_match_published_file() {
+    let mut f = Place::new("served-projects-place-writes").await;
+    f.seed("pj-starter", "Starter", Some(WORKSPACE), &[]);
+    f.seed("pj-annex", "Annex", Some(OTHER_WORKSPACE), &[]);
+    let root = f.folder("atlas", true);
+    let loose = f.folder("notes", true);
+    let pending = f.folder("pending", true);
+    let plain = f.folder("plain", false);
+    let fresh = f.folder("fresh", true);
+    let stale = f.folder("stale", true);
+    let workspace_root = f.folder("studio", false);
+    let file = f.path("file.txt");
+    std::fs::write(&file, "not a directory").unwrap();
+    let missing_root = f.path("missing");
+    f.seed("pj-pending", "Pending", None, &[&pending]);
+    f.store().bind_root(&pending, "fixture").unwrap();
+
+    f.record(
+        "register-in-workspace",
+        DIRECT,
+        "register",
+        register(PROJECT, "Atlas", &root, Some(WORKSPACE)),
+        None,
+    )
+    .await;
+    f.record(
+        "register-unplaced",
+        DIRECT,
+        "register",
+        register(UNPLACED, "Field Notes", &loose, None),
+        None,
+    )
+    .await;
+    let registered = f
+        .record(
+            "register-plain-folder",
+            DIRECT,
+            "register",
+            register("pj-plain", "Plain", &plain, None),
+            None,
+        )
+        .await;
+    assert_eq!(
+        registered["result"]["folderApprovals"][0]["state"],
+        "unapproved"
+    );
+
+    let wrong_owner = register("pj-other", "Other", &root, Some(WORKSPACE));
+    f.record(
+        "register-root-conflict",
+        DIRECT,
+        "register",
+        wrong_owner,
+        Some("root_conflict"),
+    )
+    .await;
+    let mut wrong_workspace = register(PROJECT, "Atlas", &root, Some(OTHER_WORKSPACE));
+    wrong_workspace["requestKey"] = json!("conflict-workspace");
+    f.record(
+        "register-workspace-conflict",
+        DIRECT,
+        "register",
+        wrong_workspace,
+        Some("workspace_conflict"),
+    )
+    .await;
+    let remote = "[remote \"origin\"]\n url = https://github.com/example/atlas.git\n";
+    for checkout in [&root, &fresh] {
+        std::fs::write(Path::new(checkout).join(".git/config"), remote).unwrap();
+    }
+    f.record(
+        "register-repository-owned",
+        DIRECT,
+        "register",
+        register("pj-foreign", "Foreign", &fresh, None),
+        Some("repository_owned"),
+    )
+    .await;
+    std::fs::write(Path::new(&fresh).join(".git/config"), "[core]\n").unwrap();
+    f.record(
+        "register-missing-folder",
+        DIRECT,
+        "register",
+        register("pj-missing", "Missing", &missing_root, None),
+        Some("root_not_found"),
+    )
+    .await;
+    f.record(
+        "register-not-direct",
+        READER,
+        "register",
+        register("pj-fresh", "Fresh", &fresh, None),
+        Some("write_not_permitted"),
+    )
+    .await;
+
+    let params = register("pj-stale", "Stale", &stale, None);
+    let outcome = f
+        .during_prompt("register", params.clone(), async {
+            replace_checkout_token(&stale);
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "register-stale",
+        DIRECT,
+        "register",
+        params,
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    f.prompt_cases("register", register("pj-fresh", "Fresh", &fresh, None))
+        .await;
+    let params = register("pj-fresh", "Fresh", &fresh, None);
+    let mut busy = None;
+    let outcome = f
+        .during_prompt("register", params.clone(), async {
+            busy = Some(f.fixture.outcome(DIRECT, "register", params.clone()).await);
+            Some(Err(OperatorConfirmError::Declined))
+        })
+        .await;
+    assert_eq!(refusal(outcome)["code"], "operator_declined");
+    f.record_outcome(
+        "register-prompt-busy",
+        DIRECT,
+        "register",
+        params,
+        Some("operator_confirmation_busy"),
+        busy.unwrap(),
+    );
+
+    let params = json!({"root":pending});
+    f.record(
+        "approve-folder",
+        DIRECT,
+        "approve_root",
+        params.clone(),
+        None,
+    )
+    .await;
+    f.record(
+        "approve-already-approved",
+        DIRECT,
+        "approve_root",
+        params.clone(),
+        None,
+    )
+    .await;
+    f.record(
+        "approve-not-direct",
+        READER,
+        "approve_root",
+        params.clone(),
+        Some("write_not_permitted"),
+    )
+    .await;
+    f.record(
+        "approve-not-bound",
+        DIRECT,
+        "approve_root",
+        json!({"root":plain}),
+        Some("root_not_bound"),
+    )
+    .await;
+    let outcome = f
+        .during_prompt("approve_root", params.clone(), async {
+            replace_checkout_token(&pending);
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "approve-stale",
+        DIRECT,
+        "approve_root",
+        params.clone(),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    f.record(
+        "approve-replaced",
+        DIRECT,
+        "approve_root",
+        params,
+        Some("root_replaced"),
+    )
+    .await;
+
+    f.cutover().await;
+    f.agent(HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}));
+    f.agent(OTHER_HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":"pj-annex","request_key":"annex-head"}));
+    f.record(
+        "assign-unplaced",
+        DIRECT,
+        "assign_workspace",
+        json!({"projectId":UNPLACED,"workspaceId":WORKSPACE}),
+        None,
+    )
+    .await;
+    f.record(
+        "assign-name-taken",
+        DIRECT,
+        "assign_workspace",
+        json!({"projectId":PROJECT,"workspaceId":OTHER_WORKSPACE}),
+        Some("name_conflict"),
+    )
+    .await;
+    f.record(
+        "assign-unknown-project",
+        DIRECT,
+        "assign_workspace",
+        json!({"projectId":MISSING,"workspaceId":WORKSPACE}),
+        Some("not_found"),
+    )
+    .await;
+    f.record(
+        "assign-null",
+        DIRECT,
+        "assign_workspace",
+        json!({"projectId":PROJECT,"workspaceId":null}),
+        Some("invalid_params"),
+    )
+    .await;
+    f.fixture
+        .success(
+            CORE,
+            "agent.rename",
+            rename(OTHER_HEAD, "Lena", "release-annex-name"),
+        )
+        .await;
+    let params =
+        json!({"projectId":PROJECT,"workspaceId":OTHER_WORKSPACE,"requestKey":"move-atlas"});
+    f.record(
+        "assign-unrelated-module",
+        READER,
+        "assign_workspace",
+        params.clone(),
+        Some("write_not_permitted"),
+    )
+    .await;
+    let outcome = f
+        .during_prompt("assign_workspace", params.clone(), async {
+            f.fixture
+                .success(
+                    CORE,
+                    "agent.rename",
+                    rename(HEAD, "Miriam", "edit-during-assignment"),
+                )
+                .await;
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "assign-stale",
+        DIRECT,
+        "assign_workspace",
+        params.clone(),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    f.record("assign-move", DIRECT, "assign_workspace", params, None)
+        .await;
+
+    f.record(
+        "set-workspace-root-not-direct",
+        READER,
+        "set_workspace_root",
+        json!({"workspaceId":WORKSPACE,"root":workspace_root}),
+        Some("write_not_permitted"),
+    )
+    .await;
+    f.record(
+        "set-workspace-root-unknown-workspace",
+        DIRECT,
+        "set_workspace_root",
+        json!({"workspaceId":MISSING,"root":workspace_root}),
+        Some("not_found"),
+    )
+    .await;
+    f.record(
+        "set-workspace-root-relative",
+        DIRECT,
+        "set_workspace_root",
+        json!({"workspaceId":WORKSPACE,"root":"relative"}),
+        Some("not_absolute"),
+    )
+    .await;
+    f.record(
+        "set-workspace-root-missing",
+        DIRECT,
+        "set_workspace_root",
+        json!({"workspaceId":WORKSPACE,"root":missing_root}),
+        Some("root_not_found"),
+    )
+    .await;
+    f.record(
+        "set-workspace-root-not-directory",
+        DIRECT,
+        "set_workspace_root",
+        json!({"workspaceId":WORKSPACE,"root":file}),
+        Some("not_a_directory"),
+    )
+    .await;
+    let params =
+        json!({"workspaceId":WORKSPACE,"root":workspace_root,"requestKey":"set-studio-root"});
+    let outcome = f
+        .during_prompt("set_workspace_root", params.clone(), async {
+            std::fs::rename(&workspace_root, f.fixture.dir.join("original-studio")).unwrap();
+            std::fs::create_dir(&workspace_root).unwrap();
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "set-workspace-root-stale",
+        DIRECT,
+        "set_workspace_root",
+        params.clone(),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    f.record(
+        "set-workspace-root",
+        DIRECT,
+        "set_workspace_root",
+        params,
+        None,
+    )
+    .await;
+    f.record(
+        "clear-workspace-root",
+        DIRECT,
+        "set_workspace_root",
+        json!({"workspaceId":WORKSPACE,"root":null}),
+        None,
+    )
+    .await;
+
+    let params = json!({"projectId":PROJECT,"name":"Annex","requestKey":"rename-atlas"});
+    let outcome = f
+        .during_prompt("register", params.clone(), async {
+            f.store()
+                .with_principal("direct")
+                .register_at(
+                    entorhinal_core::RegisterRequest {
+                        project_id: Some(PROJECT.into()),
+                        name: "Atlas Maps".into(),
+                        ..Default::default()
+                    },
+                    700,
+                )
+                .unwrap();
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "rename-project-stale",
+        DIRECT,
+        "register",
+        params.clone(),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    f.record("rename-project", DIRECT, "register", params, None)
+        .await;
+    let list = f.fixture.success(DIRECT, "enumerate", json!({})).await;
+    let atlas = list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["projectId"] == PROJECT)
+        .unwrap();
+    assert_eq!(atlas["name"], "Annex");
+    assert_eq!(atlas["roots"], json!([root]));
+    assert_eq!(atlas["workspaceId"], OTHER_WORKSPACE);
+    f.publish("project-writes.json");
+}
+
+#[tokio::test]
+async fn domain_writes_match_published_file() {
+    const SET_DOMAIN: &str = "project.set_domain";
+    let mut f = Place::new("served-projects-place-domain").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+
+    for (case, domain) in [
+        ("set-domain", Some("@example/cartography")),
+        ("change-domain", Some("@example/navigation")),
+        ("clear-domain", None),
+    ] {
+        let params = json!({"project_id":PROJECT,"domain":domain,"request_key":case});
+        let outcome = f
+            .during_prompt(SET_DOMAIN, params.clone(), async { Some(Ok(())) })
+            .await;
+        let reply = f.record_outcome(case, DIRECT, SET_DOMAIN, params, None, outcome);
+        assert_eq!(reply["result"].get("domain"), Some(&json!(domain)));
+    }
+
+    for (case, project, domain, code) in [
+        (
+            "unknown-project",
+            MISSING,
+            "@example/cartography",
+            "project_unknown",
+        ),
+        ("invalid-domain", PROJECT, "cartography", "invalid_domain"),
+    ] {
+        f.record(
+            case,
+            DIRECT,
+            SET_DOMAIN,
+            json!({
+                "project_id":project,"domain":domain,"request_key":case,
+            }),
+            Some(code),
+        )
+        .await;
+    }
+
+    let params = json!({"project_id":PROJECT,"domain":"@example/cartography","request_key":"restore-domain"});
+    let cancelled = f
+        .during_prompt(SET_DOMAIN, params.clone(), async {
+            Some(Err(OperatorConfirmError::Declined))
+        })
+        .await;
+    f.record_outcome(
+        "domain-cancel",
+        DIRECT,
+        SET_DOMAIN,
+        params.clone(),
+        Some("operator_declined"),
+        cancelled,
+    );
+
+    let stale = f
+        .during_prompt(SET_DOMAIN, params.clone(), async {
+            // The confirmation names the project, so a concurrent rename invalidates it.
+            f.store()
+                .with_principal("direct")
+                .register_at(
+                    entorhinal_core::RegisterRequest {
+                        project_id: Some(PROJECT.into()),
+                        name: "Atlas Maps".into(),
+                        ..Default::default()
+                    },
+                    700,
+                )
+                .unwrap();
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "domain-stale",
+        DIRECT,
+        SET_DOMAIN,
+        params,
+        Some("operator_approval_stale"),
+        stale,
+    );
+
+    f.publish("domain-writes.json");
+}
+
+#[tokio::test]
+async fn catalog_defaults_matches_published_file() {
+    const METHOD: &str = "catalog.defaults";
+    const REGISTRY: &str = "https://catalog.cortexkit.io";
+    let mut f = Place::new("served-projects-place-defaults").await;
+    let store = f.store();
+    if let Some(url) = store.catalog_registry_for_scope("@cortexkit").unwrap() {
+        store.catalog_registry_remove(&url).unwrap();
+    }
+    let empty = f
+        .record("no-held-defaults", DIRECT, METHOD, json!({}), None)
+        .await;
+    assert_eq!(empty["result"], json!({"registry":null,"defaults":[]}));
+
+    let vectors = super::project_pack_defaults_tests::defaults_vectors();
+    let genesis = &vectors["key_chain"]["keys"][0];
+    let key = &genesis["statement"];
+    store
+        .catalog_registry_add(
+            REGISTRY,
+            &["@cortexkit".into()],
+            false,
+            key["key_id"].as_str().unwrap(),
+            key["public_key"].as_str().unwrap(),
+            700,
+        )
+        .unwrap();
+    assert_eq!(
+        f.fixture.success(READER, METHOD, json!({})).await,
+        empty["result"]
+    );
+    let registry = store
+        .catalog_registries()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.url == REGISTRY)
+        .unwrap();
+    let http = &vectors["cases"]["two_domains"]["http"];
+    store
+        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None, genesis)
+        .unwrap();
+
+    let held = f
+        .record("verified-defaults", READER, METHOD, json!({}), None)
+        .await;
+    assert_eq!(
+        held["result"],
+        json!({
+            "registry":REGISTRY,"seq":1,"issued_at":"2030-10-08T09:00:00Z",
+            "defaults":[
+                {"domain":"@cortexkit/domain-research","pack":"@cortexkit/memory-research"},
+                {"domain":"@cortexkit/domain-software","pack":"@cortexkit/memory-swe"},
+            ],
+        })
+    );
+    f.publish("catalog-defaults.json");
+}
+
+#[tokio::test]
+async fn pack_request_keys_match_published_file() {
+    use super::project_pack_tests::{connect, registry, PACK};
+    use crate::project_pack::SET;
+
+    let mut f = Place::new("served-projects-place-pack-keys").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+    let (registry, pack) = registry().await;
+    connect(&mut f.fixture.handler, &registry);
+
+    let args = |key: &str, version: &str| {
+        json!({
+            "project_id":PROJECT,"name":PACK,"version":version,"request_key":key,
+        })
+    };
+    let committed = f
+        .fixture
+        .success(DIRECT, SET, args("pack-key", "1.0.0"))
+        .await;
+    assert_eq!(committed["pack"], pack);
+    f.record(
+        "set-pack-changed-arguments",
+        DIRECT,
+        SET,
+        args("pack-key", "2.0.0"),
+        Some("request_key_conflict"),
+    )
+    .await;
+
+    f.fixture
+        .success(
+            CORE,
+            "project.set_domain",
+            json!({
+                "project_id":PROJECT,"domain":"@example/cartography","request_key":"domain-key",
+            }),
+        )
+        .await;
+    f.record(
+        "set-pack-key-from-different-op",
+        DIRECT,
+        SET,
+        args("domain-key", "1.0.0"),
+        Some("request_key_reused_across_ops"),
+    )
+    .await;
+    f.publish("pack-request-keys.json");
+}
+
+fn replace_checkout_token(root: &str) {
+    std::fs::write(
+        Path::new(root).join(".git/cortexkit-root-incarnation"),
+        format!("{}\n", "b".repeat(64)),
+    )
+    .unwrap();
+}
+
+fn rename(id: &str, name: &str, key: &str) -> Value {
+    json!({"agent_id":id,"name":name,"request_key":key})
+}
+
+fn dispose(id: &str, key: &str) -> Value {
+    json!({"agent_id":id,"request_key":key})
+}
+
+#[tokio::test]
+async fn alfonso_writes_match_published_file() {
+    let mut f = Place::new("served-projects-place-alfonso").await;
+    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
+    f.cutover().await;
+    f.agent(HEAD, json!({"role":"head","name":"Mira","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}));
+    f.agent(HIREE, json!({"role":"hiree","name":"Neri","tag":"Helper","project_id":PROJECT,"supervisor_agent_id":HEAD,"request_key":"atlas-hiree"}));
+    f.agent(RETIRED, json!({"role":"assistant","name":"Ivo","tag":"Former assistant","request_key":"retired-agent"}));
+    f.fixture
+        .success(CORE, "agent.dispose", dispose(RETIRED, "fixture-retire"))
+        .await;
+
+    f.record(
+        "rename-unknown-agent",
+        DIRECT,
+        "agent.rename",
+        rename(UNKNOWN, "Other", "unknown"),
+        Some("unknown_agent"),
+    )
+    .await;
+    f.record(
+        "rename-retired-agent",
+        DIRECT,
+        "agent.rename",
+        rename(RETIRED, "Other", "retired"),
+        Some("gone"),
+    )
+    .await;
+    f.record(
+        "rename-name-taken",
+        DIRECT,
+        "agent.rename",
+        rename(HEAD, "neri", "taken"),
+        Some("name_conflict"),
+    )
+    .await;
+    f.record(
+        "rename-invalid-name",
+        DIRECT,
+        "agent.rename",
+        rename(HEAD, " ", "invalid"),
+        Some("invalid_name"),
+    )
+    .await;
+    f.record(
+        "rename-unrelated-module",
+        READER,
+        "agent.rename",
+        rename(HEAD, "Miriam", "not-direct"),
+        Some("write_not_permitted"),
+    )
+    .await;
+    let params = rename(HEAD, "Miriam", "rename-atlas-head");
+    f.prompt_cases("agent.rename", params.clone()).await;
+    let outcome = f
+        .during_prompt("agent.rename", params.clone(), async {
+            f.fixture
+                .success(CORE, "agent.rename", rename(HEAD, "Sam", "concurrent-edit"))
+                .await;
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "rename-agent-stale",
+        DIRECT,
+        "agent.rename",
+        params.clone(),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    let renamed = f
+        .record("rename-agent", DIRECT, "agent.rename", params, None)
+        .await;
+    assert_eq!(renamed["result"]["agent"]["name"], "Miriam");
+
+    let avatar = json!({"agentId":HEAD,"type":"creature.wild","version":2,"genome":"a".repeat(32_768),"request_key":"avatar"});
+    f.record(
+        "avatar-direct-not-admitted",
+        DIRECT,
+        "agent.set_avatar",
+        avatar,
+        Some("direct_identity_write_not_admitted"),
+    )
+    .await;
+
+    f.record(
+        "dispose-unknown-agent",
+        DIRECT,
+        "agent.dispose",
+        dispose(UNKNOWN, "unknown"),
+        Some("unknown_agent"),
+    )
+    .await;
+    f.record(
+        "dispose-unrelated-module",
+        READER,
+        "agent.dispose",
+        dispose(HIREE, "not-direct"),
+        Some("write_not_permitted"),
+    )
+    .await;
+    let params = dispose(HIREE, "dispose-hiree");
+    let outcome = f
+        .during_prompt("agent.dispose", params.clone(), async {
+            f.fixture
+                .success(
+                    CORE,
+                    "agent.rename",
+                    rename(HIREE, "Zoe", "edit-during-dispose"),
+                )
+                .await;
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "dispose-stale",
+        DIRECT,
+        "agent.dispose",
+        params.clone(),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    let disposed = f
+        .record("dispose-agent", DIRECT, "agent.dispose", params, None)
+        .await;
+    assert_eq!(disposed["result"]["gone"]["reason"], "deleted");
+    f.record(
+        "dispose-already-retired",
+        DIRECT,
+        "agent.dispose",
+        dispose(HIREE, "dispose-again"),
+        None,
+    )
+    .await;
+    f.publish("alfonso-writes.json");
+}

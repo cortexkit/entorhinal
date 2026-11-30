@@ -1,0 +1,4 @@
+[
+  {"case":"set-pack-changed-arguments","request":{"method":"project.set_pack","params":{"name":"@example/project-memory","project_id":"pj-atlas","request_key":"pack-key","version":"2.0.0"}},"principal":{"kind":"direct"},"reply":{"code":"request_key_conflict","detail":null,"message":"request key has different arguments"}},
+  {"case":"set-pack-key-from-different-op","request":{"method":"project.set_pack","params":{"name":"@example/project-memory","project_id":"pj-atlas","request_key":"domain-key","version":"1.0.0"}},"principal":{"kind":"direct"},"reply":{"code":"request_key_reused_across_ops","detail":null,"message":"request_key is already bound to op 'project.set_domain'"}}
+]
