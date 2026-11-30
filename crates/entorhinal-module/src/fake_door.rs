@@ -382,6 +382,7 @@ fn release_code<'a>(method: &str, code: &'a str) -> &'a str {
             "invalid_request"
                 | "caller_forbidden"
                 | "cut_release_unknown"
+                | "cut_handoff_required"
                 | "unavailable"
                 | "lease_not_active"
                 | "plane_version_unsupported"

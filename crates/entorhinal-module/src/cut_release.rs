@@ -78,7 +78,13 @@ pub(crate) async fn tick(worker: &Worker) -> Result<(), HandlerError> {
             Ok(Err(DoorError::Refused { code, .. }))
                 if matches!(
                     code.as_str(),
-                    "invalid_request" | "caller_forbidden" | "cut_release_unknown"
+                    "invalid_request"
+                        | "caller_forbidden"
+                        | "cut_release_unknown"
+                        // Engram refuses a bare release on a sealed source that
+                        // neither started handoff nor was aborted. Entorhinal
+                        // never sends one, so retrying could not help.
+                        | "cut_handoff_required"
                 ) =>
             {
                 release = json!({"state":"stopped","code":code});
@@ -352,7 +358,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn release_stop_codes_are_terminal() {
-        for code in ["invalid_request", "caller_forbidden", "cut_release_unknown"] {
+        for code in [
+            "invalid_request",
+            "caller_forbidden",
+            "cut_release_unknown",
+            "cut_handoff_required",
+        ] {
             let f = Fixture::new(MoveSide::Receiver, MoveStep::Activated).await;
             f.door
                 .script("cut.release", DoorEffect::Refuse(code.into()));
