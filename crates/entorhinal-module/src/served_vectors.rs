@@ -101,7 +101,15 @@ impl Fixture {
     }
 
     fn empty(label: &str, confirmer: Arc<dyn crate::agent_ops::OperatorConfirmer>) -> Self {
-        let (dir, descriptor) = crate::tests::scratch_descriptor(label);
+        Self::empty_in(&std::env::temp_dir(), label, confirmer)
+    }
+
+    fn empty_in(
+        root: &Path,
+        label: &str,
+        confirmer: Arc<dyn crate::agent_ops::OperatorConfirmer>,
+    ) -> Self {
+        let (dir, descriptor) = crate::tests::scratch_descriptor_in(root, label);
         let handler = ProjectsHandler::with_runtime(INCARNATION.into(), || 700)
             .with_operator_confirmer(confirmer);
         let mut store = RegistryStore::open(&descriptor).unwrap();

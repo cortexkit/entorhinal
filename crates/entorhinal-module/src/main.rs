@@ -3903,6 +3903,13 @@ mod tests {
     /// the first's writer lease. Labels are restricted to portable filename
     /// characters because callers also use principal names such as `reserved:core`.
     pub(super) fn scratch_descriptor(name: &str) -> (PathBuf, StorageDescriptor) {
+        scratch_descriptor_in(&std::env::temp_dir(), name)
+    }
+
+    pub(super) fn scratch_descriptor_in(
+        root: &std::path::Path,
+        name: &str,
+    ) -> (PathBuf, StorageDescriptor) {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let name: String = name
             .chars()
@@ -3914,7 +3921,7 @@ mod tests {
                 }
             })
             .collect();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = root.join(format!(
             "entorhinal-{name}-{}-{}-{}",
             std::process::id(),
             unix_millis(),

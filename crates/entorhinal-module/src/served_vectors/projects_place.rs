@@ -73,7 +73,13 @@ struct Place {
 impl Place {
     async fn new(label: &str) -> Self {
         let prompt = Arc::new(Prompt::default());
-        let fixture = Fixture::empty(label, prompt.clone());
+        // Register prompts quote canonical paths. On macOS, the per-user
+        // temporary directory can exhaust the prompt budget even for one root.
+        let fixture = if cfg!(target_os = "macos") {
+            Fixture::empty_in(Path::new("/tmp"), label, prompt.clone())
+        } else {
+            Fixture::empty(label, prompt.clone())
+        };
         fixture.settle_startup_jobs().await;
         Self {
             fixture,
