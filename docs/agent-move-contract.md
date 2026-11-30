@@ -147,9 +147,12 @@ on refusal:
    the session before answering). A host that is not a participant, such as an
    OpenCode or Pi process, could keep writing during the move, so its sessions
    must be closed. Every participant must also report the agent idle.
-   Otherwise `agent_busy`, with a list naming each reference and reason
-   (`session_active`, `liveness_unknown`, a participant's reason code, or
-   `busy_unknown`).
+   Otherwise `agent_busy`, with `detail.refs` listing each reference and
+   reason (`session_active`, `liveness_unknown`, a participant's reason code,
+   or `busy_unknown`). If a participant includes a `detail` object in its
+   busy reply for a reference, entorhinal copies it unchanged into that
+   reference's entry under `detail`. The key is omitted when the participant
+   does not send it.
 10. The checkpoint is inserted at `preparing` in one transaction that re-checks
    the slot and cap and fences new session registrations for the agent
    (`agent_moving` in [session-liveness-contract.md](session-liveness-contract.md)).

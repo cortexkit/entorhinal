@@ -499,8 +499,12 @@ impl ProjectsHandler {
                 Ok(answer) if answer.refs.len() == participant.refs.len() => {
                     for (reference, verdict) in participant.refs.iter().zip(answer.refs) {
                         if verdict.state != BusyState::Idle {
-                            busy.push(json!({"ref_kind":reference.ref_kind,"ref":reference.r#ref,"participant":participant.client.module_id,
-                                "reason_code":verdict.reason_code,"reason":verdict.reason}));
+                            let mut entry = json!({"ref_kind":reference.ref_kind,"ref":reference.r#ref,"participant":participant.client.module_id,
+                                "reason_code":verdict.reason_code,"reason":verdict.reason});
+                            if let Some(detail) = verdict.detail {
+                                entry["detail"] = detail;
+                            }
+                            busy.push(entry);
                         }
                     }
                 }
@@ -532,7 +536,7 @@ mod tests {
     use super::super::{
         agent_ops::{OperatorConfirmError, OperatorConfirmer},
         fake_daemon::{DaemonSnapshot, FakeDaemon},
-        fake_participant::FakeParticipant,
+        fake_participant::{Effect, FakeParticipant},
         log_client::{LogTransport, TransportError},
         participant_discovery::{provider_role, ParticipantDiscovery},
         sessions::{FakeResolver, ProviderResolution, ORCHESTRATOR_CAPABILITY},
@@ -791,6 +795,68 @@ mod tests {
             }
             other => panic!("expected refusal: {other:?}"),
         }
+    }
+
+    async fn participant_busy_refusal(entry: Value) -> Value {
+        let f = Fixture::new(false).await;
+        let refs = [
+            AgentRef::new("session", "s1"),
+            AgentRef::new("session", "s2"),
+        ];
+        for reference in &refs {
+            f.discovery.participant.hold(reference.clone());
+        }
+        f.discovery.participant.script(
+            "agent_data.busy",
+            Effect::Reply(json!({"refs":[{"state":"idle"}, entry]})),
+        );
+        let participants = discover_participants(f.discovery.as_ref()).await.unwrap();
+        let described = participant_client::describe_participants(&participants)
+            .await
+            .unwrap();
+        let plan = participant_client::plan_participants(described, &refs).unwrap();
+        let refusal = f
+            .handler
+            .move_idle(Instant::now(), &[], &plan)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code, "agent_busy");
+        refusal.detail.unwrap()
+    }
+
+    #[tokio::test]
+    async fn participant_busy_detail_is_passed_through_to_the_matching_ref() {
+        let detail = json!({
+            "open_work":[{"kind":"worker","id":"w1","title":"t","state":"running"}],
+            "total":1,
+        });
+        let refusal = participant_busy_refusal(json!({
+            "state":"busy",
+            "reason_code":"delegated_work_open",
+            "reason":"Delegated work is still open",
+            "detail":detail,
+        }))
+        .await;
+        assert_eq!(
+            refusal,
+            json!({"refs":[{
+                "ref_kind":"session","ref":"s2","participant":"data",
+                "reason_code":"delegated_work_open","reason":"Delegated work is still open",
+                "detail":detail,
+            }]})
+        );
+    }
+
+    #[tokio::test]
+    async fn participant_busy_detail_is_omitted_when_absent() {
+        let refusal = participant_busy_refusal(json!({"state":"busy"})).await;
+        assert_eq!(
+            refusal,
+            json!({"refs":[{
+                "ref_kind":"session","ref":"s2","participant":"data",
+                "reason_code":null,"reason":null,
+            }]})
+        );
     }
 
     fn existing_move(id: &str, key: &str, target: &str) -> AgentMove {
