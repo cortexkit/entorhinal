@@ -1,3 +1,3 @@
 [
-  {"op":"project.set_pack","request":{"name":"@example/project-memory","project_id":"served-project","request_key":"unknown-key","version":"0.8.0"},"principal":{"kind":"direct"},"reply":{"code":"key_unknown","detail":{"code":"key_unknown"},"message":"Failed(CatalogError { code: \"key_unknown\", message: \"key_unknown\", detail: Some(Object {\"code\": String(\"key_unknown\")}) })"}}
+  {"op":"project.set_pack","request":{"name":"@example/project-memory","project_id":"served-project","request_key":"unknown-key","version":"0.8.0"},"principal":{"kind":"direct"},"reply":{"code":"key_unknown","detail":{"code":"key_unknown"},"message":"key_unknown"}}
 ]
