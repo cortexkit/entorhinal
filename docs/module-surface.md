@@ -166,7 +166,7 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 Most project mutations are admitted from Direct or the executive; anyone else
 gets `write_not_permitted`. `register`, `attach_root`, `add_root`, `approve_root`,
 `approve_project`, `approve_projects`, `unapprove_root`, `unapprove_project`,
-`set_workspace_root`,
+`set_workspace_root`, `set_pack`, `clear_pack`,
 `approve_workspace_root`, and `unapprove_workspace_root` are Direct-only, and
 refuse the executive with `write_not_permitted`.
 `attach_derived_parent` remains admitted from the executive without a prompt.
@@ -208,6 +208,18 @@ identity cannot be read, the write records the path without approving it, and
 the reply includes `unapprovedReason: "file_id_unavailable"`. The three workspace
 root mutations return the resulting `approval` when a root remains set.
 
+Setting or clearing a project's memory pack requires operator presence. A set
+resolves an exact version (the newest unblocked version if omitted) and verifies
+that it is a project-role memory profile from a trusted publisher before
+prompting. If the checked target changes before the write, the request refuses
+`operator_approval_stale`. Setting the recorded version again or clearing an
+unset pack succeeds without a prompt or a write. Pack records replicate between
+machines but are not exposed by `journal_tail` or `agent.changes`. Missing
+archives are fetched and verified on the receiving machine.
+Both writes use `project_pack.set` in the shared log; a clear carries
+`pack: null`. Use `ck projects pack show|clear <project-id>` or
+`ck projects pack set <project-id> <name[@version]>`.
+
 | Operation | Kind | What it does |
 |---|---|---|
 | `resolve` | query | Resolve a filesystem path to its registered or implicit project identity. |
@@ -219,6 +231,7 @@ root mutations return the resulting `approval` when a root remains set.
 | `journal_tail` | query | Read the newest registry journal entries. |
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
+| `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
 | `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write after confirmation, or clear it with `root: null` without a prompt. |
@@ -227,6 +240,8 @@ root mutations return the resulting `approval` when a root remains set.
 | `set_owned_remotes` | mutate | Replace a root's owned remote names, or reset to `origin` with null. |
 | `upgrade_implicit` | mutate | Promote an implicit project to a registered one, keeping its id. |
 | `remove` | mutate | Remove a project registration; its id stops resolving. |
+| `set_pack` | mutate | Set the verified memory pack for `{request_key, project_id, name, version?}` after confirmation. |
+| `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` after confirmation. |
 | `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. |
 | `refresh_root_key` | mutate | Fill a registered root's missing repository key from its current owned remotes, preserving its binding and approval. |
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |

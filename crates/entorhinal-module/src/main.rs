@@ -129,6 +129,7 @@ mod move_driver;
 mod move_ops;
 mod move_receiver;
 mod move_source;
+mod project_pack;
 mod user_profile;
 // Participant calls are invoked by the move driver, not at module startup.
 #[allow(dead_code)]
@@ -758,6 +759,8 @@ const MUTATING_METHODS: &[&str] = &[
     user_profile::SET,
     store_origin::ADOPT,
     "project.set_domain",
+    project_pack::SET,
+    project_pack::CLEAR,
     "workspace.set_document",
     "agent.repair_workspaces",
     "agent.apply_avatar_manifest",
@@ -891,7 +894,9 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
     if SELF_ADMITTED_METHODS.contains(&method) {
         return Ok(());
     }
-    if CONFIRMED_FOLDER_WRITES.contains(&method) && matches!(principal, Some(Principal::Direct)) {
+    if (CONFIRMED_FOLDER_WRITES.contains(&method) || project_pack::CONFIRMED.contains(&method))
+        && matches!(principal, Some(Principal::Direct))
+    {
         return Err(HandlerError::new(
             "operator_presence_unavailable",
             format!("Direct {method} requires the served operator confirmation path"),
@@ -916,6 +921,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         };
     }
     if CONFIRMED_FOLDER_WRITES.contains(&method)
+        || project_pack::CONFIRMED.contains(&method)
         || matches!(
             method,
             "unapprove_root"
@@ -1844,6 +1850,7 @@ impl ProjectsHandler {
             method if memory_context::READS.contains(&method) => {
                 self.memory_read(method, request.params)
             }
+            project_pack::GET => self.project_pack_read(request.params),
             method if memory_context::WRITES.contains(&method) => {
                 self.memory_write(method, request.params, &principal)
             }
@@ -2536,6 +2543,9 @@ fn manifest() -> ModuleManifest {
     .provides(vec![ProviderRole::ManagementSurface {
             operations: vec![
                 management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct requires operator confirmation, executive may relay."),
+                management_operation(project_pack::GET, ManagementOperationKind::Query, "Read the recorded memory pack and machine-local availability for a project."),
+                management_operation(project_pack::SET, ManagementOperationKind::Mutate, "Verify and set an exact project memory pack after Direct operator confirmation."),
+                management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after Direct operator confirmation."),
                 management_operation("workspace.set_document", ManagementOperationKind::Mutate, "Accept a versioned workspace charter and document with optimistic revision checking (confirmed Direct only)."),
                 management_operation("workspace.document", ManagementOperationKind::Query, "Read one accepted workspace document revision, latest when omitted."),
                 management_operation("context.project", ManagementOperationKind::Query, "Read resolved project memory policy, workspace document metadata and membership digest in one snapshot."),
@@ -3562,7 +3572,10 @@ mod tests {
             .filter(|method| !SELF_ADMITTED_METHODS.contains(method))
         {
             let direct = authorize_write(method, Some(&Principal::Direct));
-            if *method == user_profile::SET || CONFIRMED_FOLDER_WRITES.contains(method) {
+            if *method == user_profile::SET
+                || CONFIRMED_FOLDER_WRITES.contains(method)
+                || project_pack::CONFIRMED.contains(method)
+            {
                 assert_eq!(direct.unwrap_err().code, "operator_presence_unavailable");
             } else if agent_ops::MUTATING_METHODS.contains(method) {
                 assert_eq!(
@@ -3576,6 +3589,7 @@ mod tests {
             let executive = authorize_write(method, Some(&reserved(WRITER_MODULE)));
             if *method == store_origin::ADOPT
                 || CONFIRMED_FOLDER_WRITES.contains(method)
+                || project_pack::CONFIRMED.contains(method)
                 || matches!(
                     *method,
                     "unapprove_root"

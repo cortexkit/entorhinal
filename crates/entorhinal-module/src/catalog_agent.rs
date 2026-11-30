@@ -533,7 +533,7 @@ fn preview_card(
         e
     })
 }
-async fn refresh(trust: &mut CatalogTrust) -> Result<(), HandlerError> {
+pub(super) async fn refresh(trust: &mut CatalogTrust) -> Result<(), HandlerError> {
     let applied = trust.apply_scope_feed().await?;
     if let Some(e) = applied.refusal {
         return Err(e.into());

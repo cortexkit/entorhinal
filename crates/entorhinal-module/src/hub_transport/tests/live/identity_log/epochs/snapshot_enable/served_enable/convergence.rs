@@ -2,6 +2,14 @@
 use super::*;
 
 async fn pair(rig: &IdentityRig, populated: bool) -> (Machine, Machine) {
+    pair_with_catalog(rig, populated, None).await
+}
+
+async fn pair_with_catalog(
+    rig: &IdentityRig,
+    populated: bool,
+    registry: Option<&crate::fake_registry::FakeRegistry>,
+) -> (Machine, Machine) {
     let fleet = pair_fleet(rig);
     let mut a = Machine::new(
         rig,
@@ -31,11 +39,13 @@ async fn pair(rig: &IdentityRig, populated: bool) -> (Machine, Machine) {
     );
     assert_eq!(result(b.enable(json!({})).await)["state"], "enabled");
     for member in [&mut a, &mut b] {
-        Arc::get_mut(&mut member.handler)
-            .unwrap()
-            .operator_confirmer = Arc::new(crate::served_vectors::Approve {
+        let handler = Arc::get_mut(&mut member.handler).unwrap();
+        handler.operator_confirmer = Arc::new(crate::served_vectors::Approve {
             summaries: StdMutex::default(),
         });
+        if let Some(registry) = registry {
+            crate::served_vectors::project_pack_tests::connect(handler, registry);
+        }
     }
     activate(&a.handler, a.log.clone(), rig.a.leaf.clone());
     activate(&b.handler, b.log.clone(), rig.b.leaf.clone());
@@ -46,6 +56,75 @@ async fn pair(rig: &IdentityRig, populated: bool) -> (Machine, Machine) {
     })
     .await;
     (a, b)
+}
+
+#[tokio::test]
+async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
+    use crate::served_vectors::project_pack_tests::{hold_archive, registry, PACK};
+    let Some(rig) = empty_rig().await else {
+        return;
+    };
+    let (registry, pack) = registry().await;
+    let (a, b) = pair_with_catalog(&rig, false, Some(&registry)).await;
+    call(
+        &a,
+        "register",
+        json!({"projectId":"P","name":"Project","roots":[]}),
+        ROUTE,
+    )
+    .await;
+    apply_through(&a, &b).await;
+    let set = call(
+        &a,
+        "project.set_pack",
+        json!({"project_id":"P","request_key":"hub-set-pack","name":PACK}),
+        ROUTE,
+    )
+    .await;
+    assert_eq!(set["pack"], pack);
+    assert_eq!(set["local"], true);
+    apply_through(&a, &b).await;
+
+    let (entered, release) = hold_archive(&registry, &pack);
+    b.handler.start_catalog_poll();
+    let fetched = tokio::time::timeout(Duration::from_secs(5), async {
+        entered.notified().await;
+        let missing = b.store().project_pack("P").unwrap();
+        release.notify_one();
+        let local = loop {
+            let value = b.store().project_pack("P").unwrap();
+            if value["local"] == true {
+                break value;
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        (missing, local)
+    })
+    .await;
+    b.handler.stop_catalog_poll().await;
+    let (missing, local) = fetched.expect("follower must fetch the verified pack");
+    assert_eq!(missing["pack"], pack);
+    assert_eq!(missing["local"], false);
+    assert_eq!(local["pack"], pack);
+    for member in [&a, &b] {
+        assert!(member.store().verify().unwrap().ok);
+    }
+
+    let clear = call(
+        &b,
+        "project.clear_pack",
+        json!({"project_id":"P","request_key":"hub-clear-pack"}),
+        ROUTE,
+    )
+    .await;
+    assert_eq!(clear["state"], "unset");
+    apply_through(&b, &a).await;
+    for member in [&a, &b] {
+        assert_eq!(member.store().project_pack("P").unwrap()["state"], "unset");
+        assert!(member.store().verify().unwrap().ok);
+        member.store().rebuild().unwrap();
+        assert_eq!(member.store().project_pack("P").unwrap()["state"], "unset");
+    }
 }
 
 async fn apply_through(source: &Machine, follower: &Machine) {

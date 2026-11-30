@@ -396,6 +396,10 @@ usage: ck projects <verb> [args] [--subc <connection file>] [--json]
   register <name> <dir>   register a project and approve its checkout after confirmation
   domain <project-id> <@scope/name> | --clear
                            set or clear memory domain after operator confirmation
+  pack show|clear <project-id>
+                           show or clear the recorded memory pack
+  pack set <project-id> <name[@version]>
+                           verify and set a memory pack after operator confirmation
   remove <project>        remove a project from the registry
   add-root <project> <dir>
                            add and approve another checkout after confirmation
@@ -637,6 +641,9 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
             "project.set_domain".into(),
             json!({"project_id":project,"domain":domain,"request_key":crate::log_client::encode_hex(&bytes)}),
         ));
+    }
+    if command.face == Face::Projects && command.verb == "pack" {
+        return build_project_pack(&command.args);
     }
     if command.face == Face::Catalog {
         if command.verb == "seed" {
@@ -959,6 +966,44 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
         // because `run` maps a build error to EXIT_USAGE, so it already exits
         // nonzero. Both routes refuse; only the exit code has to agree.
     })
+}
+
+fn build_project_pack(args: &[String]) -> Result<(String, Value), String> {
+    match args {
+        [verb, project_id] if verb == "show" => {
+            Ok(("project.get_pack".into(), json!({"project_id": project_id})))
+        }
+        [verb, project_id, package] if verb == "set" => {
+            let mut params = project_pack_write_params(project_id)?;
+            // The leading @ starts the scope; only a later @ separates a version.
+            if let Some((name, version)) = package
+                .rsplit_once('@')
+                .filter(|(name, _)| !name.is_empty())
+            {
+                if version.is_empty() || name.strip_prefix('@').unwrap_or(name).contains('@') {
+                    return Err(
+                        "pack set needs a package name and an optional nonempty version".into(),
+                    );
+                }
+                params["name"] = json!(name);
+                params["version"] = json!(version);
+            } else {
+                params["name"] = json!(package);
+            }
+            Ok(("project.set_pack".into(), params))
+        }
+        [verb, project_id] if verb == "clear" => Ok((
+            "project.clear_pack".into(),
+            project_pack_write_params(project_id)?,
+        )),
+        _ => Err("pack needs show|clear <project-id> or set <project-id> <name[@version]>".into()),
+    }
+}
+
+fn project_pack_write_params(project_id: &str) -> Result<Value, String> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes).map_err(|error| error.to_string())?;
+    Ok(json!({"project_id": project_id, "request_key": super::log_client::encode_hex(&bytes)}))
 }
 
 fn agent_write(method: &str) -> bool {
@@ -1850,6 +1895,8 @@ fn call(
                 "assign_workspace"
                     | "register"
                     | "project.set_domain"
+                    | "project.set_pack"
+                    | "project.clear_pack"
                     | "workspace.set_document"
                     | "placement.backfill"
             ) || super::requires_folder_confirmation(method, &params)
@@ -1929,6 +1976,8 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
         "assign_workspace"
             | "placement.backfill"
             | "project.set_domain"
+            | "project.set_pack"
+            | "project.clear_pack"
             | "workspace.set_document"
             | "move_root_to_new_project"
             | "set_workspace_root"
@@ -2024,6 +2073,24 @@ fn render(command: &Command, value: &Value) {
     }
     match (command.face, command.verb.as_str()) {
         (Face::Projects, "refresh-key") => println!("{}", format_refresh_key(value)),
+        (Face::Projects, "pack") => {
+            let pack = &value["pack"];
+            if value["state"] == "unset" {
+                println!("{}: no recorded memory pack", text(&value["project_id"]));
+            } else {
+                let available = if value["local"] == true {
+                    "local"
+                } else {
+                    "missing locally"
+                };
+                println!(
+                    "{}: {}@{} ({available})",
+                    text(&value["project_id"]),
+                    text(&pack["name"]),
+                    text(&pack["version"])
+                );
+            }
+        }
         (Face::Projects, "move-root") => println!("{}", format_move_root(value)),
         (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
         (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),
@@ -2916,6 +2983,35 @@ mod tests {
         assert_eq!(params["projectId"], "p1");
 
         assert_eq!(build(&cmd(&["verify"])).unwrap().0, "verify");
+    }
+
+    #[test]
+    fn project_pack_cli_builds_reads_and_confirmed_writes() {
+        let request = |args: &[&str]| {
+            let Invocation::Command(command) = parse_as(Face::Projects, args) else {
+                panic!("expected project command");
+            };
+            build_at(&command, "/")
+        };
+        let (method, params) = request(&["pack", "show", "project"]).unwrap();
+        assert_eq!(method, "project.get_pack");
+        assert_eq!(params, json!({"project_id": "project"}));
+        let (method, params) = request(&["pack", "set", "project", "@team/pack@1.2.3"]).unwrap();
+        assert_eq!(method, "project.set_pack");
+        assert_eq!(params["name"], "@team/pack");
+        assert_eq!(params["version"], "1.2.3");
+        assert_eq!(params["request_key"].as_str().unwrap().len(), 32);
+        let (_, params) = request(&["pack", "set", "project", "@team/pack"]).unwrap();
+        assert_eq!(params["name"], "@team/pack");
+        assert!(params.get("version").is_none());
+        let (method, params) = request(&["pack", "clear", "project"]).unwrap();
+        assert_eq!(method, "project.clear_pack");
+        assert_eq!(params["project_id"], "project");
+        assert_eq!(
+            placement_call_options(&method).timeout,
+            Duration::from_secs(300)
+        );
+        assert!(request(&["pack", "set", "project", "@team/pack@"]).is_err());
     }
 
     #[test]

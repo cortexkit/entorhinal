@@ -647,7 +647,7 @@ impl RegistryStore {
     pub fn catalog_pinned_scopes(&self) -> Result<Vec<String>, RegistryError> {
         self.read(|conn| {
             let names = conn
-                .prepare("SELECT DISTINCT name FROM catalog_pin ORDER BY name")?
+                .prepare("SELECT name FROM catalog_pin UNION SELECT name FROM project_pack ORDER BY name")?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(names

@@ -1,14 +1,16 @@
-//! Machine-local status refresh for scopes referenced by agent pins.
+//! Machine-local catalog status refresh and project pack availability.
 use crate::{
     catalog_agent, catalog_trust::CatalogTrust, move_driver::SqlOperations, HealthGauges,
     ProjectsHandler,
 };
-use entorhinal_core::RegistryStore;
+use entorhinal_core::{project_pack::PackIdentity, RegistryStore};
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     Arc, Mutex, Weak,
 };
 use std::time::Duration;
+use tokio::time::Instant;
 
 const HOUR_MS: u64 = 3_600_000;
 const FAST_MS: u64 = 600_000;
@@ -57,6 +59,8 @@ pub(crate) struct Gauges {
     last_error: AtomicU64,
     failures: AtomicU64,
     scopes: AtomicU64,
+    #[cfg(test)]
+    pub(crate) pack_scans: AtomicU64,
     #[cfg(test)]
     completed_passes: AtomicU64,
     #[cfg(test)]
@@ -139,6 +143,7 @@ struct Worker {
     sql: Arc<SqlOperations>,
     watches: Arc<crate::watches::Watches>,
     freshness_wake: Arc<tokio::sync::Notify>,
+    pack_wake: Arc<tokio::sync::Notify>,
     snapshots: tokio::sync::Mutex<()>,
 }
 impl Worker {
@@ -266,8 +271,100 @@ impl Worker {
     }
     fn listen(&self) {
         if let Some(store) = self.store() {
-            let wake = self.freshness_wake.clone();
-            store.set_catalog_change_listener(Arc::new(move || wake.notify_one()));
+            let freshness = self.freshness_wake.clone();
+            let packs = self.pack_wake.clone();
+            store.set_catalog_change_listener(Arc::new(move || {
+                freshness.notify_one();
+                packs.notify_one();
+            }));
+        }
+    }
+
+    async fn run_packs(&self) {
+        let mut retry = BTreeMap::<PackIdentity, (u64, Instant)>::new();
+        loop {
+            let notified = self.pack_wake.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.store.upgrade().is_none() {
+                return;
+            }
+            let Some(store) = self.store() else {
+                notified.await;
+                continue;
+            };
+            self.listen();
+            let ready = |pack: &PackIdentity| {
+                retry
+                    .get(pack)
+                    .is_none_or(|&(_, due)| due <= Instant::now())
+            };
+            let result = crate::catalog_sql::run(self.sql.tracked(move || {
+                let packs = store.project_packs()?;
+                Ok::<_, crate::HandlerError>((packs, store.store_folder().to_owned()))
+            }))
+            .await;
+            let (packs, folder) = match result {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(code = error.code, "project pack discovery failed");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            #[cfg(test)]
+            self.health
+                .catalog
+                .pack_scans
+                .fetch_add(1, Ordering::Release);
+            let due: Vec<_> = packs.iter().filter(|pack| ready(pack)).cloned().collect();
+            retry.retain(|pack, _| packs.contains(pack));
+            for pack in due {
+                let held = pack.clone();
+                let folder = folder.clone();
+                let result = match crate::catalog_sql::run(
+                    self.sql
+                        .tracked(move || Ok::<_, crate::HandlerError>(held.is_local(&folder))),
+                )
+                .await
+                {
+                    Ok(true) => Ok(()),
+                    Ok(false) => {
+                        crate::project_pack::fetch_recorded(
+                            self.store.clone(),
+                            &self.sources,
+                            &self.sql,
+                            self.clock,
+                            &pack,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let failures = match result {
+                    Ok(()) => 0,
+                    Err(error) => {
+                        tracing::warn!(
+                            name = pack.name,
+                            version = pack.version,
+                            code = error.code,
+                            "project pack fetch failed; will retry"
+                        );
+                        retry.get(&pack).map_or(1, |&(n, _)| n.saturating_add(1))
+                    }
+                };
+                let interval = if failures == 0 {
+                    Duration::from_millis(HOUR_MS)
+                } else {
+                    delay((self.clock)(), 0, failures)
+                };
+                retry.insert(pack, (failures, Instant::now() + interval));
+            }
+            if let Some(due) = retry.values().map(|&(_, due)| due).min() {
+                tokio::select! { _ = notified => {}, _ = tokio::time::sleep_until(due) => {} }
+            } else {
+                notified.await;
+            }
         }
     }
     async fn next_freshness_deadline(&self) -> Result<Option<i64>, &'static str> {
@@ -318,9 +415,9 @@ impl Worker {
         }
     }
     async fn run(self) {
-        // Both futures belong to the one supervised task. Aborting it stops both
-        // lanes; stop_catalog_poll then awaits their tracked blocking SQL jobs.
-        tokio::join!(self.run_polls(), self.run_freshness());
+        // Aborting the supervised task stops the network lanes; shutdown then
+        // waits for their tracked blocking SQL jobs.
+        tokio::join!(self.run_polls(), self.run_freshness(), self.run_packs());
     }
     async fn run_polls(&self) {
         let mut offset = None;
@@ -333,6 +430,7 @@ impl Worker {
             }
             if self.store().is_none() {
                 self.wake.notified().await;
+                self.pack_wake.notify_one();
                 continue;
             }
             self.listen();
@@ -452,6 +550,7 @@ impl ProjectsHandler {
             sql: self.catalog_sql.clone(),
             watches: self.watches.clone(),
             freshness_wake: Arc::default(),
+            pack_wake: Arc::default(),
             snapshots: tokio::sync::Mutex::new(()),
         };
         *task = Some(tokio::spawn(worker.run()));

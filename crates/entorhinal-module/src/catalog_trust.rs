@@ -455,7 +455,7 @@ impl CatalogTrust {
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
         let first_party = self.scope == "@cortexkit" && root.is_some();
-        self.verify_version_with_root(name, version, root.as_deref())
+        self.verify_version_with_root(name, version, root.as_deref(), |_| Ok(()))
             .await
             .map_err(|mut e| {
                 if let NetworkError::Failed(error) = &mut e {
@@ -467,6 +467,17 @@ impl CatalogTrust {
                 e
             })
             .map(|verified| (verified, first_party))
+    }
+
+    pub(crate) async fn verify_project_pack(
+        &mut self,
+        name: &str,
+        version: &str,
+        check: impl FnOnce(&record::VerifiedPackage) -> Result<(), CatalogError>,
+    ) -> Result<record::VerifiedPackage, NetworkError> {
+        let root = self.cortexkit_root.clone();
+        self.verify_version_with_root(name, version, root.as_deref(), check)
+            .await
     }
     pub async fn versions(&self, name: &str) -> Result<Vec<String>, NetworkError> {
         let mapped = names::map_name(name)
@@ -498,6 +509,7 @@ impl CatalogTrust {
         name: &str,
         version: &str,
         root: Option<&str>,
+        check: impl FnOnce(&record::VerifiedPackage) -> Result<(), CatalogError>,
     ) -> Result<record::VerifiedPackage, NetworkError> {
         let mapped = scoped(&self.scope, name, version)?;
         let reply = strict(
@@ -629,6 +641,7 @@ impl CatalogTrust {
             &archive,
             &trust,
         )?;
+        check(&verified)?;
         let store = self.store()?;
         let folder = store.store_folder().to_path_buf();
         let scope = self.scope.clone();

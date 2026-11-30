@@ -128,7 +128,11 @@ impl RegistryStore {
     }
 }
 
-fn package_status(conn: &Connection, name: &str, version: &str) -> Result<Value, RegistryError> {
+pub(crate) fn package_status(
+    conn: &Connection,
+    name: &str,
+    version: &str,
+) -> Result<Value, RegistryError> {
     let canonical: Option<String> = conn
         .query_row(
             "SELECT canonical FROM catalog_status WHERE name=?1 AND version=?2",

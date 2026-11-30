@@ -32,7 +32,7 @@ pub mod claim_cache;
 pub mod context;
 pub mod folder_approval;
 mod memory;
-mod project_pack;
+pub mod project_pack;
 pub mod workspace_approval;
 pub use memory::{
     document_sha256, SetProjectDomainRequest, SetWorkspaceDocumentRequest, WorkspaceDocument,
