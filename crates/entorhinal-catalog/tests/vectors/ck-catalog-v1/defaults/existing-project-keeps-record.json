@@ -1,0 +1,19 @@
+{
+  "name": "existing_project_keeps_record",
+  "defaults_case": "two_domains",
+  "pack_case": "not_in_pack_default_for",
+  "project": {
+    "domain": "@cortexkit/domain-software",
+    "pack": {
+      "name": "@cortexkit/memory-swe-previous",
+      "version": "1.0.0"
+    }
+  },
+  "expect": {
+    "default": "@cortexkit/memory-swe",
+    "project_pack": {
+      "name": "@cortexkit/memory-swe-previous",
+      "version": "1.0.0"
+    }
+  }
+}

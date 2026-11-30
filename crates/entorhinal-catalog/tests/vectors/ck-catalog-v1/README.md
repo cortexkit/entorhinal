@@ -3,22 +3,23 @@
 These vectors freeze the byte-level parts of the CK catalog contract v1: the
 package-name to Basal-id mapping and scope claims, the signed `ck-record/v1`,
 the strict ustar archive reader, the signed `ck-status/v1` and the status
-feed, the signed key and status statements, the resolver, and the signed
-`ck-starter-bundle/v1`. The CK registry
+feed, the signed key and status statements, the resolver, the signed
+`ck-starter-bundle/v1` and the signed `ck-catalog-defaults/v1`. The CK registry
 (TypeScript, in cortexkit-cloud) and Entorhinal (Rust) MUST both reproduce
 these bytes and outcomes exactly, and each pins this directory at a named
 prefrontal commit.
 
-> **TEST-ONLY KEYS.** Every signature here is made with Ed25519 seeds that are
-> published on purpose. Each seed is SHA-256 of a fixed sentence printed next
-> to it. Anything signed by these keys proves nothing. No client, registry or
-> trust store may ever accept them outside these vectors.
+> **TEST-ONLY KEYS.** The Ed25519 seeds are public. Each locally generated
+> seed is SHA-256 of a fixed sentence printed next to it. Anything signed by
+> these keys proves nothing. No client, registry or trust store may ever
+> accept them outside these vectors.
 >
 > Each role has its own keys, so no case passes because two roles share one:
 > a TEST-ONLY `@cortexkit` root key, three TEST-ONLY registry status keys,
 > two TEST-ONLY `@cortexkit` publish keys and three TEST-ONLY third-party
 > publisher keys. `statements.json` → `keys` lists all of them; `record.json`
-> and `status.json` list the ones they use.
+> and `status.json` list the ones they use. The imported defaults sample uses
+> CLOUD's separate test status keys, even though its registry URL is real.
 
 ## Files
 
@@ -31,8 +32,11 @@ prefrontal commit.
 | `statements.json` | The signed statements: `ck-registry-key/v1` (the registry status key chain), `ck-key-rotation/v1` (both signatures), `ck-key-cert/v1` (signed by the TEST-ONLY root, with key-window cases) and `ck-status-request/v1` (withdraw and unwithdraw with `after_sequence`), each with valid and negative cases. |
 | `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals, including memory-profile roles and agent slot occupancy. |
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
+| `defaults/defaults.json` | CLOUD's byte-for-byte signed registry defaults vectors, with the key chain, HTTP replies and client refusals. |
+| `defaults/existing-project-keeps-record.json` | Prefrontal's client-only case: a later eligible default does not change a pack the project has already recorded. |
 | `generate.ts` | The generator and reference implementations. |
-| `generate.test.ts` | Fails when any committed file differs from what `generate.ts` produces. |
+| `generate.test.ts` | Checks the generated files and the pinned checksum of CLOUD's import. |
+| `defaults/reference.ts` and `defaults/reference.test.ts` | The reference reader and defaults client checks. |
 
 ## Automation packs update (2026-11-13)
 
@@ -68,6 +72,55 @@ agent-only memory profile, the refusal of a base pack as a root, and the
 refusal of a second pack in an agent's memory slot. Every pre-existing
 vector retains its bytes.
 
+## Catalog defaults (`ck-catalog-defaults/v1`)
+
+One registry-wide document names CortexKit's default project memory pack for
+each kind of work. `GET /v1/registry/defaults` serves `{schema, statement,
+signature}`. The statement has exactly `schema`, `registry`, `registry_key_id`,
+`seq`, `issued_at` and `defaults`. Both `schema` fields are
+`ck-catalog-defaults/v1`. `seq` is a positive safe integer and `issued_at` is
+an RFC 3339 timestamp in whole seconds, in UTC with `Z`. The `defaults` object
+maps canonical `@scope/domain` names to canonical `@scope/pack` names. A
+missing kind has no default. An empty object clears the list.
+
+Verify the lowercase 128-digit hex Ed25519 signature over
+`ASCII("ck-catalog-defaults/v1") || 0x00 || JCS(statement)`. The same signature
+does not verify with the `ck-status/v1` prefix. Verify the
+`ck-registry-keys/v1` chain from the pinned registry key. Use the status key
+active at `issued_at` and require its ID to match `registry_key_id`. Refuse
+unknown fields, a wrong registry, a bad signature or a key not active then.
+
+Keep the last accepted statement. Refuse a lower `seq` or the same `seq`
+with different canonical statement bytes as `feed_rollback`. An identical
+replay is a no-op. The route returns 404 `defaults_unset` only when no
+statement has ever been issued. If the client already holds a statement, a
+404 `defaults_unset` does not clear it.
+
+A mapping counts only if the named pack's newest non-blocked version is a
+first-party `memory-profile` with `role: "project"` whose own `default_for`
+lists that kind. Verify first-party status against the pinned CortexKit root;
+the pack's name alone is not proof. If the pack fails any check, that kind
+has no default and the rest of the statement stands. A default can fill in a
+project with no recorded pack. It never moves a project that already has a
+record. Only the person on an approving device can change that record.
+
+`defaults/defaults.json` is copied without changes from
+`cortexkit-cloud` commit `4bbb4a2be833986923ff7c51ccc2ae98a8eec9c9`, at
+`test-vectors/catalog-defaults-v1/defaults.json`. Its `sequence` applies
+`cases.two_domains` (`seq: 1`) and then `cases.clear` (`seq: 2`). `cases.unset`
+is the 404 reply. `cases.not_in_pack_default_for` is a signed client-acceptance
+case: the supplied pack is root-certified and its newest non-blocked manifest
+does not list the mapped kind. The client accepts the document but uses no
+default for that kind. `client_refusals` lists the two rollback cases and the
+four other refusals above. A refusal either names a case to replay or carries
+its own `statement` and `signature`.
+
+`defaults/existing-project-keeps-record.json` is generated here, not imported
+from CLOUD. `defaults_case` names the reply received after the project has
+recorded a pack. `pack_case` names the supplied pack evidence, used here for
+the kind that the pack *does* list. `expect.default` names the eligible
+default, and `expect.project_pack` is the unchanged project record.
+
 ## Persona inheritance
 
 A persona's `extends` may name a canonical `@scope/name` listed in
@@ -85,7 +138,9 @@ case carries the built-in in `body.extends`, not in `refs` or
 
 ## How they were generated
 
-All files are written by one script, with Bun and `node:crypto` only:
+One script writes the local vectors and updates the checksum table with Bun
+and `node:crypto`. It checks the imported CLOUD vector's pinned checksum but
+never rewrites its bytes:
 
 ```sh
 bun test-vectors/ck-catalog-v1/generate.ts          # rewrite the files
@@ -142,4 +197,6 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 | statements.json | `378800f2f608175e8d4d96cf8c1f82d2451ac3887d63e6d211b33f921ce2d4b6` |
 | resolver.json | `7618fb7c47a872bb6ebeac549a87787c9bf0975a37dc58ad930772c1f8c58771` |
 | starter-bundle.json | `d8ad7a8e1036d642a56ad2fd84db08d6a229b4106fbb5bf27e4675578af39108` |
+| defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
+| defaults/defaults.json | `21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96` |
 <!-- sha256:end -->

@@ -1,0 +1,198 @@
+{
+  "schema": "ck-catalog-defaults/v1",
+  "key_chain": {
+    "schema": "ck-registry-keys/v1",
+    "registry": "https://catalog.cortexkit.io",
+    "keys": [
+      {
+        "statement": {
+          "schema": "ck-registry-key/v1",
+          "registry": "https://catalog.cortexkit.io",
+          "key_id": "test-status",
+          "public_key": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+          "valid_from": "2020-01-01T00:00:00Z"
+        },
+        "signature": "50ca5a001b7feb8b47e8f0f9e0e3c31420efd6ea049a600215534ae71e6f457e80e157ad6cd91ae5223a7c192cf3e0a6fafa944df3f9d5460e1a9cc0ebdedf08"
+      },
+      {
+        "statement": {
+          "schema": "ck-registry-key/v1",
+          "registry": "https://catalog.cortexkit.io",
+          "key_id": "rotation-next",
+          "public_key": "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+          "valid_from": "2030-10-09T09:00:00Z"
+        },
+        "signature": "b40c57099b487e52ba208d72d917b9ff1fa84edb21fc52bf7ebd90f124030d02a243d3223cc5873006aa54a4f707f235c39cd942c78780e6d205b402ddab3b09"
+      }
+    ]
+  },
+  "cases": {
+    "two_domains": {
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"issued_at\":\"2030-10-08T09:00:00Z\",\"registry\":\"https://catalog.cortexkit.io\",\"registry_key_id\":\"test-status\",\"schema\":\"ck-catalog-defaults/v1\",\"seq\":1}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7631007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d7265736561726368222c2240636f727465786b69742f646f6d61696e2d736f667477617265223a2240636f727465786b69742f6d656d6f72792d737765227d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30305a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c2272656769737472795f6b65795f6964223a22746573742d737461747573222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7631222c22736571223a317d",
+      "signature": "67050585c242ea2673267c7dda5e5cca596d682552cd1ad0f4f740c5df98d1f0761451e643f2b1292603b366e6c61fd369f4cb5e9a78ea3134198b483321f501",
+      "registry_key_id": "test-status",
+      "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"fd9f291c71f675866edc703d5a7f76fce7b441daf0d30f04ecad9f4fddd18bee\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v1\",\"statement\":{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"issued_at\":\"2030-10-08T09:00:00Z\",\"registry\":\"https://catalog.cortexkit.io\",\"registry_key_id\":\"test-status\",\"schema\":\"ck-catalog-defaults/v1\",\"seq\":1},\"signature\":\"67050585c242ea2673267c7dda5e5cca596d682552cd1ad0f4f740c5df98d1f0761451e643f2b1292603b366e6c61fd369f4cb5e9a78ea3134198b483321f501\"}"
+      }
+    },
+    "clear": {
+      "canonical": "{\"defaults\":{},\"issued_at\":\"2030-10-08T09:00:01Z\",\"registry\":\"https://catalog.cortexkit.io\",\"registry_key_id\":\"test-status\",\"schema\":\"ck-catalog-defaults/v1\",\"seq\":2}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7631007b2264656661756c7473223a7b7d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30315a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c2272656769737472795f6b65795f6964223a22746573742d737461747573222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7631222c22736571223a327d",
+      "signature": "282bc3b4391adf7bf63acc86c853825e47d1b73b766802cb606a2bda0164bfde244b182253aea9bedd6ec13c0640c14b8896fea49c372e1cc172d754b6959108",
+      "registry_key_id": "test-status",
+      "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"17d95847224790bbb6e9e11c28894681f6d704707e03f7d962d874056bc2f356\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v1\",\"statement\":{\"defaults\":{},\"issued_at\":\"2030-10-08T09:00:01Z\",\"registry\":\"https://catalog.cortexkit.io\",\"registry_key_id\":\"test-status\",\"schema\":\"ck-catalog-defaults/v1\",\"seq\":2},\"signature\":\"282bc3b4391adf7bf63acc86c853825e47d1b73b766802cb606a2bda0164bfde244b182253aea9bedd6ec13c0640c14b8896fea49c372e1cc172d754b6959108\"}"
+      }
+    },
+    "unset": {
+      "http": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"error\":{\"code\":\"defaults_unset\",\"message\":\"defaults unset\",\"detail\":{}}}"
+      }
+    },
+    "not_in_pack_default_for": {
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-swe\"},\"issued_at\":\"2030-10-08T09:00:02Z\",\"registry\":\"https://catalog.cortexkit.io\",\"registry_key_id\":\"test-status\",\"schema\":\"ck-catalog-defaults/v1\",\"seq\":3}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7631007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d737765227d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30325a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c2272656769737472795f6b65795f6964223a22746573742d737461747573222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7631222c22736571223a337d",
+      "signature": "3903351a2ff0ee2fe5b435ff6bc459ef797ac3d7e380bef75c8c41e9455e512a2a067f3c0ba22cc105379b346a5f56c405bc1bc317eed4ec95f75cc7b2dad707",
+      "registry_key_id": "test-status",
+      "public_key_hex": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"19d81a9345db471917d86baf1071b931d49d0c883531706d591dea24218fd0c1\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v1\",\"statement\":{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-swe\"},\"issued_at\":\"2030-10-08T09:00:02Z\",\"registry\":\"https://catalog.cortexkit.io\",\"registry_key_id\":\"test-status\",\"schema\":\"ck-catalog-defaults/v1\",\"seq\":3},\"signature\":\"3903351a2ff0ee2fe5b435ff6bc459ef797ac3d7e380bef75c8c41e9455e512a2a067f3c0ba22cc105379b346a5f56c405bc1bc317eed4ec95f75cc7b2dad707\"}"
+      },
+      "pack": {
+        "ck_json": {
+          "schema": "ck-package/v1",
+          "name": "@cortexkit/memory-swe",
+          "version": "1.0.0",
+          "kind": "memory-profile",
+          "summary": "Test project memory pack",
+          "license": "MIT",
+          "source": "https://example.test/memory-swe",
+          "requires": {
+            "capabilities": [],
+            "packages": {}
+          },
+          "files": [],
+          "body": {
+            "role": "project",
+            "default_for": [
+              "@cortexkit/domain-software"
+            ]
+          }
+        },
+        "newest_non_blocked": true,
+        "root_certified": true
+      },
+      "expect": {
+        "document": "accept",
+        "domain": "@cortexkit/domain-research",
+        "default": null
+      }
+    }
+  },
+  "sequence": [
+    "two_domains",
+    "clear"
+  ],
+  "client_refusals": [
+    {
+      "name": "lower_seq",
+      "held": "clear",
+      "candidate": "two_domains",
+      "expect": "feed_rollback"
+    },
+    {
+      "name": "same_seq_different_bytes",
+      "held": "clear",
+      "statement": {
+        "schema": "ck-catalog-defaults/v1",
+        "registry": "https://catalog.cortexkit.io",
+        "registry_key_id": "test-status",
+        "seq": 2,
+        "issued_at": "2030-10-08T09:00:01Z",
+        "defaults": {
+          "@cortexkit/domain-software": "@cortexkit/memory-swe"
+        }
+      },
+      "signature": "6c713406c026f045c23feecff2b25940fc30e1715637ae9d71c6f4243fc0089531efab47f232943ca309965bbd8d50e933e5ef3e30a723ef6b3e07350b1da40e",
+      "expect": "feed_rollback"
+    },
+    {
+      "name": "unknown_field",
+      "statement": {
+        "schema": "ck-catalog-defaults/v1",
+        "registry": "https://catalog.cortexkit.io",
+        "registry_key_id": "test-status",
+        "seq": 2,
+        "issued_at": "2030-10-08T09:00:01Z",
+        "defaults": {},
+        "extra": true
+      },
+      "signature": "d0ca311783136957f589b403abc2f64e8d6966b9813a339621aa3670e104d9e7cf0c8db2f968571c94b886af6182826dbb567a69030e482a8f5f5a8fe7925802",
+      "expect": "refuse"
+    },
+    {
+      "name": "bad_signature",
+      "statement": {
+        "schema": "ck-catalog-defaults/v1",
+        "registry": "https://catalog.cortexkit.io",
+        "registry_key_id": "test-status",
+        "seq": 2,
+        "issued_at": "2030-10-08T09:00:01Z",
+        "defaults": {}
+      },
+      "signature": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expect": "refuse"
+    },
+    {
+      "name": "wrong_registry",
+      "statement": {
+        "schema": "ck-catalog-defaults/v1",
+        "registry": "https://other.example.test",
+        "registry_key_id": "test-status",
+        "seq": 2,
+        "issued_at": "2030-10-08T09:00:01Z",
+        "defaults": {}
+      },
+      "signature": "0389b6f1f3057d107c3c4c6dbf18374be77edb7670373434909571243b88990a1da63ca5c838f4c74ed17f95d443389ed8737ec48ae99db63ab7fb731cc47f0c",
+      "expect": "refuse"
+    },
+    {
+      "name": "key_not_valid_at_issued_at",
+      "statement": {
+        "schema": "ck-catalog-defaults/v1",
+        "registry": "https://catalog.cortexkit.io",
+        "registry_key_id": "test-status",
+        "seq": 2,
+        "issued_at": "2030-10-09T09:00:00Z",
+        "defaults": {}
+      },
+      "signature": "e44e5434bd12da8bb5ccc1488464d5ee9cf45b2f79781a4da3ae3b46f7b6cae94050ba575bfb137ef36fb650a938c45156be531ec04acba9f9a70d78ac1e5808",
+      "expect": "refuse"
+    }
+  ]
+}

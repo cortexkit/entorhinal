@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "42b4c286243482a0697883fd94a87541c1cf665d902b8819a2553b5d43428a73"
+        "afac2b14ddd2424908edfbfb98dc110c0d9b417294dba34c29d1150bcb7b80f2"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -198,24 +198,24 @@ fn reproduce_readme() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 7);
+    assert_eq!(checked, 9);
 }
 #[test]
 fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "c3d9a8fd514cc2fbf4b279884d1529b882fadae138c8ed9708fcd330b1de888b"
+        "edbacdef633678304c1ac72deb24cba4f9821a8cd1ec723983f8a83ea47980f6"
     );
     assert!(String::from_utf8(bytes)
         .unwrap()
-        .contains("8b50055477b8b0d5079298c0a1a9196cfdd8569a"));
+        .contains("7832941fa0e8cb3795f452aee63f9022f79d2116"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "d4a2f0a8e95898fec8ccbf30d7b8ecb04b3237a233fe47b7d4d129124566be2b"
+        "3e09136619d84c2da4babc7e8f20bf89bb7b1bbd9dc7952a3fab2edb3dcb3927"
     );
 }
 #[test]
