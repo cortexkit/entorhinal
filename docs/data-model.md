@@ -127,6 +127,10 @@ The operation travels in the shared identity log but is excluded from
 | `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
 | `catalog_plan`, `catalog_generation`, `catalog_transition` | Local catalog preparation, activation and transition receipts (each applied plan or generation transition's argument digest and original result, so a repeat returns the same result); never journaled or exported. |
 
+Session upkeep keeps head chat bindings (the default when no role is sent)
+indefinitely. It prunes delegated bindings more than 365 days after they end,
+along with their network history, unless the agent has an open move.
+
 Tests: `consent_state_is_local_persistent_and_not_rebuilt_or_exported`,
 `hub_remote_project_removal_cascades_and_retires_bindings`.
 
@@ -168,6 +172,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 12 | Shared catalog pin sets and pins; local plans, generations and transition receipts (the recorded result of each applied plan or generation transition). |
 | 18 | Shared user profile and scoped expertise, scope-deletion triggers, and local user request receipts. |
 | 29 | Machine-local, journal-derived workspace root approvals tied to the folder's filesystem identity. Existing roots remain unapproved. |
+| 34 | Backfills `delegated` on machine-local session bindings whose stored head role conflicts with a known delegated registration prefix. No journal row is written. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

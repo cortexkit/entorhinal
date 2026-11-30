@@ -18,8 +18,8 @@ use crate::{
 use entorhinal_core::{RegistryStore, SESSION_RETENTION_MS};
 
 const HOST_MODULE: &str = "thalamus-harness";
-/// A clock far enough past the epoch that thirty days before it is positive.
-const LATE: i64 = 40 * 24 * 60 * 60 * 1000;
+/// A clock far enough past the epoch that the retention cutoff is positive.
+const LATE: i64 = 400 * 24 * 60 * 60 * 1000;
 
 fn store(f: &Fixture) -> RegistryStore {
     f.handler.with_store(|s| Ok(s.clone())).unwrap()
@@ -530,10 +530,9 @@ async fn a_failed_stamp_is_counted_without_blocking_the_producer() {
     assert_eq!(ended_at(&f, &agent, "s1"), Value::Null);
 }
 
-/// Retention runs once shortly after the task starts and then hourly, pruning
-/// a binding that ended more than thirty days ago and keeping one that ended
-/// exactly thirty days ago and one that never ended. Stopping the task waits
-/// for its blocking work, so the store can then be closed.
+/// Retention runs once shortly after the task starts and then hourly. It prunes
+/// only expired delegated bindings. Stopping the task waits for its blocking
+/// work, so the store can then be closed.
 #[tokio::test]
 async fn retention_runs_after_startup_then_hourly() {
     let f = Fixture::with_clock("upkeep-retention", true, || LATE);
@@ -544,13 +543,9 @@ async fn retention_runs_after_startup_then_hourly() {
         ("r-edge", "s-edge"),
         ("r-open", "s-open"),
     ] {
-        result(
-            f.register(
-                EXECUTIVE,
-                registration(&agent, session_ref, "broca", session_id),
-            )
-            .await,
-        );
+        let mut params = registration(&agent, session_ref, "broca", session_id);
+        params["role"] = json!("delegated");
+        result(f.register(EXECUTIVE, params).await);
     }
     let s = store(&f);
     s.end_session("broca", "s-old", None, LATE - SESSION_RETENTION_MS - 1)

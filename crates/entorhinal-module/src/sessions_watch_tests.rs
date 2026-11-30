@@ -3,20 +3,30 @@ use entorhinal_core::{SessionRegistration, SESSION_RETENTION_MS};
 
 fn register(f: &Fixture, agent: &str, reference: &str, harness: &str, session: &str, runner: &str) {
     store(f)
-        .register_session(&SessionRegistration {
-            role: None,
-            agent_id: agent,
-            ref_kind: harness,
-            session_ref: reference,
-            harness,
-            session_id: session,
-            project_root: None,
-            registered_by: "orchestrator",
-            runner: Some(runner),
-            network: None,
-            now_ms: 700,
-        })
+        .register_session(&registration(agent, reference, harness, session, runner))
         .unwrap();
+}
+
+fn registration<'a>(
+    agent: &'a str,
+    reference: &'a str,
+    harness: &'a str,
+    session: &'a str,
+    runner: &'a str,
+) -> SessionRegistration<'a> {
+    SessionRegistration {
+        role: None,
+        agent_id: agent,
+        ref_kind: harness,
+        session_ref: reference,
+        harness,
+        session_id: session,
+        project_root: None,
+        registered_by: "orchestrator",
+        runner: Some(runner),
+        network: None,
+        now_ms: 700,
+    }
 }
 
 fn listed(f: &Fixture, open: bool) -> Value {
@@ -93,7 +103,12 @@ async fn sessions_watch_rekeys_rebinds_reopens_and_prunes() {
         .unwrap();
     debounce(watch.as_mut()).await;
     assert_eq!(notice(&mut receiver)["sessions"][0]["ended_at_ms"], 701);
-    register(&f, HEAD, "host-ref", "opencode2", "new", "runner2");
+    store(&f)
+        .register_session(&SessionRegistration {
+            role: Some("delegated"),
+            ..registration(HEAD, "host-ref", "opencode2", "new", "runner2")
+        })
+        .unwrap();
     debounce(watch.as_mut()).await;
     assert!(notice(&mut receiver)["sessions"][0]["ended_at_ms"].is_null());
     store(&f)
