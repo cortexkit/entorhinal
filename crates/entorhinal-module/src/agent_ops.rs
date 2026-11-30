@@ -1524,7 +1524,11 @@ pub(crate) mod tests {
                             | "add_root"
                             | crate::workspace_approval::APPROVE
                     );
-                    let direct_only = confirmed_folder_write
+                    // Project pack writes share the folder writes' rule: Direct must
+                    // use the served operator prompt, and the executive is refused.
+                    let operator_confirmed =
+                        confirmed_folder_write || crate::project_pack::CONFIRMED.contains(method);
+                    let direct_only = operator_confirmed
                         || matches!(
                             *method,
                             "unapprove_root"
@@ -1543,7 +1547,7 @@ pub(crate) mod tests {
                             .chain(std::iter::once(&crate::catalog_publish::PUBLISH))
                             .chain(std::iter::once(&crate::catalog_seed::SEED))
                             .any(|candidate| candidate == method);
-                    if confirmed_folder_write && principal == Some(Principal::Direct) {
+                    if operator_confirmed && principal == Some(Principal::Direct) {
                         f.refusal(CALLER, method, Value::Null, "operator_presence_unavailable");
                     } else if principal == Some(Principal::Direct)
                         || (!direct_only && principal == Some(reserved(WRITER_MODULE)))
