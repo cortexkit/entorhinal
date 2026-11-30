@@ -1,6 +1,9 @@
 use std::{
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -32,6 +35,7 @@ type HeldPrompt = (oneshot::Sender<()>, oneshot::Receiver<Decision>);
 
 #[derive(Default)]
 struct Prompt {
+    count: AtomicUsize,
     next: Mutex<Option<HeldPrompt>>,
 }
 
@@ -52,6 +56,7 @@ impl Prompt {
 #[async_trait::async_trait]
 impl OperatorConfirmer for Prompt {
     async fn confirm_operator(&self, _: &str, _: RouteKey) -> Decision {
+        self.count.fetch_add(1, Ordering::Relaxed);
         let next = self.next.lock().unwrap().take();
         if let Some((entered, decision)) = next {
             entered.send(()).unwrap();
@@ -287,8 +292,8 @@ impl Place {
         }
     }
 
-    fn publish(self, file: &str) {
-        published_file(DIRECTORY, file, self.records);
+    fn publish(&mut self, file: &str) {
+        published_file(DIRECTORY, file, std::mem::take(&mut self.records));
     }
 }
 
@@ -413,21 +418,115 @@ async fn list_matches_published_file() {
         )
         .await;
     assert_eq!(memory["result"]["pack"], pack);
-    let unplaced_context = f
-        .fixture
-        .success(DIRECT, "context.project", json!({"folder":pending_root}))
-        .await;
-    assert!(unplaced_context["domain"].is_null());
-    let unplaced_pack = f
-        .fixture
-        .success(DIRECT, "project.get_pack", json!({"project_id":UNPLACED}))
-        .await;
-    assert_eq!(unplaced_pack["state"], "unset");
     f.publish("list.json");
+
+    let unplaced_context = f
+        .record(
+            "field-notes-domain",
+            DIRECT,
+            "context.project",
+            json!({"folder":pending_root}),
+            None,
+        )
+        .await;
+    assert_eq!(unplaced_context["result"]["project_id"], UNPLACED);
+    assert_eq!(unplaced_context["result"].get("domain"), Some(&Value::Null));
+    let unplaced_pack = f
+        .record(
+            "field-notes-memory-pack",
+            DIRECT,
+            "project.get_pack",
+            json!({"project_id":UNPLACED}),
+            None,
+        )
+        .await;
+    assert_eq!(unplaced_pack["result"]["state"], "unset");
+    f.publish("field-notes.json");
 }
 
 fn register(id: &str, name: &str, root: &str, workspace: Option<&str>) -> Value {
     json!({"projectId":id,"name":name,"roots":[root],"workspaceId":workspace,"requestKey":id})
+}
+
+#[tokio::test]
+async fn create_workspace_matches_published_file() {
+    const GARDEN: &str = "wk-garden";
+    const FIRST: &str = "pj-planting";
+    const SECOND: &str = "pj-seeds";
+
+    let mut f = Place::new("served-projects-place-garden").await;
+    let root = f.folder("planting", true);
+    let registered = f
+        .record(
+            "register-first-project",
+            DIRECT,
+            "register",
+            json!({"projectId":FIRST,"name":"Planting Plan","roots":[root],"requestKey":FIRST}),
+            None,
+        )
+        .await;
+    assert_eq!(registered["result"]["projectId"], FIRST);
+    assert!(registered["result"].get("workspaceId").is_none());
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 1);
+
+    f.record(
+        "create-workspace-with-first-project",
+        DIRECT,
+        "assign_workspace",
+        json!({"projectId":FIRST,"workspaceId":GARDEN,"workspaceName":"Garden",
+            "requestKey":"create-garden"}),
+        None,
+    )
+    .await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 1);
+    let created = f
+        .record(
+            "enumerate-created-workspace",
+            DIRECT,
+            "enumerate",
+            json!({}),
+            None,
+        )
+        .await;
+    assert_eq!(created["result"]["workspaces"][0]["workspaceId"], GARDEN);
+    assert_eq!(created["result"]["workspaces"][0]["name"], "Garden");
+    assert_eq!(created["result"]["projects"][0]["projectId"], FIRST);
+    assert_eq!(created["result"]["projects"][0]["workspaceId"], GARDEN);
+
+    // Use an unplaced project so the second assignment is not a no-op.
+    f.seed(SECOND, "Seed Inventory", None, &[]);
+    let joined = f
+        .record(
+            "assign-existing-id-ignores-name",
+            DIRECT,
+            "assign_workspace",
+            json!({"projectId":SECOND,"workspaceId":GARDEN,"workspaceName":"Orchard",
+                "requestKey":"join-garden"}),
+            None,
+        )
+        .await;
+    assert_eq!(joined["result"]["noop"], false);
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 1);
+    let existing = f
+        .record(
+            "enumerate-existing-workspace",
+            DIRECT,
+            "enumerate",
+            json!({}),
+            None,
+        )
+        .await;
+    assert_eq!(
+        existing["result"]["workspaces"],
+        created["result"]["workspaces"]
+    );
+    let projects = existing["result"]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    for id in [FIRST, SECOND] {
+        let project = projects.iter().find(|p| p["projectId"] == id).unwrap();
+        assert_eq!(project["workspaceId"], GARDEN);
+    }
+    f.publish("create-workspace.json");
 }
 
 #[tokio::test]

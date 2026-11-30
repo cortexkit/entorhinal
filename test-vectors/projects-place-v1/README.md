@@ -15,8 +15,8 @@ records with a `case` label, the full `request`, the bound `principal`, and the
 approved workspace folder and a workspace head. Atlas is in Studio and has
 an approved project folder, a project head and one hiree, a domain, and a
 memory-pack pin. Field Notes has no workspace, an unapproved project folder,
-and neither a domain nor a pack. Its domain and pack reads return
-`result.domain: null` and `result.state: "unset"`, respectively.
+and neither a domain nor a pack. Its reads in [field-notes.json](field-notes.json)
+return `result.domain: null` and `result.state: "unset"`, respectively.
 
 | Screen field | Method | JSON path / interpretation |
 | --- | --- | --- |
@@ -55,6 +55,7 @@ still require a presence prompt before it can commit. The list reads and
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct only; prompts | In a workspace and unplaced, including a plain folder that stays unapproved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, non-Direct, and prompt outcomes below |
+| Create a workspace | `register`, then `assign_workspace` | Direct; `register` prompts, assignment without live agent name claims does not | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
 | (note) | | | An unapproved folder's `folderApprovals[].reason` is the operating system's own error text and differs by system. The samples record the Unix wording. Show it as text; never match on it. |
 | Rename a project | `register` | Direct only; prompts even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
 | Approve one project folder | `approve_root` | Direct only; prompts | Approves a bound checkout; repeat is a no-op; unbound, replaced, stale, and non-Direct refusals |
@@ -74,6 +75,15 @@ than return an unknown-project refusal. There is no unique project-name
 constraint; the name conflict on `assign_workspace` is about an agent's
 name claim in the destination workspace.
 
+To create a named workspace, mint an ID in the app and check `enumerate` to
+make sure it is unused. It must be nonempty and at most 512 bytes after
+trimming; otherwise `assign_workspace` returns `invalid_workspace_id`.
+Send `register` without `workspaceId`, then `assign_workspace` with the
+project ID, new `workspaceId`, and `workspaceName`. Passing a new ID to
+`register` would name the workspace after its ID. Assigning to an existing
+ID joins that workspace and ignores `workspaceName`. Workspace names need
+not be unique, and there is no workspace rename method.
+
 For `register` and `agent.rename`, cancel and the handler's 270-second
 deadline both return `operator_declined` with the same message and no
 detail. When the prompt cannot be shown, the handler returns
@@ -88,7 +98,8 @@ project and agent IDs, and writes fixed checkout markers. To make records
 portable, it substitutes
 `/fixture/...` paths, fixed filesystem IDs, and fixed registration epochs for
 the corresponding scratch values without reserializing the served reply.
-Each JSON file uses a separate scratch store. `SHA256SUMS` lists the digests
+Each recorder test uses a separate scratch store; `list.json` and
+`field-notes.json` come from the same test. `SHA256SUMS` lists the digests
 of the JSON files relative to this directory.
 
 From the repository root, regenerate with:
