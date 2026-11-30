@@ -15,6 +15,8 @@ use crate::{
     RegistryStore,
 };
 
+mod prompt;
+
 #[derive(Clone)]
 pub enum FolderWrite {
     Register(RegisterRequest),
@@ -327,13 +329,27 @@ pub fn quote_folder(root: &str) -> String {
     quoted
 }
 
-fn folder_names(roots: &[String]) -> String {
-    let quoted = quote_folder;
-    let full = roots
-        .iter()
-        .map(|root| quoted(root))
-        .collect::<Vec<_>>()
-        .join(", ");
+pub(crate) fn folder_summary(prefix: &str, root: &str) -> Option<String> {
+    prompt::fit(prefix, "", &[vec![prompt::Folder::new("", root, "")]])
+}
+
+fn root_folders<'a>(
+    roots: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = prompt::Folder<'a>> {
+    roots
+        .enumerate()
+        .map(|(i, root)| prompt::Folder::new(if i == 0 { ": " } else { ", " }, root, ""))
+}
+
+fn folder_layouts<'a>(roots: &'a [String], parents: &'a [String]) -> Vec<Vec<prompt::Folder<'a>>> {
+    let parents = || {
+        parents
+            .iter()
+            .map(|parent| prompt::Folder::new(" (worker container ", parent, ")"))
+    };
+    let mut layouts = vec![root_folders(roots.iter().map(String::as_str))
+        .chain(parents())
+        .collect()];
     // State the shared ancestor once rather than repeating a long absolute
     // path in the prompt. Each suffix still names its whole path below it.
     if let [first, _, ..] = roots {
@@ -342,25 +358,22 @@ fn folder_names(roots: &[String]) -> String {
                 .iter()
                 .all(|root| Path::new(root).starts_with(parent) && Path::new(root) != *parent)
         }) {
-            let suffixes = roots
-                .iter()
-                .map(|root| {
-                    quoted(
-                        &Path::new(root)
-                            .strip_prefix(parent)
-                            .unwrap()
-                            .to_string_lossy(),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let short = format!("{suffixes} in {}", quote_folder(&parent.to_string_lossy()));
-            if short.chars().count() < full.chars().count() {
-                return short;
-            }
+            let suffixes = roots.iter().map(|root| {
+                Path::new(root)
+                    .strip_prefix(parent)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+            });
+            layouts.push(
+                root_folders(suffixes)
+                    .chain([prompt::Folder::new(" in ", parent.to_str().unwrap(), "")])
+                    .chain(parents())
+                    .collect(),
+            );
         }
     }
-    full
+    layouts
 }
 
 impl FolderWrite {
@@ -568,23 +581,21 @@ impl FolderWrite {
             (Self::Approve { .. }, _) => "Approve for",
             (Self::ApproveProjects(_), _) => unreachable!("batch has its own summary"),
         };
-        let mut summary = format!("{action} project {:?}", target.name);
-        if !target.roots.is_empty() {
-            summary.push_str(": ");
-            summary.push_str(&folder_names(&target.roots));
-        }
-        for parent in &target.parents {
-            summary.push_str(&format!(" (worker container {})", quote_folder(parent)));
-        }
-        if let Some(placement) = &placement {
-            summary.push_str(&format!("; {placement}"));
-        }
-        if summary.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT {
-            return Err(domain(
+        let prefix = format!("{action} project {:?}", target.name);
+        let suffix = placement
+            .as_ref()
+            .map_or_else(String::new, |text| format!("; {text}"));
+        let summary = prompt::fit(
+            &prefix,
+            &suffix,
+            &folder_layouts(&target.roots, &target.parents),
+        )
+        .ok_or_else(|| {
+            domain(
                 "operator_summary_too_long",
                 "project and folders do not fit in one presence prompt",
-            ));
-        }
+            )
+        })?;
         Ok(FolderPrecheck::Ready(Box::new(FolderPlan {
             summary: Some(summary),
             checked: CheckedFolders::Single(SinglePlan {
@@ -984,10 +995,104 @@ mod tests {
     fn folder_presence_prompt_quotes_folders_as_typed() {
         // A Windows path must read with single backslashes, on every OS.
         assert_eq!(
-            folder_names(&[r"C:\Users\a\repo".into()]),
-            r#""C:\Users\a\repo""#
+            folder_summary(r#"Register project "P": "#, r"C:\Users\a\repo").as_deref(),
+            Some(r#"Register project "P": "C:\Users\a\repo""#)
         );
         assert_eq!(quote_folder("a\"b\nc"), r#""a\"b\nc""#);
+    }
+
+    #[test]
+    fn folder_presence_prompt_elides_windows_path_at_character_limit() {
+        let path = format!(r"C:\Users\{}\Projects\long-name", "d".repeat(150));
+        let shortened = r#""C:\…\Projects\long-name""#;
+        let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
+        assert_eq!(
+            folder_summary(&prefix, &path),
+            Some(format!("{prefix}{shortened}"))
+        );
+    }
+
+    #[test]
+    fn folder_presence_prompt_keeps_grouped_roots_and_worker_container() {
+        let common = format!("/first/{}/Projects", "d".repeat(180));
+        let roots = [format!("{common}/one"), format!("{common}/two")];
+        let parents = [format!("/first/{}/Containers/worker", "d".repeat(180))];
+        let suffix = format!("; Place in domain {}", "domain".repeat(12));
+        let summary = prompt::fit(
+            r#"Register project "P""#,
+            &suffix,
+            &folder_layouts(&roots, &parents),
+        )
+        .unwrap();
+        assert_eq!(
+            summary,
+            format!(
+                r#"Register project "P": "one", "two" in "/first/…/Projects" (worker container "/first/…/Containers/worker"){suffix}"#
+            )
+        );
+    }
+
+    #[test]
+    fn folder_presence_refuses_a_folder_name_that_does_not_fit() {
+        let f = Fixture::new("presence-name");
+        let root = f.dir(&"x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT));
+        let request = FolderWrite::Register(RegisterRequest {
+            project_id: Some("P".into()),
+            name: "Project".into(),
+            roots: vec![root],
+            ..Default::default()
+        });
+        let Err(error) = request.precheck(&f.store, 70) else {
+            panic!("a folder name cannot be truncated to fit the prompt");
+        };
+        code(error, "operator_summary_too_long");
+    }
+
+    #[test]
+    fn folder_presence_registers_long_home_path() {
+        let f = Fixture::new("presence-home");
+        let home = std::env::home_dir().unwrap();
+        let scratch = home.join(format!(
+            ".{}",
+            f.root.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::create_dir(&scratch).unwrap();
+        let _cleanup = crate::scratch_cleanup::ScratchCleanup(scratch.clone());
+        let base = RegistryStore::canonical_mutation_root(scratch.to_str().unwrap()).unwrap();
+        let leaf = "long-name";
+        let padding = 150_usize
+            .saturating_sub(base.chars().count() + 2 + leaf.len())
+            .max(1);
+        let path = Path::new(&base).join("d".repeat(padding)).join(leaf);
+        std::fs::create_dir_all(&path).unwrap();
+        let root = RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap();
+        let request = FolderWrite::Register(RegisterRequest {
+            project_id: Some("P".into()),
+            name: "Register a long project folder".into(),
+            roots: vec![root.clone()],
+            ..Default::default()
+        });
+        let FolderPrecheck::Ready(plan) = request.precheck(&f.store, 70).unwrap() else {
+            panic!("expected a prompt");
+        };
+        let summary = plan.summary().unwrap();
+        assert!(summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT);
+        assert!(
+            summary.contains("\"~") && summary.ends_with("long-name\""),
+            "{summary}"
+        );
+        request
+            .commit(&f.store.with_principal("direct"), &plan, 70)
+            .unwrap();
+        assert_eq!(f.store.root_count("P").unwrap(), 1);
+        let journal = f.store.journal_tail(0, 10).unwrap();
+        let entry = journal
+            .entries
+            .iter()
+            .find(|row| row.op == "register")
+            .unwrap();
+        let registration: Value = serde_json::from_str(&entry.payload_json).unwrap();
+        assert_eq!(registration["request"]["roots"], json!([root]));
     }
 
     #[test]

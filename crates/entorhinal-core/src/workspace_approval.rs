@@ -7,6 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::folder_approval::folder_summary;
 use crate::mutations::{append, canonical, validate_workspace_id, Action};
 use crate::{
     domain, file_id, Approval, JournalWriter, RegistryError, RegistryStore, SetWorkspaceRootRequest,
@@ -187,17 +188,13 @@ impl WorkspaceRootWrite {
                 ))
             }
         };
-        let summary = format!(
-            "{action} workspace {:?}: {}",
-            before.name,
-            crate::folder_approval::quote_folder(&root)
-        );
-        if summary.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT {
-            return Err(domain(
-                "operator_summary_too_long",
-                "workspace and folder do not fit in one presence prompt",
-            ));
-        }
+        let summary = folder_summary(&format!("{action} workspace {:?}: ", before.name), &root)
+            .ok_or_else(|| {
+                domain(
+                    "operator_summary_too_long",
+                    "workspace and folder do not fit in one presence prompt",
+                )
+            })?;
         Ok(WorkspaceRootPrecheck::Ready(Box::new(WorkspaceRootPlan {
             summary,
             workspace: before,
@@ -428,6 +425,37 @@ mod tests {
                 .commit(&store.with_principal("direct"), &plan, 42)
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn workspace_approval_shortens_only_the_prompt_for_a_long_root() {
+        let f = fixture();
+        let base = f.dir("folders");
+        let tail = "Projects/workspace-root";
+        let padding = 175_usize
+            .saturating_sub(base.chars().count() + 2 + tail.len())
+            .max(1);
+        let root = f.dir(&format!("folders/{}/{tail}", "d".repeat(padding)));
+        let write = WorkspaceRootWrite::Set(set_request(Some(root.clone())));
+        let WorkspaceRootPrecheck::Ready(plan) = write.precheck(&f.store).unwrap() else {
+            panic!("expected a prompt");
+        };
+        let summary = plan.summary();
+        assert!(summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT);
+        assert!(summary.starts_with(r#"Set and approve the root of workspace "Studio": "#));
+        assert!(
+            summary.contains('…') || summary.contains("\"~"),
+            "{summary}"
+        );
+        assert!(summary.ends_with("workspace-root\""), "{summary}");
+        let reply = write
+            .commit(&f.store.with_principal("direct"), &plan, 42)
+            .unwrap();
+        assert_eq!(result(&reply)["root"], root);
+        assert_eq!(
+            f.store.enumerate(Some("studio")).unwrap().workspaces[0].root,
+            Some(root)
+        );
     }
 
     #[test]
