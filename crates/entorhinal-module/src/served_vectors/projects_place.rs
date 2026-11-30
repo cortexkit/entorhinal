@@ -204,6 +204,13 @@ impl Place {
         for (actual, stable) in &self.file_ids {
             record = record.replace(&json!(actual).to_string(), &json!(stable).to_string());
         }
+        // An unapproved folder's `reason` carries the operating system's own
+        // error text. Record the Unix wording so the published bytes are the
+        // same on every system; the README says this text varies by system.
+        record = record.replace(
+            r"\\.git: The system cannot find the file specified. (os error 2)",
+            "/.git: No such file or directory (os error 2)",
+        );
         let roots = reply["result"]["projects"]
             .as_array()
             .into_iter()

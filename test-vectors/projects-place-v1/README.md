@@ -55,6 +55,7 @@ still require a presence prompt before it can commit. The list reads and
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct only; prompts | In a workspace and unplaced, including a plain folder that stays unapproved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, non-Direct, and prompt outcomes below |
+| (note) | | | An unapproved folder's `folderApprovals[].reason` is the operating system's own error text and differs by system. The samples record the Unix wording. Show it as text; never match on it. |
 | Rename a project | `register` | Direct only; prompts even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
 | Approve one project folder | `approve_root` | Direct only; prompts | Approves a bound checkout; repeat is a no-op; unbound, replaced, stale, and non-Direct refusals |
 | Assign or move a project | `assign_workspace` | Direct; prompts when carrying live agent name claims. The reserved executive (`prefrontal`) may write without prompting. | Assign and move; unknown project, conflicting agent name, stale approval, and an unrelated reserved principal refused |
