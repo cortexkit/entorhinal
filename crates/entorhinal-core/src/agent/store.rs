@@ -2512,6 +2512,43 @@ mod tests {
             .is_none());
     }
 
+    // Switching between wild and any of the newer wild-family types keeps the
+    // same genome and changes only the type; set_avatar accepts each switch.
+    #[test]
+    fn set_avatar_keeps_genome_across_wild_family_types() {
+        let f = fixture("avatar-wild-family");
+        let id = assistant(&f, "Agent", "create");
+        let genome = "a".repeat(32_768);
+        call(
+            &f,
+            "agent.set_avatar",
+            json!({"agentId":id,"genome":genome,"type":"creature.wild","version":1,"request_key":"wild"}),
+            20,
+        );
+        for (index, avatar_type) in [
+            "creature.wild-plus",
+            "creature.sprouts",
+            "creature.pixel-critters",
+            "creature.knitted-toys",
+            "creature.small-robots",
+            "creature.drawn-heads",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let reply = call(
+                &f,
+                "agent.set_avatar",
+                json!({"agentId":id,"genome":genome,"type":avatar_type,"version":1,"request_key":format!("switch-{index}")}),
+                30 + index as i64,
+            );
+            assert_eq!(reply["applied"], true, "{avatar_type}");
+            let stored = row(&f, &id).avatar.unwrap();
+            assert_eq!(stored.genome, genome, "{avatar_type}");
+            assert_eq!(stored.avatar_type, *avatar_type, "{avatar_type}");
+        }
+    }
+
     #[test]
     fn create_never_reuses_a_tombstone_when_the_id_source_restarts() {
         let mut f = fixture("agent-tombstone");
