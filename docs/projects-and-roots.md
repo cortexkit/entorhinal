@@ -100,6 +100,12 @@ route cannot show the prompt. `operator_approval_stale` means the project or
 checkout changed while confirmation was pending. None of these refusals
 grants folder approval.
 
+When a project or workspace folder prompt would otherwise exceed 200
+characters, it shows the home directory as `~` and, if needed, replaces
+middle path components with `…`. It keeps each final folder name whole and
+stores the full paths. If the prompt still cannot fit, the write refuses with
+`operator_summary_too_long`.
+
 Verify: `ck projects trust ~/src/my-app` shows `approved` on every root.
 
 Reverse: `ck projects unapprove ~/src/my-app`.
