@@ -82,7 +82,8 @@ impl RegistryClient {
                 Self::read_reply(response, self.limits.json_bytes, "json_too_large").await?;
             if !matches!(status.as_u16(), 200 | 201) {
                 let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
-                let code = value.as_ref().and_then(|v| v["error"]["code"].as_str());
+                let error = value.as_ref().and_then(|v| v.get("error"));
+                let code = error.and_then(|e| e.get("code")).and_then(|c| c.as_str());
                 if status.as_u16() == 503 && code == Some("publish_unavailable") {
                     return Err(NetworkError::Retryable {
                         unavailable: Unavailable::Publish,
@@ -112,7 +113,25 @@ impl RegistryClient {
                     Some("rate_limited") => "rate_limited",
                     _ => "registry_http_error",
                 };
-                return Err(NetworkError::new(code, format!("HTTP {status}")));
+                if code == "registry_http_error" {
+                    return Err(NetworkError::new(code, format!("HTTP {status}")));
+                }
+                // Keep the registry's message and detail so the operator sees
+                // the same code and field the server refused with.
+                let message = error
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("HTTP {status}"));
+                let detail = error
+                    .and_then(|e| e.get("detail"))
+                    .cloned()
+                    .filter(|d| !d.is_null());
+                return Err(NetworkError::Failed(crate::catalog_blob::CatalogError {
+                    code,
+                    message,
+                    detail,
+                }));
             }
             let reply: PublishReply = serde_json::from_slice(&bytes).map_err(|_| {
                 NetworkError::new(
