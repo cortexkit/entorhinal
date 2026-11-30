@@ -1871,6 +1871,7 @@ mod tests {
             "user.get",
             "context.project",
             "project.get_pack",
+            "project.pack_change_preview",
             "project.preview_pack_seed",
             "context.session",
             "workspace.document",

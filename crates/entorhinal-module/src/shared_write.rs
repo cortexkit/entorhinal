@@ -2315,21 +2315,29 @@ impl ProjectsHandler {
                     let Request::Set(set) = req else {
                         unreachable!("clear does not resolve a pack")
                     };
-                    let pack =
-                        timeout_at(received + OPERATOR_BOUND, self.resolve_project_pack(set))
-                            .await
-                            .map_err(|_| super::catalog_sql::expired("project pack fetch"))??;
+                    let pack = timeout_at(
+                        received + OPERATOR_BOUND,
+                        self.resolve_project_pack(&set.name, set.version.as_deref()),
+                    )
+                    .await
+                    .map_err(|_| super::catalog_sql::expired("project pack fetch"))??;
                     checked = self.precheck_pack(req.clone(), Some(pack)).await?;
-                }
-                if !hub {
-                    store = Some(self.with_store(|s| Ok(s.clone()))?);
                 }
                 match checked {
                     Precheck::Done(body) => (AgentPrecheck::Cached(body), None),
-                    Precheck::Ready(plan) => (
-                        AgentPrecheck::Ready(plan.summary().to_owned()),
-                        Some(Write::Pack(req.clone(), Some(plan))),
-                    ),
+                    Precheck::Ready(plan) => {
+                        // Leave time for the prompt even if pack resolution used most of its budget.
+                        let deadline = received + OPERATOR_BOUND - Duration::from_secs(10);
+                        let plan =
+                            Box::pin(self.preview_pack_confirmation(*plan, deadline)).await?;
+                        if !hub {
+                            store = Some(self.with_store(|s| Ok(s.clone()))?);
+                        }
+                        (
+                            AgentPrecheck::Ready(plan.summary().to_owned()),
+                            Some(Write::Pack(req.clone(), Some(Box::new(plan)))),
+                        )
+                    }
                     Precheck::Resolve => unreachable!("resolved pack was supplied"),
                 }
             } else {

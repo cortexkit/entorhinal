@@ -251,18 +251,7 @@ impl Request {
             ));
         }
         if let Self::Set(r) = self {
-            if !names::map_name(&r.name).is_ok_and(|name| name.canonical == r.name) {
-                return Err(domain("name_invalid", "expected a canonical package name"));
-            }
-            if r.version
-                .as_ref()
-                .is_some_and(|v| v.parse::<semver::Version>().is_err())
-            {
-                return Err(domain(
-                    "version_invalid",
-                    "expected an exact package version",
-                ));
-            }
+            validate_target(&r.name, r.version.as_deref())?;
         }
         Ok(())
     }
@@ -317,6 +306,19 @@ impl Request {
         }
         Ok(reply.map(String::into_bytes))
     }
+}
+
+pub fn validate_target(name: &str, version: Option<&str>) -> Result<(), RegistryError> {
+    if !names::map_name(name).is_ok_and(|mapped| mapped.canonical == name) {
+        return Err(domain("name_invalid", "expected a canonical package name"));
+    }
+    if version.is_some_and(|v| v.parse::<semver::Version>().is_err()) {
+        return Err(domain(
+            "version_invalid",
+            "expected an exact package version",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -407,6 +409,24 @@ impl Plan {
     pub fn summary(&self) -> &str {
         &self.summary
     }
+
+    pub fn target(&self) -> Option<&PackIdentity> {
+        self.pack.as_ref()
+    }
+
+    pub fn project_id(&self) -> &str {
+        self.request.project()
+    }
+
+    pub fn with_affected_count(mut self, count: u64) -> Result<Self, RegistryError> {
+        self.summary = prompt(
+            &self.before.name,
+            self.request.project(),
+            self.target(),
+            Some(count),
+        )?;
+        Ok(self)
+    }
 }
 
 pub enum Precheck {
@@ -415,34 +435,44 @@ pub enum Precheck {
     Resolve,
 }
 
-fn prompt(project: &str, pack: Option<&PackIdentity>) -> Result<String, RegistryError> {
+fn prompt(
+    project: &str,
+    project_id: &str,
+    pack: Option<&PackIdentity>,
+    affected: Option<u64>,
+) -> Result<String, RegistryError> {
     let limit = crate::agent::OPERATOR_SUMMARY_LIMIT;
     if let Some(pack) = pack {
-        let question = format!(
-            "Use memory pack {} {} for project {project}?",
-            pack.name, pack.version
+        let impact = affected.map_or_else(
+            || "Magic Context can't count affected memories right now.".to_owned(),
+            |count| format!("Nightly upkeep skips {count} memories in absent categories."),
         );
-        for explanation in [
-            "Existing memories stay visible. Nightly upkeep skips categories this pack lacks. New upkeep tasks replace the old ones. End dates stay.",
-            "Memories stay visible; end dates stay. Nightly upkeep skips absent categories. New tasks replace old ones.",
-        ] {
-            let summary = format!("{question} {explanation}");
-            if summary.chars().count() <= limit { return Ok(summary); }
-        }
-        let compact = format!("{} {} for {project}? Memories/end dates stay. Nightly upkeep skips absent categories; new tasks replace old.", pack.name, pack.version);
-        if compact.chars().count() <= limit {
-            return Ok(compact);
+        let compact_impact = affected.map_or_else(
+            || impact.clone(),
+            |count| format!("Nightly upkeep skips {count} memories."),
+        );
+        let explanation = if affected.is_none() {
+            "Nightly upkeep skips absent categories."
+        } else {
+            "New tasks replace old ones."
+        };
+        for project in [project, project_id] {
+            for summary in [
+                format!("Use memory pack {} {} for project {project}? Memories and end dates stay. {impact} {explanation}", pack.name, pack.version),
+                format!("Use memory pack {} {} for project {project}? Memories and end dates stay. {compact_impact}", pack.name, pack.version),
+                format!("{} {} for {project}? {compact_impact}", pack.name, pack.version),
+            ] {
+                if summary.chars().count() <= limit {
+                    return Ok(summary);
+                }
+            }
         }
     } else {
-        let summary = format!(
-            "Clear the recorded memory pack for project {project}? It will use the bundled default."
-        );
-        if summary.chars().count() <= limit {
-            return Ok(summary);
-        }
-        let compact = format!("Clear memory pack for {project}?");
-        if compact.chars().count() <= limit {
-            return Ok(compact);
+        for project in [project, project_id] {
+            let summary = format!("Clear the recorded memory pack for project {project}? Magic Context's built-in default will maintain this project's memories.");
+            if summary.chars().count() <= limit {
+                return Ok(summary);
+            }
         }
     }
     Err(domain(
@@ -465,6 +495,10 @@ fn reply(
 }
 
 impl RegistryStore {
+    pub fn project_pack_identity(&self, id: &str) -> Result<Option<PackIdentity>, RegistryError> {
+        self.read(|conn| Ok(project(conn, id).map(|p| p.pack.map(|(pack, ..)| pack))))?
+    }
+
     pub fn project_pack(&self, id: &str) -> Result<Value, RegistryError> {
         let (mut value, pack) = self.read(|conn| {
             Ok((|| {
@@ -529,7 +563,7 @@ impl RegistryStore {
                         ))
                     }
                 };
-                let summary = prompt(&before.name, resolved.as_ref())?;
+                let summary = prompt(&before.name, req.project(), resolved.as_ref(), None)?;
                 Ok(Precheck::Ready(Box::new(Plan {
                     request: req,
                     before,

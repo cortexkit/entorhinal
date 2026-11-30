@@ -39,7 +39,7 @@ fn vector_reply(fake: &FakeRegistry, name: &str) {
     );
 }
 
-fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistryStore {
+pub(super) fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistryStore {
     let store = f.handler.with_store(|s| Ok(s.clone())).unwrap();
     if let Some(url) = store.catalog_registry_for_scope("@cortexkit").unwrap() {
         store.catalog_registry_remove(&url).unwrap();
@@ -75,6 +75,11 @@ fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistryStore {
 }
 
 fn serve_packs(fake: &FakeRegistry) -> Value {
+    let template = &defaults_vectors()["cases"]["not_in_pack_default_for"]["pack"]["ck_json"];
+    serve_cortexkit_pack(fake, PACK, template)
+}
+
+pub(super) fn serve_cortexkit_pack(fake: &FakeRegistry, name: &str, template: &Value) -> Value {
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
     let cert = &statements["ck-key-cert/v1"]["cases"][0]["served"];
@@ -92,7 +97,6 @@ fn serve_packs(fake: &FakeRegistry) -> Value {
     // RFC 8032 test key, also used by the vendored defaults vectors' genesis key.
     let key = json!({"seed_hex":"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
         "public_key_hex":defaults_vectors()["key_chain"]["keys"][0]["statement"]["public_key"]});
-    let template = &defaults_vectors()["cases"]["not_in_pack_default_for"]["pack"]["ck_json"];
     let mut entries = Vec::new();
     let mut expected = Value::Null;
     for (version, blocked) in [("1.0.0", false), ("2.0.0", true)] {
@@ -101,10 +105,10 @@ fn serve_packs(fake: &FakeRegistry) -> Value {
         let manifest = manifest.to_string();
         let bytes =
             archive::write(&[archive::Member::regular("ck.json", manifest.as_bytes())]).unwrap();
-        let pack = json!({"name":PACK,"version":version,"manifest_sha256":sha256_hex(&manifest),
+        let pack = json!({"name":name,"version":version,"manifest_sha256":sha256_hex(&manifest),
             "archive_sha256":sha256_hex(&bytes),"publisher_fingerprint":publisher["fingerprint"]});
         let mut record = vectors("record")["valid"][0]["record"].clone();
-        record["name"] = json!(PACK);
+        record["name"] = json!(name);
         record["version"] = json!(version);
         record["public_key"] = publisher["public_key_hex"].clone();
         record["manifest_sha256"] = pack["manifest_sha256"].clone();
@@ -112,7 +116,7 @@ fn serve_packs(fake: &FakeRegistry) -> Value {
         record["archive_bytes"] = json!(bytes.len());
         let record = signed(record, publisher);
         let mut status = vectors("status")["records"][0]["record"].clone();
-        status["name"] = json!(PACK);
+        status["name"] = json!(name);
         status["version"] = json!(version);
         status["registry_key_id"] = json!("test-status");
         status["archive_sha256"] = pack["archive_sha256"].clone();
@@ -125,7 +129,7 @@ fn serve_packs(fake: &FakeRegistry) -> Value {
         }
         entries.push(json!({"version":version,"record":record["record"],"signature":record["signature"],"status":signed(status, &key)}));
         fake.serve(
-            &format!("/v1/packages/cortexkit/memory-swe/{version}/ck.json"),
+            &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
             Reply::bytes(manifest),
         );
         fake.serve(
@@ -134,8 +138,8 @@ fn serve_packs(fake: &FakeRegistry) -> Value {
         );
     }
     fake.serve(
-        "/v1/packages/cortexkit/memory-swe",
-        Reply::bytes(json!({"name":PACK,"versions":entries}).to_string()),
+        &format!("/v1/packages/{}", &name[1..]),
+        Reply::bytes(json!({"name":name,"versions":entries}).to_string()),
     );
     expected
 }
