@@ -30,6 +30,7 @@ use crate::{
 use cortexkit_role_agent_data::{
     describe::{DescribeReply, Store},
     refs::Ref,
+    release::{ReleaseRequest, ReleaseTarget},
     request::CutRequest,
     Op,
 };
@@ -279,9 +280,14 @@ impl SessionMove {
                 .map(|_| json!({"state":"idle"})).collect::<Vec<_>>()}));
         }
         let cut: CutRequest = if method == "agent_data.release" {
-            let release: cortexkit_role_agent_data::release::ReleaseRequest =
-                serde_json::from_value(params)
-                    .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
+            let release: ReleaseRequest = serde_json::from_value(params)
+                .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
+            if !matches!(release.target, ReleaseTarget::Holder { .. }) {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "the session bindings participant does not support archive release",
+                ));
+            }
             CutRequest::new(release.refs, release.cut_id)
         } else {
             serde_json::from_value(params)
@@ -792,6 +798,24 @@ pub(crate) fn staged_bindings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn session_move_rejects_archive_release() {
+        let handler = ProjectsHandler::with_runtime("bindings-archive-release".into(), || 0);
+        let error = handler
+            .session_move_context()
+            .execute(
+                "agent_data.release",
+                json!({
+                    "refs":[{"ref_kind":KIND,"ref":"agent-a"}],
+                    "cutId":"0123456789abcdef0123456789abcdef",
+                    "archive":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+    }
 
     fn r(kind: &str, reference: &str) -> Ref {
         serde_json::from_value(json!({"ref_kind":kind,"ref":reference})).unwrap()

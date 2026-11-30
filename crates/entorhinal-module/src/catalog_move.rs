@@ -18,6 +18,7 @@ use crate::{
 use cortexkit_role_agent_data::{
     describe::{DescribeReply, Store},
     refs::Ref,
+    release::{ReleaseRequest, ReleaseTarget},
     request::CutRequest,
 };
 use entorhinal_catalog::{hex, record, sha256_hex};
@@ -271,9 +272,14 @@ impl CatalogMove {
             );
         }
         let cut: CutRequest = if method == "agent_data.release" {
-            let release: cortexkit_role_agent_data::release::ReleaseRequest =
-                serde_json::from_value(params)
-                    .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
+            let release: ReleaseRequest = serde_json::from_value(params)
+                .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
+            if !matches!(release.target, ReleaseTarget::Holder { .. }) {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "the package closure participant does not support archive release",
+                ));
+            }
             CutRequest::new(release.refs, release.cut_id)
         } else {
             serde_json::from_value(params)
@@ -830,6 +836,25 @@ mod tests {
     use super::*;
     use crate::{HandlerOutcome, RouteAdmission};
     use subc_protocol::Principal;
+
+    #[tokio::test]
+    async fn catalog_move_rejects_archive_release() {
+        let handler = ProjectsHandler::with_runtime("catalog-archive-release".into(), || 0);
+        let error = handler
+            .catalog_move_context()
+            .execute(
+                "agent_data.release",
+                json!({
+                    "refs":[{"ref_kind":KIND,"ref":"agent-a"}],
+                    "cutId":"0123456789abcdef0123456789abcdef",
+                    "archive":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+    }
+
     #[tokio::test]
     async fn catalog_move_participant_is_declared_and_rejects_unattested_callers() {
         let manifest = serde_json::to_value(crate::manifest()).unwrap();

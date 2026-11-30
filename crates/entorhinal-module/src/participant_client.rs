@@ -16,6 +16,7 @@ pub(crate) use cortexkit_role_agent_data::{
     import::ImportedItem as ImportItem,
     prepare::{ExternalItem as ExternalRef, PreparedItem as PrepareItem},
     refs::CutId,
+    release::ReleaseTarget,
     step::Step,
 };
 pub(crate) use cortexkit_role_agent_data::{
@@ -386,6 +387,29 @@ mod tests {
                 serde_json::from_str::<Value>(expected_params).unwrap()
             );
             Ok(format!("{{\"result\":{reply}}}").into_bytes())
+        }
+    }
+
+    #[tokio::test]
+    async fn participant_description_reads_archive_and_defaults_to_false() {
+        for (reply, archive) in [
+            (
+                r#"{"ref_kinds":["session"],"stores":[],"external":false,"archive":true}"#,
+                true,
+            ),
+            (
+                r#"{"ref_kinds":["session"],"stores":[],"external":false}"#,
+                false,
+            ),
+        ] {
+            let participants = [Participant {
+                module_id: "adapter".into(),
+                transport: Arc::new(FixtureTransport {
+                    fixtures: Mutex::new(VecDeque::from([("agent_data.describe", "{}", reply)])),
+                }),
+            }];
+            let described = describe_participants(&participants).await.unwrap();
+            assert_eq!(described[0].description.archive, archive);
         }
     }
 

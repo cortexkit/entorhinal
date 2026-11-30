@@ -401,12 +401,13 @@ fn execute(state: &mut State, request: Request) -> Result<Value, TransportError>
             json!(Empty::new())
         }
         Request::Release(request) => {
+            let ReleaseTarget::Holder { holder, .. } = &request.target else {
+                return Err(refuse("invalid_request", None));
+            };
             require_step(state, cut.as_ref().unwrap(), step, Step::Exported)?;
             for reference in &refs {
                 state.frozen.remove(reference);
-                state
-                    .tombstones
-                    .insert(reference.clone(), request.holder.clone());
+                state.tombstones.insert(reference.clone(), holder.clone());
             }
             json!(ReleaseReply::new(state.enforced))
         }
