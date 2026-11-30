@@ -1447,6 +1447,10 @@ enum Write {
     Folder(FolderWrite, Option<Box<FolderPlan>>),
     WorkspaceRoot(WorkspaceRootWrite, Option<Box<WorkspaceRootPlan>>),
     Domain(entorhinal_core::SetProjectDomainRequest),
+    Pack(
+        entorhinal_core::project_pack::Request,
+        Option<Box<entorhinal_core::project_pack::Plan>>,
+    ),
     Document(entorhinal_core::SetWorkspaceDocumentRequest),
     Assign(AssignWorkspaceRequest),
     Upgrade(UpgradeImplicitRequest),
@@ -1469,6 +1473,9 @@ impl Write {
             super::user_profile::SET => Self::User(super::user_profile::decode_set(params)?),
             "project.set_domain" => {
                 Self::Domain(serde_json::from_value(params).map_err(invalid_params)?)
+            }
+            super::project_pack::SET | super::project_pack::CLEAR => {
+                Self::Pack(super::project_pack::decode(method, params)?, None)
             }
             "workspace.set_document" => {
                 Self::Document(serde_json::from_value(params).map_err(invalid_params)?)
@@ -1572,6 +1579,7 @@ impl Write {
                 return Ok(None);
             }
             Self::Domain(r) => Some(r.request_key.as_str()),
+            Self::Pack(..) => return Ok(None),
             Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
@@ -1623,6 +1631,15 @@ impl Write {
                     .map_err(Into::into)
             }
             Self::Domain(r) => writer.set_project_domain_at(r, now),
+            Self::Pack(_, plan) => {
+                let plan = plan.ok_or_else(|| {
+                    HandlerError::new(
+                        "operator_presence_unavailable",
+                        "project packs require the served operator confirmation path",
+                    )
+                })?;
+                writer.write_project_pack(&plan, approval, now)
+            }
             Self::Document(r) => writer.set_workspace_document_at(r, now),
             Self::Folder(r, plan) => {
                 let plan = plan.ok_or_else(|| {
@@ -1739,6 +1756,8 @@ fn shared_candidate(op: &str) -> bool {
     matches!(
         op,
         "project.set_domain"
+            | super::project_pack::SET
+            | super::project_pack::CLEAR
             | "placement.backfill"
             | "user.set"
             | "workspace.set_document"
@@ -1927,6 +1946,7 @@ impl ProjectsHandler {
             && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
                 || request.method == super::user_profile::SET
                 || request.method == "placement.backfill"
+                || super::project_pack::CONFIRMED.contains(&request.method.as_str())
                 || super::requires_folder_confirmation(&request.method, &request.params));
         if request.method == "placement.backfill" {
             authorize_write(&request.method, admission.principal.as_ref())?;
@@ -2055,7 +2075,7 @@ impl ProjectsHandler {
                 .run(early_deadline, "shared_backend", read_backend)
                 .await?
         };
-        let store = if hub {
+        let mut store = if hub {
             None
         } else {
             Some(self.with_store(|s| Ok(s.clone()))?)
@@ -2165,56 +2185,84 @@ impl ProjectsHandler {
         let mut approval = None;
         let mut budget_start = received;
         if direct {
-            let check = prepared.clone();
-            let method = request.method.clone();
-            let params = request.params.clone();
-            let clock = self.clock;
-            let (precheck, confirmed_write) = hub_or_local_sql(
-                store.as_ref(),
-                &hub_sql,
-                early_deadline,
-                "precheck_operator_confirmation",
-                move |store| {
-                    if let Some(Write::Folder(write, _)) = &check {
-                        return Ok(match write.precheck(store, clock())? {
-                            FolderPrecheck::Cached(body) => (AgentPrecheck::Cached(body), None),
-                            FolderPrecheck::Ready(plan) => (
-                                plan.summary().map_or(AgentPrecheck::NoPrompt, |summary| {
-                                    AgentPrecheck::Ready(summary.to_owned())
-                                }),
-                                Some(Write::Folder(write.clone(), Some(plan))),
-                            ),
-                        });
-                    }
-                    if let Some(Write::WorkspaceRoot(write, _)) = &check {
-                        return Ok(match write.precheck(store)? {
-                            WorkspaceRootPrecheck::Cached(body) => {
-                                (AgentPrecheck::Cached(body), None)
-                            }
-                            WorkspaceRootPrecheck::Ready(plan) => (
-                                AgentPrecheck::Ready(plan.summary().to_owned()),
-                                Some(Write::WorkspaceRoot(write.clone(), Some(plan))),
-                            ),
-                        });
-                    }
-                    let precheck = if let Some(Write::PlacementBackfill(req)) = &check {
-                        if let Some(body) = store.shared_request_cache(
-                            "placement.backfill",
-                            req.request_key.as_deref(),
-                        )? {
-                            AgentPrecheck::Cached(body)
-                        } else {
-                            AgentPrecheck::Ready(store.placement_backfill_precheck()?)
-                        }
-                    } else if let Some(Write::User(req)) = &check {
-                        store.precheck_user_confirmation(req)?
-                    } else {
-                        store.precheck_agent_confirmation(&method, params, clock())?
+            let (precheck, confirmed_write) = if let Some(Write::Pack(req, _)) = prepared.as_ref() {
+                use entorhinal_core::project_pack::{Precheck, Request};
+                // The catalog verifier reacquires a store only for each tracked SQL step.
+                drop(store.take());
+                let mut checked = self.precheck_pack(req.clone(), None).await?;
+                if matches!(checked, Precheck::Resolve) {
+                    let Request::Set(set) = req else {
+                        unreachable!("clear does not resolve a pack")
                     };
-                    Ok((precheck, None))
-                },
-            )
-            .await?;
+                    let pack =
+                        timeout_at(received + OPERATOR_BOUND, self.resolve_project_pack(set))
+                            .await
+                            .map_err(|_| super::catalog_sql::expired("project pack fetch"))??;
+                    checked = self.precheck_pack(req.clone(), Some(pack)).await?;
+                }
+                if !hub {
+                    store = Some(self.with_store(|s| Ok(s.clone()))?);
+                }
+                match checked {
+                    Precheck::Done(body) => (AgentPrecheck::Cached(body), None),
+                    Precheck::Ready(plan) => (
+                        AgentPrecheck::Ready(plan.summary().to_owned()),
+                        Some(Write::Pack(req.clone(), Some(plan))),
+                    ),
+                    Precheck::Resolve => unreachable!("resolved pack was supplied"),
+                }
+            } else {
+                let check = prepared.clone();
+                let method = request.method.clone();
+                let params = request.params.clone();
+                let clock = self.clock;
+                hub_or_local_sql(
+                    store.as_ref(),
+                    &hub_sql,
+                    early_deadline,
+                    "precheck_operator_confirmation",
+                    move |store| {
+                        if let Some(Write::Folder(write, _)) = &check {
+                            return Ok(match write.precheck(store, clock())? {
+                                FolderPrecheck::Cached(body) => (AgentPrecheck::Cached(body), None),
+                                FolderPrecheck::Ready(plan) => (
+                                    plan.summary().map_or(AgentPrecheck::NoPrompt, |summary| {
+                                        AgentPrecheck::Ready(summary.to_owned())
+                                    }),
+                                    Some(Write::Folder(write.clone(), Some(plan))),
+                                ),
+                            });
+                        }
+                        if let Some(Write::WorkspaceRoot(write, _)) = &check {
+                            return Ok(match write.precheck(store)? {
+                                WorkspaceRootPrecheck::Cached(body) => {
+                                    (AgentPrecheck::Cached(body), None)
+                                }
+                                WorkspaceRootPrecheck::Ready(plan) => (
+                                    AgentPrecheck::Ready(plan.summary().to_owned()),
+                                    Some(Write::WorkspaceRoot(write.clone(), Some(plan))),
+                                ),
+                            });
+                        }
+                        let precheck = if let Some(Write::PlacementBackfill(req)) = &check {
+                            if let Some(body) = store.shared_request_cache(
+                                "placement.backfill",
+                                req.request_key.as_deref(),
+                            )? {
+                                AgentPrecheck::Cached(body)
+                            } else {
+                                AgentPrecheck::Ready(store.placement_backfill_precheck()?)
+                            }
+                        } else if let Some(Write::User(req)) = &check {
+                            store.precheck_user_confirmation(req)?
+                        } else {
+                            store.precheck_agent_confirmation(&method, params, clock())?
+                        };
+                        Ok((precheck, None))
+                    },
+                )
+                .await?
+            };
             let summary = match precheck {
                 AgentPrecheck::Cached(body) => {
                     return if request.method.starts_with("agent.") {

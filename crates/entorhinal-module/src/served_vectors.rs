@@ -6102,17 +6102,26 @@ async fn memory_pack_v1_records_match_published_files() {
     published_file("memory-pack-v1", "no-project.json", vec![record]);
 }
 
+#[path = "project_pack_tests.rs"]
+pub(crate) mod project_pack_tests;
+
 #[test]
 fn memory_pack_v1_checksums_match_published_files() {
     let directory =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/memory-pack-v1");
     let sums: String = [
         "agent-part-via-persona.json",
+        "clear-pack-reply.json",
         "no-project.json",
         "project-pack-set-blocked.json",
         "project-pack-set-local.json",
         "project-pack-set-missing.json",
         "project-pack-unset.json",
+        "set-pack-blocked-version.json",
+        "set-pack-not-project-pack.json",
+        "set-pack-reply.json",
+        "set-pack-unknown-project.json",
+        "set-pack-untrusted-publisher.json",
     ]
     .into_iter()
     .map(|name| {

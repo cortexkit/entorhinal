@@ -1,0 +1,187 @@
+use super::{
+    catalog_agent, catalog_blob::CatalogError, catalog_network::NetworkError, catalog_sql,
+    catalog_trust::CatalogTrust,
+};
+use super::{encode_result, invalid_params, HandlerError, ProjectsHandler};
+use entorhinal_catalog::{names, semver::Version};
+use entorhinal_core::{
+    project_pack::{PackIdentity, Precheck, Request, SetRequest},
+    RegistryStore,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::{Arc, Mutex, Weak};
+
+pub(super) const GET: &str = "project.get_pack";
+pub(super) const SET: &str = "project.set_pack";
+pub(super) const CLEAR: &str = "project.clear_pack";
+pub(super) const CONFIRMED: &[&str] = &[SET, CLEAR];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetRequest {
+    project_id: String,
+}
+
+pub(super) fn decode(method: &str, params: Value) -> Result<Request, HandlerError> {
+    if method == SET {
+        Ok(Request::Set(
+            serde_json::from_value(params).map_err(invalid_params)?,
+        ))
+    } else {
+        Ok(Request::Clear(
+            serde_json::from_value(params).map_err(invalid_params)?,
+        ))
+    }
+}
+
+impl ProjectsHandler {
+    pub(super) async fn precheck_pack(
+        &self,
+        request: Request,
+        resolved: Option<PackIdentity>,
+    ) -> Result<Precheck, HandlerError> {
+        let db = self.with_store(|s| Ok(s.clone()))?;
+        catalog_sql::run(
+            self.catalog_sql
+                .tracked(move || Ok(db.precheck_project_pack(request, resolved)?)),
+        )
+        .await
+    }
+    pub(super) fn project_pack_read(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        let req: GetRequest = serde_json::from_value(params).map_err(invalid_params)?;
+        encode_result(
+            self.with_store(|s| Ok(s.clone()))?
+                .project_pack(&req.project_id)?,
+        )
+    }
+
+    pub(super) async fn resolve_project_pack(
+        &self,
+        req: &SetRequest,
+    ) -> Result<PackIdentity, HandlerError> {
+        let mut trust = open_trust(
+            Arc::downgrade(&self.store),
+            &self.catalog_agent.sources,
+            &self.catalog_sql,
+            self.clock,
+            &req.name,
+        )
+        .await?;
+        catalog_agent::refresh(&mut trust).await?;
+        if let Some(version) = &req.version {
+            return fetch(&mut trust, &req.name, version, None).await;
+        }
+        let mut versions = trust
+            .versions(&req.name)
+            .await?
+            .into_iter()
+            .map(|text| text.parse::<Version>().map(|version| (version, text)))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                HandlerError::new("invalid_reply", "registry listed an invalid version")
+            })?;
+        if versions.len() > 1024 {
+            return Err(HandlerError::new(
+                "resolution_limit",
+                "too many candidate versions",
+            ));
+        }
+        versions.sort_unstable();
+        let mut blocked = None;
+        for (_, version) in versions.into_iter().rev() {
+            match fetch(&mut trust, &req.name, &version, None).await {
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "version_revoked" | "version_tombstoned"
+                    ) =>
+                {
+                    blocked.get_or_insert(error);
+                }
+                result => return result,
+            }
+        }
+        Err(blocked.unwrap_or_else(|| HandlerError::new("version_unknown", "no version served")))
+    }
+}
+
+async fn open_trust(
+    store: Weak<Mutex<Option<RegistryStore>>>,
+    sources: &Arc<catalog_agent::TrustFactory>,
+    sql: &Arc<super::move_driver::SqlOperations>,
+    clock: fn() -> i64,
+    name: &str,
+) -> Result<CatalogTrust, HandlerError> {
+    let scope = format!(
+        "@{}",
+        names::map_name(name)
+            .map_err(|_| HandlerError::new("name_invalid", "invalid package name"))?
+            .scope
+    );
+    let sources = sources.clone();
+    let weak = store.clone();
+    let mut trust = catalog_sql::run(sql.tracked(move || {
+        let db = weak
+            .upgrade()
+            .and_then(|s| s.lock().unwrap().clone())
+            .filter(|s| !s.is_foreign())
+            .ok_or_else(super::hub_write::store_unavailable)?;
+        sources(db, &scope).map_err(HandlerError::from)
+    }))
+    .await?;
+    trust.use_weak_store(store);
+    trust.sql = sql.clone();
+    trust.clock = clock;
+    Ok(trust)
+}
+
+async fn fetch(
+    trust: &mut CatalogTrust,
+    name: &str,
+    version: &str,
+    expected: Option<&PackIdentity>,
+) -> Result<PackIdentity, HandlerError> {
+    let package = trust
+        .verify_project_pack(name, version, |package| {
+            let identity = PackIdentity::from_verified(package).map_err(|error| {
+                let error = HandlerError::from(error);
+                CatalogError {
+                    code: "not_project_pack",
+                    message: error.message,
+                    detail: error.detail,
+                }
+            })?;
+            if expected.is_some_and(|pack| *pack != identity) {
+                return Err(CatalogError::new(
+                    "record_mismatch",
+                    "verified archive differs from the recorded pack",
+                ));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| match error {
+            NetworkError::Failed(error) => HandlerError::from(error),
+            other => other.into(),
+        })?;
+    Ok(PackIdentity::from_verified(&package)?)
+}
+
+pub(super) async fn fetch_recorded(
+    store: Weak<Mutex<Option<RegistryStore>>>,
+    sources: &Arc<catalog_agent::TrustFactory>,
+    sql: &Arc<super::move_driver::SqlOperations>,
+    clock: fn() -> i64,
+    expected: &PackIdentity,
+) -> Result<(), HandlerError> {
+    let mut trust = open_trust(store, sources, sql, clock, &expected.name).await?;
+    fetch(
+        &mut trust,
+        &expected.name,
+        &expected.version,
+        Some(expected),
+    )
+    .await?;
+    Ok(())
+}

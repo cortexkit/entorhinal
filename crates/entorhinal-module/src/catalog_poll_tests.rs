@@ -100,6 +100,7 @@ impl Fixture {
             sql: Arc::default(),
             watches: Arc::default(),
             freshness_wake: Arc::default(),
+            pack_wake: Arc::default(),
             snapshots: tokio::sync::Mutex::new(()),
             sources: Arc::new(move |store, scope| {
                 CatalogTrust::with_client(

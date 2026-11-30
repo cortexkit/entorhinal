@@ -484,6 +484,20 @@ impl super::JournalWriter<'_> {
         F: FnOnce(&Transaction<'_>) -> Result<Action, E>,
         E: From<RegistryError>,
     {
+        self.mutation_checked(op, key, |_| Ok(()), action)
+    }
+
+    pub(crate) fn mutation_checked<F, E>(
+        &self,
+        op: &str,
+        key: Option<&str>,
+        check_cached: impl FnOnce(&Transaction<'_>) -> Result<(), E>,
+        action: F,
+    ) -> Result<Vec<u8>, E>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<Action, E>,
+        E: From<RegistryError>,
+    {
         // Domain errors must ABORT the transaction, never commit around it:
         // with_conn_fenced commits on any Ok, so returning a domain error as
         // Ok(Err(_)) would commit whatever the action closure wrote before
@@ -521,6 +535,7 @@ impl super::JournalWriter<'_> {
                 }
             }
             if let Some(blob) = cached(tx, op, key)? {
+                check_cached(tx).map_err(fail)?;
                 pending::finish(tx, None).map_err(|e| fail(e.into()))?;
                 return Ok(blob);
             }

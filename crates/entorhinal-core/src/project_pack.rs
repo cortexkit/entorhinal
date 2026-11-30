@@ -1,6 +1,8 @@
 //! Shared project pack identity. Applying it does not fetch content.
 use crate::catalog_blob::read_verified;
+use crate::mutations::{append, domain, wire_value, Action};
 use crate::shared_entry::{decode_error, SharedRow};
+use crate::{JournalWriter, RegistryError, RegistryStore};
 use entorhinal_catalog::{archive, is_hex, names, record, semver, sha256_hex};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -23,9 +25,9 @@ CREATE TABLE project_pack (
 );
 "#;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PackIdentity {
+pub struct PackIdentity {
     pub name: String,
     pub version: String,
     pub manifest_sha256: String,
@@ -34,6 +36,26 @@ pub(crate) struct PackIdentity {
 }
 
 impl PackIdentity {
+    pub fn from_verified(package: &record::VerifiedPackage) -> Result<Self, RegistryError> {
+        let record = &package.record;
+        if !package.manifest.memory_profile().is_ok_and(|profile| {
+            profile.is_some_and(|profile| profile.role == record::MemoryRole::Project)
+        }) {
+            return Err(RegistryError::Domain {
+                code: "not_project_pack".into(),
+                message: "package must be a memory profile with role project".into(),
+                detail: Some(json!({"name":record.name,"version":record.version})),
+            });
+        }
+        Ok(Self {
+            name: record.name.clone(),
+            version: record.version.clone(),
+            manifest_sha256: record.manifest_sha256.clone(),
+            archive_sha256: record.archive_sha256.clone(),
+            publisher_fingerprint: entorhinal_catalog::key_fingerprint(&record.public_key)
+                .ok_or_else(|| domain("record_invalid", "invalid publisher key"))?,
+        })
+    }
     fn validate(&self) -> rusqlite::Result<()> {
         if !names::map_name(&self.name).is_ok_and(|name| name.canonical == self.name)
             || self.version.parse::<semver::Version>().is_err()
@@ -67,7 +89,7 @@ impl PackIdentity {
         }
     }
 
-    pub(crate) fn is_local(&self, folder: &Path) -> bool {
+    pub fn is_local(&self, folder: &Path) -> bool {
         read_verified(folder, &self.archive_sha256).is_ok_and(|bytes| {
             archive::read(&bytes).is_ok_and(|files| {
                 files.get("ck.json").is_some_and(|manifest| {
@@ -159,12 +181,448 @@ pub(crate) fn validate_snapshot_row(
     }
 }
 
+fn identity_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<PackIdentity> {
+    Ok(PackIdentity {
+        name: row.get(0)?,
+        version: row.get(1)?,
+        manifest_sha256: row.get(2)?,
+        archive_sha256: row.get(3)?,
+        publisher_fingerprint: row.get(4)?,
+    })
+}
+
 pub(crate) fn read(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<PackIdentity>> {
+    Ok(held(conn, project_id)?.map(|(pack, ..)| pack))
+}
+
+fn held(conn: &Connection, project: &str) -> rusqlite::Result<Option<(PackIdentity, i64, String)>> {
     conn.query_row(
-        "SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack WHERE project_id=?1",
-        [project_id],
-        |r| Ok(PackIdentity {name:r.get(0)?,version:r.get(1)?,manifest_sha256:r.get(2)?,archive_sha256:r.get(3)?,publisher_fingerprint:r.get(4)?}),
+        "SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint,set_at_ms,set_by FROM project_pack WHERE project_id=?1",
+        [project],
+        |r| Ok((identity_at(r)?, r.get(5)?, r.get(6)?)),
     ).optional()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SetRequest {
+    pub request_key: String,
+    pub project_id: String,
+    pub name: String,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClearRequest {
+    pub request_key: String,
+    pub project_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub enum Request {
+    Set(SetRequest),
+    Clear(ClearRequest),
+}
+
+impl Request {
+    fn project(&self) -> &str {
+        match self {
+            Self::Set(r) => &r.project_id,
+            Self::Clear(r) => &r.project_id,
+        }
+    }
+
+    fn key(&self) -> &str {
+        match self {
+            Self::Set(r) => &r.request_key,
+            Self::Clear(r) => &r.request_key,
+        }
+    }
+
+    fn validate(&self) -> Result<(), RegistryError> {
+        if self.key().is_empty() {
+            return Err(domain(
+                "request_key_required",
+                "request_key must not be empty",
+            ));
+        }
+        if let Self::Set(r) = self {
+            if !names::map_name(&r.name).is_ok_and(|name| name.canonical == r.name) {
+                return Err(domain("name_invalid", "expected a canonical package name"));
+            }
+            if r.version
+                .as_ref()
+                .is_some_and(|v| v.parse::<semver::Version>().is_err())
+            {
+                return Err(domain(
+                    "version_invalid",
+                    "expected an exact package version",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn matches_current(
+        &self,
+        current: Option<&PackIdentity>,
+        resolved: Option<&PackIdentity>,
+    ) -> bool {
+        match self {
+            Self::Clear(_) => current.is_none(),
+            Self::Set(r) => current.is_some_and(|pack| {
+                pack.name == r.name
+                    && Some(pack.version.as_str())
+                        == r.version
+                            .as_deref()
+                            .or_else(|| resolved.map(|p| p.version.as_str()))
+            }),
+        }
+    }
+
+    fn cache(&self, conn: &Connection) -> Result<Option<Vec<u8>>, RegistryError> {
+        let prior = conn
+            .query_row(
+                "SELECT op,payload_json,response_json FROM registry_journal WHERE request_key=?1",
+                [self.key()],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((op, payload, reply)) = prior else {
+            return Ok(None);
+        };
+        if op != SET_OP {
+            return Err(domain(
+                "request_key_reused_across_ops",
+                format!("request_key is already bound to op '{op}'"),
+            ));
+        }
+        let payload: Value = serde_json::from_str(&payload).map_err(decode_error)?;
+        if payload["pack_request"] != json!(self) {
+            return Err(domain(
+                "request_key_conflict",
+                "request key has different arguments",
+            ));
+        }
+        Ok(reply.map(String::into_bytes))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Project {
+    name: String,
+    domain: Option<String>,
+    created: i64,
+    updated: i64,
+    pack: Option<(PackIdentity, i64, String)>,
+}
+
+fn project(conn: &Connection, id: &str) -> Result<Project, RegistryError> {
+    let (name, domain_name, created, updated) = conn
+        .query_row(
+            "SELECT name,domain,created_at,updated_at FROM project WHERE project_id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?
+        .ok_or_else(|| domain("project_unknown", id))?;
+    Ok(Project {
+        name,
+        domain: domain_name,
+        created,
+        updated,
+        pack: held(conn, id)?,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrustState {
+    registry: crate::catalog::CatalogRegistry,
+    status: String,
+}
+
+fn trust_state(conn: &Connection, pack: &PackIdentity) -> Result<TrustState, RegistryError> {
+    let (scope, _) = pack.name.split_once('/').expect("checked package name");
+    let url = crate::catalog::registry_for_scope(conn, scope)?
+        .ok_or_else(|| domain("scope_unmapped", scope))?;
+    let registry = crate::catalog::read_registries(conn)?
+        .into_iter()
+        .find(|r| r.url == url)
+        .ok_or_else(|| domain("registry_unknown", url.as_str()))?;
+    let status: String = conn
+        .query_row(
+            "SELECT canonical FROM catalog_status WHERE name=?1 AND version=?2 AND registry_url=?3",
+            params![pack.name, pack.version, url],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| domain("status_unknown", "verified package status is missing"))?;
+    let value: Value = serde_json::from_str(&status).map_err(decode_error)?;
+    if crate::catalog_agent::status_blocks(&value) {
+        let code = if value["state"] == "tombstoned" {
+            "version_tombstoned"
+        } else {
+            "version_revoked"
+        };
+        return Err(RegistryError::Domain {
+            code: code.into(),
+            message: code.into(),
+            detail: Some(
+                json!({"code":code,"name":pack.name,"version":pack.version,"reason":value["reason"]}),
+            ),
+        });
+    }
+    if value["archive_sha256"] != pack.archive_sha256
+        || value["publisher_key"] != pack.publisher_fingerprint
+    {
+        return Err(domain(
+            "record_mismatch",
+            "verified pack no longer matches held status",
+        ));
+    }
+    Ok(TrustState { registry, status })
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    request: Request,
+    before: Project,
+    pack: Option<PackIdentity>,
+    trust: Option<TrustState>,
+    summary: String,
+}
+
+impl Plan {
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+}
+
+pub enum Precheck {
+    Done(Vec<u8>),
+    Ready(Box<Plan>),
+    Resolve,
+}
+
+fn prompt(project: &str, pack: Option<&PackIdentity>) -> Result<String, RegistryError> {
+    let limit = crate::agent::OPERATOR_SUMMARY_LIMIT;
+    if let Some(pack) = pack {
+        let question = format!(
+            "Use memory pack {} {} for project {project}?",
+            pack.name, pack.version
+        );
+        for explanation in [
+            "Existing memories stay visible. Nightly upkeep skips categories this pack lacks. New upkeep tasks replace the old ones. End dates stay.",
+            "Memories stay visible; end dates stay. Nightly upkeep skips absent categories. New tasks replace old ones.",
+        ] {
+            let summary = format!("{question} {explanation}");
+            if summary.chars().count() <= limit { return Ok(summary); }
+        }
+        let compact = format!("{} {} for {project}? Memories/end dates stay. Nightly upkeep skips absent categories; new tasks replace old.", pack.name, pack.version);
+        if compact.chars().count() <= limit {
+            return Ok(compact);
+        }
+    } else {
+        let summary = format!(
+            "Clear the recorded memory pack for project {project}? It will use the bundled default."
+        );
+        if summary.chars().count() <= limit {
+            return Ok(summary);
+        }
+        let compact = format!("Clear memory pack for {project}?");
+        if compact.chars().count() <= limit {
+            return Ok(compact);
+        }
+    }
+    Err(domain(
+        "operator_summary_too_long",
+        "project and pack names leave too little room for the operator prompt",
+    ))
+}
+
+fn reply(
+    conn: &Connection,
+    project: &str,
+    pack: Option<&PackIdentity>,
+    local: bool,
+) -> Result<Value, RegistryError> {
+    Ok(match pack {
+        Some(pack) => json!({"project_id":project,"state":"set","pack":pack,"local":local,
+            "status":crate::context::package_status(conn, &pack.name, &pack.version)?}),
+        None => json!({"project_id":project,"state":"unset"}),
+    })
+}
+
+impl RegistryStore {
+    pub fn project_pack(&self, id: &str) -> Result<Value, RegistryError> {
+        let (mut value, pack) = self.read(|conn| {
+            Ok((|| {
+                let project = project(conn, id)?;
+                let pack = project.pack.map(|(p, ..)| p);
+                Ok::<_, RegistryError>((reply(conn, id, pack.as_ref(), false)?, pack))
+            })())
+        })??;
+        if let Some(pack) = pack {
+            value["local"] = json!(pack.is_local(self.store_folder()));
+        }
+        Ok(value)
+    }
+
+    pub fn project_packs(&self) -> Result<Vec<PackIdentity>, RegistryError> {
+        self.read(|conn| {
+            conn.prepare("SELECT DISTINCT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack")?
+                .query_map([], identity_at)?.collect()
+        })
+    }
+
+    pub fn precheck_project_pack(
+        &self,
+        req: Request,
+        resolved: Option<PackIdentity>,
+    ) -> Result<Precheck, RegistryError> {
+        req.validate()?;
+        self.read(|conn| {
+            Ok((|| {
+                if let Some(bytes) = req.cache(conn)? {
+                    return Ok(Precheck::Done(bytes));
+                }
+                let before = project(conn, req.project())?;
+                let current = before.pack.as_ref().map(|(pack, ..)| pack);
+                if req.matches_current(current, resolved.as_ref()) {
+                    let local = current.is_some_and(|p| p.is_local(self.store_folder()));
+                    let mut value = reply(conn, req.project(), current, local)?;
+                    value["generation"] = json!(self.generation_from_connection(conn)?);
+                    value["noop"] = json!(true);
+                    return Ok(Precheck::Done(wire_value(value)?));
+                }
+                let trust = match (&req, &resolved) {
+                    (Request::Set(_), None) => return Ok(Precheck::Resolve),
+                    (Request::Set(r), Some(pack))
+                        if pack.name == r.name
+                            && r.version.as_ref().is_none_or(|v| *v == pack.version) =>
+                    {
+                        pack.validate()?;
+                        if !pack.is_local(self.store_folder()) {
+                            return Err(domain(
+                                "blob_unknown",
+                                "verified project pack bytes are unavailable",
+                            ));
+                        }
+                        Some(trust_state(conn, pack)?)
+                    }
+                    (Request::Clear(_), None) => None,
+                    _ => {
+                        return Err(domain(
+                            "record_mismatch",
+                            "resolved pack differs from request",
+                        ))
+                    }
+                };
+                let summary = prompt(&before.name, resolved.as_ref())?;
+                Ok(Precheck::Ready(Box::new(Plan {
+                    request: req,
+                    before,
+                    pack: resolved,
+                    trust,
+                    summary,
+                })))
+            })())
+        })?
+    }
+}
+
+impl JournalWriter<'_> {
+    pub fn write_project_pack(
+        &self,
+        plan: &Plan,
+        approval: Option<&crate::agent::OperatorApproval>,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        if self.principal != "direct" || approval.is_none() {
+            return Err(domain(
+                "operator_presence_unavailable",
+                "project packs require Direct operator confirmation",
+            ));
+        }
+        let stale = || {
+            domain(
+                "operator_approval_stale",
+                "project or verified pack changed before the write",
+            )
+        };
+        if approval.is_none_or(|a| !a.approves(plan.summary())) {
+            return Err(stale());
+        }
+        let id = plan.request.project();
+        let key = plan.request.key();
+        self.mutation_checked(
+            SET_OP,
+            Some(key),
+            |tx| plan.request.cache(tx).map(|_| ()),
+            |tx| {
+                let recheck = |failure| match failure {
+                    RegistryError::Domain { .. } => stale(),
+                    other => other,
+                };
+                if project(tx, id).map_err(recheck)? != plan.before {
+                    return Err(stale());
+                }
+                if let Some(pack) = &plan.pack {
+                    if !pack.is_local(self.store_folder())
+                        || Some(trust_state(tx, pack).map_err(recheck)?) != plan.trust
+                    {
+                        return Err(stale());
+                    }
+                }
+                let entry = PackEntry {
+                    op: SET_OP.into(),
+                    project_id: id.into(),
+                    pack: plan.pack.clone(),
+                    set_at_ms: now,
+                    set_by: self.principal.into(),
+                };
+                let value = reply(tx, id, plan.pack.as_ref(), true)?;
+                let mut action = record_change(tx, &entry, self.principal, Some(key), value)?;
+                // Replay uses the entry, not the arguments that selected it.
+                action.payload["pack_request"] = json!(plan.request);
+                action.payload["operator_confirmed"] = json!(true);
+                Ok(action)
+            },
+        )
+    }
+}
+
+fn record_change(
+    tx: &Transaction<'_>,
+    entry: &PackEntry,
+    principal: &str,
+    key: Option<&str>,
+    value: Value,
+) -> Result<Action, RegistryError> {
+    entry.restore(tx)?;
+    let payload = json!({"entry":entry});
+    let seq = append(
+        tx,
+        SET_OP,
+        &payload,
+        &entry.set_by,
+        key,
+        entry.set_at_ms,
+        principal,
+    )?;
+    Ok(Action {
+        changed: true,
+        seq: Some(seq),
+        value,
+        payload,
+    })
 }
 
 pub(crate) fn replay(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()> {
@@ -176,29 +634,13 @@ pub(crate) fn replay(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()>
 
 #[cfg(any(test, feature = "test-fixtures"))]
 impl crate::JournalWriter<'_> {
-    /// Fixture-only writer; production has no project pack write API.
+    /// Fixture writer for replay and consumer tests that do not have a catalog.
     #[doc(hidden)]
     pub fn set_project_pack_for_test(&self, value: Value) -> Result<Vec<u8>, crate::RegistryError> {
         let entry: PackEntry = serde_json::from_value(value).map_err(decode_error)?;
         entry.check_held_manifest(self.store_folder())?;
         self.mutation(SET_OP, None, |tx| {
-            entry.restore(tx)?;
-            let payload = json!({"entry":entry});
-            let seq = crate::mutations::append(
-                tx,
-                SET_OP,
-                &payload,
-                &entry.set_by,
-                None,
-                entry.set_at_ms,
-                self.principal,
-            )?;
-            Ok(crate::mutations::Action {
-                changed: true,
-                seq: Some(seq),
-                value: json!({}),
-                payload,
-            })
+            record_change(tx, &entry, self.principal, None, json!({}))
         })
     }
 }

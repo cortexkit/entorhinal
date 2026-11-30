@@ -1,4 +1,4 @@
-# Memory pack context v1
+# Memory pack v1
 
 These are `context.session` requests and replies from the real handler on a
 scratch store. `project-pack-unset` has a project but no recorded pack;
@@ -8,6 +8,15 @@ same local archive plus a blocking registry status. `agent-part-via-persona`
 shows an agent-role dependency pin beside its persona root and a project pack.
 `no-project` is an assistant and has no `project_pack` member.
 
-Regenerate the JSON with
-`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_records_match_published_files`,
-then refresh `SHA256SUMS` with `sha256sum *.json` in this directory.
+`set-pack-reply` and `clear-pack-reply` are the results of served Direct writes
+with operator confirmation. The four remaining `set-pack-*` samples are
+refusals before the confirmation: a non-project role, an untrusted publisher
+key, a blocked exact version, and an unknown project.
+
+Regenerate the context and write samples with these commands, then refresh
+`SHA256SUMS` with `sha256sum *.json` in this directory:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_records_match_published_files
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_write_served_samples_and_context
+```
