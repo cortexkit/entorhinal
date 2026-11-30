@@ -90,9 +90,12 @@ impl RegistryStore {
                 return Ok(result);
             }
             let view = view(conn, &binding.agent_id)?;
+            // An archive has no computer holder. Use the existing read-only
+            // state without implying that session data is on another machine.
             result.state = if !view.known
                 || view.claim.stale
                 || view.claim.integrity_failed
+                || view.archive_id.is_some()
                 || (view.claim.epoch >= 1 && view.own.is_none())
             {
                 "unknown"

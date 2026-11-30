@@ -341,6 +341,9 @@ impl ProjectsHandler {
                         })
                 })
                 .await?;
+            if location.archive_id.is_some() {
+                return Err(HandlerError::new("agent_archived", "the agent is archived"));
+            }
             if location.known
                 && !location.stale
                 && location.status == "held_elsewhere"

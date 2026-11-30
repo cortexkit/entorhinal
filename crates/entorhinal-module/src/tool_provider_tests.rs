@@ -435,6 +435,16 @@ async fn agent_tools_enforce_confirmed_hub_residence_even_with_standing_grants()
 }
 
 #[tokio::test]
+async fn hub_residence_archived_agent_tools_refuse() {
+    let f = Fixture::new();
+    f.admit(Some(&f.stamp(2)));
+    f.admitted("agents_list_hires", json!({})).await;
+    crate::hub_residence::install_observed_archive(&f.handler, &f.agents[2]);
+    f.refusal("agents_list_hires", json!({}), "agent_archived")
+        .await;
+}
+
+#[tokio::test]
 async fn every_write_validates_printable_ascii_request_keys_before_other_arguments() {
     let f = Fixture::new();
     let mut invalid = vec![

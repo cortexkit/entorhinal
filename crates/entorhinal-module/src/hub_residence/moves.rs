@@ -189,7 +189,10 @@ impl Residence {
                 "claim the agent before moving it",
             ));
         };
-        if record.holder != self.box_id
+        if record.holder.archive_id().is_some() {
+            return Err(HandlerError::new("not_holder", "the agent is archived"));
+        }
+        if record.holder.computer() != Some(self.box_id.as_str())
             || self.move_member(&self.box_id).await? != Some(record.holder_ep)
         {
             return Err(HandlerError::new(
@@ -226,7 +229,7 @@ impl Residence {
             .ok_or_else(moves::conflict)?;
         Ok(self.box_id == body.receiver
             && position(body, &r)? == Position::Receiver
-            && self.move_member(&r.holder).await? == Some(r.holder_ep))
+            && self.move_member(&body.receiver).await? == Some(r.holder_ep))
     }
 
     // The move and residence records can arrive in either order. A current
@@ -262,7 +265,7 @@ impl Residence {
             (&body.source, &body.receiver, Position::Source)
         };
         if sender != &self.box_id
-            || previous.holder != self.box_id
+            || previous.holder.computer() != Some(self.box_id.as_str())
             || self.move_member(sender).await? != Some(previous.holder_ep)
             || position(body, &previous)? != current
         {
@@ -454,17 +457,18 @@ fn key_for_move(body: &Move) -> String {
 }
 
 fn position(body: &Move, r: &Record) -> Result<Position, HandlerError> {
-    if r.gen == body.gen_n && r.holder == body.source {
+    let holder = r.holder.computer().ok_or_else(moves::conflict)?;
+    if r.gen == body.gen_n && holder == body.source {
         Ok(Position::Source)
     } else if r.gen == body.gen_n + 1
-        && r.holder == body.receiver
+        && holder == body.receiver
         && r.cut_id.as_deref() == Some(&body.cut_id)
         && !r.forced
         && r.writer == body.source
     {
         Ok(Position::Receiver)
     } else if r.gen == body.gen_n + 2
-        && r.holder == body.source
+        && holder == body.source
         && r.cut_id.is_none()
         && !r.forced
         && r.writer == body.receiver

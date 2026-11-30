@@ -113,6 +113,21 @@ impl Backend for TestBackend {
 
 /// Install a ready read-side service over one claim already accepted by the watch.
 pub(crate) fn install_observed_claim(handler: &ProjectsHandler, agent: &str, holder: &str) {
+    install_observed_body(handler, agent, json!(Record::new(holder, 0, 1, false)));
+}
+
+pub(crate) fn install_observed_archive(handler: &ProjectsHandler, agent: &str) {
+    install_observed_body(
+        handler,
+        agent,
+        json!({
+            "v":1,"holder":{"kind":"archive","archive_id":"de".repeat(16)},
+            "gen":2,"writer":A,"forced":false,
+        }),
+    );
+}
+
+fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
     let store = handler.with_store(|s| Ok(s.clone())).unwrap();
     store
         .apply_entry("fixture.hub_claim", "{}", "test", None, |tx| {
@@ -124,7 +139,6 @@ pub(crate) fn install_observed_claim(handler: &ProjectsHandler, agent: &str, hol
         })
         .unwrap();
     let key = key(agent);
-    let body = json!(Record::new(holder, 0, 1, false));
     store
         .record_hub_kv(
             &key,
@@ -171,6 +185,21 @@ pub(crate) fn install_observed_claim(handler: &ProjectsHandler, agent: &str, hol
         })
         .is_none());
     handler.health.hub_membership.store(1, Ordering::Release);
+}
+
+#[test]
+fn hub_residence_archived_codec_preserves_computer_body_bytes() {
+    let before = concat!(
+        r#"{"v":1,"holder":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","holder_ep":0,"gen":1,"#,
+        r#""writer":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","forced":false}"#,
+    );
+    let record: Record = serde_json::from_str(before).unwrap();
+    assert_eq!(record.holder.computer(), Some(A));
+    assert_eq!(serde_json::to_string(&record).unwrap(), before);
+    assert_eq!(
+        serde_json::to_string(&Record::new(A, 0, 1, false)).unwrap(),
+        before
+    );
 }
 
 struct Fixture {

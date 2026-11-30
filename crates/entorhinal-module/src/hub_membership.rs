@@ -1209,6 +1209,7 @@ pub(super) fn validate_kv_body(record: &VerifiedRecord, body: &Value) -> Result<
                     .strip_prefix("engram:")
                     .is_some_and(|author| !author.is_empty())
         })
+        && !(header.kind == "residence" && crate::hub_residence::valid_archive_body(body))
     {
         return Err(invalid("invalid fleet KV holder"));
     }
