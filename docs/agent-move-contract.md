@@ -558,9 +558,10 @@ of the placeholders written before rows were carried:
 The receiver stores a finished row's incoming `held_on`, clearing it to null
 when it equals the receiver's store-origin machine ID. A→B→C therefore keeps
 the original holder A; returning to A clears the marker. Locally registered
-rows always start with null. The existing 30-day pruning rule also deletes
+rows always start with null. When a delegated binding has been ended for more
+than 365 days and its agent has no open move, pruning also removes
 held-elsewhere metadata and its network-history rows, never participant data
-and never by calling a participant.
+and never by calling a participant. Head bindings do not expire.
 
 A moved agent's finished sessions are listed on the new machine, marked as held
 on the source machine (or the earlier machine that still holds their data), and cannot

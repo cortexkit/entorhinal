@@ -752,11 +752,12 @@ Session bindings are machine-local and never journaled. A binding is marked
 ended by `agent.end_session` or an observed DEL for a previously decoded
 session in the authoritative bus mirror, never from missing keys or an
 unavailable watch. The mirror requires a live watch, a finished initial replay
-and a valid `_reconciled` marker. Bindings that ended more than 30 days ago are pruned shortly after
-startup and hourly after that, except every binding of an agent with an open
-move. A binding that never ended is never pruned. Held-elsewhere ended rows
-follow the same 30-day rule; pruning removes only metadata and history, never
-calls a participant, and never deletes the data still held on another machine.
+and a valid `_reconciled` marker. Delegated bindings that ended more than 365
+days ago are pruned shortly after startup and hourly after that, unless the
+agent has an open move. Head bindings (the default when no role is sent) and
+bindings that never ended do not expire. Held-elsewhere rows follow the same
+rule; pruning removes only metadata and history, never calls a participant,
+and never deletes the data still held on another machine.
 
 Each binding keeps a history of whether its agent could reach the network,
 written by the orchestrator, which knows it from the session's plan. The

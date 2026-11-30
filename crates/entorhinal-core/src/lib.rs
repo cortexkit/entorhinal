@@ -248,7 +248,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 33] = [
+const MIGRATIONS: [Migration; 34] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -380,6 +380,10 @@ const MIGRATIONS: [Migration; 33] = [
     Migration {
         version: 33,
         statements: catalog_defaults::V33_CATALOG_DEFAULTS,
+    },
+    Migration {
+        version: 34,
+        statements: session_lifecycle::V34_DELEGATED_SESSION_PREFIX_BACKFILL,
     },
 ];
 

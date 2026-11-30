@@ -329,13 +329,22 @@ fn history_rows_are_deleted_with_their_binding_on_prune() {
     let now = SESSION_RETENTION_MS * 2;
     let f = Fixture::new();
     f.bind("old", Some(1));
-    f.bind("open", None);
+    f.store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "UPDATE session_binding SET role='delegated' WHERE session_id='old'",
+                [],
+            )
+        })
+        .unwrap();
+    f.bind("head", Some(1));
     f.set("old", "yes", || 1);
     f.set("old", "no", || 2);
-    f.set("open", "no", || 3);
+    f.set("head", "no", || 3);
     assert_eq!(f.store.prune_ended_sessions(now).unwrap(), 1);
     assert!(f.history("old").is_empty());
-    assert_eq!(f.history("open"), [("no".into(), 3)]);
+    assert_eq!(f.history("head"), [("no".into(), 3)]);
     assert_eq!(f.rows(), 1);
 }
 

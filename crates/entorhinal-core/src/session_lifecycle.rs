@@ -38,17 +38,32 @@ CREATE INDEX session_binding_open_agent
     WHERE ended_at_ms IS NULL;
 "#;
 
-/// Existing bindings are head sessions. Delegated work and its runner stay on
+/// Existing bindings default to `head`. Delegated work and its runner stay on
 /// the computer that launched them when the head agent moves.
 pub const V24_SESSION_ROLE: &str = "ALTER TABLE session_binding ADD COLUMN role TEXT NOT NULL DEFAULT 'head' CHECK(role IN ('head','delegated'));";
 
-/// One retention batch: delete up to `?2` bindings that ended before `?1`,
-/// keeping every binding of an agent with an open move. Migration 27's
-/// `session_binding_ended` index lets it find candidates without reading the
-/// bindings that never ended.
+/// Backfill delegated sessions registered before Prefrontal sent a role.
+/// Prefrontal registers delegated runs as `alfonso:` plus Broca's label
+/// (`service_items.rs`). Heads use `alfonso:head:<agent_id>[:<epoch>]` or the
+/// raw runner session ID.
+pub(crate) const V34_DELEGATED_SESSION_PREFIX_BACKFILL: &str = r#"
+WITH delegated_prefixes(prefix) AS (
+    VALUES ('alfonso:bg_'), ('alfonso:consult-'), ('alfonso:sidekick-'), ('alfonso:oneshot-')
+)
+UPDATE session_binding SET role = 'delegated'
+WHERE role = 'head' AND EXISTS (
+    SELECT 1 FROM delegated_prefixes
+    WHERE substr(session_binding.session_id, 1, length(prefix)) = prefix
+);
+"#;
+
+/// One retention batch: delete up to `?2` delegated bindings that ended before
+/// `?1`, keeping every binding of an agent with an open move. The partial
+/// `session_binding_ended` index finds candidates without reading open bindings.
 pub(crate) const PRUNE_ENDED_SQL: &str = "DELETE FROM session_binding WHERE rowid IN (
      SELECT rowid FROM session_binding
      WHERE ended_at_ms IS NOT NULL AND ended_at_ms < ?1
+       AND role = 'delegated'
        AND agent_id NOT IN (
            SELECT agent_id FROM agent_move
            WHERE step NOT IN ('released','aborted','done','taken_over'))
@@ -70,9 +85,9 @@ pub(crate) fn registration_role(role: Option<&str>) -> Result<&str, AgentMutatio
     }
 }
 
-/// How long a binding is kept after its session ended. A binding that never
-/// ended is never pruned, however old it is.
-pub const SESSION_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// How long a delegated binding is kept after its session ended. Head
+/// bindings and bindings that never ended do not expire.
+pub const SESSION_RETENTION_MS: i64 = 365 * 24 * 60 * 60 * 1000;
 
 /// New registrations must name their hosting module, even when an older
 /// binding has no runner recorded.
@@ -325,12 +340,11 @@ impl RegistryStore {
         result
     }
 
-    /// Delete bindings whose session ended more than [`SESSION_RETENTION_MS`]
-    /// before `now_ms`. A binding ended exactly at the boundary is kept. Every
-    /// binding of an agent with an open move is kept, because the move still
-    /// reads the agent's references; so is every binding that never ended,
-    /// including references moved in from another machine and not yet reopened,
-    /// which a later move back still needs. Returns how many were deleted.
+    /// Delete delegated bindings whose session ended more than
+    /// [`SESSION_RETENTION_MS`] before `now_ms`. Keep bindings at the exact
+    /// boundary, heads, and bindings that never ended. Keep every binding of
+    /// an agent with an open move, because it still reads the agent's
+    /// references. Returns how many were deleted.
     pub fn prune_ended_sessions(&self, now_ms: i64) -> Result<usize, RegistryError> {
         let cutoff = now_ms.saturating_sub(SESSION_RETENTION_MS);
         let mut pruned = 0;

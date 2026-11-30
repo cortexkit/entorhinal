@@ -107,6 +107,20 @@ impl Fixture {
             .unwrap()
     }
 
+    fn mark_delegated(&self, session_id: &str) {
+        let changed = self
+            .store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE session_binding SET role='delegated' WHERE session_id=?1",
+                    [session_id],
+                )
+            })
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
     fn legacy_binding(&self, request: &SessionRegistration<'_>) {
         self.store.db.with_conn_fenced(|tx| {
             tx.execute(
@@ -226,6 +240,45 @@ fn session_role_absent_and_migrated_rows_store_head() {
         })
         .unwrap();
     assert_eq!(stored, "head");
+}
+
+#[test]
+fn session_role_backfill_matches_only_exact_delegated_prefixes_without_journaling() {
+    let before_backfill = MIGRATIONS.partition_point(|migration| migration.version < 34);
+    let f = Fixture::with_migrations(&MIGRATIONS[..before_backfill]);
+    let cases = [
+        ("alfonso:sidekick-run", "delegated"),
+        ("alfonso:bg_worker", "delegated"),
+        ("alfonso:consult-run", "delegated"),
+        ("alfonso:oneshot-x", "delegated"),
+        ("alfonso:head:agent_x", "head"),
+        ("raw-session-id", "head"),
+        ("alfonso:bgXworker", "head"),
+        ("Alfonso:consult-run", "head"),
+        ("raw:alfonso:sidekick-run", "head"),
+        ("already-delegated", "delegated"),
+    ];
+    for (session_id, _) in cases {
+        f.bind(AGENT, session_id, 1, None, None);
+    }
+    f.mark_delegated("already-delegated");
+    let generation = f.store.generation().unwrap();
+    drop(f.store);
+
+    let store = RegistryStore::open(&f.descriptor).unwrap();
+    for (session_id, expected) in cases {
+        let role: String = store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT role FROM session_binding WHERE session_id=?1",
+                    [session_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(role, expected, "{session_id}");
+    }
+    assert_eq!(store.generation().unwrap(), generation);
 }
 
 #[test]
@@ -830,19 +883,42 @@ fn gone_stamps_only_open_bindings_of_a_matching_or_unknown_runner() {
     );
 }
 
-/// A binding ended exactly thirty days ago is kept, one a millisecond older
-/// is pruned, and a binding that never ended is kept however old it is.
 #[test]
-fn retention_prunes_past_thirty_days_and_keeps_the_boundary() {
+fn retention_keeps_a_head_binding_ended_400_days_ago() {
     let f = Fixture::new();
-    let now = SESSION_RETENTION_MS + 1_000;
-    f.bind(AGENT, "boundary", 1, None, Some(now - SESSION_RETENTION_MS));
-    f.bind(AGENT, "past", 1, None, Some(now - SESSION_RETENTION_MS - 1));
-    f.bind(AGENT, "recent", 1, None, Some(now - 1));
-    f.bind(AGENT, "open", 0, None, None);
-    assert_eq!(f.store.prune_ended_sessions(now).unwrap(), 1);
-    assert!(f.lifecycle("past").is_none());
-    for kept in ["boundary", "recent", "open"] {
+    let ended = 2;
+    let now = ended + 400 * 86_400_000_i64;
+    f.bind(AGENT, "alfonso:head:agent_x", 1, None, Some(ended));
+
+    f.store.prune_ended_sessions(now).unwrap();
+
+    assert_eq!(
+        f.lifecycle("alfonso:head:agent_x"),
+        Some((None, Some(ended))),
+        "retention must keep the ended head binding"
+    );
+}
+
+#[test]
+fn retention_prunes_delegated_after_365_days_and_keeps_the_boundary() {
+    const DAY_MS: i64 = 86_400_000;
+    let f = Fixture::new();
+    let now = 400 * DAY_MS;
+    for (session, ended) in [
+        ("day-300", Some(now - 300 * DAY_MS)),
+        ("day-365", Some(now - 365 * DAY_MS)),
+        ("past-boundary", Some(now - 365 * DAY_MS - 1)),
+        ("day-366", Some(now - 366 * DAY_MS)),
+        ("open", None),
+    ] {
+        f.bind(AGENT, session, 1, None, ended);
+        f.mark_delegated(session);
+    }
+    assert_eq!(f.store.prune_ended_sessions(now).unwrap(), 2);
+    for deleted in ["past-boundary", "day-366"] {
+        assert!(f.lifecycle(deleted).is_none(), "{deleted}");
+    }
+    for kept in ["day-300", "day-365", "open"] {
         assert!(f.lifecycle(kept).is_some(), "{kept}");
     }
 }
@@ -855,6 +931,8 @@ fn retention_keeps_every_binding_of_an_agent_with_an_open_move() {
     let now = SESSION_RETENTION_MS * 2;
     f.bind(AGENT, "moving-old", 1, None, Some(1));
     f.bind(OTHER, "settled-old", 1, None, Some(1));
+    f.mark_delegated("moving-old");
+    f.mark_delegated("settled-old");
     f.open_move(AGENT, "cut-open", "published");
     f.open_move(OTHER, "cut-done", "released");
     assert_eq!(f.store.prune_ended_sessions(now).unwrap(), 1);
@@ -872,8 +950,8 @@ fn retention_prunes_a_backlog_larger_than_one_batch() {
         .with_conn_fenced(|tx| {
             for n in 0..rows {
                 tx.execute(
-                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,ended_at_ms)
-                     VALUES('broca-session',?1,?2,'broca',?1,'','orchestrator',1,1)",
+                    "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,ended_at_ms,role)
+                     VALUES('broca-session',?1,?2,'broca',?1,'','orchestrator',1,1,'delegated')",
                     params![format!("backlog-{n}"), AGENT],
                 )?;
             }
@@ -965,13 +1043,12 @@ fn agent_sessions_refuses_unknown_agent_and_lists_retired() {
 fn lifecycle_writes_append_no_journal_entry() {
     let f = Fixture::new();
     let before = f.store.generation().unwrap();
-    f.store
-        .register_session(&registration("s1", Some("broca"), 10))
-        .unwrap();
+    let mut request = registration("s1", Some("broca"), 10);
+    request.role = Some("delegated");
+    f.store.register_session(&request).unwrap();
     f.store.end_session("broca", "s1", None, 20).unwrap();
-    f.store
-        .register_session(&registration("s1", Some("broca"), 30))
-        .unwrap();
+    request.now_ms = 30;
+    f.store.register_session(&request).unwrap();
     f.store
         .stamp_gone_sessions(&[GoneSession {
             harness: "broca".into(),
@@ -980,9 +1057,12 @@ fn lifecycle_writes_append_no_journal_entry() {
             ended_at_ms: 40,
         }])
         .unwrap();
-    f.store
-        .prune_ended_sessions(SESSION_RETENTION_MS * 2)
-        .unwrap();
+    assert_eq!(
+        f.store
+            .prune_ended_sessions(SESSION_RETENTION_MS * 2)
+            .unwrap(),
+        1
+    );
     assert_eq!(f.store.generation().unwrap(), before);
 }
 
@@ -1239,6 +1319,7 @@ fn retention_prune_reads_the_ended_binding_index_after_migration() {
     let f = Fixture::with_migrations(&MIGRATIONS[..26]);
     f.bind(AGENT, "live", 20, Some("broca"), None);
     f.bind(AGENT, "ended", 30, Some("broca"), Some(40));
+    f.mark_delegated("ended");
     let plan = |store: &RegistryStore| {
         store
             .read(|conn| {
@@ -1256,8 +1337,10 @@ fn retention_prune_reads_the_ended_binding_index_after_migration() {
     let store = RegistryStore::open(&f.descriptor).unwrap();
     let plan = plan(&store);
     assert!(
-        plan.contains("USING INDEX session_binding_ended")
-            || plan.contains("USING COVERING INDEX session_binding_ended"),
+        plan.lines().any(|line| {
+            line.starts_with("SEARCH session_binding ")
+                && line.contains("INDEX session_binding_ended (ended_at_ms")
+        }),
         "{plan}"
     );
     assert_eq!(

@@ -482,22 +482,20 @@ fn finished_metadata_keeps_original_holder_across_three_machines_and_clears_at_h
     assert_eq!(b.rows()[0].held_on.as_deref(), Some("a"));
     hop(&b, &c, "bc");
     assert_eq!(c.rows()[0].held_on.as_deref(), Some("a"));
-    // Retention removes metadata, not the data still held on the original machine.
-    assert_eq!(
-        a.store
-            .prune_ended_sessions(91 + crate::SESSION_RETENTION_MS)
-            .unwrap(),
-        1
-    );
+    // Simulate missing local metadata so the returning move must install it.
+    a.store
+        .db
+        .with_conn_fenced(|tx| tx.execute("DELETE FROM session_binding", []))
+        .unwrap();
     hop(&c, &a, "ca");
     assert_eq!(a.rows(), vec![finished]);
     assert_eq!(
         c.store
             .prune_ended_sessions(91 + crate::SESSION_RETENTION_MS)
             .unwrap(),
-        1
+        0
     );
-    assert!(c.rows().is_empty());
+    assert_eq!(c.rows()[0].held_on.as_deref(), Some("a"));
 }
 
 #[test]

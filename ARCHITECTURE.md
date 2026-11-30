@@ -123,7 +123,7 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 - **Hub setup and recovery** (`catch_up.rs`): resumes a confirmed join or saved bootstrap plan, joins an existing hub from an empty registry, or starts the installed log tail.
 - **Move driver** (`move_driver.rs`): watches for hub move records, drives local checkpoints and releases finished cuts.
 - **Session liveness** (`liveness_bus.rs`): watches `prefrontal.session-liveness`, replays its rows and reconciliation marker, and clears and retries the mirror after an outage.
-- **Session upkeep** (`session_upkeep.rs`): writes end times from observed authoritative bucket deletes and prunes bindings that ended more than 30 days ago.
+- **Session upkeep** (`session_upkeep.rs`): writes end times from observed authoritative bucket deletes and prunes delegated bindings that ended more than 365 days ago. Head bindings do not expire.
 - **Catalog status poll** (`catalog_poll.rs`): refreshes package status for the registry scopes agents' pins use, at startup and then hourly at a stored random offset, backing off up to 6 h after failures. Live flows requiring capabilities also refresh every ten minutes, retry failures after one minute (doubling to ten), and become stale after fifteen minutes without confirmation.
 - **Starter bundle seed** (`catalog_seed.rs`): seeds the content store once if a starter bundle is present and the store is empty.
 - **Bus change publisher** (`bus_changes.rs`): keeps six revision markers in the account-local `entorhinal.changes` KV bucket current after journal commits, hub join transitions, catalog status changes and changes to the cached fleet epoch view; retries bus outages without delaying reads.
