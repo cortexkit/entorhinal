@@ -13,10 +13,17 @@ with operator confirmation. The four remaining `set-pack-*` samples are
 refusals before the confirmation: a non-project role, an untrusted publisher
 key, a blocked exact version, and an unknown project.
 
-Regenerate the context and write samples with these commands, then refresh
+The `pack-change-preview-*` samples are `project.pack_change_preview` replies
+served to the phone on the same kind of scratch store. They show an affected
+memory count, no Magic Context capability, a Magic Context refusal that does not
+block a change, and an unknown project. The count is supplied by a fixture Magic
+Context transport; target and current pack identities come from the real handler.
+
+Regenerate the context, write and preview samples with these commands, then refresh
 `SHA256SUMS` with `sha256sum *.json` in this directory:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_records_match_published_files
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_write_served_samples_and_context
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_preview_served_samples
 ```

@@ -676,6 +676,7 @@ struct ProjectsHandler {
     /// Names the module providing each session capability on first use of a
     /// route, and once more before refusing a cached mismatch or unbound answer.
     provider_resolver: Arc<dyn sessions::ProviderResolver>,
+    pack_preview_transport: Arc<dyn project_pack::PreviewTransport>,
     operator_confirmer: Arc<dyn agent_ops::OperatorConfirmer>,
     confirmation_slot: Arc<Mutex<Option<agent_ops::ConfirmationSlot>>>,
     #[cfg(test)]
@@ -1066,11 +1067,12 @@ impl ProjectsHandler {
         let request_clock =
             Arc::new(move || clock_origin.elapsed().as_micros().min(u64::MAX as u128) as u64);
         let store = Arc::new(Mutex::new(None));
-        let participant_discovery: Arc<dyn participant_discovery::ParticipantDiscovery> = Arc::new(
-            participant_discovery::SubcParticipantDiscovery::new(Arc::new(
-                log_client::SubcConnector::from_args(std::env::args_os().skip(1)),
-            )),
-        );
+        let client = Arc::new(log_client::SubcConnector::from_args(
+            std::env::args_os().skip(1),
+        ));
+        let participant_discovery = Arc::new(participant_discovery::SubcParticipantDiscovery::new(
+            client.clone(),
+        ));
         let health = Arc::new(HealthGauges::default());
         let hub_switch = (!cfg!(test)).then(|| {
             hub_switch::Switch::new(hub_transport::Hub::new(
@@ -1134,6 +1136,7 @@ impl ProjectsHandler {
             provider_resolver: Arc::new(sessions::SubcProviderResolver::from_args(
                 std::env::args_os().skip(1),
             )),
+            pack_preview_transport: client,
             operator_confirmer,
             confirmation_slot: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -1695,6 +1698,13 @@ impl ProjectsHandler {
         }
         if request.method == project_pack::PREVIEW_SEED {
             return match self.preview_pack_seed(request.params, key, received).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if request.method == project_pack::PREVIEW {
+            // Other requests need not reserve stack space for the pack preview.
+            return match Box::pin(self.preview_project_pack(request.params, key, received)).await {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };
@@ -2561,6 +2571,7 @@ fn manifest() -> ModuleManifest {
             operations: vec![
                 management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct requires operator confirmation, executive may relay."),
                 management_operation(project_pack::GET, ManagementOperationKind::Query, "Read the recorded memory pack and machine-local availability for a project."),
+                management_operation(project_pack::PREVIEW, ManagementOperationKind::Query, "Preview the target project memory pack and the number of memories its upkeep would skip."),
                 management_operation(project_pack::SET, ManagementOperationKind::Mutate, "Verify and set an exact project memory pack after Direct operator confirmation."),
                 management_operation(project_pack::SET_DEFAULT, ManagementOperationKind::Mutate, "Record the signed first-party default for a project that has a domain and no pack record, without a prompt."),
                 management_operation(project_pack::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with a domain and no pack record, with each eligible default or skip reason and the plan digest."),

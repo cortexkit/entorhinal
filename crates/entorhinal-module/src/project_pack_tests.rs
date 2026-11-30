@@ -20,6 +20,11 @@ pub(crate) fn archive_path(pack: &Value) -> String {
 }
 
 pub(crate) async fn registry() -> (FakeRegistry, Value) {
+    registry_for(false).await
+}
+
+async fn registry_for(with_parents: bool) -> (FakeRegistry, Value) {
+    let name = PACK;
     let fake = FakeRegistry::start().await;
     fake.serve_vectors();
     let records = vectors("record");
@@ -36,24 +41,30 @@ pub(crate) async fn registry() -> (FakeRegistry, Value) {
         fake.serve(path, Reply::bytes(feed.clone()));
     }
 
-    let mut entries = Vec::new();
-    let mut expected = Value::Null;
-    for (version, role, key, blocked) in [
+    let versions = [
         ("0.8.0", "project", "untrusted", false),
         ("1.0.0", "project", "trusted", false),
         ("2.0.0", "project", "trusted", true),
         ("0.9.0", "agent", "trusted", false),
-    ] {
+    ];
+    let mut entries = Vec::new();
+    let mut expected = Value::Null;
+    for (version, role, key, blocked) in versions {
         let publisher = &records["keys"][key];
-        let manifest = json!({"schema":"ck-package/v1","kind":"memory-profile","name":PACK,"version":version,
+        let mut manifest = json!({"schema":"ck-package/v1","kind":"memory-profile","name":name,"version":version,
             "summary":"Project memory","license":"MIT","source":"https://example.invalid/memory","files":[],
-            "requires":{"capabilities":[],"packages":{}},"body":{"role":role}}).to_string();
+            "requires":{"capabilities":[],"packages":{}},"body":{"role":role}});
+        if with_parents && role == "project" {
+            manifest["body"]["extends"] = json!("@cortexkit/memory-parent");
+            manifest["requires"]["packages"]["@cortexkit/memory-parent"] = json!(">=1.0.0 <3.0.0");
+        }
+        let manifest = manifest.to_string();
         let bytes =
             archive::write(&[archive::Member::regular("ck.json", manifest.as_bytes())]).unwrap();
-        let pack = json!({"name":PACK,"version":version,"manifest_sha256":sha256_hex(&manifest),
+        let pack = json!({"name":name,"version":version,"manifest_sha256":sha256_hex(&manifest),
             "archive_sha256":sha256_hex(&bytes),"publisher_fingerprint":publisher["fingerprint"]});
         let mut record = records["valid"][0]["record"].clone();
-        record["name"] = json!(PACK);
+        record["name"] = json!(name);
         record["version"] = json!(version);
         record["public_key"] = publisher["public_key_hex"].clone();
         record["manifest_sha256"] = pack["manifest_sha256"].clone();
@@ -61,7 +72,7 @@ pub(crate) async fn registry() -> (FakeRegistry, Value) {
         record["archive_bytes"] = json!(bytes.len());
         let signed_record = signed(record, publisher);
         let mut status = feed_status["record"].clone();
-        status["name"] = json!(PACK);
+        status["name"] = json!(name);
         status["version"] = json!(version);
         status["archive_sha256"] = pack["archive_sha256"].clone();
         status["publisher_key"] = pack["publisher_fingerprint"].clone();
@@ -72,7 +83,7 @@ pub(crate) async fn registry() -> (FakeRegistry, Value) {
         entries.push(json!({"version":version,"record":signed_record["record"],
             "signature":signed_record["signature"],"status":signed(status, status_key)}));
         fake.serve(
-            &format!("/v1/packages/example/project-memory/{version}/ck.json"),
+            &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
             Reply::bytes(manifest),
         );
         fake.serve(&archive_path(&pack), Reply::bytes(bytes));
@@ -81,8 +92,8 @@ pub(crate) async fn registry() -> (FakeRegistry, Value) {
         }
     }
     fake.serve(
-        "/v1/packages/example/project-memory",
-        Reply::bytes(json!({"name":PACK,"versions":entries}).to_string()),
+        &format!("/v1/packages/{}", &name[1..]),
+        Reply::bytes(json!({"name":name,"versions":entries}).to_string()),
     );
     (fake, expected)
 }
@@ -119,11 +130,25 @@ async fn head(f: &Fixture) {
 }
 
 async fn record(f: &Fixture, sample: &str, op: &str, request: Value) -> Value {
-    let reply = match f.outcome(DIRECT, op, request.clone()).await {
+    record_on(f, DIRECT, json!({"kind":"direct"}), sample, op, request).await
+}
+
+async fn record_on(
+    f: &Fixture,
+    route: RouteKey,
+    principal: Value,
+    sample: &str,
+    op: &str,
+    request: Value,
+) -> Value {
+    let reply = match f.outcome(route, op, request.clone()).await {
         HandlerOutcome::Response(bytes) => String::from_utf8(bytes).unwrap(),
         outcome => refusal(outcome).to_string(),
     };
-    let sample_text = format!("  {{\"op\":{},\"request\":{request},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{reply}}}", json!(op));
+    let sample_text = format!(
+        "  {{\"op\":{},\"request\":{request},\"principal\":{principal},\"reply\":{reply}}}",
+        json!(op)
+    );
     published_file("memory-pack-v1", sample, vec![sample_text]);
     serde_json::from_str(&reply).unwrap()
 }
@@ -242,9 +267,14 @@ async fn project_pack_write_served_samples_and_context() {
     assert_eq!(summaries.len(), 2, "only the set and clear should prompt");
     assert!(summaries[0].contains("@example/project-memory 1.0.0 for project Served project"));
     assert!(summaries[0].contains("Nightly upkeep skips"));
+    assert!(summaries[0].contains("Magic Context can't count affected memories right now"));
+    assert!(summaries[1].contains("Magic Context's built-in default will maintain"));
     assert!(summaries[0].to_ascii_lowercase().contains("end dates stay"));
     assert!(summaries[0].chars().count() <= entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT);
 }
+
+#[path = "project_pack/served_preview_tests.rs"]
+mod served_preview_tests;
 
 struct OutsideChange(std::sync::Weak<std::sync::Mutex<Option<entorhinal_core::RegistryStore>>>);
 

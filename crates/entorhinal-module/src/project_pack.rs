@@ -6,7 +6,7 @@ use super::{encode_result, invalid_params, HandlerError, ProjectsHandler};
 use entorhinal_catalog::{names, semver::Version};
 use entorhinal_core::{
     project_pack::defaults::{no_default, DefaultPrecheck, DefaultRequest, DefaultTarget},
-    project_pack::{PackIdentity, Precheck, Request, SetRequest},
+    project_pack::{PackIdentity, Precheck, Request},
     RegistryStore,
 };
 use serde::Deserialize;
@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(super) const GET: &str = "project.get_pack";
+pub(super) const PREVIEW: &str = "project.pack_change_preview";
 pub(super) const SET: &str = "project.set_pack";
 pub(super) const CLEAR: &str = "project.clear_pack";
 pub(super) use entorhinal_core::project_pack::defaults::SET_DEFAULT;
@@ -60,23 +61,24 @@ impl ProjectsHandler {
 
     pub(super) async fn resolve_project_pack(
         &self,
-        req: &SetRequest,
+        name: &str,
+        version: Option<&str>,
     ) -> Result<PackIdentity, HandlerError> {
         let mut trust = open_trust(
             Arc::downgrade(&self.store),
             &self.catalog_agent.sources,
             &self.catalog_sql,
             self.clock,
-            &req.name,
+            name,
         )
         .await?;
         catalog_agent::refresh(&mut trust).await?;
-        if let Some(version) = &req.version {
-            return fetch(&mut trust, &req.name, version, None).await;
+        if let Some(version) = version {
+            return fetch(&mut trust, name, version, None).await;
         }
         let mut blocked = None;
-        for (_, version) in version_order(&trust, &req.name).await? {
-            match fetch(&mut trust, &req.name, &version, None).await {
+        for (_, version) in version_order(&trust, name).await? {
+            match fetch(&mut trust, name, &version, None).await {
                 Err(error)
                     if matches!(
                         error.code.as_str(),
@@ -253,3 +255,7 @@ pub(super) async fn fetch_recorded(
 
 mod seed;
 pub(super) use seed::{admit_seed, PREVIEW_SEED, SEED};
+
+mod preview;
+mod preview_client;
+pub(super) use preview_client::PreviewTransport;

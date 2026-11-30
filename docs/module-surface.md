@@ -252,6 +252,7 @@ prints “nothing to seed” and does not prompt.
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
+| `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack and how many memories its nightly upkeep would skip. Direct and app callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace. |
@@ -277,6 +278,26 @@ prints “nothing to seed” and does not prompt.
 | `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together, locally, with one presence prompt and one transaction. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
+
+`project.pack_change_preview` returns `project_id`, `current_pack` and
+`target_pack`. Both pack fields use the same identity as `project.get_pack`,
+or `null` for an unrecorded pack. Omit `version` to select the newest non-blocked
+version; omit both `name` and `version` to preview a clear.
+
+A set preview returns `affected` (which can be zero) when Magic Context can
+count the active project memories whose categories the new pack does not
+maintain. Otherwise it returns `count_unavailable: {reason}`, without `affected`.
+Reasons include `capability_absent`, `transport_failure`, `timeout`,
+`manifests_unavailable`, `invalid_reply`, and `magic_context_refused`. A clear
+returns `clear_not_counted`: it selects Magic Context's built-in default, which
+doesn't have a preview request in `memory-pack/v1`. The read never changes the
+project's recorded pack or opens a confirmation prompt. Unknown projects refuse
+with `project_unknown`.
+
+A Direct set or clear uses the same preview for its confirmation. An unavailable
+count does not prevent the change, and a count is not rechecked at commit. A
+`manifest_unreadable` refusal from Magic Context is passed through both to the
+preview caller and to the Direct set caller before any confirmation.
 
 `refresh_root_key` takes `{root}` and returns `{projectId, name, root, rootKey,
 generation, noop}`. It fills only a missing key; repeating the same refresh is a
