@@ -25,11 +25,11 @@ prefrontal commit.
 | File | What it pins |
 | --- | --- |
 | `names.json` | The pure name-to-Basal-id function: valid names (short form, exactly 46 bytes, hashed form, two names sharing a 29-byte prefix, prefixes ending on a hyphen or on the separator, ASCII case folding, a 39-byte scope and a 64-byte package name at their limits), refused names with the part that failed (including the R1 boundary-hyphen cases `@a-/b` and `@a/-b` and the 40-byte scope and 65-byte name), the registry's binding check (`id_bound`, `name_not_canonical`), and scope claims (`scope_reserved` for `cortexkit`, `ck`, `catalog`, `registry`). |
-| `record.json` | JCS (RFC 8785) cases, three real packages (a skill with a script, a script flow and a module flow) as members, `ck.json` text and ustar archive bytes, their `ck-record/v1` records with canonical JCS text, SHA-256, the exact signing input and the Ed25519 signature, then verification cases with expected outcomes. Standalone `flow_body_cases` pin the exactly-one script/module rule. |
+| `record.json` | JCS (RFC 8785) cases, three real packages (a skill with a script, a script flow and a module flow) as members, `ck.json` text and ustar archive bytes, their `ck-record/v1` records with canonical JCS text, SHA-256, the exact signing input and the Ed25519 signature, then verification cases with expected outcomes. Standalone `flow_body_cases` pin the exactly-one script/module rule; `memory_profile_body_cases` pin memory-profile roles, `default_for` and pass-through keys. |
 | `archive.json` | The strict ustar reader: one valid skill archive with its SHA-256 and members, then one case per refusal (bad header checksum, wrong magic or version, base-256 size, missing terminator, non-zero bytes after the terminator, pax and GNU headers, links, directory entries, `..` and other bad paths, a path over 255 bytes, duplicates and case collisions, a truncated member, a missing `ck.json`, more than 1,000 members), each with its expected `archive_invalid` rule and offset; valid script-flow and module-flow archive cases; and the pure path rules (`path_invalid`, `path_too_long`, `path_not_ustar`). |
 | `status.json` | Signed `ck-status/v1` records for one skill version (published, withdrawn, withdrawal reversed, tombstoned, plus a conflicting second record) and one flow version (published, revoked by key compromise, tombstoned), the client's apply cases (sequence order, `feed_rollback` for a lower sequence or the same sequence with other bytes, terminal states, signature and domain, a publisher-signed record, unknown registry key), the status feed (`feed_seq`, `?after=` replies including `feed_after_unavailable`, and the client's poll outcomes including `feed_rollback` and the full-feed fallback), the compromise-from time rule and the per-kind effect table. |
 | `statements.json` | The signed statements: `ck-registry-key/v1` (the registry status key chain), `ck-key-rotation/v1` (both signatures), `ck-key-cert/v1` (signed by the TEST-ONLY root, with key-window cases) and `ck-status-request/v1` (withdraw and unwithdraw with `after_sequence`), each with valid and negative cases. |
-| `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals. |
+| `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals, including memory-profile roles and agent slot occupancy. |
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
 | `generate.ts` | The generator and reference implementations. |
 | `generate.test.ts` | Fails when any committed file differs from what `generate.ts` produces. |
@@ -58,6 +58,30 @@ section 10.3). The signed registry status records in `status.json` are a
 different wire format, so they do not gain `stale_since_ms`. Entorhinal will
 publish generation samples with an available-but-stale pin and a revoked pin
 separately.
+
+## Memory-pack roles update (2026-11-30)
+
+Standalone `memory_profile_body_cases` in `record.json` cover the three
+roles, the project-only `default_for` list and pass-through of keys owned by
+Mnemonic Cortex. New closure cases in `resolver.json` cover a persona's
+agent-only memory profile, the refusal of a base pack as a root, and the
+refusal of a second pack in an agent's memory slot. Every pre-existing
+vector retains its bytes.
+
+## Persona inheritance
+
+A persona's `extends` may name a canonical `@scope/name` listed in
+`requires.packages`, or it may be `builtin:alfonso`. Alfonso is the only
+supported built-in role. A built-in is not listed in `requires`, fetched,
+or treated as a resolver reference.
+
+Only `extends` accepts a `builtin:` value. `memory_profile`, `skills`,
+`flows`, and `delegates_to` refuse it.
+
+Each standalone `persona_body_cases` entry in `record.json` has a `name`,
+the `body` and `requires` under test, and an `expect` result. The resolver
+case carries the built-in in `body.extends`, not in `refs` or
+`requires.packages`. The resolver selects only the root persona.
 
 ## How they were generated
 
@@ -112,10 +136,10 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 | File | sha256 |
 | --- | --- |
 | names.json | `4b69ce59ed5de553d490ff61fe7b1b3c7868dc665e4700eb6c43b77813ecccdc` |
-| record.json | `ef88ed8cefd527cccc12f19274f0a15dcd76b2f74c9b8124605f09cd3788acd6` |
+| record.json | `5b464d3e26e25004a57f498c7599dfa39ff90c0714ce2a1f51588b16db4a07e2` |
 | archive.json | `c5f094673fb42bd3b2793bd15459a4cc19f624ab154378ef6e17aa927c45be40` |
 | status.json | `6e07ced5fe7178ccd76cca415644f8bf36ef44e532f0155a70345de939d6644b` |
 | statements.json | `378800f2f608175e8d4d96cf8c1f82d2451ac3887d63e6d211b33f921ce2d4b6` |
-| resolver.json | `be1e2296110dcca2a6c9fbc1df72200485a5ae1779a3b36bf8411f78ef215413` |
+| resolver.json | `7618fb7c47a872bb6ebeac549a87787c9bf0975a37dc58ad930772c1f8c58771` |
 | starter-bundle.json | `d8ad7a8e1036d642a56ad2fd84db08d6a229b4106fbb5bf27e4675578af39108` |
 <!-- sha256:end -->

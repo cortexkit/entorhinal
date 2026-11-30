@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "eb329280d3f3fa28b7f157c5a8012538fe6257a61c6d7e9880268e479c3ced5c"
+        "42b4c286243482a0697883fd94a87541c1cf665d902b8819a2553b5d43428a73"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -189,17 +189,11 @@ fn reproduce_readme() {
     {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
-            // The README pins the original release; record and resolver now come from a newer commit.
-            let checksum = match cols[1] {
-                "record.json" => "411c2d67d091f5ea8fbf7cf6f88b49d1f65c9676df050dc9536b84f355e8f47d",
-                "resolver.json" => {
-                    "deebca9fd0c465c4da5194a5ffcae686045ca13f59bd80b910d70c75f20a404f"
-                }
-                _ => cols[2].trim_matches('`'),
-            };
             assert_eq!(
                 c::sha256_hex(fs::read(dir().join(cols[1])).unwrap()),
-                checksum
+                cols[2].trim_matches('`'),
+                "{}",
+                cols[1]
             );
             checked += 1;
         }
@@ -211,17 +205,17 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "69b5a3e852faf7b5fe74f6d5d0d5e1ac2df6adb166a3942301b964c42fba6216"
+        "c3d9a8fd514cc2fbf4b279884d1529b882fadae138c8ed9708fcd330b1de888b"
     );
     assert!(String::from_utf8(bytes)
         .unwrap()
-        .contains("a683004ace66b6279c1c9cbffe6b3294edf19853"));
+        .contains("8b50055477b8b0d5079298c0a1a9196cfdd8569a"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "b2c6193b106c1281b3551845790959a2da7daee38872067d77eb318a2ed21298"
+        "d4a2f0a8e95898fec8ccbf30d7b8ecb04b3237a233fe47b7d4d129124566be2b"
     );
 }
 #[test]
@@ -907,6 +901,39 @@ fn reproduce_memory_profile_body_cases() {
             assert_eq!(json!(profile.default_for), case["body"]["default_for"]);
             assert_eq!(parsed.body, case["body"]);
         }
+        assert_eq!(success(result), case["expect"], "{}", case["name"]);
+    }
+}
+
+/// Each case gives only the body fields and `requires` under test. They are laid
+/// over an otherwise valid persona whose prompt is the flow package's manifest
+/// file, so only the rules for `extends`, `memory_profile`, `skills`, `flows` and
+/// `delegates_to` decide the result.
+#[test]
+fn reproduce_persona_body_cases() {
+    let v = load("record.json");
+    let mut manifest: Value =
+        serde_json::from_str(s(&v["packages"]["flow"]["manifest_text"])).unwrap();
+    manifest["kind"] = json!("persona");
+    let prompt = manifest["body"]["manifest"].clone();
+    let base = json!({
+        "prompt": prompt,
+        "implements": [],
+        "delegates_to": {},
+        "capabilities": {"required": [], "optional": []},
+        "skills": [],
+        "flows": [],
+    });
+    let cases = a(&v["persona_body_cases"]);
+    assert_eq!(cases.len(), 9);
+    for case in cases {
+        let mut body = base.clone();
+        for (k, value) in case["body"].as_object().unwrap() {
+            body[k] = value.clone();
+        }
+        manifest["body"] = body;
+        manifest["requires"] = case["requires"].clone();
+        let result = record::parse_manifest(manifest.to_string().as_bytes());
         assert_eq!(success(result), case["expect"], "{}", case["name"]);
     }
 }

@@ -292,6 +292,11 @@ fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
 }
 /// Parse authenticated manifest bytes using the same rules as record verification.
 /// Authentication of the exact bytes remains the caller's responsibility.
+/// The prefix of a persona `extends` that names a host built-in persona.
+pub const BUILTIN_PREFIX: &str = "builtin:";
+/// The built-in personas a catalog persona may extend.
+pub const BUILTIN_PERSONAS: &[&str] = &["alfonso"];
+
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
     validate_manifest(manifest_value(bytes)?)
 }
@@ -341,6 +346,15 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
         return Err(err("requires.capabilities"));
     }
     for (p, r) in &m.requires.packages {
+        // A persona that also lists its built-in base as a dependency is
+        // refused on `body.extends`, the field the ck-catalog-v1 vectors name,
+        // before the generic package-name check below refuses the dependency.
+        if m.kind == Kind::Persona
+            && p.starts_with(BUILTIN_PREFIX)
+            && m.body.get("extends").and_then(Value::as_str) == Some(p.as_str())
+        {
+            return Err(err("body.extends"));
+        }
         if !names::canonical(p) || r.parse::<crate::semver::Range>().is_err() {
             return Err(err("requires.packages"));
         }
@@ -430,10 +444,10 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             if !unique_strings(&m.body["implements"], contract_id) {
                 return Err(err("body.implements"));
             }
-            if !unique_strings(&m.body["skills"], names::canonical)
-                || !unique_strings(&m.body["flows"], names::canonical)
-            {
-                return Err(err("body.skills/flows"));
+            for f in ["skills", "flows"] {
+                if !unique_strings(&m.body[f], names::canonical) {
+                    return Err(err(&format!("body.{f}")));
+                }
             }
             let caps = m.body["capabilities"]
                 .as_object()
@@ -462,16 +476,32 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
                 let p = v
                     .as_str()
                     .filter(|p| names::canonical(p))
-                    .ok_or_else(|| err(f))?;
+                    .ok_or_else(|| err(&format!("body.{f}")))?;
                 if !m.requires.packages.contains_key(p) {
                     return Err(Refusal::field(RefusalCode::BodyRefMissing, f));
                 }
                 Ok(())
             };
-            for f in ["extends", "memory_profile"] {
-                if let Some(v) = m.body.get(f) {
-                    check_ref(v, f)?;
+            // A persona may extend one of the host's built-in personas instead
+            // of a published one. A built-in is never a package: it is not
+            // listed in `requires`, fetched, or handed to the resolver, and the
+            // list is closed so an older host never accepts a role it cannot map.
+            match m.body.get("extends").and_then(Value::as_str) {
+                Some(v) if v.starts_with(BUILTIN_PREFIX) => {
+                    if !BUILTIN_PERSONAS.contains(&&v[BUILTIN_PREFIX.len()..])
+                        || m.requires.packages.contains_key(v)
+                    {
+                        return Err(err("body.extends"));
+                    }
                 }
+                _ => {
+                    if let Some(v) = m.body.get("extends") {
+                        check_ref(v, "extends")?;
+                    }
+                }
+            }
+            if let Some(v) = m.body.get("memory_profile") {
+                check_ref(v, "memory_profile")?;
             }
             for f in ["skills", "flows"] {
                 for v in m.body[f].as_array().ok_or_else(|| err(f))? {

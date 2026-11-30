@@ -777,6 +777,65 @@ function flowBodyVectors() {
   return cases
 }
 
+const MEMORY_PROFILE_ROLES = ["project", "agent", "base"] as const
+type MemoryProfileRole = typeof MEMORY_PROFILE_ROLES[number]
+
+function memoryProfileBodyVectors() {
+  // Only role and default_for belong to the catalog; MC checks the other keys.
+  const validateBody = (body: Record<string, unknown>): VerifyResult => {
+    const { role, default_for } = body
+    if (!MEMORY_PROFILE_ROLES.some((value) => value === role)) return { ok: false, code: "manifest_invalid", field: "body.role" }
+    if (Object.hasOwn(body, "default_for")) {
+      const validName = (entry: unknown) => {
+        const mapped = typeof entry === "string" ? mapName(entry) : undefined
+        return mapped?.ok && mapped.canonical === entry
+      }
+      if (role !== "project" || !Array.isArray(default_for) || default_for.length === 0 ||
+        new Set(default_for).size !== default_for.length || !default_for.every(validName)) {
+        return { ok: false, code: "manifest_invalid", field: "body.default_for" }
+      }
+    }
+    return { ok: true }
+  }
+  const cases: { name: string; body: Record<string, unknown>; expect: VerifyResult }[] = [
+    { name: "memory_profile_body_project", body: { role: "project" }, expect: { ok: true } },
+    { name: "memory_profile_body_project_default_for", body: { role: "project", default_for: ["@example/engineering", "@example/research"] }, expect: { ok: true } },
+    { name: "memory_profile_body_agent", body: { role: "agent", history: { summary_sections: ["decisions", "follow-ups"] } }, expect: { ok: true } },
+    { name: "memory_profile_body_base", body: { role: "base", sections: ["decisions"] }, expect: { ok: true } },
+    { name: "memory_profile_body_missing_role", body: {}, expect: { ok: false, code: "manifest_invalid", field: "body.role" } },
+    { name: "memory_profile_body_unknown_role", body: { role: "workspace" }, expect: { ok: false, code: "manifest_invalid", field: "body.role" } },
+    { name: "memory_profile_body_agent_default_for", body: { role: "agent", default_for: ["@example/engineering"] }, expect: { ok: false, code: "manifest_invalid", field: "body.default_for" } },
+    { name: "memory_profile_body_empty_default_for", body: { role: "project", default_for: [] }, expect: { ok: false, code: "manifest_invalid", field: "body.default_for" } },
+    { name: "memory_profile_body_duplicate_default_for", body: { role: "project", default_for: ["@example/engineering", "@example/engineering"] }, expect: { ok: false, code: "manifest_invalid", field: "body.default_for" } },
+    { name: "memory_profile_body_invalid_default_for_name", body: { role: "project", default_for: ["@example/-research"] }, expect: { ok: false, code: "manifest_invalid", field: "body.default_for" } },
+  ]
+  for (const c of cases) expectSame(c.name, validateBody(c.body), c.expect)
+  return cases
+}
+
+function personaBodyVectors() {
+  const cases: { name: string; body: PersonaRefFields; packages?: PackageRanges; expect: VerifyResult }[] = [
+    { name: "persona_extends_package", body: { extends: "@example/base" }, packages: { "@example/base": "^1" }, expect: { ok: true } },
+    { name: "persona_extends_package_not_in_requires", body: { extends: "@example/base" }, expect: { ok: false, code: "body_ref_missing", field: "extends" } },
+    { name: "persona_extends_builtin_alfonso", body: { extends: "builtin:alfonso" }, expect: { ok: true } },
+    { name: "persona_extends_builtin_in_requires", body: { extends: "builtin:alfonso" }, packages: { "builtin:alfonso": "^1" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" } },
+    { name: "persona_extends_builtin_unknown_role", body: { extends: "builtin:mason" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" } },
+    { name: "persona_builtin_memory_profile", body: { memory_profile: "builtin:alfonso" }, expect: { ok: false, code: "manifest_invalid", field: "body.memory_profile" } },
+    { name: "persona_builtin_skills", body: { skills: ["builtin:alfonso"] }, expect: { ok: false, code: "manifest_invalid", field: "body.skills" } },
+    { name: "persona_builtin_flows", body: { flows: ["builtin:alfonso"] }, expect: { ok: false, code: "manifest_invalid", field: "body.flows" } },
+    { name: "persona_builtin_delegates_to", body: { delegates_to: { "cap/code.read@1": "builtin:alfonso" } }, expect: { ok: false, code: "manifest_invalid", field: "body.delegates_to" } },
+  ]
+  return cases.map(({ name, body, packages = {}, expect }) => {
+    const checked = validatePersonaRefs(body, packages)
+    const got: VerifyResult = !checked.ok ? checked
+      : checked.ref && !Object.hasOwn(packages, checked.ref.package)
+        ? { ok: false, code: "body_ref_missing", field: checked.ref.field }
+        : { ok: true }
+    expectSame(name, got, expect)
+    return { name, body, requires: { capabilities: [], packages }, expect }
+  })
+}
+
 // ───────────────────────────── ck-record/v1 ─────────────────────────────
 
 const RECORD_FIELDS = ["schema", "name", "version", "manifest_sha256", "archive_sha256", "archive_bytes", "public_key", "log_head"]
@@ -1084,6 +1143,8 @@ function recordVectors() {
     valid,
     cases,
     flow_body_cases: flowBodyVectors(),
+    memory_profile_body_cases: memoryProfileBodyVectors(),
+    persona_body_cases: personaBodyVectors(),
   }
 
   function served(s: { canonical: string; signature: string }) {
@@ -2728,13 +2789,45 @@ function capabilityManifestToToken(capability: string): string | null {
 type Kind = "persona" | "skill" | "flow" | "memory-profile"
 type RefField = "extends" | "skills" | "flows" | "memory_profile" | "delegates_to"
 const REF_KIND: Record<RefField, Kind> = { extends: "persona", skills: "skill", flows: "flow", memory_profile: "memory-profile", delegates_to: "persona" }
+type BodyRef = { field: RefField; package: string }
+type PersonaRefFields = Partial<Record<RefField, unknown>>
+type PackageRanges = Record<string, string>
+
+const hasBuiltinPrefix = (value: unknown): value is `builtin:${string}` => typeof value === "string" && value.startsWith("builtin:")
+
+// Only package inheritance produces an extends reference for the resolver.
+function validatePersonaRefs(body: PersonaRefFields, packages: PackageRanges) {
+  const invalid = (field: string) => ({ ok: false as const, code: "manifest_invalid", field })
+  let ref: BodyRef | undefined
+  if (Object.hasOwn(body, "extends")) {
+    const target = body.extends
+    if (hasBuiltinPrefix(target)) {
+      if (target !== "builtin:alfonso" || Object.hasOwn(packages, target)) return invalid("body.extends")
+    } else {
+      if (typeof target !== "string") return invalid("body.extends")
+      const mapped = mapName(target)
+      if (!mapped.ok || mapped.canonical !== target) return invalid("body.extends")
+      ref = { field: "extends", package: target }
+    }
+  }
+  for (const field of ["memory_profile", "skills", "flows", "delegates_to"] as const) {
+    const value = body[field]
+    if (hasBuiltinPrefix(value) || (typeof value === "object" && value !== null && Object.values(value).some(hasBuiltinPrefix))) {
+      return invalid(`body.${field}`)
+    }
+  }
+  if (Object.keys(packages).some(hasBuiltinPrefix)) return invalid("requires.packages")
+  return { ok: true as const, ref }
+}
 
 export interface RegistryVersion {
   version: string
   kind: Kind
+  role?: MemoryProfileRole
   status: State
-  requires: { capabilities: string[]; packages: Record<string, string> }
-  refs?: { field: RefField; package: string }[]
+  requires: { capabilities: string[]; packages: PackageRanges }
+  body?: { extends: string }
+  refs?: BodyRef[]
 }
 
 export type Refusal = { code: string; [detail: string]: unknown }
@@ -2746,7 +2839,7 @@ const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 // version has asked for a range, that range stays for the rest of the
 // resolution even if the asker's own pick later moves. The candidate set for a
 // package therefore only shrinks, picks only move down, and the loop ends.
-type RootInput = { package: string; range: string } | { packages: Record<string, string> }
+type RootInput = { package: string; range: string } | { packages: Record<string, string>; agentRoots?: string[] }
 
 export function resolve(
   registry: Record<string, RegistryVersion[]>,
@@ -2773,7 +2866,7 @@ export function resolve(
     while (queue.length) {
       const pkg = queue.shift()!
       if (picks.has(pkg)) continue
-      if (!registry[pkg]) return { ok: false, refusal: { code: "package_not_found", package: pkg } }
+      if (hasBuiltinPrefix(pkg) || !registry[pkg]) return { ok: false, refusal: { code: "package_not_found", package: pkg } }
       const asked = [...(ranges.get(pkg) ?? new Map()).entries()].sort(([a], [b]) => byName(a, b))
       const parsed: Range[] = []
       for (const [by, text] of asked) {
@@ -2790,7 +2883,12 @@ export function resolve(
       }
       candidates.sort((a, b) => compareVersions(parseVersion(b.version)!, parseVersion(a.version)!))
       const pick = candidates[0]
-      picks.set(pkg, pick)
+      if (pick.body && pick.kind !== "persona") return { ok: false, refusal: { code: "manifest_invalid", package: pkg, field: "body.extends" } }
+      const checked = validatePersonaRefs(pick.body ?? {}, pick.requires.packages)
+      if (!checked.ok) return { ok: false, refusal: { code: checked.code, package: pkg, field: checked.field } }
+      const builtinRef = pick.refs?.find((ref) => hasBuiltinPrefix(ref.package))
+      if (builtinRef) return { ok: false, refusal: { code: "manifest_invalid", package: pkg, field: `body.${builtinRef.field}` } }
+      picks.set(pkg, checked.ref ? { ...pick, refs: [...(pick.refs ?? []), checked.ref] } : pick)
       for (const [dep, text] of Object.entries(pick.requires.packages)) {
         const by = `${pkg}@${pick.version}`
         const recorded = ranges.get(dep) ?? new Map<string, string>()
@@ -2842,6 +2940,35 @@ export function resolve(
       if (kind !== REF_KIND[ref.field]) return { ok: false, refusal: { code: "kind_mismatch", package: pkg, field: ref.field, ref: ref.package, expected: REF_KIND[ref.field], found: kind } }
     }
   }
+
+  const agentRoleRefusal = (pkg: string): Refusal | undefined => {
+    const { role } = picks.get(pkg)!
+    // The original kind-only fixtures do not carry a role.
+    if (role !== undefined && role !== "agent") return { code: "role_mismatch", detail: { package: pkg, role, expected: "agent" } }
+  }
+  for (const pkg of names) {
+    for (const ref of picks.get(pkg)!.refs ?? []) {
+      if (ref.field !== "memory_profile") continue
+      const refusal = agentRoleRefusal(ref.package)
+      if (refusal) return { ok: false, refusal }
+    }
+  }
+
+  // Pinned dependencies enter the synthetic root's ranges, not the agent's slot.
+  const agentRoots = "agentRoots" in root && root.agentRoots ? [...root.agentRoots].sort(byName) : rootNames
+  const slotPacks = new Set<string>()
+  for (const pkg of agentRoots) {
+    const { kind, role, refs } = picks.get(pkg)!
+    if (kind === "memory-profile") {
+      const refusal = agentRoleRefusal(pkg)
+      if (refusal) return { ok: false, refusal }
+      if (role === "agent") slotPacks.add(pkg)
+    }
+    for (const ref of refs ?? []) {
+      if (ref.field === "memory_profile" && picks.get(ref.package)!.role === "agent") slotPacks.add(ref.package)
+    }
+  }
+  if (slotPacks.size > 1) return { ok: false, refusal: { code: "kind_slot_taken" } }
 
   const out = Object.fromEntries(names.map((pkg) => [pkg, picks.get(pkg)!.version]))
   if (!currentPins) return { ok: true, picks: out }
@@ -2914,7 +3041,7 @@ function resolveSeveralRoots(
   localCapabilities: string[],
 ): { rootRanges: Record<string, string>; result: Resolution } {
   const rootRanges = buildSyntheticRootRanges(registry, roots, subjectRoots, currentPins)
-  const result = resolve(registry, { packages: rootRanges }, localCapabilities, currentPins)
+  const result = resolve(registry, { packages: rootRanges, agentRoots: Object.keys(roots) }, localCapabilities, currentPins)
   if (result.ok || (result.refusal.code !== "range_conflict" && result.refusal.code !== "no_matching_version")) return { rootRanges, result }
 
   const pkg = result.refusal.package
@@ -2939,9 +3066,10 @@ function resolveSeveralRoots(
 }
 
 function resolverVectors() {
-  const rv = (version: string, o: { kind?: Kind; status?: State; caps?: string[]; deps?: Record<string, string>; refs?: { field: RefField; package: string }[] } = {}): RegistryVersion => ({
+  const rv = (version: string, o: { kind?: Kind; role?: MemoryProfileRole; status?: State; caps?: string[]; deps?: Record<string, string>; refs?: { field: RefField; package: string }[] } = {}): RegistryVersion => ({
     version,
     kind: o.kind ?? "persona",
+    ...(o.role ? { role: o.role } : {}),
     status: o.status ?? "available",
     requires: { capabilities: o.caps ?? [], packages: o.deps ?? {} },
     ...(o.refs ? { refs: o.refs } : {}),
@@ -3079,6 +3207,14 @@ function resolverVectors() {
       },
       root: { package: head, range: "^1" },
       expect: { ok: true, picks: { "@x/base": "1.4.1", "@x/flow-a": "4.2.0", [head]: "1.0.0", "@x/mason": "1.0.0", "@x/memory": "1.0.0", "@x/skill-a": "2.1.0" } },
+    },
+    {
+      name: "persona_extends_builtin",
+      note: "built-in inheritance adds no resolver reference or package dependency",
+      local_capabilities: caps,
+      registry: { [head]: [{ ...rv("1.0.0"), body: { extends: "builtin:alfonso" } }] },
+      root: { package: head, range: "^1" },
+      expect: { ok: true, picks: { [head]: "1.0.0" } },
     },
     {
       name: "shared_dependency_intersection",
@@ -3303,6 +3439,63 @@ function resolverVectors() {
           "@x/d": { from: "1.0.0", to: "1.1.0", direction: "up" },
         },
       },
+    },
+    {
+      name: "persona_memory_profile_agent",
+      note: "a persona's agent pack resolves, and that pack can depend on a base pack",
+      local_capabilities: caps,
+      registry: {
+        [head]: [rv("1.0.0", { deps: { "@x/memory": "^1" }, refs: [{ field: "memory_profile", package: "@x/memory" }] })],
+        "@x/memory": [rv("1.0.0", { kind: "memory-profile", role: "agent", deps: { "@x/memory-base": "^1" } })],
+        "@x/memory-base": [rv("1.0.0", { kind: "memory-profile", role: "base" })],
+      },
+      root: { package: head, range: "^1" },
+      expect: { ok: true, picks: { [head]: "1.0.0", "@x/memory": "1.0.0", "@x/memory-base": "1.0.0" } },
+    },
+    {
+      name: "persona_memory_profile_project",
+      note: "a persona's memory_profile cannot name a project pack even though its kind matches",
+      local_capabilities: caps,
+      registry: {
+        [head]: [rv("1.0.0", { deps: { "@x/memory": "^1" }, refs: [{ field: "memory_profile", package: "@x/memory" }] })],
+        "@x/memory": [rv("1.0.0", { kind: "memory-profile", role: "project" })],
+      },
+      root: { package: head, range: "^1" },
+      expect: { ok: false, refusal: { code: "role_mismatch", detail: { package: "@x/memory", role: "project", expected: "agent" } } },
+    },
+    {
+      name: "persona_memory_profile_base",
+      note: "a persona's memory_profile cannot place a base pack in its memory slot",
+      local_capabilities: caps,
+      registry: {
+        [head]: [rv("1.0.0", { deps: { "@x/memory": "^1" }, refs: [{ field: "memory_profile", package: "@x/memory" }] })],
+        "@x/memory": [rv("1.0.0", { kind: "memory-profile", role: "base" })],
+      },
+      root: { package: head, range: "^1" },
+      expect: { ok: false, refusal: { code: "role_mismatch", detail: { package: "@x/memory", role: "base", expected: "agent" } } },
+    },
+    {
+      name: "memory_profile_base_root",
+      note: "a base pack is dependency-only and cannot be installed as an agent root",
+      local_capabilities: caps,
+      registry: { "@x/memory": [rv("1.0.0", { kind: "memory-profile", role: "base" })] },
+      root: { package: "@x/memory", range: "^1" },
+      expect: { ok: false, refusal: { code: "role_mismatch", detail: { package: "@x/memory", role: "base", expected: "agent" } } },
+    },
+    {
+      name: "memory_profile_agent_slot_taken",
+      note: "installing another agent pack refuses because the installed persona already fills the agent's memory slot",
+      local_capabilities: caps,
+      registry: {
+        [head]: [rv("1.0.0", { deps: { "@x/memory": "^1" }, refs: [{ field: "memory_profile", package: "@x/memory" }] })],
+        "@x/memory": [rv("1.0.0", { kind: "memory-profile", role: "agent" })],
+        "@x/memory-other": [rv("1.0.0", { kind: "memory-profile", role: "agent" })],
+      },
+      roots: { [head]: "^1", "@x/memory-other": "^1" },
+      subject_roots: ["@x/memory-other"],
+      current_pins: { [head]: "1.0.0", "@x/memory": "1.0.0" },
+      synthetic_root: { requires: { packages: { [head]: "=1.0.0", "@x/memory": "=1.0.0", "@x/memory-other": "^1" } } },
+      expect: { ok: false, refusal: { code: "kind_slot_taken" } },
     },
   ]
   for (const c of cases) {

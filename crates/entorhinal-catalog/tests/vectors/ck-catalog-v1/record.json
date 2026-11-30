@@ -680,5 +680,148 @@
         "field": "body.default_for"
       }
     }
+  ],
+  "persona_body_cases": [
+    {
+      "name": "persona_extends_package",
+      "body": {
+        "extends": "@example/base"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {
+          "@example/base": "^1"
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_extends_package_not_in_requires",
+      "body": {
+        "extends": "@example/base"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "body_ref_missing",
+        "field": "extends"
+      }
+    },
+    {
+      "name": "persona_extends_builtin_alfonso",
+      "body": {
+        "extends": "builtin:alfonso"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_extends_builtin_in_requires",
+      "body": {
+        "extends": "builtin:alfonso"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {
+          "builtin:alfonso": "^1"
+        }
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.extends"
+      }
+    },
+    {
+      "name": "persona_extends_builtin_unknown_role",
+      "body": {
+        "extends": "builtin:mason"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.extends"
+      }
+    },
+    {
+      "name": "persona_builtin_memory_profile",
+      "body": {
+        "memory_profile": "builtin:alfonso"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.memory_profile"
+      }
+    },
+    {
+      "name": "persona_builtin_skills",
+      "body": {
+        "skills": [
+          "builtin:alfonso"
+        ]
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills"
+      }
+    },
+    {
+      "name": "persona_builtin_flows",
+      "body": {
+        "flows": [
+          "builtin:alfonso"
+        ]
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.flows"
+      }
+    },
+    {
+      "name": "persona_builtin_delegates_to",
+      "body": {
+        "delegates_to": {
+          "cap/code.read@1": "builtin:alfonso"
+        }
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.delegates_to"
+      }
+    }
   ]
 }

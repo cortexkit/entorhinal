@@ -942,6 +942,37 @@
       }
     },
     {
+      "name": "persona_extends_builtin",
+      "note": "built-in inheritance adds no resolver reference or package dependency",
+      "local_capabilities": [],
+      "registry": {
+        "@x/head": [
+          {
+            "version": "1.0.0",
+            "kind": "persona",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            },
+            "body": {
+              "extends": "builtin:alfonso"
+            }
+          }
+        ]
+      },
+      "root": {
+        "package": "@x/head",
+        "range": "^1"
+      },
+      "expect": {
+        "ok": true,
+        "picks": {
+          "@x/head": "1.0.0"
+        }
+      }
+    },
+    {
       "name": "shared_dependency_intersection",
       "note": "one version per package: c must satisfy both ^1.2 and ~1.3",
       "local_capabilities": [],
