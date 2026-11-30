@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -545,6 +545,15 @@ impl FolderWrite {
         store: &RegistryStore,
         now: i64,
     ) -> Result<FolderPrecheck, RegistryError> {
+        self.precheck_with_home(store, now, prompt::home_paths)
+    }
+
+    fn precheck_with_home(
+        &self,
+        store: &RegistryStore,
+        now: i64,
+        lookup_home: impl FnOnce() -> Vec<PathBuf>,
+    ) -> Result<FolderPrecheck, RegistryError> {
         if let Some(body) = store.shared_request_cache(self.op(), self.request_key())? {
             return Ok(FolderPrecheck::Cached(body));
         }
@@ -585,10 +594,11 @@ impl FolderWrite {
         let suffix = placement
             .as_ref()
             .map_or_else(String::new, |text| format!("; {text}"));
-        let summary = prompt::fit(
+        let summary = prompt::fit_with_home(
             &prefix,
             &suffix,
             &folder_layouts(&target.roots, &target.parents),
+            lookup_home,
         )
         .ok_or_else(|| {
             domain(
@@ -1051,28 +1061,22 @@ mod tests {
     #[test]
     fn folder_presence_registers_long_home_path() {
         let f = Fixture::new("presence-home");
-        let home = std::env::home_dir().unwrap();
-        let scratch = home.join(format!(
-            ".{}",
-            f.root.file_name().unwrap().to_string_lossy()
-        ));
-        std::fs::create_dir(&scratch).unwrap();
-        let _cleanup = crate::scratch_cleanup::ScratchCleanup(scratch.clone());
-        let base = RegistryStore::canonical_mutation_root(scratch.to_str().unwrap()).unwrap();
+        let home = f.dir("home");
         let leaf = "long-name";
         let padding = 150_usize
-            .saturating_sub(base.chars().count() + 2 + leaf.len())
+            .saturating_sub(home.chars().count() + 2 + leaf.len())
             .max(1);
-        let path = Path::new(&base).join("d".repeat(padding)).join(leaf);
-        std::fs::create_dir_all(&path).unwrap();
-        let root = RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap();
+        let root = f.dir(&format!("home/{}/{leaf}", "d".repeat(padding)));
         let request = FolderWrite::Register(RegisterRequest {
             project_id: Some("P".into()),
             name: "Register a long project folder".into(),
             roots: vec![root.clone()],
             ..Default::default()
         });
-        let FolderPrecheck::Ready(plan) = request.precheck(&f.store, 70).unwrap() else {
+        let FolderPrecheck::Ready(plan) = request
+            .precheck_with_home(&f.store, 70, || vec![PathBuf::from(home)])
+            .unwrap()
+        else {
             panic!("expected a prompt");
         };
         let summary = plan.summary().unwrap();

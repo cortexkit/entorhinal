@@ -21,20 +21,22 @@ impl<'a> Folder<'a> {
 }
 
 pub(super) fn fit(prefix: &str, suffix: &str, layouts: &[Vec<Folder<'_>>]) -> Option<String> {
-    fit_with_home(prefix, suffix, layouts, || {
-        let Some(home) = std::env::home_dir().filter(|home| home.is_absolute()) else {
-            return Vec::new();
-        };
-        // Project roots are canonical; a workspace root can retain its original spelling.
-        let canonical = home
-            .to_str()
-            .and_then(|path| RegistryStore::canonical_mutation_root(path).ok())
-            .map(PathBuf::from);
-        [Some(home), canonical].into_iter().flatten().collect()
-    })
+    fit_with_home(prefix, suffix, layouts, home_paths)
 }
 
-fn fit_with_home(
+pub(super) fn home_paths() -> Vec<PathBuf> {
+    let Some(home) = std::env::home_dir().filter(|home| home.is_absolute()) else {
+        return Vec::new();
+    };
+    // Project roots are canonical; a workspace root can retain its original spelling.
+    let canonical = home
+        .to_str()
+        .and_then(|path| RegistryStore::canonical_mutation_root(path).ok())
+        .map(PathBuf::from);
+    [Some(home), canonical].into_iter().flatten().collect()
+}
+
+pub(super) fn fit_with_home(
     prefix: &str,
     suffix: &str,
     layouts: &[Vec<Folder<'_>>],
