@@ -18,6 +18,16 @@ mod watch_credentials;
 
 const PREFIX: &str = "ckdel.0123456789abcdef0123456789abcdef.entorhinal";
 
+#[tokio::test(start_paused = true)]
+async fn nats_rig_waits_for_completion_beyond_twelve_seconds() {
+    let (signal, completed) = tokio::sync::oneshot::channel();
+    let (result, ()) = tokio::join!(within(completed), async {
+        sleep(Duration::from_secs(13)).await;
+        signal.send(()).unwrap();
+    });
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn liveness_bus_ignores_foreign_bucket_traffic_and_keeps_reading() {
     if Command::new("nats-server").arg("-v").output().is_err() {
