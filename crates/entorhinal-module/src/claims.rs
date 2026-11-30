@@ -120,7 +120,16 @@ impl ProjectsHandler {
             let location = self.with_agent_store(|store| {
                 residence.with_context(|context| store.hub_agent_where(agent_id, context))
             })?;
+            let archived = location.archive_id.is_some();
             let mut value = serde_json::to_value(location).map_err(crate::invalid_params)?;
+            if archived {
+                // Computer replies keep their existing nullable fields. An
+                // archive has no computer holder or display name.
+                let row = value.as_object_mut().expect("AgentWhere is an object");
+                row.remove("holder");
+                row.remove("holder_name");
+                row.insert("agent_id".into(), Value::String(agent_id.into()));
+            }
             if let Some(moving) = value.get_mut("moving") {
                 crate::move_ops::elapsed(moving, (self.clock)());
             }

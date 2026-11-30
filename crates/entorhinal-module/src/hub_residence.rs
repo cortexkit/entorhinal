@@ -39,13 +39,13 @@ mod tests;
 pub(super) use moves::{Position as MovePosition, Transfer as MoveTransfer};
 use role_control::role_key_name;
 #[cfg(test)]
-pub(super) use tests::install_observed_claim;
+pub(super) use tests::{install_observed_archive, install_observed_claim};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
     v: u64,
-    holder: String,
+    holder: Holder,
     #[serde(default)]
     holder_ep: u64,
     gen: i64,
@@ -57,11 +57,40 @@ pub(super) struct Record {
     cut_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum Holder {
+    Computer(String),
+    Tagged(TaggedHolder),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum TaggedHolder {
+    Archive { archive_id: String },
+}
+
+impl Holder {
+    fn computer(&self) -> Option<&str> {
+        match self {
+            Self::Computer(id) => Some(id),
+            Self::Tagged(_) => None,
+        }
+    }
+
+    fn archive_id(&self) -> Option<&str> {
+        match self {
+            Self::Computer(_) => None,
+            Self::Tagged(TaggedHolder::Archive { archive_id }) => Some(archive_id),
+        }
+    }
+}
+
 impl Record {
     fn new(box_id: &str, episode: u64, generation: i64, forced: bool) -> Self {
         Self {
             v: 1,
-            holder: box_id.into(),
+            holder: Holder::Computer(box_id.into()),
             holder_ep: episode,
             gen: generation,
             writer: box_id.into(),
@@ -83,6 +112,20 @@ impl Record {
             },
         }
     }
+
+    fn valid_archive(&self) -> bool {
+        self.holder.archive_id().is_some_and(|archive_id| {
+            crate::hub_membership::box_id(archive_id)
+                && self.holder_ep == 0
+                && self.gen > 1
+                && !self.forced
+                && self.seeded != Some(true)
+        })
+    }
+}
+
+pub(super) fn valid_archive_body(body: &Value) -> bool {
+    Record::deserialize(body).is_ok_and(|record| record.v == 1 && record.valid_archive())
 }
 
 /// The snapshot installer supplies these claims from the applied image, never
@@ -1047,6 +1090,15 @@ impl Residence {
             .map(serde_json::from_value::<Record>)
             .transpose()
             .map_err(crate::invalid_params)?;
+        if previous
+            .as_ref()
+            .is_some_and(|old| old.holder.archive_id().is_some())
+        {
+            return Err(bad_record("cannot replace an archived residence"));
+        }
+        if body.holder.archive_id().is_some() && !body.valid_archive() {
+            return Err(bad_record("invalid archive residence body"));
+        }
         let ordinary_first = body.gen == 1 && !body.forced && body.seeded != Some(true);
         let mut creator = if ordinary_first {
             self.agent_creator(agent, i64::MAX, deadline).await?
@@ -1057,8 +1109,10 @@ impl Residence {
         let predecessor_current = body.forced
             && previous.as_ref().is_some_and(|prior| {
                 prior.gen.checked_add(1) == Some(body.gen)
-                    && self.backend.current_member(&prior.holder, accepted.applied)
-                        == Some(prior.holder_ep)
+                    && prior.holder.computer().is_some_and(|holder| {
+                        self.backend.current_member(holder, accepted.applied)
+                            == Some(prior.holder_ep)
+                    })
             });
         if arrival_head.is_some()
             || (ordinary_first && creator.is_none() && seed.is_none())
@@ -1112,12 +1166,11 @@ impl Residence {
             )?;
         }
         if body.forced {
-            if let Some(prior) = consecutive {
-                self.backend.require_known_member(
-                    &prior.holder,
-                    prior.holder_ep,
-                    accepted.applied,
-                )?;
+            if let Some((prior, holder)) =
+                consecutive.and_then(|prior| prior.holder.computer().map(|holder| (prior, holder)))
+            {
+                self.backend
+                    .require_known_member(holder, prior.holder_ep, accepted.applied)?;
             }
         }
         if (!writer_current && !historical)
@@ -1127,22 +1180,29 @@ impl Residence {
                 "residence writer is not eligible or generation did not advance",
             ));
         }
-        let self_named = body.holder == header.writer && body.holder_ep == header.writer_ep;
+        let self_named = body.holder.computer() == Some(header.writer.as_str())
+            && body.holder_ep == header.writer_ep;
         let valid = if body.forced {
             body.gen > 1
                 && self_named
-                && consecutive.is_none_or(|old| !is_current(&old.holder, old.holder_ep))
+                && consecutive.is_none_or(|old| {
+                    old.holder
+                        .computer()
+                        .is_some_and(|holder| !is_current(holder, old.holder_ep))
+                })
         } else if body.seeded == Some(true) {
             previous.is_none()
                 && body.holder_ep == 0
-                && seed == Some((Some(body.holder.clone()), body.gen))
+                && seed == Some((body.holder.computer().map(str::to_owned), body.gen))
         } else if body.gen == 1 {
             self_named
                 && (creator == Some((header.writer.clone(), header.writer_ep))
                     || (creator.is_none() && seed == Some((None, 0))))
         } else {
-            consecutive
-                .is_none_or(|old| header.writer == old.holder && header.writer_ep == old.holder_ep)
+            consecutive.is_none_or(|old| {
+                old.holder.computer() == Some(header.writer.as_str())
+                    && header.writer_ep == old.holder_ep
+            })
         };
         if !valid {
             return Err(bad_record("residence body is not authorized"));
@@ -1867,8 +1927,11 @@ impl Residence {
                 .ok_or_else(|| bad_record("residence body missing"))?,
         )
         .map_err(crate::invalid_params)?;
+        let Some(holder) = body.holder.computer() else {
+            return Err(HandlerError::new("agent_archived", "the agent is archived"));
+        };
         let applied = self.backend.applied(deadline).await?;
-        if self.backend.current_member(&body.holder, applied) == Some(body.holder_ep) {
+        if self.backend.current_member(holder, applied) == Some(body.holder_ep) {
             return Err(HandlerError::new(
                 "holder_is_member",
                 "move the agent from its current member instead",

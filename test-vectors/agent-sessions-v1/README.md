@@ -172,6 +172,17 @@ a backfill makes the data local.
   a confirmed remote holder with `holder_box` and a display name in
   `holder_name`, then an unknown ID. Only the first two appear in the reply,
   in request order.
+- **`where-archived.json`**: a signed hub claim at generation 2 names an
+  archive rather than a computer. The real handler returns `status: "archived"`,
+  `agent_id`, `known: true`, `epoch`, `stale` and `archive_id`, but does not
+  send `holder`, `holder_box` or `holder_name`.
+- **`where-many-archived.json`**: the same archived location, followed by
+  confirmed `held_here` and `held_elsewhere` rows in request order.
+- **`session-residence-archived.json`**: the archived agent's previously bound
+  session returns the existing read-only `unknown` state with its agent ID,
+  claim epoch and read time. It has no `held_on` or computer holder fields.
+  These archive replies are read-only support; the production archive flow
+  that will write the claim is not built yet.
 - **`where-many-hub-startup.json`**: two reads while membership loading is
   parked after restart. Before residence is installed, the local agent is
   `unclaimed` with `known: false`. Once residence knows its own box ID, the
@@ -340,6 +351,9 @@ not position.
 | `sessions-delegated.json` | `b210b3e6b3e0530cf0cb0cf8be597a2ea76ef72dea342a7de3d294abb2511c16` |
 | `register-session-unknown-role.json` | `f238eded045694910731007b61e3af2842b244be9fc3b166e26725b9092f00ee` |
 | `where-moving-hold-message.json` | `3fa915d8449a8314526d7961b11a9fd01920f8b911be64bc9d57d7435de08a8f` |
+| `where-archived.json` | `ed0ab8ad6dc28592e02f4be5f3717afdd3da605e070c9e91396385568c77078f` |
+| `where-many-archived.json` | `c8d188a832571f851a882dafd9c82b548e2f33ffe26d2a8ea82277bf737595dd` |
+| `session-residence-archived.json` | `609e68cfc2ee4ab81680028cd40751b36190f95c351aeecad4ef85a0373119b0` |
 
 ## Reproduce and verify
 
@@ -377,6 +391,15 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked hub_re
 
 Without the write flag, these live tests compare the captured bytes with the
 published files.
+
+To regenerate only the three archive samples, use the narrower filter:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_archived_reads_match_served_vectors
+```
+
+`agent.where_watch` keeps its existing `resync` notice when a location becomes
+archived; reread `agent.where_many` for the archived row. No watch sample changes.
 
 Refresh their hashes from the repository root with:
 

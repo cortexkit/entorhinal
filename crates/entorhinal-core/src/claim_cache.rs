@@ -30,6 +30,8 @@ pub struct AgentWhere {
     pub holder_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holder_box: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_id: Option<String>,
     pub epoch: i64,
     pub cut_id: Option<String>,
     pub read_at_ms: Option<i64>,
@@ -109,6 +111,9 @@ pub(crate) fn check_hub_registration(
     if view.claim.stale || view.claim.epoch == 0 {
         return Err(refusal("claim_unavailable", None));
     }
+    if view.archive_id.is_some() {
+        return Err(refusal("agent_archived", None));
+    }
     if view.status() != "held_here" {
         return Err(refusal(
             "held_elsewhere",
@@ -187,6 +192,7 @@ pub(crate) struct ClaimView {
     pub claim: CachedClaim,
     pub own: Option<String>,
     pub read_at_ms: Option<i64>,
+    pub archive_id: Option<String>,
     holder_box: Option<String>,
     hub: bool,
 }
@@ -206,12 +212,18 @@ pub(crate) fn hub_claim_view(
     let cached = crate::hub_store::kv_cached(conn, &format!("residence.{id}"))?;
     let body = cached.as_ref().and_then(|row| row.body.as_ref());
     let holder = body.and_then(|body| body["holder"].as_str());
+    let archive_id = body
+        .map(|body| &body["holder"])
+        .filter(|holder| holder["kind"].as_str() == Some("archive"))
+        .and_then(|holder| holder["archive_id"].as_str())
+        .map(str::to_owned);
     if context.local_box.is_empty() && holder.is_some() {
         return Ok(ClaimView {
             known: false,
             claim: unclaimed(true, false),
             own: None,
             read_at_ms: None,
+            archive_id: None,
             holder_box: None,
             hub: true,
         });
@@ -230,21 +242,20 @@ pub(crate) fn hub_claim_view(
         // The local box knows its own ID even before the roster loads.
         holder_box = if holder == Some(context.local_box) {
             Some(context.local_box.to_owned())
-        } else {
+        } else if let Some(holder) = holder {
             let applied = conn.query_row(
                 "SELECT last_applied_position FROM identity_log_state WHERE id=1",
                 [],
                 |row| row.get(0),
             )?;
-            holder
-                .filter(|holder| {
-                    (context.holder_current)(
-                        holder,
-                        body["holder_ep"].as_u64().unwrap_or_default(),
-                        applied,
-                    )
-                })
-                .map(str::to_owned)
+            (context.holder_current)(
+                holder,
+                body["holder_ep"].as_u64().unwrap_or_default(),
+                applied,
+            )
+            .then(|| holder.to_owned())
+        } else {
+            None
         };
     }
     Ok(ClaimView {
@@ -256,6 +267,7 @@ pub(crate) fn hub_claim_view(
         },
         claim,
         read_at_ms: cached.and_then(|row| row.read_at_ms),
+        archive_id,
         holder_box,
         hub: true,
     })
@@ -263,7 +275,9 @@ pub(crate) fn hub_claim_view(
 
 impl ClaimView {
     pub fn status(&self) -> &'static str {
-        if self.claim.epoch == 0 {
+        if self.archive_id.is_some() {
+            "archived"
+        } else if self.claim.epoch == 0 {
             "unclaimed"
         } else if self.claim.holder.is_some() && self.claim.holder == self.own {
             "held_here"
@@ -298,6 +312,7 @@ pub(crate) fn load_claim_view(conn: &Connection, foreign: bool) -> rusqlite::Res
         claim: unclaimed(!sharing_off, false),
         own: None,
         read_at_ms: None,
+        archive_id: None,
         holder_box: None,
         hub: false,
     })
@@ -333,6 +348,7 @@ fn agent_where_with(
         known: view.known,
         status,
         holder_name,
+        archive_id: view.archive_id,
         holder_box: if view.hub {
             view.holder_box
         } else {

@@ -34,10 +34,32 @@ not the grant itself. See [Data model](data-model.md) for storage details.
 The log is separate from `KV_residence`, the hub bucket carrying agent
 residence, role leases, handback requests and [move records](agent-move-contract.md).
 Agent claims are durable; holding a role requires a live lease. A bad KV
-record affects its own key rather than stopping the entire watch. Hub holders
-are daemon box ids. An existing hub may also contain a historical
+record affects its own key rather than stopping the entire watch. Computer
+holders are daemon box ids. An existing hub may also contain a historical
 `engram:<author>` holder or member-name author key. This id is preserved but
 is not a Callosum peer id. See the [consumer contract](module-surface.md#sessions-claims-and-roles).
+
+An archived `residence.<agent_id>` record uses
+`"holder": {"kind": "archive", "archive_id": "<32 lowercase hex digits>"}`.
+Its `holder_ep` is absent or zero: the archive names a file, not a member
+episode. It is an ordinary successor at the next claim generation, not a first
+claim, snapshot seed or forced take. The body is signed and sealed by the same
+record protocol; when the preceding generation is known, its computer holder
+and episode must match the writer. The computer holder remains a string with
+unchanged encoding and signing input. An unknown holder kind or invalid archive
+fails closed on that key as `claim_integrity_failed`; older builds do the same
+for the `archive` holder.
+
+The `archive` holder and the `archived` location status are read-only. The
+archive flow, which will write this record without changing agent identity, is
+not built yet. A hub switch carries an existing signed archive record forward
+byte for byte, just as it carries a computer claim. Do not create an archive
+record until all computers and location consumers (including Prefrontal, the
+phone and the desktop) accept the new status. A reader rejects replacements
+of a known archive until restore support is built; all
+computers must accept the restore transition before any computer writes it.
+A lost archive does not make an agent eligible for `agent.take`; retire the
+agent instead.
 
 ## Shared writes
 

@@ -1656,4 +1656,5 @@ pub(super) async fn retake_role(handler: ProjectsHandler, role: &str) -> i64 {
     generation
 }
 
+mod archives;
 mod moves;

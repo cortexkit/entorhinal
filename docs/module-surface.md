@@ -551,9 +551,10 @@ serving and shared writes refuse `hub_not_ready` with the message "hub is moving
 
 ## Sessions, claims and roles
 
-Claims say which of the operator's machines holds an agent or a role. The
-hub's `KV_residence` watch maintains the local view; reads never wait on the
-hub. Callers must not treat a stale claim as authority to act. Without a
+Claims say which of the operator's machines holds an agent or a role, or
+which archive holds an agent. The hub's `KV_residence` watch maintains the
+local view; reads never wait on the hub. Callers must not treat a stale claim
+as authority to act. Without a
 selected hub, agent whereabouts report `unclaimed` at epoch 0: known on a
 local store with sharing disabled, otherwise unknown and stale. Role reads
 without a selected hub report an unobserved role: epoch 0, no holder or
@@ -585,7 +586,7 @@ stay on the computer that launched them and do not block a move.
 | `agent.for_session` | query | any | The agent and reference bound to a host session. |
 | `agent.session_for_ref` | query | any | The agent, host session and project root bound to a reference, with `runner` (the bare module id of the llm-runner hosting the session) only when the binding has one recorded; a binding without one omits the key rather than sending `null`. Re-registration must name a runner, including when the existing binding has none recorded. |
 | `agent.session_liveness` | query | any | `active`, `gone` or `unknown` for up to 256 references, in order, from the trusted `prefrontal.session-liveness` bus mirror; `unknown` while the watch is unavailable or unreconciled. See [session-liveness-contract.md](session-liveness-contract.md). |
-| `agent.where` | query | any | Which machine holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. |
+| `agent.where` | query | any | Which machine or archive holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. |
 | `agent.where_many` | query | any | Cached claim results for 1–64 agent ids in request order; unknown agents are omitted. |
 | `node.self {}` | query | any | This machine's identity-log identity: `{author: string or null, display_name: string or null, box_id?: string, sharing: "disabled" or "enabling" or "enabled"}` inside the usual `{result: ...}` envelope. Unknown params refuse `invalid_request`. |
 | `agent.fleet_identity_watch` | watch | any | Stream of changes to `agent.fleet_identity`. Opens with `{token?}` and sends `resync` or `changes` notices; on `resync`, read `agent.fleet_identity` once. |
@@ -618,9 +619,25 @@ invalidates `agent.where_watch` just like a changed member name. With the hub
 backend selected, an observed claim for this computer's own box remains
 `held_here` but stale while membership loads.
 
+An archived agent is still a live identity, but no computer holds it. An
+archived `agent.where` result and each archived `agent.where_many` row include
+`agent_id`, `known: true`, `status: "archived"`, `archive_id` (32 lowercase hex),
+`epoch` (the claim generation), and `stale`. The existing `cut_id` and
+`read_at_ms` fields remain; `holder`, `holder_box`, and `holder_name` are
+absent, not null. `agent.where_watch` signals this change with its existing
+`{kind: "resync", cursor}` notice; clients read `agent.where_many` for the row.
+This is read-only support for the hub's `archive` holder kind, to be written by
+the archive flow, which is not built yet.
+
+For a confirmed archive, session registration, agent tools and `agent.take`
+refuse `agent_archived`; move admission refuses `not_holder`. Taking an agent
+does not restore its archive.
+
 Hub examples: [single location](../test-vectors/agent-sessions-v1/where-hub.json),
 [batch locations](../test-vectors/agent-sessions-v1/where-many-hub.json), and
 [fleet identity](../test-vectors/agent-identity-reads-v1/fleet-identity-hub.json).
+See also [one archived location](../test-vectors/agent-sessions-v1/where-archived.json)
+and [a batch with an archive](../test-vectors/agent-sessions-v1/where-many-archived.json).
 Fleet identity identifies agents, not holders; join it to the locations by
 agent id. Plexus and Magic Context can pin the hub
 [role read](../test-vectors/role-claims-v1/read-hub.json),
@@ -657,8 +674,10 @@ making it writable. Its precedence is:
    table. `holder`, `holder_name` and claim fields are omitted in this branch.
 3. The agent has a local open move, using the same definition as `agent.where`:
    `moving`, with `agent_id`. Wait before restoring writability.
-4. An unread claim when sharing is not disabled, a stale or integrity-failed claim,
-   or an epoch at least 1 without this machine's author identity: `unknown`.
+4. An unread claim when sharing is not disabled, an archived, stale or
+   integrity-failed claim, or an epoch at least 1 without this machine's author
+   identity: `unknown`. An [archived session's reply](../test-vectors/agent-sessions-v1/session-residence-archived.json)
+   has no computer holder fields.
 5. A usable claim at epoch at least 1: `here` when held by this machine's author,
    otherwise `elsewhere`.
 6. Epoch 0 with no holder: `unclaimed`. An absent claim also means verified
