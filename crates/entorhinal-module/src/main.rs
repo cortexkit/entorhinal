@@ -1703,8 +1703,10 @@ impl ProjectsHandler {
             };
         }
         if request.method == project_pack::PREVIEW {
-            // Other requests need not reserve stack space for the pack preview.
-            return match Box::pin(self.preview_project_pack(request.params, key, received)).await {
+            return match self
+                .preview_project_pack(request.params, key, received)
+                .await
+            {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };

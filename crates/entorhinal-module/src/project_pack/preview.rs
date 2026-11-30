@@ -6,6 +6,7 @@ use crate::{
 };
 use entorhinal_catalog::semver::Range;
 use entorhinal_core::{catalog_blob::read_verified, project_pack::validate_target};
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -49,7 +50,18 @@ impl Count {
 }
 
 impl ProjectsHandler {
-    pub(crate) async fn preview_project_pack(
+    // Construct the preview outside the dispatcher poll frame, even when it is not optimized.
+    #[inline(never)]
+    pub(crate) fn preview_project_pack(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> BoxFuture<'_, Result<Vec<u8>, HandlerError>> {
+        Box::pin(self.preview_project_pack_inner(params, key, received))
+    }
+
+    async fn preview_project_pack_inner(
         &self,
         params: Value,
         key: RouteKey,

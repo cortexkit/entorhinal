@@ -5,6 +5,9 @@ use super::*;
 use entorhinal_core::agent::{AgentPrecheck, OperatorApproval};
 use entorhinal_core::folder_approval::{FolderPlan, FolderPrecheck, FolderWrite};
 use entorhinal_core::project_pack::defaults::{DefaultPrecheck, DefaultRequest};
+use entorhinal_core::project_pack::{
+    Plan as PackPlan, Precheck as PackPrecheck, Request as PackRequest,
+};
 use entorhinal_core::workspace_approval::{
     self, WorkspaceRootPlan, WorkspaceRootPrecheck, WorkspaceRootWrite,
 };
@@ -17,6 +20,7 @@ use tokio::time::{timeout_at, Instant};
 
 const DEADLINE: Duration = Duration::from_secs(25);
 pub(super) const OPERATOR_BOUND: Duration = Duration::from_secs(270);
+type PackConfirmation = ControlFlow<Vec<u8>, Box<PackPlan>>;
 
 pub(super) fn health_state(state: u64) -> &'static str {
     match state {
@@ -1907,6 +1911,40 @@ impl ProjectsHandler {
         })
     }
 
+    // Keep pack resolution and preview construction out of the ordinary write poll frame.
+    #[inline(never)]
+    fn prepare_pack_confirmation<'a>(
+        &'a self,
+        req: &'a PackRequest,
+        received: Instant,
+    ) -> BoxFuture<'a, Result<PackConfirmation, HandlerError>> {
+        Box::pin(async move {
+            let mut checked = self.precheck_pack(req.clone(), None).await?;
+            if matches!(checked, PackPrecheck::Resolve) {
+                let PackRequest::Set(set) = req else {
+                    unreachable!("clear does not resolve a pack")
+                };
+                let pack = timeout_at(
+                    received + OPERATOR_BOUND,
+                    self.resolve_project_pack(&set.name, set.version.as_deref()),
+                )
+                .await
+                .map_err(|_| super::catalog_sql::expired("project pack fetch"))??;
+                checked = self.precheck_pack(req.clone(), Some(pack)).await?;
+            }
+            match checked {
+                PackPrecheck::Done(body) => Ok(ControlFlow::Break(body)),
+                PackPrecheck::Ready(plan) => {
+                    // Leave time for the prompt even if pack resolution used most of its budget.
+                    let deadline = received + OPERATOR_BOUND - Duration::from_secs(10);
+                    let plan = Box::pin(self.preview_pack_confirmation(*plan, deadline)).await?;
+                    Ok(ControlFlow::Continue(Box::new(plan)))
+                }
+                PackPrecheck::Resolve => unreachable!("resolved pack was supplied"),
+            }
+        })
+    }
+
     pub(super) async fn seed_default_entry_wait(
         &self,
         req: entorhinal_core::project_pack::defaults::DefaultRequest,
@@ -2307,38 +2345,19 @@ impl ProjectsHandler {
         let mut budget_start = received;
         if direct {
             let (precheck, confirmed_write) = if let Some(Write::Pack(req, _)) = prepared.as_ref() {
-                use entorhinal_core::project_pack::{Precheck, Request};
                 // The catalog verifier reacquires a store only for each tracked SQL step.
                 drop(store.take());
-                let mut checked = self.precheck_pack(req.clone(), None).await?;
-                if matches!(checked, Precheck::Resolve) {
-                    let Request::Set(set) = req else {
-                        unreachable!("clear does not resolve a pack")
-                    };
-                    let pack = timeout_at(
-                        received + OPERATOR_BOUND,
-                        self.resolve_project_pack(&set.name, set.version.as_deref()),
-                    )
-                    .await
-                    .map_err(|_| super::catalog_sql::expired("project pack fetch"))??;
-                    checked = self.precheck_pack(req.clone(), Some(pack)).await?;
-                }
-                match checked {
-                    Precheck::Done(body) => (AgentPrecheck::Cached(body), None),
-                    Precheck::Ready(plan) => {
-                        // Leave time for the prompt even if pack resolution used most of its budget.
-                        let deadline = received + OPERATOR_BOUND - Duration::from_secs(10);
-                        let plan =
-                            Box::pin(self.preview_pack_confirmation(*plan, deadline)).await?;
+                match self.prepare_pack_confirmation(req, received).await? {
+                    ControlFlow::Break(body) => (AgentPrecheck::Cached(body), None),
+                    ControlFlow::Continue(plan) => {
                         if !hub {
                             store = Some(self.with_store(|s| Ok(s.clone()))?);
                         }
                         (
                             AgentPrecheck::Ready(plan.summary().to_owned()),
-                            Some(Write::Pack(req.clone(), Some(Box::new(plan)))),
+                            Some(Write::Pack(req.clone(), Some(plan))),
                         )
                     }
-                    Precheck::Resolve => unreachable!("resolved pack was supplied"),
                 }
             } else {
                 let check = prepared.clone();

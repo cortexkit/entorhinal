@@ -454,17 +454,32 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
 // actual stack on each platform.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
-fn ordinary_write_future_keeps_default_pack_off_stack() {
-    let handler = ProjectsHandler::with_runtime("acceptance".into(), || 700);
+fn ordinary_request_futures_keep_stack_budget() {
+    let m = Machine::new("request-stack-budget");
     let request = WireRequest {
         method: "register".into(),
         params: Value::Null,
     };
-    let future = handler.write_wait(request, DIRECT, tokio::time::Instant::now());
-    let bytes = std::mem::size_of_val(&future);
+    let write = m
+        .handler
+        .write_wait(request, DIRECT, tokio::time::Instant::now());
+    let body = br#"{"method":"register","params":null}"#;
+    let sizes = [
+        ("write_wait", std::mem::size_of_val(&write), 4_000),
+        (
+            "handle_served_request",
+            std::mem::size_of_val(&m.handler.handle_served_request(body, DIRECT)),
+            10_700,
+        ),
+        (
+            "Machine::call",
+            std::mem::size_of_val(&m.call("register", Value::Null)),
+            21_600,
+        ),
+    ];
     assert!(
-        bytes <= 6_800,
-        "ordinary write future grew to {bytes} bytes"
+        sizes.iter().all(|(_, bytes, budget)| bytes <= budget),
+        "ordinary request exceeded its future-size budget (future, bytes, budget): {sizes:?}"
     );
 }
 
