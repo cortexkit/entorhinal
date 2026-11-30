@@ -128,6 +128,17 @@ ck agents retire Ada-2
 The agent becomes `retired`; its id stays reserved and is never reused, and
 its name claim is released. Any consent grants it held stop covering requests.
 
+To retire several agents with one confirmation, list their names or ids:
+
+```sh
+ck agents retire Ada-2 Beatrice
+```
+
+If the batch stops partway through, rerun with the same agent ids and a fresh
+request key (omit `--request-key` to generate one). Use ids when retrying:
+retirement releases an agent's name. The batch reports retired or merged agents
+as `already retired`, without writing. Only agents still live need confirmation.
+
 Verify: `ck agents show <agent-id>` shows the retired identity.
 
 Reverse: none. A retired agent cannot be brought back; create a new one.

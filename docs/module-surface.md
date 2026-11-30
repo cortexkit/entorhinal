@@ -380,6 +380,14 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 - `agent.set_avatar`, `agent.set_github_identity`, `agent.merge` and
   `agent.import` are admitted from the executive only. Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.
+- `agent.dispose_many {request_key, agent_ids, actor?}` is Direct only, with one
+  operator confirmation for up to 50 agents. The batch refuses an empty list,
+  unknown ids, or duplicate ids before prompting. It reports retired or merged
+  agents as `already retired`; if none are live, it does not prompt or write.
+  Each new retirement writes a standard `agent.dispose` entry with request key
+  `<batch key>:<agent_id>`. If an unfinished agent changes after approval, the
+  batch stops with `operator_approval_stale`. Rerun with a fresh key and the same
+  ids to confirm only the agents that are still live.
 - `agent.repair_workspaces` is Direct only, after operator confirmation
   (`direct_caller_required` otherwise).
 - `agent.apply_avatar_manifest` is also Direct only, with one operator confirmation for
@@ -418,6 +426,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.set_avatar` | mutate | Set an agent's avatar. |
 | `agent.set_github_identity` | mutate | Bind or clear an agent's GitHub identity. |
 | `agent.dispose` | mutate | Retire an agent; its id stays reserved. |
+| `agent.dispose_many` | mutate | Retire several live agents with one confirmation; report already-retired agents without writing. |
 | `agent.merge` | mutate | Merge one agent into another and retire the source. |
 | `agent.import` | mutate | Import the executive's agent registry once. |
 | `agent.repair_workspaces` | mutate | Clear stored workspaces on heads and hirees and move their live name claims to their project's workspace. |

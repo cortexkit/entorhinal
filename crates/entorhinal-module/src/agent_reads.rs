@@ -1940,6 +1940,7 @@ mod tests {
             "agent.set_hire_cap",
             "agent.repair_workspaces",
             "agent.apply_avatar_manifest",
+            "agent.dispose_many",
             "register",
             "assign_workspace",
             "set_workspace_root",

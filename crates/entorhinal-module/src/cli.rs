@@ -463,7 +463,7 @@ usage: ck agents <verb> [args] [--subc <connection file>] [--json]
   create <name> --role <assistant|workspace-head|head|hiree> --tag <text>
                  [--project <id>] [--workspace <id>] [--supervisor <agent>]
   rename <agent> <new-name>
-  retire <agent>
+  retire <agent> [<agent> …]
   tag <agent> <text>
   labels <agent> <label>...   replace the whole label set
   labels <agent> --none      clear the label set
@@ -967,6 +967,7 @@ fn agent_write(method: &str) -> bool {
         "agent.create"
             | "agent.rename"
             | "agent.dispose"
+            | "agent.dispose_many"
             | "agent.update_tag"
             | "agent.set_labels"
             | "agent.repair_workspaces"
@@ -1036,6 +1037,7 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
     let count_ok = match command.verb.as_str() {
         "list" | "moves" | "repair-workspaces" | "avatars" => positional.is_empty(),
         "rename" | "tag" | "hire-cap" => positional.len() == 2,
+        "retire" => !positional.is_empty(),
         "labels" if flags.contains_key("--none") => positional.len() == 1,
         "labels" => positional.len() >= 2,
         _ => positional.len() == 1,
@@ -1084,6 +1086,10 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
             params["tag"] = json!(tag);
         }
         "list" | "moves" => (),
+        "retire" if positional.len() > 1 => {
+            method = "agent.dispose_many";
+            params["agent_ids"] = json!(positional);
+        }
         "move-abort" => params["cut_id"] = json!(positional[0]),
         "lid-close-moves" => {
             params["enabled"] = json!(match positional[0].as_str() {
@@ -1612,6 +1618,8 @@ fn retry_args(command: &Command, params: &Value) -> Vec<String> {
         if params["replace"] == true {
             args.push("--replace".into());
         }
+    } else if let Some(ids) = params["agent_ids"].as_array() {
+        args.extend(ids.iter().map(text));
     } else if command.verb == "move-abort" {
         args.push(text(&params["cut_id"]));
     } else if command.verb == "lid-close-moves" {
@@ -1640,7 +1648,8 @@ fn retry_args(command: &Command, params: &Value) -> Vec<String> {
             _ => (),
         }
     }
-    if command.verb != "hire-cap" {
+    // A retirement batch should be rerun with resolved ids and a fresh key.
+    if command.verb != "hire-cap" && !params["agent_ids"].is_array() {
         args.extend(["--request-key".into(), text(&params["request_key"])]);
     }
     if let Some(path) = &command.connection {
@@ -1734,6 +1743,14 @@ async fn execute_agents(
             params[field] = json!(id);
         }
     }
+    if let Some(tokens) = params.get_mut("agent_ids").and_then(Value::as_array_mut) {
+        for token in tokens {
+            let id = resolve_agent(caller, token.as_str().expect("built retire target"))
+                .await
+                .map_err(CallFailure::display)?;
+            *token = json!(id);
+        }
+    }
     let args = retry_args(command, &params);
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let retry = retry_quote::render_retry(&words, cfg!(windows));
@@ -1743,8 +1760,9 @@ async fn execute_agents(
         ..subc_client_rs::CallOptions::default()
     }).await.map_err(|failure| {
         let uncertain = matches!(&failure, CallFailure::Unknown(_)) || matches!(&failure, CallFailure::Refused { code, .. } if code == "engram_outcome_unknown" || code == "hub_write_unsettled");
+        let interrupted_retire = method == "agent.dispose_many" && matches!(&failure, CallFailure::Refused { code, .. } if code == "operator_approval_stale");
         let (exit, mut message) = failure.display();
-        if uncertain { message.push_str(&format!("\n{retry}")); }
+        if uncertain || interrupted_retire { message.push_str(&format!("\n{retry}")); }
         (exit, message)
     })
 }
@@ -2010,6 +2028,9 @@ fn render(command: &Command, value: &Value) {
         (Face::Agents, "list" | "show") => println!("{}", format_agents(&command.verb, value)),
         (Face::Agents, "moves") => println!("{}", format_agent_moves(value)),
         (Face::Agents, "avatars") => println!("{}", format_avatar_manifest(value)),
+        (Face::Agents, "retire") if value["agents"].is_array() => {
+            println!("{}", format_retirements(value));
+        }
         (Face::Workspaces, "root" | "set-root" | "clear-root" | "approve" | "unapprove") => {
             println!("{}", format_workspace_root(value));
         }
@@ -2243,6 +2264,16 @@ fn format_rebind(value: &Value) -> String {
         ));
     }
     output
+}
+
+fn format_retirements(value: &Value) -> String {
+    value["agents"]
+        .as_array()
+        .expect("batch retirement result")
+        .iter()
+        .map(|agent| format!("{}  {}", text(&agent["agent_id"]), text(&agent["status"])))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn format_agents(verb: &str, value: &Value) -> String {
@@ -4106,6 +4137,40 @@ mod agent_tests {
             assert_eq!(script.calls()[0].0, "agent.dispose");
             assert_eq!(script.calls()[0].1["agent_id"], id);
         }
+    }
+
+    #[tokio::test]
+    async fn retirement_batch_cli_resolves_names_and_formats_each_result() {
+        const OTHER: &str = "agent_01234567";
+        let reply = json!({"agents":[{"agent_id":ID,"status":"retired"},{"agent_id":OTHER,"status":"already retired"}]});
+        let script = Script::new(vec![Ok(json!({"agent_id":ID})), Ok(reply.clone())]);
+        let args = ["retire", "W/Ada", OTHER, "--request-key", "old-key"];
+        assert_eq!(execute(&script, &args).await.unwrap(), reply);
+        let calls = script.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "agent.resolve_name");
+        assert_eq!(calls[0].1, json!({"name":"W/Ada"}));
+        assert_eq!(calls[1].0, "agent.dispose_many");
+        assert_eq!(
+            calls[1].1,
+            json!({"agent_ids":[ID,OTHER],"actor":"ck-agents","request_key":"old-key"})
+        );
+        assert_eq!(
+            format_retirements(&reply),
+            format!("{ID}  retired\n{OTHER}  already retired")
+        );
+
+        let stale = Script::new(vec![
+            Ok(json!({"agent_id":ID})),
+            Err(CallFailure::Refused {
+                code: "operator_approval_stale".into(),
+                message: "changed".into(),
+            }),
+        ]);
+        let (code, message) = execute(&stale, &args).await.unwrap_err();
+        assert_eq!(code, EXIT_REFUSED);
+        assert!(message.contains(ID) && message.contains(OTHER));
+        assert!(!message.contains("old-key") && !message.contains("W/Ada"));
     }
 
     #[tokio::test]
