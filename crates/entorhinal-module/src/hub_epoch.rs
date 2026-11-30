@@ -976,10 +976,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
     }
 
     pub(super) async fn watch(&self, feed: Feed<KvDelivery>) {
-        self.watch_for(feed, RECOVERY).await;
+        self.watch_for(
+            feed,
+            RECOVERY,
+            #[cfg(test)]
+            None,
+        )
+        .await;
     }
 
-    pub(super) async fn watch_for(&self, mut feed: Feed<KvDelivery>, recovery_delay: Duration) {
+    pub(super) async fn watch_for(
+        &self,
+        mut feed: Feed<KvDelivery>,
+        recovery_delay: Duration,
+        #[cfg(test)] mut startup_settled: Option<tokio::sync::oneshot::Sender<()>>,
+    ) {
         let mut live = false;
         let mut observed = None;
         let mut retry_on_membership = false;
@@ -994,6 +1005,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
             let timer = observed.as_ref().and_then(Observation::deadline);
             let join = joins.next();
             let join_deadline = join.as_ref().map(|(_, job)| job.at);
+            #[cfg(test)]
+            let startup_idle =
+                startup_settled.is_some() && live && join_deadline.is_none() && timer.is_none();
             let changed = tokio::select! {
                 biased;
                 event = feed.next_event() => match event {
@@ -1068,8 +1082,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
                     joins.wake_all();
                     observed.is_none()
                 },
-                _ = async { tokio::time::sleep_until(join_deadline.expect("scheduled join")).await },
-                    if live && join_deadline.is_some() => {
+                _ = async {
+                    #[cfg(test)]
+                    if startup_idle {
+                        // The biased select has checked for ready feed and membership updates.
+                        // No work or retry is outstanding; report idle without waking the loop.
+                        let _ = startup_settled.take().expect("startup observer").send(());
+                        return std::future::pending().await;
+                    }
+                    tokio::time::sleep_until(join_deadline.expect("scheduled join")).await
+                }, if {
+                    let scheduled = live && join_deadline.is_some();
+                    #[cfg(test)]
+                    let scheduled = scheduled || startup_idle;
+                    scheduled
+                } => {
                     let (peer, job) = join.expect("scheduled join");
                     joins.pending.remove(&peer);
                     let work = async {

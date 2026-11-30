@@ -100,16 +100,36 @@ async fn hub_cutover_idle_has_no_join_poll() {
     };
     let (_, a, _b) = devices(&rig).await;
     snapshot(&a).await;
-    let _watch = a.watch();
-    within(async {
-        let key = format!("fence:wrapreq.{A}");
-        while !a.node.leaf.requests.lock().unwrap().contains(&key) {
-            sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    sleep(Duration::from_millis(100)).await;
+    // Applying the first snapshot enables both identity-log key publishers.
+    // Wait for their initial writes to be applied on A before measuring A's traffic.
+    for box_id in [A, B] {
+        let sequence = within(async {
+            loop {
+                if let Some((sequence, _, _)) =
+                    membership_records(&rig, "member.key", box_id).await.first()
+                {
+                    break *sequence;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        within(through(&a.node.handler, sequence)).await;
+    }
     a.node.leaf.requests.lock().unwrap().clear();
+    let (settled, startup) = oneshot::channel();
+    let _watch = a.watch_with_startup_observer(Some(settled));
+    within(startup)
+        .await
+        .expect("epoch watch stopped during startup");
+    {
+        let mut requests = a.node.leaf.requests.lock().unwrap();
+        assert!(
+            requests.contains(&format!("fence:wrapreq.{A}")),
+            "startup did not check the local wrap request: {requests:?}"
+        );
+        requests.clear();
+    }
     // Use wall time for the real NATS sockets. 4.1 s crosses two deadlines of the
     // 2 s join timer this controller used to run, so a timer would show here.
     sleep(Duration::from_millis(4_100)).await;
