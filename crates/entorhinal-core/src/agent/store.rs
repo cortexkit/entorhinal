@@ -1045,8 +1045,9 @@ impl JournalWriter<'_> {
         self.agent_mutation_with_id(op, params, now, None)
     }
 
-    /// Runs an agent write with no operator approval: the path core's relayed
-    /// writes take, unchanged in payload and request-key caching. `agent_id`
+    /// Runs an agent write with no operator approval. Writes relayed by
+    /// prefrontal take this path, and their payload and request-key caching
+    /// are the same as on the approved path. `agent_id`
     /// is supplied when the shared identity log retries a create, so every
     /// attempt creates the same agent.
     pub fn agent_mutation_with_id(
