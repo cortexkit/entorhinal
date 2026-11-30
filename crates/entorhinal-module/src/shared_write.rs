@@ -574,6 +574,45 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn direct_workspace_writes_refuse_invalid_ids_before_prompt() {
+            let mut f = Fixture::new("invalid-workspace-ids");
+            let prompt = Prompt::new(Some(Ok(())));
+            direct(&mut f, prompt.clone());
+            f.handler
+                .seed_project(json!({"projectId":"P","name":"P"}), "reserved:prefrontal")
+                .unwrap();
+            let before = image(&f);
+            for (method, params) in [
+                (
+                    "assign_workspace",
+                    json!({"projectId":"P","workspaceId":""}),
+                ),
+                ("register", json!({"name":"New","workspaceId":"\u{2003}"})),
+                (
+                    "upgrade_implicit",
+                    json!({"implicitId":"old","name":"New","workspaceId":""}),
+                ),
+                (
+                    "seed_import",
+                    json!({"source":"mc","payload":{"workspaces":[{"workspaceId":"W","name":"Valid"},{"workspaceId":"","name":"Invalid"}]}}),
+                ),
+                (
+                    "seed_import",
+                    json!({"source":"mc","payload":{"members":[{"mcIdentity":"repo","workspaceId":""}]}}),
+                ),
+                ("set_workspace_root", json!({"workspaceId":"","root":null})),
+                ("set_workspace_root", json!({"workspaceId":"","root":"/"})),
+                ("approve_workspace_root", json!({"workspaceId":""})),
+                ("unapprove_workspace_root", json!({"workspaceId":""})),
+            ] {
+                let error = write(&f, method, params).await.unwrap_err();
+                assert_eq!(error.code, "invalid_workspace_id", "{method}");
+                assert_eq!(prompt.count(), 0, "{method}");
+                assert_eq!(image(&f), before, "{method}");
+            }
+        }
+
+        #[tokio::test]
         async fn carrying_placement_prompts_exactly_and_cached_reply_is_unchanged() {
             {
                 let mut f = Fixture::new("carry-confirmed");
