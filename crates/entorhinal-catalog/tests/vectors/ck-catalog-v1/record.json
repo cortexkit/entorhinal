@@ -709,7 +709,7 @@
       "expect": {
         "ok": false,
         "code": "body_ref_missing",
-        "field": "extends"
+        "field": "body.extends"
       }
     },
     {

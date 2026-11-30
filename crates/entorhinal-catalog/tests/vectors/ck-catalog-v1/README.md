@@ -132,8 +132,11 @@ Only `extends` accepts a `builtin:` value. `memory_profile`, `skills`,
 `flows`, and `delegates_to` refuse it.
 
 Each standalone `persona_body_cases` entry in `record.json` has a `name`,
-the `body` and `requires` under test, and an `expect` result. The resolver
-case carries the built-in in `body.extends`, not in `refs` or
+the `body` and `requires` under test, and an `expect` result.
+Each manifest refusal `field` names the full path from the manifest root, such
+as `body.extends` or `requires.packages`.
+
+The resolver case carries the built-in in `body.extends`, not in `refs` or
 `requires.packages`. The resolver selects only the root persona.
 
 ## How they were generated
@@ -191,11 +194,11 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 | File | sha256 |
 | --- | --- |
 | names.json | `4b69ce59ed5de553d490ff61fe7b1b3c7868dc665e4700eb6c43b77813ecccdc` |
-| record.json | `5b464d3e26e25004a57f498c7599dfa39ff90c0714ce2a1f51588b16db4a07e2` |
+| record.json | `0035453e905b3c870949b64f223c2687da18a146be88c09539dbc34baf598562` |
 | archive.json | `c5f094673fb42bd3b2793bd15459a4cc19f624ab154378ef6e17aa927c45be40` |
 | status.json | `6e07ced5fe7178ccd76cca415644f8bf36ef44e532f0155a70345de939d6644b` |
 | statements.json | `378800f2f608175e8d4d96cf8c1f82d2451ac3887d63e6d211b33f921ce2d4b6` |
-| resolver.json | `7618fb7c47a872bb6ebeac549a87787c9bf0975a37dc58ad930772c1f8c58771` |
+| resolver.json | `160473e11ee229d7760cdb934c2dcc43b8d4f21681f3202983f82132b4134fc2` |
 | starter-bundle.json | `d8ad7a8e1036d642a56ad2fd84db08d6a229b4106fbb5bf27e4675578af39108` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
 | defaults/defaults.json | `21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96` |

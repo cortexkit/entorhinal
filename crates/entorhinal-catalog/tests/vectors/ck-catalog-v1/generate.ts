@@ -816,7 +816,7 @@ function memoryProfileBodyVectors() {
 function personaBodyVectors() {
   const cases: { name: string; body: PersonaRefFields; packages?: PackageRanges; expect: VerifyResult }[] = [
     { name: "persona_extends_package", body: { extends: "@example/base" }, packages: { "@example/base": "^1" }, expect: { ok: true } },
-    { name: "persona_extends_package_not_in_requires", body: { extends: "@example/base" }, expect: { ok: false, code: "body_ref_missing", field: "extends" } },
+    { name: "persona_extends_package_not_in_requires", body: { extends: "@example/base" }, expect: { ok: false, code: "body_ref_missing", field: "body.extends" } },
     { name: "persona_extends_builtin_alfonso", body: { extends: "builtin:alfonso" }, expect: { ok: true } },
     { name: "persona_extends_builtin_in_requires", body: { extends: "builtin:alfonso" }, packages: { "builtin:alfonso": "^1" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" } },
     { name: "persona_extends_builtin_unknown_role", body: { extends: "builtin:mason" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" } },
@@ -829,7 +829,7 @@ function personaBodyVectors() {
     const checked = validatePersonaRefs(body, packages)
     const got: VerifyResult = !checked.ok ? checked
       : checked.ref && !Object.hasOwn(packages, checked.ref.package)
-        ? { ok: false, code: "body_ref_missing", field: checked.ref.field }
+        ? { ok: false, code: "body_ref_missing", field: `body.${checked.ref.field}` }
         : { ok: true }
     expectSame(name, got, expect)
     return { name, body, requires: { capabilities: [], packages }, expect }
@@ -2935,13 +2935,13 @@ export function resolve(
   const names = [...picks.keys()].sort(byName)
   for (const pkg of names) {
     for (const ref of picks.get(pkg)!.refs ?? []) {
-      if (!Object.hasOwn(picks.get(pkg)!.requires.packages, ref.package)) return { ok: false, refusal: { code: "body_ref_missing", package: pkg, field: ref.field, ref: ref.package } }
+      if (!Object.hasOwn(picks.get(pkg)!.requires.packages, ref.package)) return { ok: false, refusal: { code: "body_ref_missing", package: pkg, field: `body.${ref.field}`, ref: ref.package } }
     }
   }
   for (const pkg of names) {
     for (const ref of picks.get(pkg)!.refs ?? []) {
       const kind = picks.get(ref.package)!.kind
-      if (kind !== REF_KIND[ref.field]) return { ok: false, refusal: { code: "kind_mismatch", package: pkg, field: ref.field, ref: ref.package, expected: REF_KIND[ref.field], found: kind } }
+      if (kind !== REF_KIND[ref.field]) return { ok: false, refusal: { code: "kind_mismatch", package: pkg, field: `body.${ref.field}`, ref: ref.package, expected: REF_KIND[ref.field], found: kind } }
     }
   }
 
@@ -3319,7 +3319,7 @@ function resolverVectors() {
       local_capabilities: caps,
       registry: { [head]: [rv("1.0.0", { refs: [{ field: "skills", package: "@x/skill-a" }] })], "@x/skill-a": [rv("1.0.0", { kind: "skill" })] },
       root: { package: head, range: "^1" },
-      expect: { ok: false, refusal: { code: "body_ref_missing", package: head, field: "skills", ref: "@x/skill-a" } },
+      expect: { ok: false, refusal: { code: "body_ref_missing", package: head, field: "body.skills", ref: "@x/skill-a" } },
     },
     {
       name: "body_ref_wrong_kind",
@@ -3327,7 +3327,7 @@ function resolverVectors() {
       local_capabilities: caps,
       registry: { [head]: [rv("1.0.0", { deps: { "@x/skill-a": "^1" }, refs: [{ field: "skills", package: "@x/skill-a" }] })], "@x/skill-a": [rv("1.0.0")] },
       root: { package: head, range: "^1" },
-      expect: { ok: false, refusal: { code: "kind_mismatch", package: head, field: "skills", ref: "@x/skill-a", expected: "skill", found: "persona" } },
+      expect: { ok: false, refusal: { code: "kind_mismatch", package: head, field: "body.skills", ref: "@x/skill-a", expected: "skill", found: "persona" } },
     },
     {
       name: "downgrade_after_withdrawal",

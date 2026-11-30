@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyRecord } from "./generate"
+import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyRecord } from "./generate"
+import type { RegistryVersion } from "./generate"
 
 const committed = (name: string) => readFileSync(join(VECTOR_DIR, name), "utf8")
 
@@ -45,7 +46,7 @@ describe("ck-catalog-v1 JSON number tokens", () => {
 })
 
 describe("ck-catalog-v1 test vectors", () => {
-  // Regenerating recomputes every hash and signature and re-derives every
+  // Regenerating recomputes local hashes and signatures and re-derives
   // expected outcome with the reference implementations, so this also fails
   // when a hand-written expectation stops matching the reference code.
   test("committed vector files match generate.ts byte for byte", () => {
@@ -53,7 +54,7 @@ describe("ck-catalog-v1 test vectors", () => {
   })
 
   test("the drift check reports a changed file by name", () => {
-    for (const name of JSON_FILES) {
+    for (const name of [...JSON_FILES, ...Object.keys(IMPORTED_SHA256)]) {
       const edited = (file: string) => (file === name ? `${committed(file)} ` : committed(file))
       expect(driftedFiles(edited)).toEqual([name])
     }
@@ -128,6 +129,38 @@ describe("ck-catalog-v1 flow body variants", () => {
       { name: "flow_body_both", body: { manifest: "flow.json", script: "flow.js", module: "flow.wasm" }, expect: { ok: false, code: "manifest_invalid", field: "body" } },
       { name: "flow_body_neither", body: { manifest: "flow.json" }, expect: { ok: false, code: "manifest_invalid", field: "body" } },
     ])
+  })
+})
+
+describe("ck-catalog-v1 persona inheritance", () => {
+  const root = { package: "@x/head", range: "^1" }
+  const persona: RegistryVersion = { version: "1.0.0", kind: "persona", status: "available", requires: { capabilities: [], packages: {} } }
+
+  test("built-in inheritance resolves without adding a package to the closure", () => {
+    const head = { ...persona, body: { extends: "builtin:alfonso" } }
+    expect(resolve({ [root.package]: [head] }, root, [])).toEqual({ ok: true, picks: { [root.package]: "1.0.0" } })
+  })
+
+  test("resolver refuses built-ins outside the supported extends value", () => {
+    const invalid: [RegistryVersion, string][] = [
+      [{ ...persona, body: { extends: "builtin:mason" } }, "body.extends"],
+      [{ ...persona, body: { extends: "builtin:alfonso" }, requires: { capabilities: [], packages: { "builtin:alfonso": "^1" } } }, "body.extends"],
+      [{ ...persona, requires: { capabilities: [], packages: { "builtin:alfonso": "^1" } } }, "requires.packages"],
+      [{ ...persona, refs: [{ field: "extends", package: "builtin:alfonso" }] }, "body.extends"],
+    ]
+    for (const [head, field] of invalid) {
+      expect(resolve({ [root.package]: [head] }, root, [])).toEqual({
+        ok: false, refusal: { code: "manifest_invalid", package: root.package, field },
+      })
+    }
+  })
+
+  test("package inheritance from the body still requires a declared dependency", () => {
+    const base = "@x/base"
+    const head = { ...persona, body: { extends: base } }
+    expect(resolve({ [root.package]: [head], [base]: [persona] }, root, [])).toEqual({
+      ok: false, refusal: { code: "body_ref_missing", package: root.package, field: "body.extends", ref: base },
+    })
   })
 })
 

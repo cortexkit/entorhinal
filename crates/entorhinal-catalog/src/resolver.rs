@@ -126,6 +126,15 @@ impl RefField {
         }
     }
 }
+/// A refusal names the field by its full path from the manifest root
+/// (`body.skills`), while a resolver input's `refs[].field` stays bare.
+fn body_field<S: serde::Serializer>(field: &RefField, s: S) -> Result<S::Ok, S::Error> {
+    let bare = serde_json::to_value(field).map_err(serde::ser::Error::custom)?;
+    let bare = bare
+        .as_str()
+        .ok_or_else(|| serde::ser::Error::custom("field"))?;
+    s.serialize_str(&format!("body.{bare}"))
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BodyRef {
     pub field: RefField,
@@ -186,12 +195,14 @@ pub enum ResolveError {
     },
     BodyRefMissing {
         package: String,
+        #[serde(serialize_with = "body_field")]
         field: RefField,
         #[serde(rename = "ref")]
         reference: String,
     },
     KindMismatch {
         package: String,
+        #[serde(serialize_with = "body_field")]
         field: RefField,
         #[serde(rename = "ref")]
         reference: String,

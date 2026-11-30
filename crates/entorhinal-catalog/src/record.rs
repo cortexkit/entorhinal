@@ -478,7 +478,10 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
                     .filter(|p| names::canonical(p))
                     .ok_or_else(|| err(&format!("body.{f}")))?;
                 if !m.requires.packages.contains_key(p) {
-                    return Err(Refusal::field(RefusalCode::BodyRefMissing, f));
+                    return Err(Refusal::field(
+                        RefusalCode::BodyRefMissing,
+                        format!("body.{f}"),
+                    ));
                 }
                 Ok(())
             };

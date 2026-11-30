@@ -1554,7 +1554,7 @@
         "refusal": {
           "code": "body_ref_missing",
           "package": "@x/head",
-          "field": "skills",
+          "field": "body.skills",
           "ref": "@x/skill-a"
         }
       }
@@ -1604,7 +1604,7 @@
         "refusal": {
           "code": "kind_mismatch",
           "package": "@x/head",
-          "field": "skills",
+          "field": "body.skills",
           "ref": "@x/skill-a",
           "expected": "skill",
           "found": "persona"
