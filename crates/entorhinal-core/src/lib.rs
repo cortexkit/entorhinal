@@ -23,6 +23,7 @@ pub mod agent;
 mod binding;
 pub mod catalog;
 pub mod catalog_agent;
+pub mod catalog_blob;
 pub mod catalog_freshness;
 pub mod catalog_grants;
 pub mod catalog_resolution;
@@ -31,6 +32,7 @@ pub mod claim_cache;
 pub mod context;
 pub mod folder_approval;
 mod memory;
+mod project_pack;
 pub mod workspace_approval;
 pub use memory::{
     document_sha256, SetProjectDomainRequest, SetWorkspaceDocumentRequest, WorkspaceDocument,
@@ -245,7 +247,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 31] = [
+const MIGRATIONS: [Migration; 32] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -369,6 +371,10 @@ const MIGRATIONS: [Migration; 31] = [
     Migration {
         version: 31,
         statements: hub_join::V31_HUB_JOIN,
+    },
+    Migration {
+        version: 32,
+        statements: project_pack::V32_PROJECT_PACK,
     },
 ];
 
@@ -843,14 +849,15 @@ impl RegistryStore {
             let mut statement = conn.prepare(&format!(
                 "SELECT seq, op, payload_json, actor, request_key, created_at, principal
                  FROM registry_journal
-                  WHERE seq > ?1 AND op NOT IN ({}, '{}', '{}', 'user.set', 'store.adopt',
+                  WHERE seq > ?1 AND op NOT IN ({}, '{}', '{}', '{}', 'user.set', 'store.adopt',
                      'log.migrated', 'hub.snapshot', 'hub.local_write', 'member.set_box', 'member.key', 'member.removed', 'member.admitted', '{}', '{}')
                  ORDER BY seq
                  LIMIT ?2",
                 agent::change_ops_sql(),
                 agent::IDENTITY_MARKER_OP,
                 // An agent's catalog pins are agent state, not project history.
-                catalog_agent::PIN_OP,
+                 catalog_agent::PIN_OP,
+                 project_pack::SET_OP,
                 workspace_approval::APPROVE,
                 workspace_approval::UNAPPROVE,
             ))?;

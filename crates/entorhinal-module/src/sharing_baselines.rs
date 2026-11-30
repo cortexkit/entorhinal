@@ -36,6 +36,7 @@ const DERIVED: &[&str] = &[
     "user_profile",
     "catalog_pin",
     "catalog_pin_set",
+    "project_pack",
     "member_name",
     "member_box",
     "agent_name_claim",
@@ -211,14 +212,26 @@ fn rebuild_prefixes(source: &Path) -> String {
             .unwrap();
         file.open().rebuild().unwrap();
         let conn = file.read();
-        // These prefixes predate workspace approval. Check the new table is
-        // empty without changing the captured bytes for the older tables.
-        assert!(rows(&conn, "SELECT * FROM workspace_root_approval").is_empty());
+        // Check the new projections separately to keep the recorded prefix bytes.
+        let newer_tables = ["workspace_root_approval", "project_pack"];
+        for table in newer_tables {
+            assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
+        }
         let tables: serde_json::Map<String, Value> = DERIVED
             .iter()
-            .filter(|&&table| table != "workspace_root_approval")
+            .filter(|table| !newer_tables.contains(table))
             .map(|table| {
-                let mut data = rows(&conn, &format!("SELECT * FROM {table}"));
+                let mut data = if *table == "catalog_pin" {
+                    let mut columns = table_info(&conn, table);
+                    assert_eq!(columns.pop().unwrap()[1], "role");
+                    assert!(
+                        rows(&conn, "SELECT role FROM catalog_pin WHERE role IS NOT NULL")
+                            .is_empty()
+                    );
+                    projection(&conn, table, &columns)
+                } else {
+                    rows(&conn, &format!("SELECT * FROM {table}"))
+                };
                 data.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
                 ((*table).into(), json!(data))
             })
@@ -599,14 +612,35 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         committed_epoch,
         "{name}: retained epoch"
     );
-    // SQLite rewrites these two CREATE TABLE texts. Compare their retained
+    let count = after_schema.len();
+    after_schema.retain(|item| item[2] != "project_pack");
+    assert_eq!(count - after_schema.len(), 2, "{name}: project pack schema");
+    assert!(rows(&conn, "SELECT * FROM project_pack").is_empty());
+    assert_eq!(
+        table_info(&conn, "project_pack")
+            .iter()
+            .map(|col| col[1].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "project_id",
+            "name",
+            "version",
+            "manifest_sha256",
+            "archive_sha256",
+            "publisher_fingerprint",
+            "set_at_ms",
+            "set_by"
+        ],
+        "{name}: project pack columns"
+    );
+    // SQLite rewrites these CREATE TABLE texts. Compare their retained
     // columns below, but compare every other schema object byte-for-byte.
     for items in [&mut expected_schema, &mut after_schema] {
         for item in items {
             if item[0] == "table"
                 && matches!(
                     item[1].as_str(),
-                    Some("identity_log_state" | "pending_entry")
+                    Some("identity_log_state" | "pending_entry" | "catalog_pin")
                 )
             {
                 item[3] = Value::Null;
@@ -632,6 +666,21 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 ),
                 vec![vec![Value::Null, Value::Null]]
             );
+        }
+        if table == "catalog_pin" {
+            let added = actual_columns.split_off(columns.len());
+            assert_eq!(
+                added,
+                vec![vec![
+                    json!(columns.len()),
+                    json!("role"),
+                    json!("TEXT"),
+                    json!(0),
+                    Value::Null,
+                    json!(0)
+                ]]
+            );
+            assert!(rows(&conn, "SELECT role FROM catalog_pin WHERE role IS NOT NULL").is_empty());
         }
         assert_eq!(actual_columns, columns, "{name}: {table} columns");
         if table == "cortexkit_fence" {

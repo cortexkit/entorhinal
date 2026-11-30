@@ -1,1 +1,4 @@
-Copy of prefrontal test-vectors/ck-catalog-v1 at 0d2f79dc814d05a9509412ac693a72356e05f61a, byte-identical except this file. Regenerate the vectors only with that commit's generate.ts.
+Files copied byte for byte from test-vectors/ck-catalog-v1 in https://github.com/cortexkit/prefrontal.
+record.json and resolver.json come from Git commit a683004ace66b6279c1c9cbffe6b3294edf19853.
+The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.
+To regenerate a vector, use generate.ts from the Git commit that supplied that vector.

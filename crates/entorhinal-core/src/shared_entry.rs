@@ -28,6 +28,7 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "user_expertise",
     "placement_state",
     "placement_fact",
+    "project_pack",
 ];
 pub const AGENT_SHARED_TABLES: &[&str] = &["agent", "agent_name_claim"];
 pub const MEMBER_SHARED_TABLES: &[&str] = &["member_name", "member_box"];
@@ -222,6 +223,9 @@ impl SharedState {
                             if *table == "project" && row.get("domain") == Some(&Value::Null) {
                                 row.remove("domain");
                             }
+                            if *table == "catalog_pin" && row.get("role") == Some(&Value::Null) {
+                                row.remove("role");
+                            }
                             row
                         })
                 })?
@@ -234,6 +238,10 @@ impl SharedState {
     pub fn project_delta(&self, after: &Self, conn: &Connection) -> rusqlite::Result<ProjectEntry> {
         let mut tables = BTreeMap::new();
         for table in PROJECT_SHARED_TABLES {
+            // Pack writes have their own operation. A project delete cascades.
+            if *table == "project_pack" {
+                continue;
+            }
             let (_, keys) = columns(conn, table)?;
             let before = self.0[*table]
                 .iter()
@@ -288,6 +296,7 @@ impl SharedState {
                             | "user_expertise"
                             | "placement_state"
                             | "placement_fact"
+                            | "project_pack"
                     ) || !self.0[**table].is_empty()
                 })
                 .map(|table| {
@@ -346,7 +355,7 @@ pub(crate) fn record_local_entry(
     mut agents: Vec<AgentChangeEntry>,
 ) -> rusqlite::Result<()> {
     if crate::log_schema::log_enabled(tx)?
-        && before != after
+        && (before != after || op == crate::project_pack::SET_OP)
         && !matches!(
             op,
             "agent.import"
@@ -380,7 +389,11 @@ pub(crate) fn record_local_entry(
         } else if op.starts_with("agent.")
             || matches!(
                 op,
-                "member.set_name" | "member.set_box" | "catalog.pin" | "user.set"
+                "member.set_name"
+                    | "member.set_box"
+                    | "catalog.pin"
+                    | "user.set"
+                    | crate::project_pack::SET_OP
             )
         {
             canonical_bytes(payload.get("entry").unwrap_or(&payload))
@@ -398,13 +411,17 @@ pub(crate) fn record_local_entry(
 }
 
 fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::Result<()> {
-    let legacy_domain = table == "project"
-        && expected.iter().any(|name| name == "domain")
-        && !row.contains_key("domain");
-    if row.len() + usize::from(legacy_domain) != expected.len()
+    let optional = match table {
+        "project" => Some("domain"),
+        "catalog_pin" => Some("role"),
+        _ => None,
+    };
+    let missing = |name: &str| Some(name) == optional && !row.contains_key(name);
+    let omitted = expected.iter().filter(|name| missing(name)).count();
+    if row.len() + omitted != expected.len()
         || expected
             .iter()
-            .any(|name| !row.contains_key(name) && !(legacy_domain && name == "domain"))
+            .any(|name| !row.contains_key(name) && !missing(name))
     {
         return Err(invalid(format!("unknown or missing columns in {table}")));
     }
@@ -520,12 +537,18 @@ impl ProjectEntry {
             {
                 return Err(invalid("pin changes require catalog.pin"));
             }
+            if self.op == "project.shared" && table == "project_pack" {
+                return Err(invalid("pack changes require project_pack.set"));
+            }
             if !PROJECT_SHARED_TABLES.contains(&table.as_str()) {
                 return Err(invalid(format!("unknown shared table {table}")));
             }
             let (names, keys) = columns(conn, table)?;
             for row in &changes.upsert {
                 validate_row(row, &names, table)?;
+                if table == "project_pack" {
+                    crate::project_pack::validate_snapshot_row(row, None)?;
+                }
             }
             for row in &changes.delete {
                 validate_row(row, &keys, table)?;
@@ -648,8 +671,7 @@ impl ProjectEntry {
                     names
                         .iter()
                         .map(|name| {
-                            // Before migration 13, project after-images had no domain.
-                            // Null is omitted on output too, retaining the old bytes.
+                            // Older project and pin rows omit nullable fields.
                             sql_value(row.get(name).unwrap_or(&Value::Null))
                         })
                         .collect::<rusqlite::Result<Vec<_>>>()?,

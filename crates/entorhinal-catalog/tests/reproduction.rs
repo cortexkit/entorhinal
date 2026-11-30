@@ -189,9 +189,17 @@ fn reproduce_readme() {
     {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
+            // The README pins the original release; record and resolver now come from a newer commit.
+            let checksum = match cols[1] {
+                "record.json" => "411c2d67d091f5ea8fbf7cf6f88b49d1f65c9676df050dc9536b84f355e8f47d",
+                "resolver.json" => {
+                    "deebca9fd0c465c4da5194a5ffcae686045ca13f59bd80b910d70c75f20a404f"
+                }
+                _ => cols[2].trim_matches('`'),
+            };
             assert_eq!(
                 c::sha256_hex(fs::read(dir().join(cols[1])).unwrap()),
-                cols[2].trim_matches('`')
+                checksum
             );
             checked += 1;
         }
@@ -203,11 +211,11 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "fe13a80365f063287fdabb2aa5af9c2b04dfc94e0cffb984ab4a3d67f2aeac69"
+        "69b5a3e852faf7b5fe74f6d5d0d5e1ac2df6adb166a3942301b964c42fba6216"
     );
     assert!(String::from_utf8(bytes)
         .unwrap()
-        .contains("0d2f79dc814d05a9509412ac693a72356e05f61a"));
+        .contains("a683004ace66b6279c1c9cbffe6b3294edf19853"));
 }
 #[test]
 fn reproduce_generator() {
@@ -390,6 +398,30 @@ fn reproduce_resolver() {
         };
         assert_eq!(got, case["expect"], "{}", case["name"]);
     }
+}
+
+#[test]
+fn memory_profile_project_root_is_refused() {
+    let v = load("resolver.json");
+    let mut case = a(&v["cases"])
+        .iter()
+        .find(|case| case["name"] == "memory_profile_base_root")
+        .unwrap()
+        .clone();
+    case["registry"]["@x/memory"][0]["role"] = json!("project");
+    let error = resolver::resolve(
+        &serde_json::from_value(case["registry"].clone()).unwrap(),
+        &serde_json::from_value(case["root"].clone()).unwrap(),
+        &[],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        json!(error),
+        json!({"code":"role_mismatch","detail":{
+            "package":"@x/memory","role":"project","expected":"agent"
+        }})
+    );
 }
 
 #[test]
@@ -855,6 +887,27 @@ fn reproduce_flow_body_cases() {
             success(record::parse_manifest(manifest.to_string().as_bytes())),
             json!({"ok":false,"code":"manifest_invalid","field":"body"})
         );
+    }
+}
+
+#[test]
+fn reproduce_memory_profile_body_cases() {
+    let v = load("record.json");
+    let mut manifest: Value =
+        serde_json::from_str(s(&v["packages"]["flow"]["manifest_text"])).unwrap();
+    manifest["kind"] = json!("memory-profile");
+    let cases = a(&v["memory_profile_body_cases"]);
+    assert_eq!(cases.len(), 10);
+    for case in cases {
+        manifest["body"] = case["body"].clone();
+        let result = record::parse_manifest(manifest.to_string().as_bytes());
+        if let Ok(parsed) = &result {
+            let profile = parsed.memory_profile().unwrap().unwrap();
+            assert_eq!(json!(profile.role), case["body"]["role"]);
+            assert_eq!(json!(profile.default_for), case["body"]["default_for"]);
+            assert_eq!(parsed.body, case["body"]);
+        }
+        assert_eq!(success(result), case["expect"], "{}", case["name"]);
     }
 }
 

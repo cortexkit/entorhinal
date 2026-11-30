@@ -152,6 +152,7 @@ mod tests {
             name: "@test/a".into(),
             version: "1.0.0".into(),
             kind: entorhinal_catalog::Kind::Skill,
+            role: None,
             manifest_sha256: A.into(),
             archive_sha256: B.into(),
             publisher_fingerprint: "00".repeat(32),

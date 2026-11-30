@@ -452,6 +452,7 @@ fn memory_context_session_includes_only_memory_persona_pins_and_live_generations
     .map(|(name, kind)| crate::catalog_agent::CatalogPin {
         name: name.into(),
         kind,
+        role: None,
         version: "1.0.0".into(),
         manifest_sha256: "a".repeat(64),
         archive_sha256: "b".repeat(64),

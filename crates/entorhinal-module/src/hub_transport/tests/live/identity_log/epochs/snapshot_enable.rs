@@ -347,6 +347,7 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
             name: "@acme/a".into(),
             version: "1.0.0".into(),
             kind: entorhinal_catalog::Kind::Skill,
+            role: None,
             manifest_sha256: "11".repeat(32),
             archive_sha256: "22".repeat(32),
             publisher_fingerprint: "33".repeat(32),

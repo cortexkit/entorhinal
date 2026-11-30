@@ -131,5 +131,13 @@ published inside its compromise window, and a withdrawal never blocks. A reader
 polling this reply to catch a mid-session revocation should act on `blocked`
 rather than re-derive it from `state`.
 
+A memory-profile pin includes `role` (`project`, `agent` or `base`) when stored.
+For project heads and hirees, `context.session` also returns `project_pack` with
+`project_id` and `state` (`unset` or `set`). A set record includes `pack` (name,
+version, manifest and archive SHA-256, and publisher fingerprint), `local`
+(whether the verified archive is held on this computer), and `status` (as on
+pins). Agents without a project omit `project_pack` entirely. Samples are in
+[`test-vectors/memory-pack-v1/`](../test-vectors/memory-pack-v1/).
+
 Served fixtures for consumers are in
 [`test-vectors/memory-context-v1/`](../test-vectors/memory-context-v1/).

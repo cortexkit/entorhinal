@@ -118,7 +118,7 @@ impl From<entorhinal_core::catalog_resolution::CatalogResolveError> for HandlerE
                     } else {
                         "catalog resolution refused".into()
                     },
-                    detail: if kind_slot_taken {
+                    detail: if kind_slot_taken || code == "role_mismatch" {
                         v.get("detail").cloned()
                     } else {
                         Some(v)

@@ -1,7 +1,7 @@
 //! Shared package identities and machine-local preparation/activation state.
 use crate::catalog::{store_error, CatalogWriteError};
 use crate::{JournalWriter, RegistryError, RegistryStore};
-use entorhinal_catalog::{is_hex, jcs, names, semver, sha256_hex, Kind};
+use entorhinal_catalog::{is_hex, jcs, names, record::MemoryRole, semver, sha256_hex, Kind};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -84,6 +84,8 @@ pub struct CatalogPin {
     pub name: String,
     pub version: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<MemoryRole>,
     pub manifest_sha256: String,
     pub archive_sha256: String,
     pub publisher_fingerprint: String,
@@ -96,18 +98,25 @@ pub struct CatalogKindSlotConflict {
     pub held: String,
     pub requested: String,
 }
-/// Find duplicate memory-profile or persona roots in a proposed pin set.
-/// Dependencies do not occupy a root slot, and versions of the same root name
-/// remain one package when a plan is compared with the currently held pins.
+/// An agent-role pin occupies the memory slot even when it arrived as a
+/// dependency, or its manifest is unavailable locally. Role-less pins retain
+/// the legacy root-only rule. Different versions of one name count once.
 pub fn kind_slot_conflict(pins: &[CatalogPin], requested: &str) -> Option<CatalogKindSlotConflict> {
     for kind in [Kind::MemoryProfile, Kind::Persona] {
-        let requested_is_root = pins
+        let occupies = |pin: &CatalogPin| {
+            pin.kind == kind
+                && match pin.role {
+                    Some(role) => role == MemoryRole::Agent,
+                    None => pin.root,
+                }
+        };
+        let requested_occupies_slot = pins
             .iter()
-            .any(|pin| pin.root && pin.name == requested && pin.kind == kind);
-        if requested_is_root {
+            .any(|pin| occupies(pin) && pin.name == requested);
+        if requested_occupies_slot {
             if let Some(held) = pins
                 .iter()
-                .filter(|pin| pin.root && pin.kind == kind && pin.name != requested)
+                .filter(|pin| occupies(pin) && pin.name != requested)
                 .map(|pin| pin.name.as_str())
                 .min()
             {
@@ -121,7 +130,7 @@ pub fn kind_slot_conflict(pins: &[CatalogPin], requested: &str) -> Option<Catalo
 
         let mut roots: Vec<_> = pins
             .iter()
-            .filter(|pin| pin.root && pin.kind == kind)
+            .filter(|pin| occupies(pin))
             .map(|pin| pin.name.as_str())
             .collect();
         roots.sort_unstable();
@@ -180,6 +189,7 @@ pub fn validate_pins(pins: &[CatalogPin]) -> rusqlite::Result<()> {
             || !is_hex(&pin.manifest_sha256, 64)
             || !is_hex(&pin.archive_sha256, 64)
             || !is_hex(&pin.publisher_fingerprint, 64)
+            || (pin.role.is_some() && pin.kind != Kind::MemoryProfile)
             || pin.root != pin.range.is_some()
             || pin
                 .range
@@ -191,9 +201,9 @@ pub fn validate_pins(pins: &[CatalogPin]) -> rusqlite::Result<()> {
     }
     Ok(())
 }
-/// Lowercase SHA-256 of a JCS array sorted by name. Each object has exactly
-/// name, version, manifest_sha256, archive_sha256, publisher_fingerprint, root
-/// (boolean), and range (string for roots, null otherwise). Agent id, kind and
+/// Lowercase SHA-256 of a JSON Canonicalization Scheme (JCS) array sorted by
+/// name. Each object has exactly name, version, manifest_sha256, archive_sha256, publisher_fingerprint, root
+/// (boolean), and range (string for roots, null otherwise). Agent id, kind, role and
 /// machine-local generation ids are excluded so source and destination machines can
 /// compare the same package/root identities when an agent moves between them.
 pub fn pin_digest(pins: &[CatalogPin]) -> rusqlite::Result<String> {
@@ -235,7 +245,7 @@ impl CatalogPinSet {
         )?;
         for p in &self.pins {
             tx.execute(
-                "INSERT INTO catalog_pin VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                "INSERT INTO catalog_pin(agent_id,name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,root,range,role) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![
                     self.agent_id,
                     p.name,
@@ -245,7 +255,8 @@ impl CatalogPinSet {
                     p.archive_sha256,
                     p.publisher_fingerprint,
                     p.root,
-                    p.range
+                    p.range,
+                    p.role.map(MemoryRole::as_str)
                 ],
             )?;
         }
@@ -253,10 +264,11 @@ impl CatalogPinSet {
     }
 }
 pub(crate) fn read_pins(conn: &Connection, agent: &str) -> rusqlite::Result<Vec<CatalogPin>> {
-    conn.prepare("SELECT name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,root,range FROM catalog_pin WHERE agent_id=?1 ORDER BY name")?
+    conn.prepare("SELECT name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,root,range,role FROM catalog_pin WHERE agent_id=?1 ORDER BY name")?
         .query_map([agent], |r| {
             let kind: String = r.get(2)?;
-            Ok(CatalogPin {name:r.get(0)?,version:r.get(1)?,kind:serde_json::from_value(json!(kind)).map_err(crate::shared_entry::decode_error)?,manifest_sha256:r.get(3)?,archive_sha256:r.get(4)?,publisher_fingerprint:r.get(5)?,root:r.get(6)?,range:r.get(7)?})
+            let role: Option<String> = r.get(8)?;
+            Ok(CatalogPin {name:r.get(0)?,version:r.get(1)?,kind:serde_json::from_value(json!(kind)).map_err(crate::shared_entry::decode_error)?,manifest_sha256:r.get(3)?,archive_sha256:r.get(4)?,publisher_fingerprint:r.get(5)?,root:r.get(6)?,range:r.get(7)?,role:role.map(|role| MemoryRole::parse(&role).ok_or_else(|| invalid("invalid memory-profile role"))).transpose()?})
         })?.collect()
 }
 pub(crate) fn current_digest(conn: &Connection, agent: &str) -> rusqlite::Result<String> {
@@ -983,6 +995,15 @@ impl JournalWriter<'_> {
             if candidate.state == "ready" {
                 let mut proposed = candidate.closure.clone().unwrap_or_default();
                 proposed.extend(read_pins(tx, caller)?);
+                if let Some((pin, role)) = proposed.iter().find_map(|pin| {
+                    pin.role.filter(|role| pin.root && *role != MemoryRole::Agent).map(|role| (pin, role))
+                }) {
+                    return Err(RegistryError::Domain {
+                        code: "role_mismatch".into(),
+                        message: "An agent root requires an agent memory profile.".into(),
+                        detail: Some(json!({"package": pin.name, "role": role, "expected": MemoryRole::Agent})),
+                    });
+                }
                 if let Some(conflict) = kind_slot_conflict(&proposed, &candidate.spec.package) {
                     return Err(RegistryError::Domain {
                         code: "kind_slot_taken".into(),

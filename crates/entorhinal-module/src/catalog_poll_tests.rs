@@ -41,6 +41,7 @@ impl Fixture {
                         name: "@example/hello-skill".into(),
                         version: "1.0.0".into(),
                         kind: entorhinal_catalog::Kind::Skill,
+                        role: None,
                         manifest_sha256: "11".repeat(32),
                         archive_sha256: "22".repeat(32),
                         publisher_fingerprint: "33".repeat(32),
@@ -388,6 +389,7 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
                     name: "@example/hello-flow".into(),
                     version: "1.0.0".into(),
                     kind: entorhinal_catalog::Kind::Flow,
+                    role: None,
                     manifest_sha256: entorhinal_catalog::sha256_hex(bytes),
                     archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
                     publisher_fingerprint: record["keys"]["trusted"]["fingerprint"]

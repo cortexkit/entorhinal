@@ -451,6 +451,14 @@ Snapshots may retain pins of terminal agents for identity history. Generic
 `project.shared` changes cannot write pin tables. Pins participate in shared
 snapshots and journal replay, but never in `IDENTITY_CHANGE_OPS` or `agent.changes`.
 
+A `memory-profile` manifest declares `role: project`, `agent` or `base`. Only a
+project profile may declare `default_for`, a non-empty list of unique canonical
+names. An agent profile can be an agent root or the `memory_profile` dependency
+of a persona; either way it occupies the agent's one memory-profile slot. A
+project profile cannot be an agent root or a persona's agent part, and a base
+profile can only be a dependency. A memory-profile pin records its verified role
+when known, without including it in `pin_digest`.
+
 `catalog_plan`, `catalog_generation` and `catalog_transition` are machine-local,
 not journal projections. `catalog_generation.publisher_facts` records the package
 scope and the install-time first-party certificate result beside each generation;

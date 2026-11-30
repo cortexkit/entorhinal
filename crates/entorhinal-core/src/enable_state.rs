@@ -132,6 +132,11 @@ impl RegistryStore {
         own_box: &str,
     ) -> Result<(), RegistryError> {
         let preimage = snapshot.preimage()?;
+        if let Some(rows) = snapshot.tables.get("project_pack") {
+            for row in rows {
+                crate::project_pack::validate_snapshot_row(row, Some(self.store_folder()))?;
+            }
+        }
         let digest = entorhinal_catalog::sha256_hex(preimage.as_bytes());
         let base = snapshot.engram_through;
         let final_position = i64::try_from(parts.len())
@@ -279,6 +284,9 @@ fn hub_tables(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeMap<String, 
     let mut tables: BTreeMap<String, Vec<SharedRow>> =
         serde_json::from_slice(&bytes).map_err(decode_error)?;
     tables.remove("member_box");
+    if tables.get("project_pack").is_some_and(Vec::is_empty) {
+        tables.remove("project_pack");
+    }
     Ok(tables)
 }
 
@@ -293,7 +301,8 @@ pub(crate) fn restore_hub_snapshot(
         .iter()
         .chain(AGENT_SHARED_TABLES)
         .copied()
-        .chain(["member_name"]);
+        .chain(["member_name"])
+        .filter(|name| *name != "project_pack" || tables.contains_key(*name));
     if tables.len() != expected.clone().count()
         || !expected.into_iter().all(|name| tables.contains_key(name))
     {
@@ -307,7 +316,7 @@ pub(crate) fn restore_hub_snapshot(
                 (
                     name.into(),
                     TableChanges {
-                        upsert: tables[name].clone(),
+                        upsert: tables.get(name).cloned().unwrap_or_default(),
                         delete: vec![],
                     },
                 )

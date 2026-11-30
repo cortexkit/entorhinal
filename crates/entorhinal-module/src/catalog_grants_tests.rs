@@ -188,6 +188,7 @@ fn install_authority_is_derived_from_the_entire_pin_delta() {
         name: "@example/root".into(),
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Skill,
+        role: None,
         manifest_sha256: "aa".repeat(32),
         archive_sha256: "bb".repeat(32),
         publisher_fingerprint: "cc".repeat(32),

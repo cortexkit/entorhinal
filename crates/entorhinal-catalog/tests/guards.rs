@@ -264,6 +264,7 @@ fn resolver_is_deterministic() {
     let rv = |v: &str| RegistryVersion {
         version: v.into(),
         kind: c::Kind::Skill,
+        role: None,
         status: status::State::Available,
         requires: c::record::Requires {
             capabilities: vec![],
@@ -502,7 +503,10 @@ fn verifies_all_package_kinds_and_checks_manifest_files() {
             "persona",
             json!({"prompt":"body.txt","implements":[],"delegates_to":{},"capabilities":{"required":[],"optional":[]},"skills":[],"flows":[]}),
         ),
-        ("memory-profile", json!({"arbitrary":{"value":true}})),
+        (
+            "memory-profile",
+            json!({"role":"agent","arbitrary":{"value":true}}),
+        ),
         ("flow", json!({"manifest":"body.txt","script":"script.sh"})),
     ] {
         let data = if kind == "flow" {

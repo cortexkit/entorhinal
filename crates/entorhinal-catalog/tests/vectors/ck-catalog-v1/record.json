@@ -554,5 +554,131 @@
         "field": "body"
       }
     }
+  ],
+  "memory_profile_body_cases": [
+    {
+      "name": "memory_profile_body_project",
+      "body": {
+        "role": "project"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "memory_profile_body_project_default_for",
+      "body": {
+        "role": "project",
+        "default_for": [
+          "@example/engineering",
+          "@example/research"
+        ]
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "memory_profile_body_agent",
+      "body": {
+        "role": "agent",
+        "history": {
+          "summary_sections": [
+            "decisions",
+            "follow-ups"
+          ]
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "memory_profile_body_base",
+      "body": {
+        "role": "base",
+        "sections": [
+          "decisions"
+        ]
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "memory_profile_body_missing_role",
+      "body": {},
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.role"
+      }
+    },
+    {
+      "name": "memory_profile_body_unknown_role",
+      "body": {
+        "role": "workspace"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.role"
+      }
+    },
+    {
+      "name": "memory_profile_body_agent_default_for",
+      "body": {
+        "role": "agent",
+        "default_for": [
+          "@example/engineering"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.default_for"
+      }
+    },
+    {
+      "name": "memory_profile_body_empty_default_for",
+      "body": {
+        "role": "project",
+        "default_for": []
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.default_for"
+      }
+    },
+    {
+      "name": "memory_profile_body_duplicate_default_for",
+      "body": {
+        "role": "project",
+        "default_for": [
+          "@example/engineering",
+          "@example/engineering"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.default_for"
+      }
+    },
+    {
+      "name": "memory_profile_body_invalid_default_for_name",
+      "body": {
+        "role": "project",
+        "default_for": [
+          "@example/-research"
+        ]
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.default_for"
+      }
+    }
   ]
 }

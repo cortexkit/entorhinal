@@ -262,6 +262,7 @@ fn held_status_and_capabilities_control_eligibility_and_kind_gate() {
         .catalog_resolve(&id, CatalogSubject::Install(spec("a")), &versions, &[])
         .is_ok());
     versions[0].manifest.kind = Kind::MemoryProfile;
+    versions[0].manifest.body = json!({"role":"agent"});
     let Err(CatalogResolveError::Refusal(error)) =
         f.store
             .catalog_resolve(&id, CatalogSubject::Install(spec("a")), &versions, &[])

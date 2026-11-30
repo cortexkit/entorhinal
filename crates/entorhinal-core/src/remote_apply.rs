@@ -48,6 +48,7 @@ enum Decoded {
     Member(crate::shared_entry::MemberName),
     MemberBox(crate::member_box::MemberBox),
     Pins(crate::catalog_agent::CatalogPinSet),
+    ProjectPack(crate::project_pack::PackEntry),
     User(crate::user_profile::UserEntry),
     Membership(Value),
 }
@@ -478,7 +479,7 @@ impl RegistryStore {
                         kind: entry.kind.clone(),
                         entry: canonical_bytes(if i == 0 { &merged } else { &empty }),
                     };
-                    seq = apply(tx, &replay_entry)?;
+                    seq = apply(tx, &replay_entry, self.store_folder())?;
                     if let Some((episodes, bytes)) = hub {
                         crate::hub_store::record_log_writer(tx, entry, episodes[i])?;
                         crate::hub_store::retain_hub_log_entry(tx, entry.position, &bytes[i])?;
@@ -546,7 +547,7 @@ impl RegistryStore {
         let error = std::cell::RefCell::new(None);
         let result = self.with_where_changes(|tx| {
             (|| {
-                let seq = apply(tx, entry)?;
+                let seq = apply(tx, entry, self.store_folder())?;
                 if let Some((episode, bytes)) = hub {
                     crate::hub_store::record_log_writer(tx, entry, episode)?;
                     crate::hub_store::retain_hub_log_entry(tx, entry.position, bytes)?;
@@ -578,7 +579,11 @@ pub(crate) fn learn_identity(
     Ok(())
 }
 
-fn apply(tx: &Transaction<'_>, entry: &RemoteEntry) -> rusqlite::Result<i64> {
+fn apply(
+    tx: &Transaction<'_>,
+    entry: &RemoteEntry,
+    store_folder: &std::path::Path,
+) -> rusqlite::Result<i64> {
     let invalid = |message: &str| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -612,6 +617,11 @@ fn apply(tx: &Transaction<'_>, entry: &RemoteEntry) -> rusqlite::Result<i64> {
             ("change", "project.shared") | ("snapshot", "shared.snapshot") => {
                 let project: ProjectEntry = serde_json::from_value(value).map_err(decode_error)?;
                 project.validate(tx)?;
+                if let Some(changes) = project.tables.get("project_pack") {
+                    for row in &changes.upsert {
+                        crate::project_pack::validate_snapshot_row(row, Some(store_folder))?;
+                    }
+                }
                 if project
                     .member_name
                     .as_ref()
@@ -652,6 +662,11 @@ fn apply(tx: &Transaction<'_>, entry: &RemoteEntry) -> rusqlite::Result<i64> {
                     serde_json::from_value(value).map_err(decode_error)?;
                 pins.validate(tx, true)?;
                 Decoded::Pins(pins)
+            }
+            ("change", crate::project_pack::SET_OP) => {
+                let pack: crate::project_pack::PackEntry =
+                    serde_json::from_value(value).map_err(decode_error)?;
+                Decoded::ProjectPack(pack)
             }
             ("change", "user.set") => {
                 let user: crate::user_profile::UserEntry =
@@ -716,6 +731,22 @@ fn apply(tx: &Transaction<'_>, entry: &RemoteEntry) -> rusqlite::Result<i64> {
                 let payload = json!({"entry":pins});
                 let seq = append(tx, "catalog.pin", &payload, "log", None, 0, "entorhinal")?;
                 pins.restore(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
+            Decoded::ProjectPack(pack) => {
+                pack.check_held_manifest(store_folder)?;
+                let payload = json!({"entry":pack});
+                let seq = append(
+                    tx,
+                    crate::project_pack::SET_OP,
+                    &payload,
+                    &pack.set_by,
+                    None,
+                    pack.set_at_ms,
+                    "entorhinal",
+                )?;
+                pack.restore(tx)?;
                 tag(tx, seq, entry, &payload)?;
                 seq
             }

@@ -126,6 +126,7 @@ async fn catalog_packs_v1_records_match_published_files() {
         name: NAME.into(),
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Flow,
+        role: None,
         manifest_sha256: verified.record.manifest_sha256.clone(),
         archive_sha256: verified.record.archive_sha256.clone(),
         publisher_fingerprint: entorhinal_catalog::record::record_fingerprint(&verified.record)

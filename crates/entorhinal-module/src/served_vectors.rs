@@ -859,6 +859,7 @@ async fn agent_identity_pin_status_projection_roundtrips() {
                     name: "@example/memory".into(),
                     version: "1.0.0".into(),
                     kind: entorhinal_catalog::Kind::MemoryProfile,
+                    role: None,
                     manifest_sha256: "a".repeat(64),
                     archive_sha256: "b".repeat(64),
                     publisher_fingerprint: "c".repeat(64),
@@ -5420,6 +5421,7 @@ async fn catalog_generation_v1_records_match_published_files() {
         name: "@example/hello-skill".into(),
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Skill,
+        role: None,
         manifest_sha256: "11".repeat(32),
         archive_sha256: "22".repeat(32),
         publisher_fingerprint: "33".repeat(32),
@@ -5444,6 +5446,7 @@ async fn catalog_generation_v1_records_match_published_files() {
         name: "@cortexkit/hello-skill".into(),
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Skill,
+        role: None,
         manifest_sha256: "55".repeat(32),
         archive_sha256: "66".repeat(32),
         publisher_fingerprint: publisher_key["fingerprint"].as_str().unwrap().into(),
@@ -5898,6 +5901,7 @@ async fn memory_context_v1_records_match_published_files() {
                     name: "@example/memory".into(),
                     version: "1.0.0".into(),
                     kind: entorhinal_catalog::Kind::MemoryProfile,
+                    role: None,
                     manifest_sha256: "a".repeat(64),
                     archive_sha256: "b".repeat(64),
                     publisher_fingerprint: "c".repeat(64),
@@ -5958,6 +5962,167 @@ async fn memory_context_v1_records_match_published_files() {
 }
 
 #[tokio::test]
+async fn memory_pack_v1_records_match_published_files() {
+    use entorhinal_catalog::{archive, record::MemoryRole, sha256_hex, Kind};
+    use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
+    let fixture = Fixture::new("served-memory-pack").await;
+    let root = crate::tests::canonical_test_path(&fixture.dir).join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    fixture.handler.seed_project(
+        json!({"projectId":"served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
+        "reserved:prefrontal",
+    ).unwrap();
+    let source = fixture.snapshot();
+    seed_agent(&source, HEAD, "Mira", None, false, true);
+    seed_agent(&source, ASSISTANT, "Lin", None, false, false);
+    drop(source);
+    assert!(matches!(
+        fixture.import().await,
+        HandlerOutcome::Response(_)
+    ));
+    let store = fixture.handler.with_store(|s| Ok(s.clone())).unwrap();
+    let head = json!({"agent_id":HEAD});
+    let (record, reply) = fixture.record("context.session", head.clone()).await;
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({"project_id":"served-project","state":"unset"})
+    );
+    published_file("memory-pack-v1", "project-pack-unset.json", vec![record]);
+
+    let manifest = json!({"schema":"ck-package/v1","kind":"memory-profile","name":"@example/project-memory","version":"1.0.0",
+        "summary":"Project memory","license":"MIT","source":"https://example.invalid/memory","files":[],
+        "requires":{"capabilities":[],"packages":{}},"body":{"role":"project"}}).to_string();
+    let archive =
+        archive::write(&[archive::Member::regular("ck.json", manifest.as_bytes())]).unwrap();
+    let pack = json!({"name":"@example/project-memory","version":"1.0.0","manifest_sha256":sha256_hex(&manifest),
+        "archive_sha256":sha256_hex(&archive),"publisher_fingerprint":"c".repeat(64)});
+    store
+        .with_principal("operator")
+        .set_project_pack_for_test(json!({"op":"project_pack.set",
+        "project_id":"served-project","pack":pack,"set_at_ms":700,"set_by":"operator"}))
+        .unwrap();
+    let (record, reply) = fixture.record("context.session", head.clone()).await;
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({"project_id":"served-project","state":"set","pack":pack,"local":false,"status":null})
+    );
+    published_file(
+        "memory-pack-v1",
+        "project-pack-set-missing.json",
+        vec![record],
+    );
+
+    let blobs = crate::catalog_blob::BlobStore::new(store.store_folder()).unwrap();
+    assert_eq!(
+        blobs.publish(manifest.as_bytes()).unwrap(),
+        pack["manifest_sha256"]
+    );
+    assert_eq!(blobs.publish(&archive).unwrap(), pack["archive_sha256"]);
+    let (record, reply) = fixture.record("context.session", head.clone()).await;
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({"project_id":"served-project","state":"set","pack":pack,"local":true,"status":null})
+    );
+    published_file(
+        "memory-pack-v1",
+        "project-pack-set-local.json",
+        vec![record],
+    );
+
+    let pins = [
+        ("@example/head", Kind::Persona, None),
+        (
+            "@example/agent-memory",
+            Kind::MemoryProfile,
+            Some(MemoryRole::Agent),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, kind, role)| CatalogPin {
+        name: name.into(),
+        version: "1.0.0".into(),
+        kind,
+        role,
+        manifest_sha256: "a".repeat(64),
+        archive_sha256: "b".repeat(64),
+        publisher_fingerprint: "c".repeat(64),
+        root: kind == Kind::Persona,
+        range: (kind == Kind::Persona).then(|| "^1".into()),
+    })
+    .collect();
+    store
+        .with_principal("reserved:prefrontal")
+        .catalog_set_pins(
+            PinWriteRequest {
+                agent_id: HEAD.into(),
+                pins,
+                request_key: None,
+            },
+            701,
+        )
+        .unwrap();
+    let (record, reply) = fixture.record("context.session", head.clone()).await;
+    let pins = reply["result"]["pins"].as_array().unwrap();
+    assert_eq!(pins.len(), 2);
+    assert_eq!(pins[0]["role"], "agent");
+    assert_eq!(pins[1]["kind"], "persona");
+    assert_eq!(reply["result"]["project_pack"]["pack"], pack);
+    published_file(
+        "memory-pack-v1",
+        "agent-part-via-persona.json",
+        vec![record],
+    );
+
+    rusqlite::Connection::open(fixture.dir.join("store.db")).unwrap().execute(
+        "INSERT INTO catalog_status(name,version,sequence,changed_at,published_at,signer_index,canonical,signature) VALUES(?1,'1.0.0',2,'2026-10-02T00:00:00Z','2026-10-01T00:00:00Z',0,?2,'')",
+        [pack["name"].as_str().unwrap(), &json!({"name":pack["name"],"version":"1.0.0","state":"revoked","published_at":"2026-10-01T00:00:00Z"}).to_string()],
+    ).unwrap();
+    let (record, reply) = fixture.record("context.session", head).await;
+    assert_eq!(
+        reply["result"]["project_pack"]["status"],
+        json!({"state":"revoked","blocked":true})
+    );
+    assert_eq!(reply["result"]["project_pack"]["local"], true);
+    published_file(
+        "memory-pack-v1",
+        "project-pack-set-blocked.json",
+        vec![record],
+    );
+
+    let (record, reply) = fixture
+        .record("context.session", json!({"agent_id":ASSISTANT}))
+        .await;
+    assert!(reply["result"].get("project_pack").is_none());
+    published_file("memory-pack-v1", "no-project.json", vec![record]);
+}
+
+#[test]
+fn memory_pack_v1_checksums_match_published_files() {
+    let directory =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/memory-pack-v1");
+    let sums: String = [
+        "agent-part-via-persona.json",
+        "no-project.json",
+        "project-pack-set-blocked.json",
+        "project-pack-set-local.json",
+        "project-pack-set-missing.json",
+        "project-pack-unset.json",
+    ]
+    .into_iter()
+    .map(|name| {
+        format!(
+            "{}  {name}\n",
+            entorhinal_catalog::sha256_hex(std::fs::read(directory.join(name)).unwrap())
+        )
+    })
+    .collect();
+    assert_eq!(
+        std::fs::read_to_string(directory.join("SHA256SUMS")).unwrap(),
+        sums
+    );
+}
+
+#[tokio::test]
 async fn memory_context_v1_populated_records_match_published_file() {
     use entorhinal_core::{
         catalog_agent::{CatalogPin, CatalogSpec, CatalogTarget},
@@ -5987,6 +6152,7 @@ async fn memory_context_v1_populated_records_match_published_file() {
         name: "@example/context-skill".into(),
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Skill,
+        role: None,
         manifest_sha256: "a".repeat(64),
         archive_sha256: "b".repeat(64),
         publisher_fingerprint: "c".repeat(64),
@@ -6228,6 +6394,7 @@ async fn catalog_consumer_v1_requests_match_published_files() {
                 name: "@example/vector-skill".into(),
                 version: "1.0.0".into(),
                 kind: entorhinal_catalog::Kind::Skill,
+                role: None,
                 manifest_sha256: "11".repeat(32),
                 archive_sha256: "22".repeat(32),
                 publisher_fingerprint: "33".repeat(32),
@@ -6244,6 +6411,7 @@ async fn catalog_consumer_v1_requests_match_published_files() {
                 name: "@example/vector-flow".into(),
                 version: "2.0.0".into(),
                 kind: entorhinal_catalog::Kind::Flow,
+                role: None,
                 manifest_sha256: "44".repeat(32),
                 archive_sha256: "55".repeat(32),
                 publisher_fingerprint: "66".repeat(32),

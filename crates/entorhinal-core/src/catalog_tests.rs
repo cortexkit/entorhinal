@@ -265,13 +265,23 @@ mod catalog_tests {
 
     #[test]
     fn catalog_install_rechecks_kind_slot_after_concurrent_install() {
+        check_install_slot_after_concurrent_install(false);
+    }
+
+    #[test]
+    fn catalog_install_counts_synced_persona_agent_part_without_manifest() {
+        check_install_slot_after_concurrent_install(true);
+    }
+
+    fn check_install_slot_after_concurrent_install(synced_agent_part: bool) {
         use crate::agent::consent::{
             Authorization, ConsentCommit, ConsentRequest, RequestIdentity, RequestState,
         };
         use crate::catalog_agent::{
-            CatalogSpec, CatalogTarget, PinWriteRequest, PreparedPackage, PreparedPlan,
+            pin_digest, CatalogPinSet, CatalogSpec, CatalogTarget, PinWriteRequest, PreparedPackage, PreparedPlan,
         };
-        use entorhinal_catalog::Kind;
+        use crate::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
+        use entorhinal_catalog::{record::MemoryRole, Kind};
 
         let scratch = TestStore::new("catalog-kind-slot-race");
         let store = &scratch.store;
@@ -318,6 +328,9 @@ mod catalog_tests {
 
         let mut planned_profile = requested;
         planned_profile.kind = Kind::MemoryProfile;
+        if synced_agent_part {
+            planned_profile.role = Some(MemoryRole::Agent);
+        }
         store
             .db
             .with_conn_fenced(|tx| {
@@ -332,20 +345,31 @@ mod catalog_tests {
         let mut held_profile = crate::catalog_agent::tests::pin(
             "@example/held-profile",
             "1.0.0",
-            true,
+            !synced_agent_part,
         );
         held_profile.kind = Kind::MemoryProfile;
-        store
-            .with_principal("test")
-            .catalog_set_pins(
-                PinWriteRequest {
-                    agent_id: agent.clone(),
-                    pins: vec![held_profile.clone()],
-                    request_key: None,
-                },
-                3,
-            )
-            .unwrap();
+        let mut held_pins = vec![held_profile.clone()];
+        if synced_agent_part {
+            let mut persona = crate::catalog_agent::tests::pin("@example/head", "1.0.0", true);
+            persona.kind = Kind::Persona;
+            held_pins.push(persona);
+            let digest = pin_digest(&held_pins).unwrap();
+            held_pins[0].role = Some(MemoryRole::Agent);
+            assert_eq!(pin_digest(&held_pins).unwrap(), digest);
+            let entry = CatalogPinSet { op: "catalog.pin".into(), agent_id: agent.clone(), pins: held_pins.clone(), pin_digest: digest };
+            store.apply_remote_entry(&RemoteEntry {
+                position: 1, entry_id: "sync-persona".into(), author: "01".repeat(16), signer: "test".into(),
+                key_id: "key".into(), envelope_version: ENVELOPE_VERSION, kind: "change".into(), entry: serde_json::to_vec(&entry).unwrap(),
+            }, None).unwrap();
+            assert!(!crate::catalog_blob::blob_root(store.store_folder()).exists());
+            held_pins.sort_by(|a, b| a.name.cmp(&b.name));
+            assert!(store.verify().unwrap().ok);
+            store.rebuild().unwrap();
+        } else {
+            store.with_principal("test").catalog_set_pins(PinWriteRequest {
+                agent_id: agent.clone(), pins: held_pins.clone(), request_key: None,
+            }, 3).unwrap();
+        }
 
         let commit = ConsentCommit {
             request: ConsentRequest {
@@ -390,7 +414,7 @@ mod catalog_tests {
                 "requested":"@example/requested-profile"
             })
         );
-        assert_eq!(store.catalog_pins(&agent).unwrap(), vec![held_profile]);
+        assert_eq!(store.catalog_pins(&agent).unwrap(), held_pins);
         assert!(store.catalog_agent_generations(&agent).unwrap().is_empty());
     }
 }

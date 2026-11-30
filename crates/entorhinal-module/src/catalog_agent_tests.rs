@@ -382,6 +382,7 @@ fn kind_slot_pin(
         name: name.into(),
         version: version.into(),
         kind,
+        role: None,
         manifest_sha256: "11".repeat(32),
         archive_sha256: "22".repeat(32),
         publisher_fingerprint: "33".repeat(32),

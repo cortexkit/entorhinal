@@ -2,7 +2,7 @@
 use base64::Engine;
 use entorhinal_catalog::{is_hex, sha256_hex};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const CHUNK_LIMIT: u64 = 1_048_576;
@@ -40,9 +40,8 @@ pub struct BlobStore {
 }
 impl BlobStore {
     pub fn new(store_folder: &Path) -> Result<Self, CatalogError> {
-        let catalog = store_folder.join("catalog");
-        let root = catalog.join("blobs");
-        for path in [&catalog, &root] {
+        let root = entorhinal_core::catalog_blob::blob_root(store_folder);
+        for path in [root.parent().expect("blob store has a parent"), &root] {
             fs::create_dir_all(path)?;
             #[cfg(unix)]
             {
@@ -108,39 +107,8 @@ impl BlobStore {
         Ok(digest)
     }
     pub fn read_verified(&self, digest: &str) -> Result<Vec<u8>, CatalogError> {
-        let path = self.path(digest)?;
-        let metadata = fs::symlink_metadata(&path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                CatalogError::new("blob_unknown", "unknown digest")
-            } else {
-                error.into()
-            }
-        })?;
-        if !metadata.file_type().is_file() {
-            return Err(CatalogError::new("blob_io", "blob is not a regular file"));
-        }
-        let file = fs::File::open(path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                CatalogError::new("blob_unknown", "unknown digest")
-            } else {
-                error.into()
-            }
-        })?;
-        let mut bytes = Vec::new();
-        file.take(10_485_761).read_to_end(&mut bytes)?;
-        if bytes.len() > 10_485_760 {
-            return Err(CatalogError::new(
-                "blob_corrupt",
-                "blob exceeds the archive cap",
-            ));
-        }
-        if sha256_hex(&bytes) != digest {
-            return Err(CatalogError::new(
-                "blob_corrupt",
-                format!("corrupted blob {digest}"),
-            ));
-        }
-        Ok(bytes)
+        entorhinal_core::catalog_blob::read_verified_from_root(&self.root, digest)
+            .map_err(|error| CatalogError::new(error.code, error.message))
     }
     pub fn read_chunk(
         &self,

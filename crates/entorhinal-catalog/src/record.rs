@@ -49,6 +49,68 @@ pub struct Manifest {
     pub files: Vec<File>,
     pub body: Value,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryRole {
+    Project,
+    Agent,
+    Base,
+}
+impl MemoryRole {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "project" => Some(Self::Project),
+            "agent" => Some(Self::Agent),
+            "base" => Some(Self::Base),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Agent => "agent",
+            Self::Base => "base",
+        }
+    }
+}
+
+pub struct MemoryProfileBody<'a> {
+    pub role: MemoryRole,
+    pub default_for: Option<Vec<&'a str>>,
+}
+
+impl Manifest {
+    pub fn memory_profile(&self) -> Result<Option<MemoryProfileBody<'_>>, Refusal> {
+        if self.kind != Kind::MemoryProfile {
+            return Ok(None);
+        }
+        let err = |field| Refusal::field(RefusalCode::ManifestInvalid, field);
+        let role = self.body["role"]
+            .as_str()
+            .and_then(MemoryRole::parse)
+            .ok_or_else(|| err("body.role"))?;
+        let default_for = if let Some(value) = self.body.get("default_for") {
+            let mut seen = BTreeSet::new();
+            let names = value
+                .as_array()
+                .filter(|names| !names.is_empty() && role == MemoryRole::Project)
+                .ok_or_else(|| err("body.default_for"))?
+                .iter()
+                .map(|name| {
+                    name.as_str()
+                        .filter(|name| names::canonical(name) && seen.insert(*name))
+                        .ok_or_else(|| err("body.default_for"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Some(names)
+        } else {
+            None
+        };
+        Ok(Some(MemoryProfileBody { role, default_for }))
+    }
+}
+
 /// Trust is supplied for the already-selected scope. Publication time must be
 /// registry-attested; a compromised key cannot supply its own earlier time.
 pub struct Trust<'a> {
@@ -319,7 +381,10 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             "flows",
             "memory_profile",
         ],
-        Kind::MemoryProfile => return Ok(m),
+        Kind::MemoryProfile => {
+            m.memory_profile()?;
+            return Ok(m);
+        }
     };
     if body.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err(err("body"));

@@ -1689,6 +1689,7 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "user_expertise",
     "user_profile",
     "catalog_pin",
+    "project_pack",
     "catalog_pin_set",
     "member_name",
     "member_box",
@@ -1858,6 +1859,8 @@ pub(crate) fn replay_with_observer(
                 crate::hub_store::replay_membership(tx, &op, &image, position)?;
             } else if op == "catalog.pin" {
                 super::catalog_agent::replay_pin(tx, image)?;
+            } else if op == super::project_pack::SET_OP {
+                super::project_pack::replay(tx, image)?;
             } else if op == crate::user_profile::SET_OP {
                 super::user_profile::replay_user(tx, image)?;
             } else if op.starts_with("agent.") && image["op"] != "project.shared" {
@@ -2031,6 +2034,9 @@ fn replay(
     }
     if op == "catalog.pin" {
         return super::catalog_agent::replay_pin(tx, v);
+    }
+    if op == super::project_pack::SET_OP {
+        return super::project_pack::replay(tx, v);
     }
     if op == crate::user_profile::SET_OP {
         return super::user_profile::replay_user(tx, v);

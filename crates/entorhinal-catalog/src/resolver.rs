@@ -1,5 +1,6 @@
 //! Deterministic, non-backtracking closure resolution with accumulated ranges.
 use crate::{
+    record::MemoryRole,
     semver::{Range, Version},
     status::State,
     Kind,
@@ -134,6 +135,8 @@ pub struct BodyRef {
 pub struct RegistryVersion {
     pub version: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<MemoryRole>,
     pub status: State,
     pub requires: crate::record::Requires,
     #[serde(default)]
@@ -195,6 +198,15 @@ pub enum ResolveError {
         expected: Kind,
         found: Kind,
     },
+    RoleMismatch {
+        detail: RoleMismatch,
+    },
+    KindSlotTaken {
+        #[serde(skip)]
+        first: String,
+        #[serde(skip)]
+        second: String,
+    },
     DelegateMissing {
         contract: String,
     },
@@ -203,6 +215,13 @@ pub enum ResolveError {
         providers: Vec<String>,
     },
 }
+#[derive(Clone, Debug, Serialize)]
+pub struct RoleMismatch {
+    pub package: String,
+    pub role: MemoryRole,
+    pub expected: MemoryRole,
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
@@ -229,6 +248,16 @@ pub fn resolve(
     root: &Root,
     caps: &[String],
     pins: Option<&BTreeMap<String, String>>,
+) -> Result<Resolution, ResolveError> {
+    resolve_with_agent_roots(registry, root, caps, pins, [&root.package])
+}
+
+fn resolve_with_agent_roots<'a>(
+    registry: &BTreeMap<String, Vec<RegistryVersion>>,
+    root: &Root,
+    caps: &[String],
+    pins: Option<&BTreeMap<String, String>>,
+    agent_roots: impl IntoIterator<Item = &'a String>,
 ) -> Result<Resolution, ResolveError> {
     let mut ranges: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::from([(
         root.package.clone(),
@@ -374,6 +403,7 @@ pub fn resolve(
             }
         }
     }
+    check_memory_roles(&picks, agent_roots)?;
     let out: BTreeMap<_, _> = picks
         .iter()
         .map(|(p, v)| (p.clone(), v.version.clone()))
@@ -417,6 +447,58 @@ pub fn resolve(
     };
     Ok(Resolution { picks: out, moves })
 }
+fn check_memory_roles<'a>(
+    picks: &BTreeMap<String, &RegistryVersion>,
+    agent_roots: impl IntoIterator<Item = &'a String>,
+) -> Result<(), ResolveError> {
+    let require_agent_role = |package: &str, role: Option<MemoryRole>| {
+        // Registry entries that predate roles carry kind information only.
+        if let Some(role) = role.filter(|r| *r != MemoryRole::Agent) {
+            return Err(ResolveError::RoleMismatch {
+                detail: RoleMismatch {
+                    package: package.into(),
+                    role,
+                    expected: MemoryRole::Agent,
+                },
+            });
+        }
+        Ok(())
+    };
+    for pick in picks.values() {
+        for reference in &pick.refs {
+            if reference.field == RefField::MemoryProfile {
+                require_agent_role(&reference.package, picks[&reference.package].role)?;
+            }
+        }
+    }
+    // Exact version constraints on retained dependencies do not make them roots.
+    let mut slot = BTreeSet::new();
+    for package in agent_roots {
+        let pick = picks[package];
+        if pick.kind == Kind::MemoryProfile {
+            require_agent_role(package, pick.role)?;
+            if pick.role == Some(MemoryRole::Agent) {
+                slot.insert(package);
+            }
+        }
+        for reference in &pick.refs {
+            if reference.field == RefField::MemoryProfile
+                && picks[&reference.package].role == Some(MemoryRole::Agent)
+            {
+                slot.insert(&reference.package);
+            }
+        }
+    }
+    let mut slot = slot.into_iter();
+    if let (Some(first), Some(second)) = (slot.next(), slot.next()) {
+        return Err(ResolveError::KindSlotTaken {
+            first: first.clone(),
+            second: second.clone(),
+        });
+    }
+    Ok(())
+}
+
 /// Select an unnamed worker provider from the resolved closure, never from the
 /// host registry. Explicitly named providers are checked by the consumer.
 pub fn worker_provider(
@@ -532,6 +614,7 @@ pub fn resolve_roots(
         vec![RegistryVersion {
             version: "0.0.0".into(),
             kind: Kind::Skill,
+            role: None,
             status: State::Available,
             requires: crate::record::Requires {
                 capabilities: vec![],
@@ -540,7 +623,7 @@ pub fn resolve_roots(
             refs: vec![],
         }],
     );
-    match resolve(
+    match resolve_with_agent_roots(
         &input,
         &Root {
             package: SYNTHETIC.into(),
@@ -548,6 +631,7 @@ pub fn resolve_roots(
         },
         caps,
         Some(current_pins),
+        roots.keys(),
     ) {
         Ok(mut result) => {
             result.picks.remove(SYNTHETIC);

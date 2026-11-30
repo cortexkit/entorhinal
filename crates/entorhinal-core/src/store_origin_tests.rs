@@ -115,6 +115,7 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "member_name",
         "workspace_document",
         "catalog_pin",
+        "project_pack",
         "catalog_pin_set",
     ];
     let before: Vec<_> = shared.iter().map(|t| snapshot(&f.store, t)).collect();

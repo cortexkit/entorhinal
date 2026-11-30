@@ -2154,6 +2154,286 @@
           }
         }
       }
+    },
+    {
+      "name": "persona_memory_profile_agent",
+      "note": "a persona's agent pack resolves, and that pack can depend on a base pack",
+      "local_capabilities": [],
+      "registry": {
+        "@x/head": [
+          {
+            "version": "1.0.0",
+            "kind": "persona",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {
+                "@x/memory": "^1"
+              }
+            },
+            "refs": [
+              {
+                "field": "memory_profile",
+                "package": "@x/memory"
+              }
+            ]
+          }
+        ],
+        "@x/memory": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "agent",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {
+                "@x/memory-base": "^1"
+              }
+            }
+          }
+        ],
+        "@x/memory-base": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "base",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            }
+          }
+        ]
+      },
+      "root": {
+        "package": "@x/head",
+        "range": "^1"
+      },
+      "expect": {
+        "ok": true,
+        "picks": {
+          "@x/head": "1.0.0",
+          "@x/memory": "1.0.0",
+          "@x/memory-base": "1.0.0"
+        }
+      }
+    },
+    {
+      "name": "persona_memory_profile_project",
+      "note": "a persona's memory_profile cannot name a project pack even though its kind matches",
+      "local_capabilities": [],
+      "registry": {
+        "@x/head": [
+          {
+            "version": "1.0.0",
+            "kind": "persona",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {
+                "@x/memory": "^1"
+              }
+            },
+            "refs": [
+              {
+                "field": "memory_profile",
+                "package": "@x/memory"
+              }
+            ]
+          }
+        ],
+        "@x/memory": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "project",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            }
+          }
+        ]
+      },
+      "root": {
+        "package": "@x/head",
+        "range": "^1"
+      },
+      "expect": {
+        "ok": false,
+        "refusal": {
+          "code": "role_mismatch",
+          "detail": {
+            "package": "@x/memory",
+            "role": "project",
+            "expected": "agent"
+          }
+        }
+      }
+    },
+    {
+      "name": "persona_memory_profile_base",
+      "note": "a persona's memory_profile cannot place a base pack in its memory slot",
+      "local_capabilities": [],
+      "registry": {
+        "@x/head": [
+          {
+            "version": "1.0.0",
+            "kind": "persona",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {
+                "@x/memory": "^1"
+              }
+            },
+            "refs": [
+              {
+                "field": "memory_profile",
+                "package": "@x/memory"
+              }
+            ]
+          }
+        ],
+        "@x/memory": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "base",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            }
+          }
+        ]
+      },
+      "root": {
+        "package": "@x/head",
+        "range": "^1"
+      },
+      "expect": {
+        "ok": false,
+        "refusal": {
+          "code": "role_mismatch",
+          "detail": {
+            "package": "@x/memory",
+            "role": "base",
+            "expected": "agent"
+          }
+        }
+      }
+    },
+    {
+      "name": "memory_profile_base_root",
+      "note": "a base pack is dependency-only and cannot be installed as an agent root",
+      "local_capabilities": [],
+      "registry": {
+        "@x/memory": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "base",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            }
+          }
+        ]
+      },
+      "root": {
+        "package": "@x/memory",
+        "range": "^1"
+      },
+      "expect": {
+        "ok": false,
+        "refusal": {
+          "code": "role_mismatch",
+          "detail": {
+            "package": "@x/memory",
+            "role": "base",
+            "expected": "agent"
+          }
+        }
+      }
+    },
+    {
+      "name": "memory_profile_agent_slot_taken",
+      "note": "installing another agent pack refuses because the installed persona already fills the agent's memory slot",
+      "local_capabilities": [],
+      "registry": {
+        "@x/head": [
+          {
+            "version": "1.0.0",
+            "kind": "persona",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {
+                "@x/memory": "^1"
+              }
+            },
+            "refs": [
+              {
+                "field": "memory_profile",
+                "package": "@x/memory"
+              }
+            ]
+          }
+        ],
+        "@x/memory": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "agent",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            }
+          }
+        ],
+        "@x/memory-other": [
+          {
+            "version": "1.0.0",
+            "kind": "memory-profile",
+            "role": "agent",
+            "status": "available",
+            "requires": {
+              "capabilities": [],
+              "packages": {}
+            }
+          }
+        ]
+      },
+      "roots": {
+        "@x/head": "^1",
+        "@x/memory-other": "^1"
+      },
+      "subject_roots": [
+        "@x/memory-other"
+      ],
+      "current_pins": {
+        "@x/head": "1.0.0",
+        "@x/memory": "1.0.0"
+      },
+      "synthetic_root": {
+        "requires": {
+          "packages": {
+            "@x/head": "=1.0.0",
+            "@x/memory": "=1.0.0",
+            "@x/memory-other": "^1"
+          }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "refusal": {
+          "code": "kind_slot_taken"
+        }
+      }
     }
   ]
 }

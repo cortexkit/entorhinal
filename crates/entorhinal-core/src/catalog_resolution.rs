@@ -118,17 +118,27 @@ impl RegistryStore {
                         {
                             return Err(refusal("record_mismatch"));
                         }
-                        // Skills and script flows have no cross-kind body references.
-                        // Core serves both kinds through its catalog consumers.
+                        let role = m.memory_profile()
+                            .map_err(|e| CatalogResolveError::Refusal(serde_json::to_value(e).unwrap()))?
+                            .map(|profile| profile.role);
+                        let refs = if m.kind == Kind::Persona {
+                            m.body["memory_profile"].as_str().map(|name| resolver::BodyRef {
+                                field: resolver::RefField::MemoryProfile,
+                                package: name.into(),
+                            }).into_iter().collect()
+                        } else {
+                            vec![]
+                        };
                         registry
                             .entry(r.name.clone())
                             .or_default()
                             .push(RegistryVersion {
                                 version: r.version.clone(),
                                 kind: m.kind,
+                                role,
                                 status: if held.state == entorhinal_catalog::status::State::Revoked && !crate::catalog_agent::status_blocks(&serde_json::to_value(&held).unwrap()) { entorhinal_catalog::status::State::Available } else { held.state },
                                 requires: m.requires.clone(),
-                                refs: vec![],
+                                refs,
                             });
                     }
                     if pins.iter().any(|p| !dependencies.contains_key(&p.name)) {
@@ -155,9 +165,19 @@ impl RegistryStore {
                         }
                         CatalogSubject::UpgradeAll => roots.keys().cloned().collect(),
                     };
+                    let requested = match &subject {
+                        CatalogSubject::Install(spec) | CatalogSubject::Upgrade(spec) => spec.package.as_str(),
+                        CatalogSubject::UpgradeAll => "",
+                    };
                     let resolution =
                         resolver::resolve_roots(&registry, &roots, &subjects, &previous, caps)
                             .map_err(|e| {
+                                if let resolver::ResolveError::KindSlotTaken { first, second } = &e {
+                                    let (held, requested) = if first == requested { (second, first) } else { (first, second) };
+                                    return CatalogResolveError::Refusal(json!({"code":"kind_slot_taken","detail":{
+                                        "kind":Kind::MemoryProfile,"held":held,"requested":requested
+                                    }}));
+                                }
                                 if let resolver::ResolveError::NoMatchingVersion { package: name, ranges } = &e {
                                     let ranges = ranges.iter().map(|r| r.range.parse::<entorhinal_catalog::semver::Range>().expect("validated dependency range")).collect::<Vec<_>>();
                                     let matching = registry.get(name).into_iter().flatten().filter(|v| ranges.iter().all(|range| range.satisfies(&v.version.parse().expect("verified version")))).collect::<Vec<_>>();
@@ -176,6 +196,7 @@ impl RegistryStore {
                             name: name.clone(),
                             version: version.clone(),
                             kind: package.manifest.kind,
+                            role: registry[name].iter().find(|entry| entry.version == *version).and_then(|entry| entry.role),
                             manifest_sha256: package.record.manifest_sha256.clone(),
                             archive_sha256: package.record.archive_sha256.clone(),
                             publisher_fingerprint: key_fingerprint(&package.record.public_key)
@@ -184,12 +205,6 @@ impl RegistryStore {
                             range: roots.get(name).cloned(),
                         });
                     }
-                    let requested = match &subject {
-                        CatalogSubject::Install(spec) | CatalogSubject::Upgrade(spec) => {
-                            spec.package.as_str()
-                        }
-                        CatalogSubject::UpgradeAll => "",
-                    };
                     let slot_conflict =
                         crate::catalog_agent::kind_slot_conflict(&closure, requested);
                     if let Some(conflict) = slot_conflict {
@@ -255,7 +270,11 @@ mod kind_slot_tests {
                     packages: BTreeMap::new(),
                 },
                 files: vec![],
-                body: json!({}),
+                body: if kind == Kind::MemoryProfile {
+                    json!({"role":"agent"})
+                } else {
+                    json!({})
+                },
             },
             canonical_record: String::new(),
         }
