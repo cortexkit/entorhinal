@@ -1,5 +1,6 @@
 Files copied byte for byte from test-vectors/ck-catalog-v1 in https://github.com/cortexkit/prefrontal.
-record.json, resolver.json, README.md, generate.ts and generate.test.ts come from Git commit 5e88294e11375382cb9fce0a6992df72fe271c69 (tag ck-catalog-v1-full-path-fields).
+record.json, resolver.json and generate.test.ts come from Git commit 5e88294e11375382cb9fce0a6992df72fe271c69 (tag ck-catalog-v1-full-path-fields).
+README.md, generate.ts and refusals/ (refusals.json, refusals.test.ts) come from Git commit d67a0e4c6c4dcead9e3535b358f1af8145390d7c (tag ck-catalog-v1-publish-refusals).
 defaults/ (defaults.json, existing-project-keeps-record.json, reference.ts) comes from Git commit 7832941fa0e8cb3795f452aee63f9022f79d2116 (tag ck-catalog-defaults-v1).
 The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.
 To regenerate a vector, use generate.ts from the Git commit that supplied that vector.

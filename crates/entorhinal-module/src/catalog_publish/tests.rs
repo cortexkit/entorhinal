@@ -239,6 +239,7 @@ enum Response {
     BadStatus,
     WrongReply,
     Redirect(String),
+    Refused(String),
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Upload {
@@ -278,6 +279,11 @@ impl Registry {
                         (201, "".into(), reply.to_string())
                     },
                     Response::Redirect(location) => (307, format!("Location: {location}\r\n"), "".into()),
+                    Response::Refused(body) => (
+                        422,
+                        "Content-Type: application/json\r\n".into(),
+                        body,
+                    ),
                     Response::Success => (201, "".into(), success(&upload).to_string()),
                 };
                 socket.write_all(format!("HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).as_bytes()).await.unwrap();
@@ -581,6 +587,46 @@ async fn publish_version_exists_named() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::VersionTaken]).await;
     assert_eq!(f.call().await.unwrap_err().code, "version_exists");
+}
+#[tokio::test]
+async fn publish_refusals_preserve_code_and_field() {
+    // CLOUD's byte-for-byte publish refusals: each reply is a 422
+    // `manifest_invalid` naming the defective field. A member's field uses
+    // `[]` (`files[].path`), a failed container names the container.
+    let refusals: Value = serde_json::from_str(include_str!(
+        "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/refusals/refusals.json"
+    ))
+    .unwrap();
+    assert_eq!(refusals["schema"], "ck-catalog-refusals/v1");
+    let cases = refusals["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let expect_code = case["expect"]["code"].as_str().unwrap();
+        let expect_field = case["expect"]["field"].as_str().unwrap();
+        assert_eq!(expect_code, "manifest_invalid", "{name}");
+        let reply = &case["reply"];
+        assert_eq!(reply["status"], 422, "{name}");
+        let body = reply["body"].as_str().unwrap();
+        // The recorded reply itself decodes to the pinned code and field.
+        let parsed: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed["error"]["code"], expect_code, "{name}");
+        assert_eq!(parsed["error"]["detail"]["field"], expect_field, "{name}");
+        // The publish decoder keeps both on the operator's error.
+        let mut f = Fixture::new(FakeVault::new(), Ok(()));
+        let _registry = f.registry(vec![Response::Refused(body.to_string())]).await;
+        let error = f.call().await.unwrap_err();
+        assert_eq!(error.code, expect_code, "{name}");
+        assert_eq!(
+            error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.get("field"))
+                .and_then(|field| field.as_str()),
+            Some(expect_field),
+            "{name}"
+        );
+    }
 }
 #[tokio::test]
 async fn publish_reply_invalid_outcome_unknown() {

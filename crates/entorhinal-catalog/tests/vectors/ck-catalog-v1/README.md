@@ -34,8 +34,10 @@ prefrontal commit.
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
 | `defaults/defaults.json` | CLOUD's byte-for-byte signed registry defaults vectors, with the key chain, HTTP replies and client refusals. |
 | `defaults/existing-project-keeps-record.json` | Prefrontal's client-only case: a later eligible default does not change a pack the project has already recorded. |
+| `refusals/refusals.json` | CLOUD's byte-for-byte publish-refusal vectors: six 422 `manifest_invalid` replies with the full request and reply. |
+| `refusals/refusals.test.ts` | Pins the six refusal field spellings and their 422 `manifest_invalid` replies. |
 | `generate.ts` | The generator and reference implementations. |
-| `generate.test.ts` | Checks the generated files and the pinned checksum of CLOUD's import. |
+| `generate.test.ts` | Checks the generated files and the pinned checksums of CLOUD's imports. |
 | `defaults/reference.ts` and `defaults/reference.test.ts` | The reference reader and defaults client checks. |
 
 ## Automation packs update (2026-11-13)
@@ -134,16 +136,47 @@ Only `extends` accepts a `builtin:` value. `memory_profile`, `skills`,
 Each standalone `persona_body_cases` entry in `record.json` has a `name`,
 the `body` and `requires` under test, and an `expect` result.
 Each manifest refusal `field` names the full path from the manifest root, such
-as `body.extends` or `requires.packages`.
+as `body.extends` or `requires.packages`. A member's field uses `[]`
+(`files[].path`, `body.scripts[].path`), and a failure of the container names
+the container (`files`, `body.scripts`).
 
 The resolver case carries the built-in in `body.extends`, not in `refs` or
 `requires.packages`. The resolver selects only the root persona.
 
+## Publish refusals
+
+`refusals/refusals.json` is copied without changes from `cortexkit-cloud`
+commit `0350cc8d496855a56c4c624adcacdee08b49559a`, at
+`test-vectors/catalog-refusals-v1/refusals.json`. CLOUD recorded it from the
+real publish handler running under its TEST-ONLY publisher key, so each case
+pins the full request (method, path, the `CK-Record` and `CK-Signature`
+headers, and the archive bytes as base64) and the full reply (status,
+`Content-Type`, body bytes). A refused publish writes nothing, so the vectors
+carry no feed or version rows to check.
+
+Each of the six cases is otherwise valid and signed, with exactly one defect,
+so every reply is a 422 `manifest_invalid` naming the defective field:
+
+- `bad-files-path`: `files[0].path` is `../x`, which escapes the package, so
+  the reply names `files[].path`.
+- `bad-files-sha256`: `files[0].sha256` is not 64 lowercase hex, so the reply
+  names `files[].sha256`.
+- `bad-files-bytes`: `files[0].bytes` is negative, so the reply names
+  `files[].bytes`.
+- `files-not-array`: `files` is not an array, so the reply names `files`.
+- `bad-scripts-path`: `body.scripts[0].path` is not listed in `files`, so the
+  reply names `body.scripts[].path`.
+- `scripts-not-array`: `body.scripts` is not an array, so the reply names
+  `body.scripts`.
+
+`refusals/refusals.test.ts` pins these six spellings against the recorded
+replies.
+
 ## How they were generated
 
 One script writes the local vectors and updates the checksum table with Bun
-and `node:crypto`. It checks the imported CLOUD vector's pinned checksum but
-never rewrites its bytes:
+and `node:crypto`. It checks the imported CLOUD vectors' pinned checksums but
+never rewrites their bytes:
 
 ```sh
 bun test-vectors/ck-catalog-v1/generate.ts          # rewrite the files
@@ -202,4 +235,5 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 | starter-bundle.json | `d8ad7a8e1036d642a56ad2fd84db08d6a229b4106fbb5bf27e4675578af39108` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
 | defaults/defaults.json | `21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96` |
+| refusals/refusals.json | `7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a` |
 <!-- sha256:end -->

@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "92f8dcdcd6e93477c323e953887905e95c066bdaf22e7c3aa2b4d6920961c71e"
+        "e51c0e4f5db8a302cb6ae426ac4487b0884a683bcb3267a2894c81de1e34e618"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -198,24 +198,25 @@ fn reproduce_readme() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 9);
+    assert_eq!(checked, 10);
 }
 #[test]
 fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "7b30a055045dce434104969c4573e22d3b98f19732655614ab04a0220596fd5c"
+        "c7d372f22cec9ef500d2b866a468f916bb48fbff264fdf869a1115e17275c8da"
     );
-    assert!(String::from_utf8(bytes)
-        .unwrap()
-        .contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
+    assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
+    assert!(text.contains("ck-catalog-v1-publish-refusals"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "8ed6a1b04744c96d0279c09b3cd675d22a51b98d29de1228d85c0db653aa690e"
+        "fb6568decb4fd1f7b11da17d57dc1d04c289f40f17e94cea6d51ab033afd768f"
     );
 }
 #[test]
