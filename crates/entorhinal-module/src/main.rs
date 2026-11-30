@@ -798,6 +798,7 @@ const MUTATING_METHODS: &[&str] = &[
     "agent.set_avatar",
     "agent.set_github_identity",
     "agent.dispose",
+    "agent.dispose_many",
     "agent.merge",
     "agent.import",
     "agent.register_session",
@@ -945,11 +946,12 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
                 "agent.repair_workspaces requires the operator (ck), with confirmation",
             ));
         }
-        if method == "agent.apply_avatar_manifest" && !matches!(principal, Some(Principal::Direct))
+        if matches!(method, "agent.apply_avatar_manifest" | "agent.dispose_many")
+            && !matches!(principal, Some(Principal::Direct))
         {
             return Err(HandlerError::new(
                 "direct_caller_required",
-                "agent.apply_avatar_manifest requires the operator (ck), with confirmation",
+                format!("{method} requires the operator (ck), with confirmation"),
             ));
         }
         return match principal {
@@ -1688,6 +1690,8 @@ impl ProjectsHandler {
         let result = if request.method == "agent.apply_avatar_manifest" {
             self.apply_avatar_manifest(request.params, key, received)
                 .await
+        } else if request.method == "agent.dispose_many" {
+            self.dispose_many(request.params, key, received).await
         } else if request.method == catalog_publish::PUBLISH {
             self.catalog_publish(request.params, key, received).await
         } else if request.method == catalog_seed::SEED {
@@ -2914,6 +2918,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.set_avatar" => "Set an agent's avatar. Accepted only from the executive.",
         "agent.set_github_identity" => "Bind or clear an agent's GitHub identity. Accepted only from the executive.",
         "agent.dispose" => "Retire an agent; its id stays reserved. Executive or Direct with operator confirmation.",
+        "agent.dispose_many" => "Retire up to 50 agents with one operator confirmation. Direct only. Already retired or merged agents are reported without writing; live agents write separate agent.dispose entries.",
         "agent.merge" => "Merge one agent into another and retire the source. Accepted only from the executive.",
         "agent.import" => "Import the executive's agent registry once, at cutover. Accepted only from the executive.",
         "agent.register_session" => "Bind an agent's session reference to its host session, optionally recording whether its agent can reach the network (yes, no or unknown). Accepted only from the provider of agent-orchestrator/v1 or agent-host/v1.",
@@ -3592,6 +3597,7 @@ mod tests {
                 *method,
                 "agent.repair_workspaces"
                     | "agent.apply_avatar_manifest"
+                    | "agent.dispose_many"
                     | "workspace.set_document"
             ) {
                 assert_eq!(executive.unwrap_err().code, "direct_caller_required");
@@ -3615,6 +3621,7 @@ mod tests {
                         *method,
                         "agent.repair_workspaces"
                             | "agent.apply_avatar_manifest"
+                            | "agent.dispose_many"
                             | "workspace.set_document"
                     ) {
                         "direct_caller_required"

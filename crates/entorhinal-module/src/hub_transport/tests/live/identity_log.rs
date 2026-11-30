@@ -681,6 +681,7 @@ mod epochs;
 mod hub_join;
 mod hub_move;
 mod residence;
+mod retirement;
 
 #[tokio::test(flavor = "current_thread")]
 async fn hub_tail_sql_does_not_delay_runtime_timer() {

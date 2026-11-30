@@ -1438,6 +1438,7 @@ mod tests {
 enum Write {
     PlacementBackfill(entorhinal_core::placement::BackfillRequest),
     ManifestAvatar(Arc<agent_ops::AvatarBatchApproval>, usize),
+    Retire(Arc<agent_ops::RetirementBatchApproval>, usize),
     CatalogInstall(String, Box<entorhinal_core::agent::consent::ConsentCommit>),
     Consent(
         entorhinal_core::agent::consent::ConsentWrite,
@@ -1550,6 +1551,9 @@ impl Write {
             Self::PlacementBackfill(r) => r.request_key.as_deref(),
             Self::User(req) => return store.probe_user_set(req).map_err(Into::into),
             Self::ManifestAvatar(approval, index) => return approval.probe(store, *index),
+            Self::Retire(approval, index) => {
+                return Ok(approval.plan.probe_entry(store, *index)?)
+            }
             Self::Consent(_, commit) | Self::CatalogInstall(_, commit) => {
                 let row = store.consent_request(&commit.request.identity)?;
                 if let Some(row) = row {
@@ -1605,6 +1609,7 @@ impl Write {
             Self::PlacementBackfill(r) => writer.placement_backfill(r, now),
             Self::User(req) => writer.user_set(req, now, approval),
             Self::ManifestAvatar(approval, index) => return approval.apply(store, index, now),
+            Self::Retire(approval, index) => return approval.apply(store, index, now),
             Self::CatalogInstall(id, commit) => {
                 return writer
                     .with_consent_commit(*commit)
@@ -1811,6 +1816,25 @@ impl ProjectsHandler {
             key,
             Instant::now(),
             Some(Write::ManifestAvatar(approval, index)),
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn retirement_entry_wait(
+        &self,
+        approval: Arc<agent_ops::RetirementBatchApproval>,
+        index: usize,
+        key: RouteKey,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.write_wait_inner(
+            WireRequest {
+                method: "agent.dispose".into(),
+                params: Value::Null,
+            },
+            key,
+            Instant::now(),
+            Some(Write::Retire(approval, index)),
             None,
         )
         .await
@@ -2565,6 +2589,12 @@ fn hub_request(
     if let Write::ManifestAvatar(approval, index) = write {
         let (key, digest) = approval.entry_hub_request(*index).ok_or_else(|| {
             HandlerError::new("invalid_request", "manifest entry has no request key")
+        })?;
+        return Ok((Some(key.to_owned()), digest.to_owned()));
+    }
+    if let Write::Retire(approval, index) = write {
+        let (key, digest) = approval.plan.entry_hub_request(*index).ok_or_else(|| {
+            HandlerError::new("invalid_request", "retirement entry has no request key")
         })?;
         return Ok((Some(key.to_owned()), digest.to_owned()));
     }

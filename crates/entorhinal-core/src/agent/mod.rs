@@ -14,6 +14,7 @@ mod journal;
 pub mod limits;
 mod names;
 mod reads;
+pub mod retirement;
 pub mod schema;
 mod store;
 mod validate;

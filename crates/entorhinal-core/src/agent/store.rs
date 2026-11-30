@@ -1070,7 +1070,32 @@ impl JournalWriter<'_> {
         agent_id: Option<&str>,
         approval: Option<&OperatorApproval>,
     ) -> Result<Vec<u8>, AgentMutationError> {
-        self.run_agent_mutation(op, params, now, agent_id, approval, None)
+        self.run_agent_mutation(
+            op,
+            params,
+            now,
+            agent_id,
+            approval.map(MutationApproval::Single),
+            None,
+        )
+    }
+
+    /// Retire one approved agent through the ordinary single-agent write.
+    pub fn apply_retirement_entry(
+        &self,
+        plan: &super::retirement::RetirementPlan,
+        index: usize,
+        approval: &OperatorApproval,
+        now: i64,
+    ) -> Result<Vec<u8>, AgentMutationError> {
+        self.run_agent_mutation(
+            super::retirement::DISPOSE,
+            plan.entry_params(index)?,
+            now,
+            None,
+            Some(MutationApproval::Retirement(plan, approval)),
+            None,
+        )
     }
 
     fn run_agent_mutation(
@@ -1079,17 +1104,24 @@ impl JournalWriter<'_> {
         params: Value,
         now: i64,
         agent_id: Option<&str>,
-        approval: Option<&OperatorApproval>,
+        approval: Option<MutationApproval<'_>>,
         initial_labels: Option<&[String]>,
     ) -> Result<Vec<u8>, AgentMutationError> {
         if op == super::carry::REPAIR_METHOD {
-            return self.repair_agent_workspaces(params, now, approval);
+            let single = approval.map(|approval| match approval {
+                MutationApproval::Single(approval) => approval,
+                MutationApproval::Retirement(..) => unreachable!("retirement writes agent.dispose"),
+            });
+            return self.repair_agent_workspaces(params, now, single);
         }
         let request = Mutation::decode(op, params)?;
         let (_, actor) = request.meta();
         let key = required_key(&request)?;
         self.mutation_with_error(op, Some(key), |tx| {
             require_cutover(tx)?;
+            if let Some(MutationApproval::Retirement(plan, approval)) = approval {
+                plan.check(tx, approval)?;
+            }
             let mut prepared = validate(tx, &request, now)?;
             if prepared.previous.is_none() && prepared.row.avatar.is_none() {
                 if let Some(avatar) = &self.create_avatar {
@@ -1113,7 +1145,7 @@ impl JournalWriter<'_> {
                     )?;
                 }
             }
-            if let Some(approval) = approval {
+            if let Some(MutationApproval::Single(approval)) = approval {
                 if summary(tx, &request, &prepared)? != approval.summary {
                     return Err(AgentMutationError::new(
                         "operator_approval_stale",
@@ -1151,6 +1183,11 @@ impl JournalWriter<'_> {
             Ok(action)
         })
     }
+}
+
+enum MutationApproval<'a> {
+    Single(&'a OperatorApproval),
+    Retirement(&'a super::retirement::RetirementPlan, &'a OperatorApproval),
 }
 
 #[cfg(test)]

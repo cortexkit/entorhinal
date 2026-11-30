@@ -5,6 +5,7 @@
 //! one-time import that hands agent identity over from core, and every
 //! identity rule.
 
+use entorhinal_core::agent::retirement::{RetirementPlan, DISPOSE_MANY};
 use entorhinal_core::agent::AgentMutationError;
 use entorhinal_core::agent::{AvatarManifestPlan, OperatorApproval};
 use serde_json::Value;
@@ -29,6 +30,7 @@ pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
     "agent.create",
     "agent.rename",
     "agent.dispose",
+    DISPOSE_MANY,
     "agent.update_tag",
     "agent.set_labels",
 ];
@@ -175,6 +177,7 @@ pub(super) const MUTATING_METHODS: &[&str] = &[
     "agent.set_avatar",
     "agent.set_github_identity",
     "agent.dispose",
+    DISPOSE_MANY,
     "agent.merge",
     "agent.import",
 ];
@@ -209,21 +212,7 @@ impl ProjectsHandler {
             return self.attach_incarnation(super::encode_result(report)?);
         }
         let summary = plan.summary()?;
-        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
-        if !self.route_admissions().contains_key(&key) {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        let deadline = received + std::time::Duration::from_secs(270);
-        tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = tokio::time::timeout_at(deadline, self.operator_confirmer.confirm_operator(&summary, key)) => {
-                result.map_err(|_|HandlerError::from(OperatorConfirmError::Declined))??;
-            }
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(OperatorConfirmError::Declined.into());
-        }
+        let guard = self.confirm_agent_batch(&summary, key, received).await?;
         // AvatarBatchApproval authorizes the individual avatar writes below;
         // create it only after the operator has approved the complete plan.
         let approval = Arc::new(AvatarBatchApproval {
@@ -255,6 +244,77 @@ impl ProjectsHandler {
                 .push(reply["result"]["agent"].clone());
             report["remaining"].as_array_mut().unwrap().remove(0);
             report["applied"] = serde_json::json!(report["written"].as_array().unwrap().len());
+            report["generation"] = reply["result"]["generation"].clone();
+        }
+        self.attach_incarnation(super::encode_result(report)?)
+    }
+
+    async fn confirm_agent_batch(
+        &self,
+        summary: &str,
+        key: RouteKey,
+        received: tokio::time::Instant,
+    ) -> Result<ConfirmationGuard, HandlerError> {
+        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        if !self.route_admissions().contains_key(&key) {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        let deadline = received + std::time::Duration::from_secs(270);
+        tokio::select! {
+            biased;
+            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+            result = tokio::time::timeout_at(deadline, self.operator_confirmer.confirm_operator(summary, key)) => {
+                result.map_err(|_|HandlerError::from(OperatorConfirmError::Declined))??;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        Ok(guard)
+    }
+
+    pub(super) async fn dispose_many(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: tokio::time::Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let admission = self.admission_for(key);
+        super::refuse_flow_write(DISPOSE_MANY, admission.flow_id.as_deref())?;
+        if !matches!(admission.principal, Some(subc_protocol::Principal::Direct)) {
+            super::authorize_write(DISPOSE_MANY, admission.principal.as_ref())?;
+        }
+        let store = self.with_store(|s| Ok(s.clone()))?;
+        let plan = store.plan_retirement(params)?;
+        let pending = plan.pending();
+        let mut report = plan.report();
+        if pending.is_empty() {
+            return self.attach_incarnation(super::encode_result(report)?);
+        }
+        let summary = plan.summary();
+        let guard = self.confirm_agent_batch(&summary, key, received).await?;
+        let approved = Arc::new(RetirementBatchApproval {
+            plan,
+            approval: OperatorApproval::new(summary),
+        });
+        // A stale refusal recorded after a hub compare-and-swap race remains
+        // the answer for that entry key. A fresh batch skips already-gone agents.
+        for index in pending {
+            let result = if *guard.cancelled.borrow() || !self.route_admissions().contains_key(&key)
+            {
+                Err(OperatorConfirmError::Declined.into())
+            } else {
+                self.retirement_entry_wait(approved.clone(), index, key)
+                    .await
+            };
+            let bytes = result.map_err(|mut error| {
+                error.detail = Some(serde_json::json!({"batch":report,"cause":error.detail}));
+                error
+            })?;
+            let reply: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| HandlerError::new("decode_failed", e.to_string()))?;
+            report["agents"][index]["status"] = serde_json::json!("retired");
+            report["agents"][index]["gone"] = reply["result"]["gone"].clone();
             report["generation"] = reply["result"]["generation"].clone();
         }
         self.attach_incarnation(super::encode_result(report)?)
@@ -327,6 +387,27 @@ impl AvatarBatchApproval {
             .with_principal("direct")
             .apply_avatar_manifest_entry(&self.plan, index, &self.approval, now)
             .map_err(Into::into)
+    }
+}
+
+pub(super) struct RetirementBatchApproval {
+    pub(super) plan: RetirementPlan,
+    approval: OperatorApproval,
+}
+
+impl RetirementBatchApproval {
+    pub(super) fn apply(
+        &self,
+        store: &entorhinal_core::RegistryStore,
+        index: usize,
+        now: i64,
+    ) -> Result<Vec<u8>, HandlerError> {
+        Ok(store.with_principal("direct").apply_retirement_entry(
+            &self.plan,
+            index,
+            &self.approval,
+            now,
+        )?)
     }
 }
 
@@ -420,6 +501,62 @@ pub(crate) mod tests {
             panic!("expected response")
         };
         serde_json::from_slice::<Value>(&body).unwrap()["result"].clone()
+    }
+
+    #[tokio::test]
+    async fn retirement_batch_prechecks_every_id_before_prompting_or_writing() {
+        let mut f = Fixture::new();
+        f.cut_over();
+        let id = f.create("Ada", "ada");
+        let confirmer = Arc::new(ManifestConfirm(Mutex::default()));
+        f.handler.operator_confirmer = confirmer.clone();
+        let before = f.head();
+        let missing = "agent_9999999999999999";
+        for (ids, code, message) in [
+            (json!([id, missing]), "unknown_agent", missing),
+            (json!([id, id]), "invalid_request", id.as_str()),
+            (json!([]), "invalid_request", "1 to 50"),
+            (json!(vec![&id; 51]), "invalid_request", "1 to 50"),
+        ] {
+            let params = json!({"agent_ids":ids,"request_key":"precheck"});
+            let error = wire_error(served(&f, DIRECT, DISPOSE_MANY, params).await);
+            assert_eq!(error.code, code);
+            assert!(error.message.contains(message), "{error:?}");
+        }
+        assert!(confirmer.0.lock().unwrap().is_empty());
+        assert_eq!(f.head(), before);
+    }
+
+    #[tokio::test]
+    async fn retirement_batch_all_gone_reports_retired_and_merged_without_prompting() {
+        let mut f = Fixture::new();
+        f.cut_over();
+        let retired = f.create("Ada", "ada");
+        let merged = f.create("Grace", "grace");
+        let target = f.create("Emmy", "emmy");
+        f.success(
+            "agent.dispose",
+            json!({"agent_id":retired,"request_key":"retired"}),
+        );
+        f.success(
+            "agent.merge",
+            json!({"agent_id":merged,"into_agent_id":target,"request_key":"merged"}),
+        );
+        let confirmer = Arc::new(ManifestConfirm(Mutex::default()));
+        f.handler.operator_confirmer = confirmer.clone();
+        let before = f.head();
+        let params = json!({"agent_ids":[merged, retired],"request_key":"all-gone"});
+        let reply = served_value(served(&f, DIRECT, DISPOSE_MANY, params).await);
+        let agents = reply["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 2);
+        assert_eq!(agents[0]["agent_id"], merged);
+        assert_eq!(agents[0]["status"], "already retired");
+        assert_eq!(agents[0]["gone"]["reason"], "merged");
+        assert_eq!(agents[1]["agent_id"], retired);
+        assert_eq!(agents[1]["status"], "already retired");
+        assert_eq!(agents[1]["gone"]["reason"], "deleted");
+        assert!(confirmer.0.lock().unwrap().is_empty());
+        assert_eq!(f.head(), before);
     }
 
     struct ManifestDecline;
@@ -720,7 +857,7 @@ pub(crate) mod tests {
             if route == DIRECT
                 && matches!(
                     method,
-                    "agent.repair_workspaces" | "agent.apply_avatar_manifest"
+                    "agent.repair_workspaces" | "agent.apply_avatar_manifest" | DISPOSE_MANY
                 )
             {
                 return tokio::runtime::Builder::new_current_thread()
@@ -742,7 +879,7 @@ pub(crate) mod tests {
             let body = match self.outcome(
                 if matches!(
                     method,
-                    "agent.repair_workspaces" | "agent.apply_avatar_manifest"
+                    "agent.repair_workspaces" | "agent.apply_avatar_manifest" | DISPOSE_MANY
                 ) {
                     DIRECT
                 } else {
@@ -795,6 +932,7 @@ pub(crate) mod tests {
                 }
                 "agent.set_github_identity" => json!({"agent_id":A,"github_identity":null}),
                 "agent.dispose" => json!({"agent_id":A}),
+                DISPOSE_MANY => json!({"agent_ids":[A]}),
                 "agent.merge" => json!({"agent_id":A,"into_agent_id":"agent_0000000000000002"}),
                 "agent.import" => json!({"snapshot_path":self.root.join("snapshot.db")}),
                 _ => panic!("not a mutation: {method}"),
@@ -981,7 +1119,11 @@ pub(crate) mod tests {
             json!({"agent_id":source,"into_agent_id":target,"request_key":"committed-agent.merge"});
         let result = f.success("agent.merge", params.clone());
         committed.push(("agent.merge", params, result));
-        assert_eq!(committed.len(), 11);
+        let retire = f.create("Batch retire target", "batch-retire-target");
+        let params = json!({"agent_ids":[retire],"request_key":"committed-agent.dispose_many"});
+        let result = f.success(DISPOSE_MANY, params.clone());
+        committed.push((DISPOSE_MANY, params, result));
+        assert_eq!(committed.len(), 12);
         committed
     }
 
@@ -1028,7 +1170,10 @@ pub(crate) mod tests {
         for method in MUTATING_METHODS {
             if !matches!(
                 *method,
-                "agent.import" | "agent.repair_workspaces" | "agent.apply_avatar_manifest"
+                "agent.import"
+                    | "agent.repair_workspaces"
+                    | "agent.apply_avatar_manifest"
+                    | DISPOSE_MANY
             ) {
                 f.refusal(
                     OPERATOR,
@@ -1049,7 +1194,9 @@ pub(crate) mod tests {
                     if principal == Some(reserved(WRITER_MODULE))
                         && !matches!(
                             *method,
-                            "agent.repair_workspaces" | "agent.apply_avatar_manifest"
+                            "agent.repair_workspaces"
+                                | "agent.apply_avatar_manifest"
+                                | DISPOSE_MANY
                         )
                     {
                         assert!(f.handler.admit(method, CALLER).is_ok());
@@ -1057,7 +1204,7 @@ pub(crate) mod tests {
                     }
                     let code = if matches!(
                         *method,
-                        "agent.repair_workspaces" | "agent.apply_avatar_manifest"
+                        "agent.repair_workspaces" | "agent.apply_avatar_manifest" | DISPOSE_MANY
                     ) && principal != Some(Principal::Direct)
                     {
                         "direct_caller_required"
@@ -1109,7 +1256,7 @@ pub(crate) mod tests {
             for method in MUTATING_METHODS {
                 let route = if matches!(
                     *method,
-                    "agent.repair_workspaces" | "agent.apply_avatar_manifest"
+                    "agent.repair_workspaces" | "agent.apply_avatar_manifest" | DISPOSE_MANY
                 ) {
                     DIRECT
                 } else {
