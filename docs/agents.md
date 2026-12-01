@@ -77,8 +77,11 @@ value.
 The avatar owner's `avatar-export --mint-genomes` tool produces a JSON array:
 each entry has exactly `agent_id`, `avatar_genome`, `avatar_type` and
 `avatar_version`. Entorhinal uses the supplied genome unchanged.
-`avatar_type` names the avatar type; `creature.wild` versions 1 and 2 use the
-same 16,384-byte genome layout (32,768 hex characters).
+`avatar_type` names the avatar type. Supported types are `creature.classic`
+(2,048 hex characters) and the wild family, each a 16,384-byte genome
+(32,768 hex characters): `creature.wild` (versions 1 and 2 share this layout),
+`creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`,
+`creature.knitted-toys`, `creature.small-robots` and `creature.drawn-heads`.
 The type and version belong to each entry, not to the whole file.
 
 ```sh

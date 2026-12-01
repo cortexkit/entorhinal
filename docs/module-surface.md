@@ -500,7 +500,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.rename` | mutate | Rename an agent. |
 | `agent.update_tag` | mutate | Change an agent's tag. |
 | `agent.set_labels` | mutate | Replace an agent's labels. |
-| `agent.set_avatar` | mutate | Set an agent's avatar. |
+| `agent.set_avatar` | mutate | Set an agent's avatar. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). |
 | `agent.set_github_identity` | mutate | Bind or clear an agent's GitHub identity. |
 | `agent.dispose` | mutate | Retire an agent; its id stays reserved. |
 | `agent.dispose_many` | mutate | Retire several live agents with one confirmation; report already-retired agents without writing. |

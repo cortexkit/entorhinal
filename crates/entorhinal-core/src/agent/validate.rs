@@ -208,13 +208,24 @@ pub fn decode_github_identity(value: Value) -> Result<Option<GithubIdentity>, Ag
 /// Return the fixed genome length, in hex characters, for each supported avatar
 /// type, refusing unknown types rather than guessing their layout. Each type
 /// reads its own byte layout, so a genome minted for one type must never be
-/// stored under another; the differing lengths refuse that on sight.
+/// stored under another; the differing lengths refuse that on sight, except
+/// inside the wild family below, which shares one 16,384-byte genome layout
+/// across types so switching types keeps the same genome.
 /// A `creature.classic` genome is 1,024 bytes. A `creature.wild` genome is
 /// 16,384 bytes, the wild format's fixed genome size.
 fn avatar_layout_hex_chars(avatar_type: &str) -> Result<usize, AgentRegistryError> {
+    // Type name strings copied from the avatar library (`cortexkit-avatar`
+    // root constants WILD_PLUS, SPROUTS, PIXEL_CRITTERS, KNITTED_TOYS,
+    // SMALL_ROBOTS, DRAWN_HEADS); no dependency is added for them.
     match avatar_type {
         "creature.classic" => Ok(2048),
-        "creature.wild" => Ok(32_768),
+        "creature.wild"
+        | "creature.wild-plus"
+        | "creature.sprouts"
+        | "creature.pixel-critters"
+        | "creature.knitted-toys"
+        | "creature.small-robots"
+        | "creature.drawn-heads" => Ok(32_768),
         _ => Err(AgentRegistryError::invalid_request(format!(
             "unknown avatar type '{avatar_type}'"
         ))),
@@ -480,6 +491,29 @@ mod tests {
         );
     }
 
+    // The six newer creature types share the wild 16,384-byte genome layout:
+    // each accepts a 32,768-character genome and refuses a classic-length one.
+    // Type names match the avatar library's root constants.
+    #[test]
+    fn avatar_new_creature_types_share_wild_length() {
+        for avatar_type in [
+            "creature.wild-plus",
+            "creature.sprouts",
+            "creature.pixel-critters",
+            "creature.knitted-toys",
+            "creature.small-robots",
+            "creature.drawn-heads",
+        ] {
+            assert_eq!(
+                validate_agent_avatar(&"a".repeat(32_768), Some(avatar_type)),
+                Ok(()),
+                "{avatar_type}"
+            );
+            let error = validate_agent_avatar(&"a".repeat(2048), Some(avatar_type)).unwrap_err();
+            assert_eq!(error.code(), "invalid_request", "{avatar_type}");
+        }
+    }
+
     // Even a correctly sized genome requires an explicit type so its layout is
     // known; omitting the type refuses invalid_request.
     // Source: prefrontal 873870be8,
@@ -502,6 +536,12 @@ mod tests {
     fn avatar_unknown_type_refuses_invalid_request() {
         assert_eq!(
             validate_agent_avatar(&"a".repeat(2048), Some("unknown"))
+                .unwrap_err()
+                .code(),
+            "invalid_request"
+        );
+        assert_eq!(
+            validate_agent_avatar(&"a".repeat(32_768), Some("unknown"))
                 .unwrap_err()
                 .code(),
             "invalid_request"
