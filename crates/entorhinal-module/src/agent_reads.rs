@@ -2015,6 +2015,14 @@ mod tests {
             operations.len(),
             expected_queries.len() + expected_mutations.len()
         );
+        let avatar = operations
+            .iter()
+            .find(|op| op["name"] == "agent.set_avatar")
+            .unwrap();
+        assert_eq!(
+            avatar["description"],
+            "Set an agent's avatar through the executive, or Direct with operator confirmation."
+        );
         assert_eq!(
             manifest["capabilities"]["provides"],
             json!([

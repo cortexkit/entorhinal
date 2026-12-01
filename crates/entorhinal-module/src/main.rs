@@ -1171,8 +1171,8 @@ impl ProjectsHandler {
     /// here only from the executive (`reserved:prefrontal`): every local
     /// process, including an agent's shell, reaches entorhinal as `Direct`.
     /// The one way a `Direct` caller writes agent identity is `write_wait`,
-    /// which, for five methods only, asks the operator to approve the exact
-    /// write at a presence prompt first. Nothing else skips this refusal.
+    /// which asks the operator to approve confirmable methods at a presence
+    /// prompt first. Nothing else skips this refusal.
     /// Enabling the identity log is reserved to an unscoped operator route.
     /// `agent.register_session` is admitted only from the module the daemon
     /// names as the sole provider of a session capability. Only the asynchronous
@@ -2962,7 +2962,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.rename" => "Rename an agent through the executive, or Direct with operator confirmation.",
         "agent.update_tag" => "Change an agent's tag through the executive, or Direct with operator confirmation.",
         "agent.set_labels" => "Replace an agent's labels through the executive, or Direct with operator confirmation.",
-        "agent.set_avatar" => "Set an agent's avatar. Accepted only from the executive.",
+        "agent.set_avatar" => "Set an agent's avatar through the executive, or Direct with operator confirmation.",
         "agent.set_github_identity" => "Bind or clear an agent's GitHub identity. Accepted only from the executive.",
         "agent.dispose" => "Retire an agent; its id stays reserved. Executive or Direct with operator confirmation.",
         "agent.dispose_many" => "Retire up to 50 agents with one operator confirmation. Direct only. Already retired or merged agents are reported without writing; live agents write separate agent.dispose entries.",

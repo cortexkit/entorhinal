@@ -468,7 +468,7 @@ mod tests {
             // neither its observation marker nor a generation is committed.
             let mut observed = None;
             let result = f.store().apply_entry("fixture.inspect", "{}", "test", None, |tx| {
-                observed = Some(tx.prepare("SELECT seq,op,payload_json,actor,request_key,created_at,principal FROM registry_journal WHERE op IN ('agent.create','agent.rename','agent.dispose','agent.update_tag','agent.set_labels') ORDER BY seq")?
+                observed = Some(tx.prepare("SELECT seq,op,payload_json,actor,request_key,created_at,principal FROM registry_journal WHERE op IN ('agent.create','agent.rename','agent.dispose','agent.update_tag','agent.set_labels','agent.set_avatar') ORDER BY seq")?
                     .query_map([], |r| Ok(entorhinal_core::JournalEntry { seq:r.get(0)?,op:r.get(1)?,payload_json:r.get(2)?,actor:r.get(3)?,request_key:r.get(4)?,created_at:r.get(5)?,principal:r.get(6)? }))?
                     .collect::<Result<Vec<_>,_>>()?);
                 tx.execute_batch("SELECT fixture_observation_rollback;")
@@ -506,11 +506,16 @@ mod tests {
                     "agent.set_labels",
                     json!({"agent_id":id,"labels":[],"request_key":"none"}),
                 ),
+                ("agent.set_avatar", avatar(id, 'a', "avatar")),
                 (
                     "agent.dispose",
                     json!({"agent_id":id,"request_key":"dispose"}),
                 ),
             ]
+        }
+
+        fn avatar(id: &str, fill: char, key: &str) -> Value {
+            json!({"agentId":id,"type":"creature.classic","genome":fill.to_string().repeat(2048),"version":2,"request_key":key})
         }
 
         #[tokio::test]
@@ -537,6 +542,7 @@ mod tests {
                     format!("set tag of agent \"Grace\" ({target:?}) to \"q\\\"\\\\\\né\""),
                     format!("set labels of agent \"Grace\" ({target:?}) to \"one\", \"é\""),
                     format!("set labels of agent \"Grace\" ({target:?}) to none"),
+                    "Change the avatar of \"Grace\" to creature.classic?".into(),
                     format!("retire agent \"Grace\" ({target:?})"),
                 ];
                 assert_eq!(
@@ -547,7 +553,7 @@ mod tests {
                         .collect::<Vec<_>>()
                 );
                 let journal = rows(&f);
-                assert_eq!(journal.len(), 6);
+                assert_eq!(journal.len(), 7);
                 for row in &journal {
                     assert_eq!(row.principal.as_deref(), Some("direct"));
                     let payload: Value = serde_json::from_str(&row.payload_json).unwrap();
@@ -974,12 +980,7 @@ mod tests {
                 .all(|r| r.principal.as_deref() == Some("reserved:prefrontal")
                     && !r.payload_json.contains("operator_confirmed")));
             let before = image(&f);
-            for op in [
-                "agent.set_avatar",
-                "agent.set_github_identity",
-                "agent.merge",
-                "agent.import",
-            ] {
+            for op in ["agent.set_github_identity", "agent.merge", "agent.import"] {
                 assert_eq!(
                     ready(write(&f, op, Value::Null)).unwrap_err().code,
                     "direct_identity_write_not_admitted"
@@ -1018,6 +1019,57 @@ mod tests {
             assert_eq!(
                 before["snapshot"]["claims"],
                 image(&f)["snapshot"]["claims"]
+            );
+        }
+
+        #[tokio::test]
+        async fn direct_avatar_refuses_stale_approval_and_executive_does_not_prompt() {
+            let mut f = Fixture::new("avatar-stale-approval");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            let target = id(&f.call("agent.create", new_request("create")).await.unwrap());
+            let params = avatar(&target, 'a', "direct-avatar");
+            let mut waiting = Box::pin(f.call_on(DIRECT, "agent.set_avatar", params));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+
+            // The executive can change the avatar while the prompt is unanswered.
+            let exec = avatar(&target, 'b', "executive-avatar");
+            ready(f.call("agent.set_avatar", exec.clone())).unwrap();
+            assert_eq!(
+                f.store()
+                    .agent_row(&target)
+                    .unwrap()
+                    .unwrap()
+                    .avatar
+                    .unwrap()
+                    .genome,
+                exec["genome"].as_str().unwrap()
+            );
+            let after_executive = image(&f);
+            prompt.answer(0);
+            assert_eq!(waiting.await.unwrap_err().code, "operator_approval_stale");
+            assert_eq!(image(&f), after_executive);
+            assert_eq!(prompt.count(), 1);
+        }
+
+        #[tokio::test]
+        async fn direct_avatar_summary_uses_id_when_the_escaped_name_does_not_fit() {
+            let mut f = Fixture::new("avatar-summary-fallback");
+            let prompt = Prompt::new(Some(Ok(())));
+            direct(&mut f, prompt.clone());
+            let mut create = new_request("create");
+            create["name"] = json!("\u{e000}".repeat(24));
+            let target = id(&f.call("agent.create", create).await.unwrap());
+            f.call_on(DIRECT, "agent.set_avatar", avatar(&target, 'a', "avatar"))
+                .await
+                .unwrap();
+            assert_eq!(
+                prompt.calls.lock().unwrap().as_slice(),
+                [(
+                    format!("Change the avatar of {target:?} to creature.classic?"),
+                    DIRECT
+                )]
             );
         }
 
@@ -2411,7 +2463,7 @@ impl ProjectsHandler {
                 )
                 .await?
             };
-            let summary = match precheck {
+            let (summary, avatar_generation) = match precheck {
                 AgentPrecheck::Cached(body) => {
                     return if request.method.starts_with("agent.") {
                         self.attach_incarnation(body)
@@ -2419,9 +2471,13 @@ impl ProjectsHandler {
                         Ok(body)
                     }
                 }
-                AgentPrecheck::Ready(summary) => Some(summary),
+                AgentPrecheck::Ready(summary) => (Some(summary), None),
+                AgentPrecheck::Avatar {
+                    summary,
+                    agent_generation,
+                } => (Some(summary), Some(agent_generation)),
                 // A confirmable method whose precheck found nothing needing approval.
-                AgentPrecheck::NoPrompt => None,
+                AgentPrecheck::NoPrompt => (None, None),
             };
             prepared = confirmed_write.or(prepared);
             if let Some(summary) = summary {
@@ -2448,7 +2504,10 @@ impl ProjectsHandler {
                     return Err(agent_ops::OperatorConfirmError::Declined.into());
                 }
                 budget_start = Instant::now();
-                approval = Some(OperatorApproval::new(summary));
+                approval = Some(match avatar_generation {
+                    Some(generation) => OperatorApproval::for_avatar(summary, generation),
+                    None => OperatorApproval::new(summary),
+                });
                 confirmation = Some(guard);
             }
         } else if state == "enabled" {

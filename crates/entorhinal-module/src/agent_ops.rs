@@ -29,6 +29,7 @@ pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
     "agent.apply_avatar_manifest",
     "agent.create",
     "agent.rename",
+    "agent.set_avatar",
     "agent.dispose",
     DISPOSE_MANY,
     "agent.update_tag",
@@ -568,6 +569,43 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn direct_avatar_declined_approval_writes_nothing() {
+        let mut f = Fixture::new();
+        f.cut_over();
+        let id = f.create("Ada", "ada");
+        f.handler.operator_confirmer = Arc::new(ManifestDecline);
+        let mut params = f.params("agent.set_avatar", Some("declined"));
+        params["agentId"] = json!(id);
+        let before = f.head();
+        assert_eq!(
+            wire_error(served(&f, DIRECT, "agent.set_avatar", params).await).code,
+            "operator_declined"
+        );
+        assert_eq!(f.head(), before);
+    }
+
+    #[tokio::test]
+    async fn served_avatar_refuses_flow_routes_before_prompting() {
+        let mut f = Fixture::new();
+        f.cut_over();
+        let id = f.create("Ada", "ada");
+        let confirmer = Arc::new(ManifestConfirm(Mutex::default()));
+        f.handler.operator_confirmer = confirmer.clone();
+        let mut params = f.params("agent.set_avatar", Some("flow-avatar"));
+        params["agentId"] = json!(id);
+        let before = f.head();
+        for principal in [Principal::Direct, reserved(WRITER_MODULE)] {
+            f.bind(Some(principal), true);
+            assert_eq!(
+                wire_error(served(&f, CALLER, "agent.set_avatar", params.clone()).await).code,
+                "flow_scope_not_admitted"
+            );
+        }
+        assert_eq!(f.head(), before);
+        assert!(confirmer.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn avatar_manifest_declined_approval_writes_nothing() {
         let mut f = Fixture::new();
         f.cut_over();
@@ -624,11 +662,18 @@ pub(crate) mod tests {
         );
         assert!(confirmer.0.lock().unwrap()[0].contains("2 agents (creature.wild)"));
         assert!(confirmer.0.lock().unwrap()[0].chars().count() <= 200);
-        assert_eq!(wire_error(served(&f, DIRECT, "agent.set_avatar", json!({"agentId":a,"genome":"c".repeat(32_768),"type":"creature.wild","version":1,"request_key":"plain-direct"})).await).code, "direct_identity_write_not_admitted");
+        let mut single = f.params("agent.set_avatar", Some("unconfirmed-single"));
+        single["agentId"] = json!(a);
+        f.refusal(
+            DIRECT,
+            "agent.set_avatar",
+            single,
+            "direct_identity_write_not_admitted",
+        );
         assert_eq!(
             confirmer.0.lock().unwrap().len(),
             1,
-            "a batch capability cannot authorize a public Direct setter"
+            "a batch approval cannot authorize the synchronous Direct setter"
         );
         let mut seed = params;
         seed["replace"] = json!(false);

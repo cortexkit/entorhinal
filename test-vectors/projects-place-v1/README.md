@@ -67,7 +67,7 @@ still require a presence prompt before it can commit. The list reads and
 | Change pack (clear) | `project.clear_pack` | Direct only; prompts before a change | Existing [confirmed clear reply](../memory-pack-v1/clear-pack-reply.json). An already-unset pack is a no-op. |
 | Rename an Alfonso | `agent.rename` | Direct with presence, or reserved executive without presence | Confirmed rename; unknown or retired agent, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
 | Retire an Alfonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired agent succeeds with the same `gone` value and a new generation. Unknown agent, stale approval, and unrelated reserved principal refused. |
-| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Reserved executive only | Direct gets `direct_identity_write_not_admitted` before validation of the avatar `type` or the character count of its encoded `genome` string. No Direct success, stale approval, or avatar validation outcomes are reachable on this method. |
+| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct with presence, or reserved executive without presence | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. |
 
 There is no standalone project rename method. `register` is an upsert, not an
 existence check: a new explicit project ID can register a new project rather

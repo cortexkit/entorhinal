@@ -1188,16 +1188,6 @@ async fn alfonso_writes_match_published_file() {
         .await;
     assert_eq!(renamed["result"]["agent"]["name"], "Miriam");
 
-    let avatar = json!({"agentId":HEAD,"type":"creature.wild","version":2,"genome":"a".repeat(32_768),"request_key":"avatar"});
-    f.record(
-        "avatar-direct-not-admitted",
-        DIRECT,
-        "agent.set_avatar",
-        avatar,
-        Some("direct_identity_write_not_admitted"),
-    )
-    .await;
-
     f.record(
         "dispose-unknown-agent",
         DIRECT,
@@ -1247,5 +1237,73 @@ async fn alfonso_writes_match_published_file() {
         None,
     )
     .await;
+
+    // Keep the earlier samples' generations unchanged by writing avatars last.
+    let method = "agent.set_avatar";
+    let avatar = json!({"agentId":HEAD,"type":"creature.classic","version":2,"genome":"a".repeat(2048),"request_key":"avatar"});
+    let prompts_before_validation = f.prompt.count.load(Ordering::Relaxed);
+    for (case, field, value, code) in [
+        (
+            "avatar-unknown-agent",
+            "agentId",
+            json!(UNKNOWN),
+            "unknown_agent",
+        ),
+        ("avatar-retired-agent", "agentId", json!(RETIRED), "gone"),
+        (
+            "avatar-invalid-genome",
+            "genome",
+            json!("abc"),
+            "invalid_request",
+        ),
+    ] {
+        let mut params = avatar.clone();
+        params[field] = value;
+        f.record(case, DIRECT, method, params, Some(code)).await;
+    }
+    assert_eq!(
+        f.prompt.count.load(Ordering::Relaxed),
+        prompts_before_validation
+    );
+
+    for (case, refusal, code) in [
+        (
+            "avatar-declined",
+            OperatorConfirmError::Declined,
+            "operator_declined",
+        ),
+        (
+            "avatar-prompt-unavailable",
+            OperatorConfirmError::PresenceUnavailable,
+            "operator_presence_unavailable",
+        ),
+    ] {
+        let outcome = f
+            .during_prompt(method, avatar.clone(), async { Some(Err(refusal)) })
+            .await;
+        f.record_outcome(case, DIRECT, method, avatar.clone(), Some(code), outcome);
+    }
+    let outcome = f
+        .during_prompt(method, avatar.clone(), async {
+            let mut concurrent = avatar.clone();
+            concurrent["genome"] = json!("b".repeat(2048));
+            concurrent["request_key"] = json!("concurrent-avatar");
+            f.fixture.success(CORE, method, concurrent).await;
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "avatar-stale",
+        DIRECT,
+        method,
+        avatar,
+        Some("operator_approval_stale"),
+        outcome,
+    );
+
+    let avatar = json!({"agentId":HEAD,"type":"creature.wild","version":2,"genome":"a".repeat(32_768),"request_key":"avatar"});
+    let changed = f.record("avatar-agent", DIRECT, method, avatar, None).await;
+    assert_eq!(changed["result"]["applied"], true);
+    assert_eq!(changed["result"]["avatar"]["type"], "creature.wild");
     f.publish("alfonso-writes.json");
 }

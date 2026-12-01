@@ -447,11 +447,15 @@ Agent identity begins in the executive and is imported once
 (`agent.import`). Until then every identity write and session registration
 refuses `authority_not_cut_over`, before any prompt. After that:
 
-- `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and
-  `agent.dispose` are admitted from the executive, or from Direct after Touch
-  ID. A Direct write that would fail anyway is refused before the prompt.
-- `agent.set_avatar`, `agent.set_github_identity`, `agent.merge` and
-  `agent.import` are admitted from the executive only. Direct gets
+- `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels`,
+  `agent.set_avatar` and `agent.dispose` are admitted from the executive without
+  a prompt, or from Direct after Touch ID. A Direct write that would fail anyway
+  is refused before the prompt. The avatar prompt reads `Change the avatar of
+  "<name>" to <type>?` and uses the agent ID if the name does not fit. If the
+  agent changes while the prompt is open, the write refuses with
+  `operator_approval_stale`; try again.
+- `agent.set_github_identity`, `agent.merge` and `agent.import` are admitted
+  from the executive only. Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.
 - `agent.dispose_many {request_key, agent_ids, actor?}` is Direct only, with one
   operator confirmation for up to 50 agents. The batch refuses an empty list,

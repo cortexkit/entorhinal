@@ -553,10 +553,21 @@ pub const OPERATOR_SUMMARY_LIMIT: usize = 200;
 #[derive(Clone, Debug)]
 pub struct OperatorApproval {
     summary: String,
+    avatar_generation: Option<i64>,
 }
 impl OperatorApproval {
     pub fn new(summary: String) -> Self {
-        Self { summary }
+        Self {
+            summary,
+            avatar_generation: None,
+        }
+    }
+
+    pub fn for_avatar(summary: String, agent_generation: i64) -> Self {
+        Self {
+            summary,
+            avatar_generation: Some(agent_generation),
+        }
     }
 
     pub(crate) fn approves(&self, summary: &str) -> bool {
@@ -584,6 +595,12 @@ pub enum PlacementConfirmation {
 pub enum AgentPrecheck {
     Cached(Vec<u8>),
     Ready(String),
+    /// An avatar prompt describes the new creature type, not the current avatar.
+    /// Pin the target generation separately so the write cannot overwrite an intervening edit.
+    Avatar {
+        summary: String,
+        agent_generation: i64,
+    },
     /// A confirmable placement write that, as things stand, carries no live
     /// agent: it needs no operator prompt.
     NoPrompt,
@@ -631,6 +648,7 @@ fn validate(
     conn: &Connection,
     request: &Mutation,
     now: i64,
+    avatar_generation: Option<i64>,
 ) -> Result<Prepared, AgentMutationError> {
     if let Mutation::Create(r) = request {
         let (row, name) = validate_create(conn, r, now)?;
@@ -644,8 +662,18 @@ fn validate(
         });
     }
     let id = request.target().unwrap();
-    let mut row = load_row(conn, id)?
-        .ok_or_else(|| AgentMutationError::new("unknown_agent", format!("unknown agent {id}")))?;
+    let row = load_row(conn, id)?;
+    if avatar_generation.is_some_and(|expected| {
+        row.as_ref()
+            .is_none_or(|row| row.agent_generation != expected)
+    }) {
+        return Err(AgentMutationError::new(
+            "operator_approval_stale",
+            "The Alfonso changed while the avatar prompt was open. Try again.",
+        ));
+    }
+    let mut row =
+        row.ok_or_else(|| AgentMutationError::new("unknown_agent", format!("unknown agent {id}")))?;
     let previous = row.clone();
     let idempotent = matches!(request, Mutation::Dispose(_) if row.status == "retired")
         || matches!(request, Mutation::Merge(r) if row.status == "merged" && row.merged_into.as_deref() == Some(r.into_agent_id.as_str()));
@@ -813,7 +841,7 @@ impl Prepared {
 }
 
 /// Build the exact text both before prompting and inside each write attempt.
-/// All interpolated data uses Debug escaping and ids are never abbreviated.
+/// Names and IDs use Debug escaping; IDs are never abbreviated.
 fn summary(
     conn: &Connection,
     request: &Mutation,
@@ -873,6 +901,18 @@ fn summary(
                     .join(", ")
             }
         ),
+        Mutation::Avatar(r) => {
+            let avatar_type = r.avatar_type.as_deref().unwrap();
+            let text = format!("Change the avatar of {:?} to {avatar_type}?", target.name);
+            if text.chars().count() <= OPERATOR_SUMMARY_LIMIT {
+                text
+            } else {
+                format!(
+                    "Change the avatar of {:?} to {avatar_type}?",
+                    target.agent_id
+                )
+            }
+        }
         _ => {
             return Err(AgentMutationError::new(
                 "direct_identity_write_not_admitted",
@@ -920,7 +960,7 @@ impl RegistryStore {
         }
         self.read_agent(|conn| {
             require_cutover(conn)?;
-            let prepared = validate(conn, &request, now)?;
+            let prepared = validate(conn, &request, now, None)?;
             let text = summary(conn, &request, &prepared)?;
             if text.chars().count() > OPERATOR_SUMMARY_LIMIT {
                 return Err(AgentMutationError::new(
@@ -928,7 +968,14 @@ impl RegistryStore {
                     "shorten the tag, name or label set to fit the operator prompt",
                 ));
             }
-            Ok(AgentPrecheck::Ready(text))
+            if matches!(request, Mutation::Avatar(_)) {
+                Ok(AgentPrecheck::Avatar {
+                    summary: text,
+                    agent_generation: prepared.previous.as_ref().unwrap().agent_generation,
+                })
+            } else {
+                Ok(AgentPrecheck::Ready(text))
+            }
         })
     }
 
@@ -976,7 +1023,7 @@ impl JournalWriter<'_> {
         self.read_agent(|conn| {
             require_cutover(conn)?;
             let request = Mutation::decode("agent.create", hire_body(conn, caller, hire)?)?;
-            let prepared = validate(conn, &request, now)?;
+            let prepared = validate(conn, &request, now, None)?;
             validate_agent_labels(&hire.labels)?;
             super::consent::check_hire_cap(conn, prepared.row.project_id.as_deref().unwrap())
         })
@@ -1123,7 +1170,11 @@ impl JournalWriter<'_> {
             if let Some(MutationApproval::Retirement(plan, approval)) = approval {
                 plan.check(tx, approval)?;
             }
-            let mut prepared = validate(tx, &request, now)?;
+            let avatar_generation = match approval {
+                Some(MutationApproval::Single(approval)) => approval.avatar_generation,
+                _ => None,
+            };
+            let mut prepared = validate(tx, &request, now, avatar_generation)?;
             if prepared.previous.is_none() && prepared.row.avatar.is_none() {
                 if let Some(avatar) = &self.create_avatar {
                     validate_agent_avatar(&avatar.genome, Some(&avatar.avatar_type))?;
