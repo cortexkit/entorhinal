@@ -41,6 +41,9 @@ mod agent_list;
 #[path = "served_vectors/hub_join_history.rs"]
 mod hub_join_history;
 
+#[path = "served_vectors/agent_retired_chats.rs"]
+mod agent_retired_chats;
+
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);
 const READER: RouteKey = (903, 1);

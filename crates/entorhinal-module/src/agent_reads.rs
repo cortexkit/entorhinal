@@ -1912,6 +1912,7 @@ mod tests {
             "agent.session_for_ref",
             "agent.session_liveness",
             "agent.sessions",
+            "agent.retired_chats",
             "agent.sessions_watch",
             "agent.session_for_runner",
             "agent.session_residence",

@@ -52,6 +52,7 @@ mod ownership;
 pub mod placement;
 mod read_connection;
 pub mod remote_apply;
+pub mod retired_chats;
 pub mod role_cache;
 mod root_keys;
 pub mod session_carry;
@@ -248,7 +249,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 34] = [
+const MIGRATIONS: [Migration; 35] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -384,6 +385,10 @@ const MIGRATIONS: [Migration; 34] = [
     Migration {
         version: 34,
         statements: session_lifecycle::V34_DELEGATED_SESSION_PREFIX_BACKFILL,
+    },
+    Migration {
+        version: 35,
+        statements: retired_chats::V35_SESSION_ID_INDEX,
     },
 ];
 

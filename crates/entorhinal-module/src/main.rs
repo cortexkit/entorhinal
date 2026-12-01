@@ -144,6 +144,7 @@ mod participant_client_prefrontal_samples_tests;
 #[allow(dead_code)]
 mod participant_discovery;
 mod permissions;
+mod retired_chats;
 mod role_leases;
 mod roles;
 #[cfg(test)]
@@ -1233,6 +1234,9 @@ impl ProjectsHandler {
         if method == member::SET_NAME {
             member::admit(admission.principal.as_ref())?;
         }
+        if method == retired_chats::METHOD {
+            retired_chats::admit(admission.principal.as_ref())?;
+        }
         if method == roles::TAKE {
             self.admit_role_take(key)?;
         }
@@ -2012,6 +2016,7 @@ impl ProjectsHandler {
             sessions::SESSION_FOR_HARNESS => self.session_for_harness(request.params),
             sessions::SESSION_FOR_REF => self.session_for_ref(request.params),
             sessions::SESSION_LIVENESS => self.agent_session_liveness(request.params),
+            retired_chats::METHOD => self.agent_retired_chats(request.params),
             roles::READ => self.role_read(request.params),
             roles::FENCE => self.role_fence(request.params),
             roles::TAKE => Err(HandlerError::new(
@@ -2809,6 +2814,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and agent identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and agent identifier changes in join order."),
+                management_operation(retired_chats::METHOD, ManagementOperationKind::Query, "List this computer's chats of agents retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only."),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(agent_ops::MUTATING_METHODS.iter().map(|method| {
@@ -5291,6 +5297,7 @@ mod tests {
             (hub_join::APPLY, "mutate"),
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),
+            (retired_chats::METHOD, "query"),
             ("catalog.agent_generation", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),

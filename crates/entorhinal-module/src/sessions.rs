@@ -83,7 +83,7 @@ const LIVENESS_REFS_MAX: usize = 256;
 /// A runner is a module id, bounded like the other module ids callers send.
 const RUNNER_MAX: usize = 64;
 pub(super) const SESSIONS_LIMIT_DEFAULT: usize = 100;
-const SESSIONS_LIMIT_MAX: usize = 500;
+pub(super) const SESSIONS_LIMIT_MAX: usize = 500;
 
 /// What the daemon answered when asked which module provides a capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
