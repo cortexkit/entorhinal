@@ -537,6 +537,40 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
         &mut status,
     )
     .await;
+    // A different fleet on the newly observed hub means a join is pending.
+    // This mirrors the hub-join detection setup: the connection has moved to
+    // the new hub while the store still reports the old installed hub, and
+    // the join target has been recorded.
+    let join_id = "22".repeat(32);
+    movement.observe(ConnectionState {
+        hub: Some(HubRef {
+            id: join_id.clone(),
+            generation: 2,
+        }),
+        moving: false,
+    });
+    movement.set_join_target(Some(crate::hub_join::Target {
+        hub: HubRef {
+            id: join_id.clone(),
+            generation: 2,
+        },
+        fleet: "ff".repeat(32),
+        old_fleet: "ee".repeat(32),
+    }));
+    let joining = sample(&fixture, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(
+        joining["result"],
+        json!({"installed_hub_id":old_id,"state":"join_pending","moves_held":true})
+    );
+    movement.set_join_target(None);
+    movement.observe(ConnectionState::default());
+    // No hub has been recorded yet: a fresh store reports a null installed hub.
+    let fresh = Fixture::new("hub-move-vectors-no-hub").await;
+    let uninstalled = sample(&fresh, READER, STATUS, json!({}), None, &mut status).await;
+    assert_eq!(
+        uninstalled["result"],
+        json!({"installed_hub_id":Value::Null,"state":"installed","moves_held":false})
+    );
 
     for (name, records) in [
         ("admit-move.json", admit),
