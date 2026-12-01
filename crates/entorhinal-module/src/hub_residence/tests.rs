@@ -4,7 +4,11 @@ use cortexkit_claustrum_client::ClaustrumCredentialResolver;
 use entorhinal_core::hub_store::{HubAttemptSend, HubAttemptWrite};
 
 use super::*;
-use crate::{fleet_record::Header, hub_write::tests::TestKeys};
+use crate::{
+    fleet_record::Header,
+    hub_moves::{node_key, Node, Participant},
+    hub_write::tests::TestKeys,
+};
 use async_nats::jetstream::kv::Entry;
 
 impl Residence {
@@ -18,6 +22,15 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ROLE_KEY: &str = "role.connector_home";
 const AGENT: &str = "agent_0000000000000042";
 const CREATE_ID: &str = "00000000000000000000000000000042";
+const NODE_WITHOUT_FORMATS: &str = concat!(
+    r#"{"box":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","engram_hub_cuts":true,"participants":["#,
+    r#"{"module":"runner","optional":false,"ref_kinds":["session"]}],"v":1,"written_at":0}"#,
+);
+const NODE_WITH_FORMATS: &str = concat!(
+    r#"{"box":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","engram_hub_cuts":true,"participants":["#,
+    r#"{"formats":{"reads":["session/2","session/1"],"writes":{"session":"session/2"}},"#,
+    r#""module":"runner","optional":false,"ref_kinds":["session"]}],"v":1,"written_at":0}"#,
+);
 
 struct Image;
 
@@ -35,6 +48,7 @@ struct TestBackend {
     applied: AtomicU64,
     writes: AtomicU64,
     reply_code: &'static str,
+    advertised_node: std::sync::Mutex<Option<Value>>,
 }
 
 #[async_trait]
@@ -101,12 +115,18 @@ impl Backend for TestBackend {
     async fn write(
         &self,
         _: &hub_write::Request<'_>,
-        _: &Step,
+        step: &Step,
         _: Option<hub_write::NextStep<'_>>,
         _: Option<&dyn LogReplan>,
         _: Instant,
     ) -> Result<hub_write::Landed, HandlerError> {
         self.writes.fetch_add(1, Ordering::Relaxed);
+        if step.name == "node.advertise" {
+            let Payload::Record { body, .. } = &step.payload else {
+                panic!("node advertisement must be a record");
+            };
+            *self.advertised_node.lock().unwrap() = Some(body.clone());
+        }
         Err(HandlerError::new(self.reply_code, "test write reply"))
     }
 }
@@ -153,6 +173,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             applied: AtomicU64::new(1),
             writes: AtomicU64::new(0),
             reply_code: "unexpected_write",
+            advertised_node: Default::default(),
         }),
         snapshot: Arc::new(Image),
         box_id: A.into(),
@@ -220,6 +241,7 @@ impl Fixture {
             applied: AtomicU64::new(1),
             writes: AtomicU64::new(0),
             reply_code,
+            advertised_node: Default::default(),
         });
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut leases = role_leases::Leases::default();
@@ -290,6 +312,14 @@ impl Fixture {
         }
     }
 
+    async fn judge_node(&self, body: Value) -> Result<AcceptedKv, HandlerError> {
+        let key = node_key(A);
+        let bytes = self.sign(&key, "node", A, CREATE_ID, body).await;
+        self.residence
+            .judge_move_signal(&key, &bytes, None, Instant::now() + BUDGET)
+            .await
+    }
+
     async fn applied_create(&self, step: &str) -> HubAttemptWrite {
         let mut write = HubAttemptWrite {
             request_key: "create".into(),
@@ -347,6 +377,112 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.slot.lock().unwrap().take();
         let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[tokio::test]
+async fn hub_node_record_advertisement_keeps_legacy_bytes() {
+    let f = Fixture::new("node-advertisement", "captured_node");
+    f.residence.watched.write().unwrap().initial = true;
+    let error = f
+        .residence
+        .advertise_node(
+            vec![Participant {
+                module: "runner".into(),
+                ref_kinds: vec!["session".into()],
+                optional: false,
+                formats: None,
+            }],
+            true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "captured_node");
+    let body = f.backend.advertised_node.lock().unwrap().take().unwrap();
+    assert_eq!(
+        entorhinal_catalog::jcs::to_string(&body).unwrap(),
+        NODE_WITHOUT_FORMATS
+    );
+}
+
+#[tokio::test]
+async fn hub_node_record_round_trips_with_and_without_formats() {
+    let f = Fixture::new("node-formats-round-trip", "unexpected_write");
+    for (before, has_formats) in [(NODE_WITH_FORMATS, true), (NODE_WITHOUT_FORMATS, false)] {
+        let accepted = f
+            .judge_node(serde_json::from_str(before).unwrap())
+            .await
+            .unwrap();
+        let node: Node = serde_json::from_value(accepted.body).unwrap();
+        assert_eq!(node.v, 1);
+        assert_eq!(node.participants[0].formats.is_some(), has_formats);
+        let after = serde_json::to_value(node).unwrap();
+        assert_eq!(entorhinal_catalog::jcs::to_string(&after).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn hub_node_record_refuses_invalid_formats() {
+    let f = Fixture::new("invalid-node-formats", "unexpected_write");
+    let node_with_formats = |formats| {
+        let mut node: Value = serde_json::from_str(NODE_WITHOUT_FORMATS).unwrap();
+        node["participants"][0]["formats"] = formats;
+        node
+    };
+    let writes = |len| {
+        (0..len)
+            .map(|i| (format!("ref-{i}"), json!("f")))
+            .collect::<serde_json::Map<_, _>>()
+    };
+    let mut max_writes = writes(31);
+    let max_token = "~".repeat(128);
+    max_writes.insert(max_token.clone(), json!(max_token));
+    let mut max_reads = vec!["f"; 63];
+    max_reads.push(&max_token);
+    f.judge_node(node_with_formats(
+        json!({"writes": max_writes, "reads": max_reads}),
+    ))
+    .await
+    .unwrap();
+
+    let mut invalid = vec![
+        (json!({"writes": writes(33), "reads": []}), "record_invalid"),
+        (
+            json!({"writes": {}, "reads": vec!["f"; 65]}),
+            "record_invalid",
+        ),
+        (
+            json!({"writes": {}, "reads": [], "extra": true}),
+            "invalid_params",
+        ),
+    ];
+    for token in [
+        "".into(),
+        "a".repeat(129),
+        "a b".into(),
+        "\n".into(),
+        "é".into(),
+        "\x7f".into(),
+    ] {
+        invalid.extend([
+            (
+                json!({"writes": {(&token): "f"}, "reads": []}),
+                "record_invalid",
+            ),
+            (
+                json!({"writes": {"ref": token}, "reads": []}),
+                "record_invalid",
+            ),
+            (json!({"writes": {}, "reads": [token]}), "record_invalid"),
+        ]);
+    }
+    for (formats, code) in invalid {
+        let error = f
+            .judge_node(node_with_formats(formats.clone()))
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("accepted invalid formats: {formats}"));
+        assert_eq!(error.code, code, "formats: {formats}");
     }
 }
 

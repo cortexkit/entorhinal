@@ -66,6 +66,11 @@ sealing. An older receiver with a strict record decoder may also fail to
 recognize `pin_digest`. A lack of progress does not prove rejection. The
 operator can abort before handoff, upgrade the target, and retry.
 
+Entorhinal reads but does not yet write the optional `formats` field in each
+participant entry of the signed `node.<box>` advertisement: `writes` maps
+reference kinds to the formats the participant currently writes, and `reads`
+lists the formats it can import.
+
 The source copies `optional` from `agent_data.describe` into the immutable
 participant plan. Each participant entry writes `optional: true` only when
 opted in; absent or false means required. `skipped` is a sorted, unique list of

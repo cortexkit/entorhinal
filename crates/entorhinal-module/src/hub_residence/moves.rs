@@ -173,7 +173,9 @@ impl Residence {
                     .windows(2)
                     .any(|pair| pair[0].module >= pair[1].module)
                 || body.participants.iter().any(|p| {
-                    p.module.is_empty() || p.ref_kinds.windows(2).any(|pair| pair[0] >= pair[1])
+                    p.module.is_empty()
+                        || p.ref_kinds.windows(2).any(|pair| pair[0] >= pair[1])
+                        || p.formats.as_ref().is_some_and(|formats| !formats.valid())
                 })
             {
                 return Err(bad_record("invalid participant advertisement"));

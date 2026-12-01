@@ -604,6 +604,7 @@ async fn advertise_nodes(worker: Worker) {
                     module: p.client.module_id,
                     ref_kinds,
                     optional: p.description.optional,
+                    formats: None,
                 }
             })
             .collect();

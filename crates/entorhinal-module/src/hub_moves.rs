@@ -1,6 +1,8 @@
 //! The fleet KV move and participant records. Local checkpoints still own the
 //! participant work; a move record grants permission to advance that work.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -238,6 +240,31 @@ pub(super) struct Participant {
     pub module: String,
     pub ref_kinds: Vec<String>,
     pub optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formats: Option<Formats>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Formats {
+    pub writes: BTreeMap<String, String>,
+    pub reads: Vec<String>,
+}
+
+impl Formats {
+    pub(super) fn valid(&self) -> bool {
+        fn valid_token(token: &str) -> bool {
+            (1..=128).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+        }
+
+        self.writes.len() <= 32
+            && self.reads.len() <= 64
+            && self
+                .writes
+                .iter()
+                .all(|(kind, format)| valid_token(kind) && valid_token(format))
+            && self.reads.iter().all(|format| valid_token(format))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
