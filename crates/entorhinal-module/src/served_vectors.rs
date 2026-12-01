@@ -35,6 +35,9 @@ mod session_residence_tests;
 #[path = "served_vectors/projects_place.rs"]
 mod projects_place;
 
+#[path = "served_vectors/agent_list.rs"]
+mod agent_list;
+
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);
 const READER: RouteKey = (903, 1);
