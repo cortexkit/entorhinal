@@ -899,6 +899,129 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    // Broca's `agent_data.busy` run-id captures (a running turn naming its
+    // run, a queued send, and an idle session) live in
+    // `tests/fixtures/broca-busy-run-id-1201/running.json` and its siblings
+    // (broca serve path `busy_names_the_running_run_without_changing_other_replies`).
+    // The running entry must refuse the move as `agent_busy` with its
+    // `detail` (`run_id`) passed through byte-for-byte and its `reason_code`
+    // kept. The queued entry refuses without `detail`, and the idle entry
+    // lets the move continue. Queued and idle entries carry no `detail`.
+    #[tokio::test]
+    async fn broca_busy_run_id_samples_refuse_the_move_as_agent_busy() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/broca-busy-run-id-1201");
+        let running: Value = serde_json::from_slice(
+            &std::fs::read(root.join("running.json")).expect("busy running sample is present"),
+        )
+        .expect("busy running sample is JSON");
+        let queued: Value = serde_json::from_slice(
+            &std::fs::read(root.join("queued.json")).expect("busy queued sample is present"),
+        )
+        .expect("busy queued sample is JSON");
+        let idle: Value = serde_json::from_slice(
+            &std::fs::read(root.join("idle.json")).expect("busy idle sample is present"),
+        )
+        .expect("busy idle sample is JSON");
+        let running_entry = running["result"]["refs"]
+            .as_array()
+            .and_then(|entries| entries.first())
+            .unwrap_or_else(|| panic!("running: busy reply has no refs"))
+            .clone();
+        let queued_entry = queued["result"]["refs"]
+            .as_array()
+            .and_then(|entries| entries.first())
+            .unwrap_or_else(|| panic!("queued: busy reply has no refs"))
+            .clone();
+        let idle_entry = idle["result"]["refs"]
+            .as_array()
+            .and_then(|entries| entries.first())
+            .unwrap_or_else(|| panic!("idle: busy reply has no refs"))
+            .clone();
+        assert_eq!(
+            running_entry["state"],
+            json!("busy"),
+            "running: state is not kept"
+        );
+        assert_eq!(
+            running_entry["reason_code"],
+            json!("run_active"),
+            "running: reason_code is not kept"
+        );
+        assert_eq!(
+            running_entry["detail"],
+            json!({"run_id": "synthetic-run"}),
+            "running: detail does not name its run"
+        );
+        assert_eq!(
+            queued_entry["state"],
+            json!("busy"),
+            "queued: state is not kept"
+        );
+        assert_eq!(
+            queued_entry["reason_code"],
+            json!("send_queued"),
+            "queued: reason_code is not kept"
+        );
+        assert!(
+            queued_entry.get("detail").is_none(),
+            "queued: entry must carry no detail"
+        );
+        assert_eq!(
+            idle_entry["state"],
+            json!("idle"),
+            "idle: state is not kept"
+        );
+        assert!(
+            idle_entry.get("detail").is_none(),
+            "idle: entry must carry no detail"
+        );
+        assert!(
+            idle_entry.get("reason_code").is_none(),
+            "idle: entry must carry no reason_code"
+        );
+        let refusal = participant_busy_refusal(running_entry.clone()).await;
+        let expected = json!({"refs": [{
+            "ref_kind": "session", "ref": "s2", "participant": "data",
+            "reason_code": running_entry["reason_code"],
+            "reason": running_entry["reason"],
+            "detail": running_entry["detail"],
+        }]});
+        assert_eq!(refusal, expected, "running: agent_busy detail differs");
+        let refusal = participant_busy_refusal(queued_entry.clone()).await;
+        let expected = json!({"refs": [{
+            "ref_kind": "session", "ref": "s2", "participant": "data",
+            "reason_code": queued_entry["reason_code"],
+            "reason": queued_entry["reason"],
+        }]});
+        assert_eq!(refusal, expected, "queued: agent_busy refusal differs");
+        assert!(
+            refusal["refs"][0].get("detail").is_none(),
+            "queued: refusal must carry no detail"
+        );
+        let f = Fixture::new(false).await;
+        let refs = [
+            AgentRef::new("session", "s1"),
+            AgentRef::new("session", "s2"),
+        ];
+        for reference in &refs {
+            f.discovery.participant.hold(reference.clone());
+        }
+        f.discovery.participant.script(
+            "agent_data.busy",
+            Effect::Reply(json!({"refs":[{"state":"idle"}, idle_entry]})),
+        );
+        let participants = discover_participants(f.discovery.as_ref()).await.unwrap();
+        let described = participant_client::describe_participants(&participants)
+            .await
+            .unwrap();
+        let plan = participant_client::plan_participants(described, &refs).unwrap();
+        f.handler
+            .move_idle(Instant::now(), &[], &plan)
+            .await
+            .expect("idle: the move continues");
+    }
+
     #[tokio::test]
     async fn participant_busy_detail_is_omitted_when_absent() {
         let refusal = participant_busy_refusal(json!({"state":"busy"})).await;
