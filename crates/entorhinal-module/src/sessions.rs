@@ -30,7 +30,7 @@ use async_trait::async_trait;
 use entorhinal_core::{RegistryStore, SessionRegistration};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use subc_client_rs::{CallError, ConsumerOptions, SubcConsumer};
+use subc_client_rs::{CallError, SubcConsumer};
 use subc_protocol::Principal;
 
 use super::{encode_result, HandlerError, ProjectsHandler, SessionKey};
@@ -322,6 +322,8 @@ impl ProviderResolver for SubcProviderResolver {
 /// transport failure so the next request reconnects.
 struct SubcProviderConnection {
     connection_file: Option<PathBuf>,
+    #[cfg(test)]
+    test_name: String,
     consumer: tokio::sync::Mutex<Option<Arc<SubcConsumer>>>,
     reset_watch: tokio::sync::Notify,
 }
@@ -330,6 +332,8 @@ impl SubcProviderConnection {
     fn from_args(args: impl IntoIterator<Item = std::ffi::OsString>) -> Self {
         Self {
             connection_file: super::log_client::subc_connection_file(args),
+            #[cfg(test)]
+            test_name: super::log_client::current_test_name(),
             consumer: tokio::sync::Mutex::new(None),
             reset_watch: tokio::sync::Notify::new(),
         }
@@ -340,10 +344,12 @@ impl SubcProviderConnection {
         if let Some(consumer) = slot.as_ref() {
             return Ok(consumer.clone());
         }
-        let consumer = match &self.connection_file {
-            Some(path) => SubcConsumer::connect(path, ConsumerOptions::default()).await,
-            None => SubcConsumer::connect_default(ConsumerOptions::default()).await,
-        }
+        let consumer = super::log_client::connect_consumer(
+            self.connection_file.as_deref(),
+            #[cfg(test)]
+            &self.test_name,
+        )
+        .await
         .map_err(|error| error.to_string())?;
         let consumer = Arc::new(consumer);
         *slot = Some(consumer.clone());

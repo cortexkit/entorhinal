@@ -1,11 +1,14 @@
 //! Shared transport for calling internal services through the Subconscious daemon.
 //! Connections open on first use.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use subc_client_rs::{CallError, CallOptions, ConsumerOptions, SubcConsumer};
+use subc_client_rs::{CallError, CallOptions, ConsumerError, ConsumerOptions, SubcConsumer};
 use subc_protocol::{BindIdentity, RouteTarget};
 
 #[derive(Clone, Debug)]
@@ -64,6 +67,8 @@ pub(crate) fn decode_hex(text: &str) -> Result<Vec<u8>, &'static str> {
 /// SUBC caches the consumer connection and routes, but opens neither at startup.
 pub(crate) struct SubcConnector {
     connection_file: Option<PathBuf>,
+    #[cfg(test)]
+    test_name: String,
     consumer: tokio::sync::Mutex<Option<Arc<SubcTransport>>>,
     read_cwd: super::current_directory::CwdReader,
 }
@@ -72,6 +77,8 @@ impl Default for SubcConnector {
     fn default() -> Self {
         Self {
             connection_file: None,
+            #[cfg(test)]
+            test_name: current_test_name(),
             consumer: tokio::sync::Mutex::new(None),
             read_cwd: std::env::current_dir,
         }
@@ -113,6 +120,31 @@ pub(crate) fn subc_connection_file(
     None
 }
 
+#[cfg(test)]
+pub(crate) fn current_test_name() -> String {
+    std::thread::current()
+        .name()
+        .unwrap_or("<unnamed thread>")
+        .into()
+}
+
+/// Keep default discovery in one place so tests cannot accidentally read the operator's daemon file.
+pub(crate) async fn connect_consumer(
+    path: Option<&Path>,
+    #[cfg(test)] test_name: &str,
+) -> Result<SubcConsumer, ConsumerError> {
+    match path {
+        Some(path) => SubcConsumer::connect(path, ConsumerOptions::default()).await,
+        #[cfg(not(test))]
+        None => SubcConsumer::connect_default(ConsumerOptions::default()).await,
+        #[cfg(test)]
+        None => panic!(
+            "test {test_name} attempted default daemon connection-file discovery; \
+             inject a fake transport or pass an explicit test connection file with --subc"
+        ),
+    }
+}
+
 impl SubcConnector {
     async fn transport(&self) -> Result<Arc<SubcTransport>, TransportError> {
         super::current_directory::read_current_directory(self.read_cwd).map_err(|error| {
@@ -126,10 +158,12 @@ impl SubcConnector {
         if let Some(transport) = slot.as_ref() {
             return Ok(transport.clone());
         }
-        let consumer = match &self.connection_file {
-            Some(path) => SubcConsumer::connect(path, ConsumerOptions::default()).await,
-            None => SubcConsumer::connect_default(ConsumerOptions::default()).await,
-        }
+        let consumer = connect_consumer(
+            self.connection_file.as_deref(),
+            #[cfg(test)]
+            &self.test_name,
+        )
+        .await
         .map_err(|_| TransportError::Unavailable)?;
         let transport = Arc::new(SubcTransport {
             consumer: Arc::new(consumer),
@@ -271,6 +305,21 @@ mod tests {
             );
             assert!(connector.consumer.try_lock().unwrap().is_none());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn default_daemon_discovery_names_the_test_even_on_a_worker() {
+        let connector = SubcConnector::default();
+        let failure = tokio::spawn(async move {
+            let _ = connector.consumer().await;
+        })
+        .await
+        .expect_err("default discovery must panic before dialing");
+        let message = failure.into_panic().downcast::<String>().unwrap();
+        assert!(message.contains(concat!(
+            "test log_client::tests::default_daemon_discovery_names_the_test_even_on_a_worker",
+            " attempted default daemon connection-file discovery"
+        )));
     }
 
     #[test]

@@ -1889,21 +1889,12 @@ fn call(
         .build()
         .map_err(|error| (EXIT_TRANSPORT, format!("start runtime: {error}")))?;
     runtime.block_on(async {
-        let consumer = match connection {
-            Some(path) => {
-                subc_client_rs::SubcConsumer::connect(
-                    path,
-                    subc_client_rs::ConsumerOptions::default(),
-                )
-                .await
-            }
-            None => {
-                subc_client_rs::SubcConsumer::connect_default(
-                    subc_client_rs::ConsumerOptions::default(),
-                )
-                .await
-            }
-        }
+        let consumer = crate::log_client::connect_consumer(
+            connection,
+            #[cfg(test)]
+            &crate::log_client::current_test_name(),
+        )
+        .await
         .map_err(|error| (EXIT_TRANSPORT, connect_failure(connection, error)))?;
         if method == "workspace.document.set" {
             workspace_document::execute(

@@ -1135,8 +1135,14 @@ impl ProjectsHandler {
             session_upkeep_sql: Arc::default(),
             agent_id_draw: shared_write::draw_agent_id,
             agent_avatar_draw: shared_write::draw_agent_avatar,
+            #[cfg(not(test))]
             provider_resolver: Arc::new(sessions::SubcProviderResolver::from_args(
                 std::env::args_os().skip(1),
+            )),
+            // Fixtures opt into a provider when they exercise a capability.
+            #[cfg(test)]
+            provider_resolver: Arc::new(fake_daemon::FakeDaemon::new(
+                fake_daemon::DaemonSnapshot::new(0, vec![], vec![]),
             )),
             pack_preview_transport: client,
             operator_confirmer,
@@ -1450,8 +1456,12 @@ impl ModuleHandler for ProjectsHandler {
         self.move_wake.notify_one();
         self.move_wake.notify_waiters();
         self.start_session_upkeep();
-        self.start_bus_changes();
-        self.start_liveness_bus();
+        // Tests that exercise the buses start their workers with fixture transports.
+        #[cfg(not(test))]
+        {
+            self.start_bus_changes();
+            self.start_liveness_bus();
+        }
     }
 
     async fn health(&self) -> HealthReport {

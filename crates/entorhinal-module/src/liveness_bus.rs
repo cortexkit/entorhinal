@@ -418,6 +418,7 @@ impl ProjectsHandler {
         }
     }
 
+    #[cfg(not(test))]
     pub(super) fn start_liveness_bus(&self) {
         self.start_liveness_bus_with(super::log_client::SubcConnector::from_args(
             std::env::args_os().skip(1),
