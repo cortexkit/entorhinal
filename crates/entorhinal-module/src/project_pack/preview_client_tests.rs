@@ -37,18 +37,19 @@ impl PreviewTransport for Sample {
 }
 
 #[tokio::test]
-async fn project_pack_preview_magic_context_v1_samples_round_trip() {
-    // Pin the list and README from crates/mc-module/testdata/memory-pack-preview-v1
-    // at commit d4567d1a22 in the Magic Context repository.
+async fn project_pack_preview_magic_context_v1_1_samples_round_trip() {
+    // Magic Context's exported v1.1 wire samples were copied from:
+    // /Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-mc-readers/memory-pack-preview-v1.1-preview/
+    // Exported SHA256SUMS SHA-256: e3492f74e72da2d99c41f3702a642c8f53a430744aa4eb5ec58375c1cd89d0a2.
     let sums = std::fs::read(samples_dir().join("SHA256SUMS")).unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(&sums)),
-        "ff5d70dcb039e1822a50cd4b0889413963e5df0fc2540cee6f7595eacb13a78f"
+        "e3492f74e72da2d99c41f3702a642c8f53a430744aa4eb5ec58375c1cd89d0a2"
     );
     let readme = std::fs::read(samples_dir().join("README.md")).unwrap();
     assert_eq!(
         format!("{:x}", Sha256::digest(&readme)),
-        "ca445ab3b1ec5b384d476af35af53c849a3ac769b2893bcd1dd70908fa950402"
+        "127ff219f12979507f56c3197fc8f1e4b80bdae11e8aac9a0a626ef94031b7b6"
     );
     let mut files = BTreeSet::from(["README.md", "SHA256SUMS"]);
     let sums = std::str::from_utf8(&sums).unwrap();
@@ -70,7 +71,7 @@ async fn project_pack_preview_magic_context_v1_samples_round_trip() {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect::<BTreeSet<_>>();
-    assert_eq!(files.len(), 22);
+    assert_eq!(files.len(), 30);
     assert_eq!(copied, files.into_iter().map(str::to_owned).collect());
 }
 

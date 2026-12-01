@@ -396,12 +396,40 @@ fn trust_state(conn: &Connection, pack: &PackIdentity) -> Result<TrustState, Reg
     Ok(TrustState { registry, status })
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClearDefault {
+    Chosen {
+        name: String,
+        version: String,
+        selected_by: ClearDefaultSource,
+    },
+    Unresolved,
+    Conflict {
+        candidates: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearDefaultSource {
+    BundledDefault,
+    DomainDefault,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ClearPreview {
+    pub affected: u64,
+    pub default: ClearDefault,
+}
+
 #[derive(Clone, Debug)]
 pub struct Plan {
     request: Request,
     before: Project,
     pack: Option<PackIdentity>,
     trust: Option<TrustState>,
+    clear_preview: Option<ClearPreview>,
     summary: String,
 }
 
@@ -418,12 +446,26 @@ impl Plan {
         self.request.project()
     }
 
+    pub fn domain(&self) -> Option<&str> {
+        self.before.domain.as_deref()
+    }
+
     pub fn with_affected_count(mut self, count: u64) -> Result<Self, RegistryError> {
         self.summary = prompt(
             &self.before.name,
             self.request.project(),
             self.target(),
             Some(count),
+        )?;
+        Ok(self)
+    }
+
+    pub fn with_clear_preview(mut self, preview: ClearPreview) -> Result<Self, RegistryError> {
+        self.clear_preview = Some(preview);
+        self.summary = clear_prompt(
+            &self.before.name,
+            self.project_id(),
+            self.clear_preview.as_ref(),
         )?;
         Ok(self)
     }
@@ -468,17 +510,47 @@ fn prompt(
             }
         }
     } else {
-        for project in [project, project_id] {
-            let summary = format!("Clear the recorded memory pack for project {project}? Magic Context's built-in default will maintain this project's memories.");
-            if summary.chars().count() <= limit {
-                return Ok(summary);
-            }
-        }
+        return clear_prompt(project, project_id, None);
     }
     Err(domain(
         "operator_summary_too_long",
         "project and pack names leave too little room for the operator prompt",
     ))
+}
+
+fn clear_prompt(
+    project: &str,
+    project_id: &str,
+    preview: Option<&ClearPreview>,
+) -> Result<String, RegistryError> {
+    let impact = match preview {
+        Some(ClearPreview {
+            affected,
+            default: ClearDefault::Chosen { name, .. },
+        }) => {
+            format!("{name} will maintain matching memories; {affected} skipped.")
+        }
+        Some(ClearPreview {
+            affected,
+            default: ClearDefault::Unresolved | ClearDefault::Conflict { .. },
+        }) => {
+            format!("Affected memories: {affected}; no pack will maintain them.")
+        }
+        None => "Magic Context can't count affected memories right now.".to_owned(),
+    };
+    [
+        format!("Clear the recorded memory pack for project {project}? {impact}"),
+        format!("Clear the recorded memory pack for project {project_id}? {impact}"),
+        format!("Clear memory pack? {impact}"),
+    ]
+    .into_iter()
+    .find(|summary| summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT)
+    .ok_or_else(|| {
+        domain(
+            "operator_summary_too_long",
+            "project and pack names leave too little room for the operator prompt",
+        )
+    })
 }
 
 fn reply(
@@ -496,7 +568,14 @@ fn reply(
 
 impl RegistryStore {
     pub fn project_pack_identity(&self, id: &str) -> Result<Option<PackIdentity>, RegistryError> {
-        self.read(|conn| Ok(project(conn, id).map(|p| p.pack.map(|(pack, ..)| pack))))?
+        self.project_pack_preview_state(id).map(|(pack, _)| pack)
+    }
+
+    pub fn project_pack_preview_state(
+        &self,
+        id: &str,
+    ) -> Result<(Option<PackIdentity>, Option<String>), RegistryError> {
+        self.read(|conn| Ok(project(conn, id).map(|p| (p.pack.map(|(pack, ..)| pack), p.domain))))?
     }
 
     pub fn project_pack(&self, id: &str) -> Result<Value, RegistryError> {
@@ -569,6 +648,7 @@ impl RegistryStore {
                     before,
                     pack: resolved,
                     trust,
+                    clear_preview: None,
                     summary,
                 })))
             })())

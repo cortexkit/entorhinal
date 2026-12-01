@@ -268,7 +268,7 @@ async fn project_pack_write_served_samples_and_context() {
     assert!(summaries[0].contains("@example/project-memory 1.0.0 for project Served project"));
     assert!(summaries[0].contains("Nightly upkeep skips"));
     assert!(summaries[0].contains("Magic Context can't count affected memories right now"));
-    assert!(summaries[1].contains("Magic Context's built-in default will maintain"));
+    assert!(summaries[1].contains("Magic Context can't count affected memories right now."));
     assert!(summaries[0].to_ascii_lowercase().contains("end dates stay"));
     assert!(summaries[0].chars().count() <= entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT);
 }

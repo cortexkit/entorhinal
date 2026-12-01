@@ -6128,6 +6128,8 @@ fn memory_pack_v1_checksums_match_published_files() {
         "clear-pack-reply.json",
         "no-project.json",
         "pack-change-preview-absent.json",
+        "pack-change-preview-clear-old-module.json",
+        "pack-change-preview-clear.json",
         "pack-change-preview-count.json",
         "pack-change-preview-refusal.json",
         "pack-change-preview-unknown-project.json",

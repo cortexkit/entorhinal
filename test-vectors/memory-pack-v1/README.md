@@ -16,8 +16,12 @@ key, a blocked exact version, and an unknown project.
 The `pack-change-preview-*` samples are `project.pack_change_preview` replies
 served to the phone on the same kind of scratch store. They show an affected
 memory count, no Magic Context capability, a Magic Context refusal that does not
-block a change, and an unknown project. The count is supplied by a fixture Magic
-Context transport; target and current pack identities come from the real handler.
+block a change, and an unknown project. `pack-change-preview-clear` shows a
+count and the fallback pack chosen for the project's domain. In
+`pack-change-preview-clear-old-module`, an older Magic Context rejects the
+clear request and the read reports `clear_not_counted`. Counts and defaults are
+supplied by a fixture Magic Context transport; target and current pack
+identities come from the real handler.
 
 Regenerate the context, write and preview samples with these commands, then refresh
 `SHA256SUMS` with `sha256sum *.json` in this directory:

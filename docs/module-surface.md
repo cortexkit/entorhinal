@@ -258,7 +258,7 @@ prints “nothing to seed” and does not prompt.
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
-| `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack and how many memories its nightly upkeep would skip. Direct and app callers can read it without confirmation. |
+| `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct and app callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace. |
@@ -290,15 +290,22 @@ prints “nothing to seed” and does not prompt.
 or `null` for an unrecorded pack. Omit `version` to select the newest non-blocked
 version; omit both `name` and `version` to preview a clear.
 
-A set preview returns `affected` (which can be zero) when Magic Context can
-count the active project memories whose categories the new pack does not
-maintain. Otherwise it returns `count_unavailable: {reason}`, without `affected`.
-Reasons include `capability_absent`, `transport_failure`, `timeout`,
-`manifests_unavailable`, `invalid_reply`, and `magic_context_refused`. A clear
-returns `clear_not_counted`: it selects Magic Context's built-in default, which
-doesn't have a preview request in `memory-pack/v1`. The read never changes the
-project's recorded pack or opens a confirmation prompt. Unknown projects refuse
-with `project_unknown`.
+The preview returns `affected` (which can be zero) when Magic Context can count
+the active project memories whose categories the resulting pack does not
+maintain. A counted clear also returns `default`, as selected by Magic Context
+using the project's stored domain (or no domain). A `chosen` default includes
+`name`, `version`, and `selected_by` (`bundled_default` or `domain_default`). With
+`unresolved` or `conflict`, no pack would keep up the memories, so all active
+project memories count as affected. A `conflict` also lists the `candidates`.
+Set previews never include `default`.
+
+If the count is unavailable, the preview returns `count_unavailable: {reason}`
+without `affected` or `default`. Reasons include `capability_absent`,
+`transport_failure`, `timeout`, `manifests_unavailable`, `invalid_reply`, and
+`magic_context_refused`. A Magic Context version without clear preview support
+returns `clear_not_counted` through this read. The read never changes the project's
+recorded pack or opens a confirmation prompt. Unknown projects refuse with
+`project_unknown`.
 
 A Direct set or clear uses the same preview for its confirmation. An unavailable
 count does not prevent the change, and a count is not rechecked at commit. A

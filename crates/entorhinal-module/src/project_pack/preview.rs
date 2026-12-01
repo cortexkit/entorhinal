@@ -5,7 +5,10 @@ use crate::{
     RouteKey,
 };
 use entorhinal_catalog::semver::Range;
-use entorhinal_core::{catalog_blob::read_verified, project_pack::validate_target};
+use entorhinal_core::{
+    catalog_blob::read_verified,
+    project_pack::{validate_target, ClearPreview},
+};
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -37,15 +40,23 @@ struct Preview {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(untagged)]
 enum Count {
-    Affected(u64),
-    CountUnavailable { reason: &'static str },
+    Affected { affected: u64 },
+    Clear(ClearPreview),
+    Unavailable { count_unavailable: Unavailable },
+}
+
+#[derive(Serialize)]
+struct Unavailable {
+    reason: &'static str,
 }
 
 impl Count {
     fn unavailable(reason: &'static str) -> Self {
-        Self::CountUnavailable { reason }
+        Self::Unavailable {
+            count_unavailable: Unavailable { reason },
+        }
     }
 }
 
@@ -80,14 +91,14 @@ impl ProjectsHandler {
             None => {}
         }
         let cutoff = received + TARGET_BOUND;
-        let (current_pack, target_pack) = timeout_at(cutoff, async {
-            let current_pack = {
+        let (current_pack, domain, target_pack) = timeout_at(cutoff, async {
+            let (current_pack, domain) = {
                 let db = self.with_store(|store| Ok(store.clone()))?;
                 let id = req.project_id.clone();
-                catalog_sql::run(
-                    self.catalog_sql
-                        .tracked(move || db.project_pack_identity(&id).map_err(HandlerError::from)),
-                )
+                catalog_sql::run(self.catalog_sql.tracked(move || {
+                    db.project_pack_preview_state(&id)
+                        .map_err(HandlerError::from)
+                }))
                 .await?
             };
             let target_pack = match req.name.as_deref() {
@@ -97,12 +108,17 @@ impl ProjectsHandler {
                 ),
                 None => None,
             };
-            Ok::<_, HandlerError>((current_pack, target_pack))
+            Ok::<_, HandlerError>((current_pack, domain, target_pack))
         })
         .await
         .map_err(|_| catalog_sql::expired("project pack preview target"))??;
         let count = self
-            .pack_change_count(&req.project_id, target_pack.as_ref(), cutoff + BOUND)
+            .pack_change_count(
+                &req.project_id,
+                target_pack.as_ref(),
+                domain.as_deref(),
+                cutoff + BOUND,
+            )
             .await?;
         encode_result(Preview {
             project_id: req.project_id,
@@ -118,11 +134,12 @@ impl ProjectsHandler {
         deadline: Instant,
     ) -> Result<entorhinal_core::project_pack::Plan, HandlerError> {
         match self
-            .pack_change_count(plan.project_id(), plan.target(), deadline)
+            .pack_change_count(plan.project_id(), plan.target(), plan.domain(), deadline)
             .await?
         {
-            Count::Affected(count) => Ok(plan.with_affected_count(count)?),
-            Count::CountUnavailable { .. } => Ok(plan),
+            Count::Affected { affected } => Ok(plan.with_affected_count(affected)?),
+            Count::Clear(preview) => Ok(plan.with_clear_preview(preview)?),
+            Count::Unavailable { .. } => Ok(plan),
         }
     }
 
@@ -130,13 +147,9 @@ impl ProjectsHandler {
         &self,
         project_id: &str,
         target: Option<&PackIdentity>,
+        domain: Option<&str>,
         deadline: Instant,
     ) -> Result<Count, HandlerError> {
-        let Some(target) = target else {
-            // A clear selects the built-in default. The v1 call requires a
-            // published proposed project pack and cannot describe that fallback.
-            return Ok(Count::unavailable("clear_not_counted"));
-        };
         if Instant::now() >= deadline {
             return Ok(Count::unavailable("timeout"));
         }
@@ -144,21 +157,34 @@ impl ProjectsHandler {
             if let Err(reason) = preview_client::check_capability(self.provider_resolver.as_ref()).await {
                 return Ok(Count::unavailable(reason));
             }
-            let manifests = match self.pack_manifests(target).await {
-                Ok(manifests) => manifests,
-                Err(error) => {
-                    tracing::debug!(code = %error.code, "could not load memory pack preview manifests");
-                    return Ok(Count::unavailable("manifests_unavailable"));
-                }
+            let request = match target {
+                Some(target) => match self.pack_manifests(target).await {
+                    Ok(manifests) => preview_client::Target::Set(manifests),
+                    Err(error) => {
+                        tracing::debug!(code = %error.code, "could not load memory pack preview manifests");
+                        return Ok(Count::unavailable("manifests_unavailable"));
+                    }
+                },
+                None => preview_client::Target::Clear(domain),
             };
-            match preview_client::affected_count(self.pack_preview_transport.as_ref(), project_id, manifests).await {
-                Ok(count) => Ok(Count::Affected(count)),
+            let result = preview_client::affected_count(
+                self.pack_preview_transport.as_ref(), project_id, request,
+            ).await;
+            match result {
+                Ok(result) => Ok(match result.default {
+                    Some(default) => Count::Clear(ClearPreview { affected: result.count, default }),
+                    None => Count::Affected { affected: result.count },
+                }),
                 Err(error) if error.code == "manifest_unreadable" => Err(error),
-                Err(error) => Ok(Count::unavailable(match error.code.as_str() {
-                    "transport_failure" => "transport_failure",
-                    "invalid_reply" => "invalid_reply",
-                    _ => "magic_context_refused",
-                })),
+                Err(error) => {
+                    let field = error.detail.as_ref().and_then(|detail| detail["field"].as_str());
+                    Ok(Count::unavailable(match (error.code.as_str(), target, field) {
+                        ("invalid_params", None, Some("manifests")) => "clear_not_counted",
+                        ("transport_failure", _, _) => "transport_failure",
+                        ("invalid_reply", _, _) => "invalid_reply",
+                        _ => "magic_context_refused",
+                    }))
+                }
             }
         })
         .await

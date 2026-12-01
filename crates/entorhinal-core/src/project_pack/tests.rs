@@ -8,6 +8,27 @@ use crate::{
 
 const PROJECT: &str = "pack-project";
 
+#[test]
+fn project_pack_preview_clear_prompt_keeps_the_full_fallback_name_within_the_limit() {
+    let name = format!(
+        "@{}/{}",
+        "s".repeat(entorhinal_catalog::names::SCOPE_MAX),
+        "p".repeat(entorhinal_catalog::names::PACKAGE_NAME_MAX),
+    );
+    let preview = ClearPreview {
+        affected: u64::MAX,
+        default: ClearDefault::Chosen {
+            name: name.clone(),
+            version: "1.0.0".into(),
+            selected_by: ClearDefaultSource::DomainDefault,
+        },
+    };
+    let summary = clear_prompt(&"🦊".repeat(200), PROJECT, Some(&preview)).unwrap();
+    assert!(summary.contains(&name), "{summary}");
+    assert!(summary.contains(&u64::MAX.to_string()), "{summary}");
+    assert!(summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT);
+}
+
 fn register(store: &RegistryStore) {
     store
         .register(RegisterRequest {

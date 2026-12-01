@@ -8,6 +8,9 @@ use std::sync::Mutex;
 const UNAVAILABLE: &str = "Magic Context can't count affected memories right now";
 const PARENT: &str = "@cortexkit/memory-parent";
 const BASE: &str = "@cortexkit/memory-base";
+const DOMAIN: &str = "@example/domain-clear";
+const DOMAIN_DEFAULT: &str =
+    include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-domain-default.json");
 
 struct Provider(ProviderResolution);
 
@@ -22,7 +25,9 @@ impl ProviderResolver for Provider {
 #[derive(Clone, Copy)]
 enum ReplyKind {
     Affected,
+    Clear(&'static str),
     Refusal(&'static str),
+    InvalidField(&'static str),
     NoReply,
 }
 
@@ -46,8 +51,17 @@ impl PreviewTransport for Mc {
                 "op":"memory.pack_change_preview","schema":1,"project_id":project_id,"as_of_ms":700,
                 "unmaintained":{"memories":3,"by_category":[{"id":"swe:naming","memories":3}]},
             }})).unwrap()),
+            ReplyKind::Clear(sample) => {
+                let sample: Value = serde_json::from_str(sample).unwrap();
+                let mut reply = sample["response"].clone();
+                reply["result"]["project_id"] = project_id;
+                Ok(serde_json::to_vec(&reply).unwrap())
+            }
             ReplyKind::Refusal(code) => Err(service_call_error(subc_client_rs::CallError::Module(
                 serde_json::from_value(json!({"code":code,"message":"preview refused","detail":{"index":0,"reason":"test refusal"}})).unwrap(),
+            ))),
+            ReplyKind::InvalidField(field) => Err(service_call_error(subc_client_rs::CallError::Module(
+                serde_json::from_value(json!({"code":"invalid_params","message":"preview refused","detail":{"field":field}})).unwrap(),
             ))),
             ReplyKind::NoReply => std::future::pending().await,
         }
@@ -76,6 +90,21 @@ fn attach(
 
 fn target() -> Value {
     json!({"project_id":"served-project","name":PACK,"version":"1.0.0"})
+}
+
+async fn set_domain(f: &Fixture, domain: &str) {
+    f.success(
+        CORE,
+        "project.set_domain",
+        json!({"project_id":"served-project","domain":domain,"request_key":"preview-domain"}),
+    )
+    .await;
+}
+
+fn clear_call(domain: Option<&str>) -> Value {
+    json!({"method":"memory.pack_change_preview","params":{
+        "schema":1,"project_id":"served-project","clear":{"domain":domain},
+    }})
 }
 
 async fn signed_chain(f: &mut Fixture) -> ((FakeRegistry, FakeRegistry), Value, Value, Value) {
@@ -160,7 +189,7 @@ async fn project_pack_preview_served_samples() {
     assert!(reply["result"].get("affected").is_none());
     assert!(absent.calls.lock().unwrap().is_empty());
 
-    let refused = attach(&mut f, true, ReplyKind::Refusal("invalid_params"), None);
+    let refused = attach(&mut f, true, ReplyKind::InvalidField("manifests"), None);
     let reply = record_on(
         &f,
         READER,
@@ -178,40 +207,158 @@ async fn project_pack_preview_served_samples() {
     let reply = record_on(
         &f,
         READER,
-        principal,
+        principal.clone(),
         "pack-change-preview-unknown-project.json",
         PREVIEW,
         json!({"project_id":"absent","name":PACK}),
     )
     .await;
     assert_eq!(reply["code"], "project_unknown");
+    assert_eq!(refused.calls.lock().unwrap().len(), 1);
 
-    let reply = f
-        .success(DIRECT, PREVIEW, json!({"project_id":"served-project"}))
-        .await;
+    set_domain(&f, DOMAIN).await;
+    let clear = json!({"project_id":"served-project"});
+    let chosen = attach(&mut f, true, ReplyKind::Clear(DOMAIN_DEFAULT), None);
+    let reply = record_on(
+        &f,
+        READER,
+        principal.clone(),
+        "pack-change-preview-clear.json",
+        PREVIEW,
+        clear.clone(),
+    )
+    .await;
     assert_eq!(
-        reply,
+        reply["result"],
+        json!({"project_id":"served-project","current_pack":current["pack"],"target_pack":null,
+            "affected":3,"default":{"state":"chosen","name":"@example/memory-clear",
+            "version":"1.0.0","selected_by":"domain_default"}})
+    );
+    assert_eq!(*chosen.calls.lock().unwrap(), [clear_call(Some(DOMAIN))]);
+
+    let old = attach(&mut f, true, ReplyKind::InvalidField("manifests"), None);
+    let reply = record_on(
+        &f,
+        READER,
+        principal,
+        "pack-change-preview-clear-old-module.json",
+        PREVIEW,
+        clear.clone(),
+    )
+    .await;
+    assert_eq!(
+        reply["result"],
         json!({"project_id":"served-project","current_pack":current["pack"],"target_pack":null,
         "count_unavailable":{"reason":"clear_not_counted"}})
     );
+    assert_eq!(*old.calls.lock().unwrap(), [clear_call(Some(DOMAIN))]);
+
+    attach(&mut f, true, ReplyKind::InvalidField("clear"), None);
+    let reply = f.success(READER, PREVIEW, clear).await;
     assert_eq!(
-        refused.calls.lock().unwrap().len(),
-        1,
-        "clear and unknown project must not call Magic Context"
+        reply["count_unavailable"],
+        json!({"reason":"magic_context_refused"})
     );
 }
 
 #[tokio::test]
-async fn project_pack_preview_count_reaches_confirmation_without_a_store_handle() {
-    let confirmer = Arc::new(Approve {
-        summaries: Mutex::default(),
-    });
-    let mut f =
-        Fixture::with_confirmer("pack-change-preview-confirmation", confirmer.clone()).await;
-    let (_registry, target_pack, _, _) = signed_chain(&mut f).await;
+async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
+    let bundled =
+        include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-bundled-default.json");
+    let unresolved =
+        include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-unresolved.json");
+    let conflict =
+        include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-conflict.json");
+    for (domain, provider, response, impact) in [
+        (
+            Some(DOMAIN),
+            true,
+            ReplyKind::Clear(DOMAIN_DEFAULT),
+            "@example/memory-clear will maintain matching memories; 3 skipped.",
+        ),
+        (
+            None,
+            true,
+            ReplyKind::Clear(bundled),
+            "@cortexkit/memory-swe will maintain matching memories; 1 skipped.",
+        ),
+        (
+            Some("@example/domain-clear-unknown"),
+            true,
+            ReplyKind::Clear(unresolved),
+            "Affected memories: 4; no pack will maintain them.",
+        ),
+        (
+            Some("@example/domain-clear-conflict"),
+            true,
+            ReplyKind::Clear(conflict),
+            "Affected memories: 4; no pack will maintain them.",
+        ),
+        (
+            Some(DOMAIN),
+            true,
+            ReplyKind::InvalidField("manifests"),
+            "Magic Context can't count affected memories right now.",
+        ),
+        (
+            Some(DOMAIN),
+            true,
+            ReplyKind::InvalidField("clear"),
+            "Magic Context can't count affected memories right now.",
+        ),
+        (
+            None,
+            false,
+            ReplyKind::Clear(bundled),
+            "Magic Context can't count affected memories right now.",
+        ),
+    ] {
+        let confirmer = Arc::new(Approve {
+            summaries: Mutex::default(),
+        });
+        let mut f =
+            Fixture::with_confirmer("pack-change-preview-clear-confirmation", confirmer.clone())
+                .await;
+        if let Some(domain) = domain {
+            set_domain(&f, domain).await;
+        }
+        f.handler
+            .with_store(|store| {
+                store.with_principal("test").set_project_pack_for_test(
+                    json!({"op":"project_pack.set",
+                "project_id":"served-project","set_at_ms":699,"set_by":"test",
+                "pack":{"name":PACK,"version":"1.0.0","manifest_sha256":"1".repeat(64),
+                    "archive_sha256":"2".repeat(64),"publisher_fingerprint":"3".repeat(64)}}),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let probe = reopen_store_probe(&f);
+        let mc = attach(&mut f, provider, response, Some(Box::new(probe)));
+        let result = f
+            .success(DIRECT, CLEAR, clear("preview-clear-confirm"))
+            .await;
+        assert_eq!(result["state"], "unset");
+        let calls = mc.calls.lock().unwrap();
+        if provider {
+            assert_eq!(
+                *calls,
+                [clear_call(domain)],
+                "commit must not re-read the preview"
+            );
+        } else {
+            assert!(calls.is_empty());
+        }
+        let summary =
+            format!("Clear the recorded memory pack for project Served project? {impact}");
+        assert_eq!(*confirmer.summaries.lock().unwrap(), [summary]);
+    }
+}
+
+fn reopen_store_probe(f: &Fixture) -> impl Fn() + Send + Sync + 'static {
     let store = f.handler.store.clone();
     let descriptor = f.descriptor.clone();
-    let probe = move || {
+    move || {
         // The store has a single-writer lease that survives every clone. An
         // open succeeds only if no request or catalog step retained a handle.
         let mut slot = store
@@ -222,7 +369,18 @@ async fn project_pack_preview_count_reaches_confirmation_without_a_store_handle(
             RegistryStore::open(&descriptor).expect("preview retained the store's writer lease");
         reopened.set_root_records(true);
         *slot = Some(reopened);
-    };
+    }
+}
+
+#[tokio::test]
+async fn project_pack_preview_count_reaches_confirmation_without_a_store_handle() {
+    let confirmer = Arc::new(Approve {
+        summaries: Mutex::default(),
+    });
+    let mut f =
+        Fixture::with_confirmer("pack-change-preview-confirmation", confirmer.clone()).await;
+    let (_registry, target_pack, _, _) = signed_chain(&mut f).await;
+    let probe = reopen_store_probe(&f);
     let mc = attach(&mut f, true, ReplyKind::Affected, Some(Box::new(probe)));
     let result = f
         .success(DIRECT, SET, set("preview-set-count", Some("1.0.0")))

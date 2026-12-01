@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use entorhinal_core::project_pack::ClearDefault;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_client_rs::CallOptions;
@@ -54,6 +55,19 @@ struct Reply {
     project_id: String,
     as_of_ms: i64,
     unmaintained: Unmaintained,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_clear_default",
+        skip_serializing_if = "Option::is_none"
+    )]
+    default: Option<ClearDefault>,
+}
+
+fn deserialize_clear_default<'de, D>(deserializer: D) -> Result<Option<ClearDefault>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    ClearDefault::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -86,6 +100,7 @@ async fn call(transport: &dyn PreviewTransport, params: Value) -> Result<Envelop
     if reply.result.schema != SCHEMA
         || reply.result.op != METHOD
         || reply.result.project_id != params["project_id"]
+        || reply.result.default.is_some() != params.get("clear").is_some()
     {
         return Err(PreviewError::InvalidReply);
     }
@@ -100,18 +115,35 @@ pub(super) async fn check_capability(resolver: &dyn ProviderResolver) -> Result<
     }
 }
 
+pub(super) enum Target<'a> {
+    Set(Vec<Value>),
+    Clear(Option<&'a str>),
+}
+
+pub(super) struct Affected {
+    pub(super) count: u64,
+    pub(super) default: Option<ClearDefault>,
+}
+
 pub(super) async fn affected_count(
     transport: &dyn PreviewTransport,
     project_id: &str,
-    manifests: Vec<Value>,
-) -> Result<u64, crate::HandlerError> {
-    let result = call(
-        transport,
-        json!({"schema":SCHEMA,"project_id":project_id,"manifests":manifests}),
-    )
-    .await;
+    target: Target<'_>,
+) -> Result<Affected, crate::HandlerError> {
+    let params = match target {
+        Target::Set(manifests) => {
+            json!({"schema":SCHEMA,"project_id":project_id,"manifests":manifests})
+        }
+        Target::Clear(domain) => {
+            json!({"schema":SCHEMA,"project_id":project_id,"clear":{ "domain":domain }})
+        }
+    };
+    let result = call(transport, params).await;
     match result {
-        Ok(reply) => Ok(reply.result.unmaintained.memories),
+        Ok(reply) => Ok(Affected {
+            count: reply.result.unmaintained.memories,
+            default: reply.result.default,
+        }),
         Err(PreviewError::Transport(TransportError::Refusal {
             code,
             detail,
