@@ -217,6 +217,24 @@ impl Gauges {
         }
     }
 
+    pub(super) fn require_join_request(
+        &self,
+        target: &crate::hub_join::Target,
+        own_box: &str,
+        key: &str,
+    ) -> Result<(), HandlerError> {
+        if self.bucket_was_reset() {
+            return Err(bucket_reset_error());
+        }
+        if key.strip_prefix("wrapreq.") != Some(own_box)
+            || self.movement.breach.load(Ordering::Acquire)
+            || !self.movement.fetches_keys_for(target)
+        {
+            return Err(HandlerError::new("hub_not_ready", "joining another hub"));
+        }
+        Ok(())
+    }
+
     async fn wait_for_bucket_reset(&self) {
         let mut notified = std::pin::pin!(self.reset_notified.notified());
         notified.as_mut().enable();
@@ -411,12 +429,20 @@ impl Hub {
         changes.borrow_and_update();
         let client = bus.client().map_err(|error| self.hub_failure(error))?;
         let mut js = bus.jetstream().map_err(|error| self.hub_failure(error))?;
+        let hub = bus.hub().map(|hub| crate::hub_move::HubRef {
+            id: hub.id().to_owned(),
+            generation: hub.generation(),
+        });
+        if changes.has_changed().unwrap_or(true) {
+            return Err(Failure::code("hub_connection_changed"));
+        }
         js.set_timeout(REQUEST_TIMEOUT);
         Ok(Binding {
             session: Session {
                 client,
                 js,
                 health: self.health.clone(),
+                hub,
             },
             changes: Some(changes),
         })
@@ -799,6 +825,7 @@ pub(super) struct Session {
     client: async_nats::Client,
     js: jetstream::Context,
     health: Arc<HealthGauges>,
+    pub(super) hub: Option<crate::hub_move::HubRef>,
 }
 
 impl Session {
@@ -806,7 +833,13 @@ impl Session {
     fn new(client: async_nats::Client, health: Arc<HealthGauges>) -> Self {
         let mut js = jetstream::with_domain(client.clone(), DOMAIN);
         js.set_timeout(REQUEST_TIMEOUT);
-        Self { client, js, health }
+        let hub = health.hub.movement.connection().hub;
+        Self {
+            client,
+            js,
+            health,
+            hub,
+        }
     }
 
     async fn kv(&self) -> Result<kv::Store, Failure> {

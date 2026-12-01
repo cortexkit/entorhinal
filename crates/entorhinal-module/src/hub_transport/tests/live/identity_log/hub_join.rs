@@ -1,15 +1,15 @@
 use super::{hub_move::*, *};
 use crate::{
     fleet_record::{
+        self,
         join_keys::VaultJoinKeys,
-        vault::{EpochVault, VaultCall},
-        SealedBody,
+        vault::{EpochControl, EpochStatus, EpochVault, Imported, Minted, PendingMint, VaultCall},
+        Header, SealedBody,
     },
+    hub_epoch::Controller,
     hub_join,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-
-const FLEET_SCOPE: &str = include_str!("../../../../../tests/fixtures/fleet-scope-v1/cases.json");
 
 const DIRECT: crate::RouteKey = (81, 1);
 
@@ -44,6 +44,31 @@ fn code(outcome: HandlerOutcome) -> String {
     }
 }
 
+fn outsider_keys() -> TestKeys {
+    TestKeys::with_seed(73)
+}
+
+async fn ready_report(
+    handler: &ProjectsHandler,
+    server: &Controller<Leaf, TestKeys>,
+) -> HandlerOutcome {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "join stayed at join_keys_pending with the target computer serving"
+        );
+        Box::pin(server.joins(Instant::now() + Duration::from_secs(3)))
+            .await
+            .unwrap();
+        let report = served(handler, hub_join::REPORT, json!({})).await;
+        if !matches!(&report, HandlerOutcome::Error { code, .. } if code == "join_keys_pending") {
+            return report;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 struct ScopedKeys {
     old: String,
     new: String,
@@ -60,6 +85,7 @@ struct Scope {
     old_dropped: bool,
     interrupt_drop: bool,
     drops: Vec<String>,
+    imports: Vec<String>,
 }
 
 impl ScopedKeys {
@@ -93,9 +119,19 @@ impl VaultCall for ScopedKeys {
             }
             "fleet.epoch_import" => {
                 assert_eq!(fleet, self.new);
-                assert_eq!(params["wrap"]["v"], "ck-fleet-epoch-wrap/v1");
+                let wrap = &params["wrap"];
+                assert_eq!(wrap["to"], format!("fed-computer:{A}"));
+                let sender = wrap["from"].as_str().unwrap();
+                // Both computers are paired, even if only one is a fleet member.
+                assert!([B, C].contains(&sender));
+                let ct = URL_SAFE_NO_PAD
+                    .decode(wrap["ct"].as_str().unwrap())
+                    .unwrap();
+                let epochs: Vec<(u64, String)> = serde_json::from_slice(&ct).unwrap();
+                assert_eq!(epochs.iter().map(|(e, _)| *e).collect::<Vec<_>>(), [1]);
                 let mut state = self.state.lock().unwrap();
                 if state.named {
+                    state.imports.push(sender.into());
                     let already_held = std::mem::replace(&mut state.requested, true);
                     let epochs: &[u64] = if already_held { &[] } else { &[1] };
                     json!({"epochs":epochs,"already_held":already_held})
@@ -168,32 +204,53 @@ impl VaultCall for ScopedKeys {
     }
 }
 
-/// Import the target fleet's keys into the vault's held scope, as a key wrap
-/// from that fleet's computers would. The wrap is the published import sample.
-async fn import_target(keys: &Arc<ScopedKeys>) {
-    let cases: Value = serde_json::from_str(FLEET_SCOPE).unwrap();
-    let wrap = cases["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|case| case["name"] == "import_held")
-        .unwrap()["params"]["wrap"]
-        .clone();
-    let imported = VaultJoinKeys::new(keys.clone())
-        .import(&keys.new, &wrap)
-        .await
-        .unwrap();
-    assert_eq!(imported.epochs, [1]);
-}
-
 #[async_trait::async_trait]
 impl EpochVault for ScopedKeys {
+    fn control(&self) -> Option<&dyn EpochControl> {
+        // The adopted log must use the real epoch writer fence. The old test
+        // hub has fixed keys and does not have an epoch register.
+        self.state.lock().unwrap().adopted.then_some(self)
+    }
+
     async fn seal(&self, aad: &[u8], plain: &[u8]) -> Result<SealedBody, HandlerError> {
         self.current().seal(aad, plain).await
     }
 
     async fn open(&self, aad: &[u8], body: &SealedBody) -> Result<Vec<u8>, HandlerError> {
         self.current().open(aad, body).await
+    }
+}
+
+#[async_trait::async_trait]
+impl EpochControl for ScopedKeys {
+    async fn status(&self) -> Result<EpochStatus, HandlerError> {
+        assert!(self.state.lock().unwrap().adopted);
+        Ok(EpochStatus {
+            current: Some(1),
+            held: vec![1],
+            pending: None,
+            sealing_blocked_by: vec![],
+        })
+    }
+
+    async fn mint(&self, _: &[String], _: &[String]) -> Result<Minted, HandlerError> {
+        panic!("applying a join must not mint a key")
+    }
+
+    async fn commit(&self, _: &PendingMint) -> Result<(), HandlerError> {
+        panic!("the joining computer did not mint the epoch")
+    }
+
+    async fn discard(&self, _: &PendingMint) -> Result<(), HandlerError> {
+        panic!("the joining computer has no pending mint")
+    }
+
+    async fn import(&self, _: &Value) -> Result<Imported, HandlerError> {
+        panic!("applying a join must not import through the unscoped vault")
+    }
+
+    async fn wrap_for(&self, _: &str) -> Result<Value, HandlerError> {
+        panic!("applying a join must not serve wraps")
     }
 }
 
@@ -224,11 +281,11 @@ fn activate_with_vault(
                 trust: auth.clone(),
                 signer: Arc::new(ClaustrumCredentialResolver::with_target(auth.clone(), 0)),
                 vault: keys.clone(),
-                peers: Arc::new(crate::hub_membership::tests::Roster(
-                    [A, B, C]
-                        .map(|id| crate::hub_membership::tests::anchor(id, &auth))
-                        .to_vec(),
-                )),
+                peers: Arc::new(crate::hub_membership::tests::Roster(vec![
+                    crate::hub_membership::tests::anchor(A, &auth),
+                    crate::hub_membership::tests::anchor(B, &auth),
+                    crate::hub_membership::tests::anchor(C, &outsider_keys()),
+                ])),
             },
         )
         .unwrap();
@@ -625,15 +682,16 @@ async fn hub_join_live_report_digest_decline_and_resume() {
     activate_scoped(&node.handler, landed, &keys);
     pending(node).await;
     keys.state.lock().unwrap().drops.clear();
-    import_target(&keys).await;
-    let report = sample(
-        &node.handler,
+    assert!(keys.state.lock().unwrap().imports.is_empty());
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = crate::served_vectors::hub_join_vector(
         hub_join::REPORT,
         json!({}),
+        Box::pin(ready_report(&node.handler, &server)).await,
         None,
         &mut reports,
-    )
-    .await;
+    );
+    assert_eq!(keys.state.lock().unwrap().imports, [B]);
     assert_eq!(report["state"], "review");
     assert_eq!(report["fleet_computers"], json!(["Studio"]));
     assert_eq!(
@@ -698,7 +756,12 @@ async fn hub_join_live_report_digest_decline_and_resume() {
     );
     assert_eq!(prompt.questions.lock().unwrap()[0], report["summary"][0]);
     // Declining released the preview keys, so the next review needs them again.
-    import_target(&keys).await;
+    assert!(!keys.state.lock().unwrap().requested);
+    assert_eq!(
+        result(Box::pin(ready_report(&node.handler, &server)).await),
+        report
+    );
+    assert_eq!(keys.state.lock().unwrap().imports, [B, B]);
     *prompt.answer.lock().unwrap() = Err(OperatorConfirmError::PresenceUnavailable);
     sample(
         &node.handler,
@@ -711,9 +774,17 @@ async fn hub_join_live_report_digest_decline_and_resume() {
 
     *prompt.answer.lock().unwrap() = Ok(());
     keys.state.lock().unwrap().interrupt_drop = true;
+    let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    let checkpoint = node
+        .handler
+        .with_store(|store| store.pending_hub_join())
+        .unwrap()
+        .unwrap()
+        .step;
     assert_eq!(
-        code(served(&node.handler, hub_join::APPLY, request.clone()).await),
-        "vault_unavailable"
+        code(interrupted),
+        "vault_unavailable",
+        "apply stopped at checkpoint {checkpoint} instead of reaching the old fleet's key drop"
     );
     assert_eq!(
         sample(
@@ -880,16 +951,15 @@ async fn hub_join_empty_registry_completes_without_a_review() {
     observe_hub(node, "cd", 2);
     activate_scoped(&node.handler, selected, &keys);
     pending(node).await;
-    import_target(&keys).await;
     let mut records = vec![];
-    let report = sample(
-        &node.handler,
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = crate::served_vectors::hub_join_vector(
         hub_join::REPORT,
         json!({}),
+        Box::pin(ready_report(&node.handler, &server)).await,
         None,
         &mut records,
-    )
-    .await;
+    );
     assert_eq!(report["state"], "done");
     for key in [
         "summary",
@@ -906,6 +976,177 @@ async fn hub_join_empty_registry_completes_without_a_review() {
         "done"
     );
     crate::served_vectors::published_file("hub-join-v1", "join-report-empty.json", records);
+}
+
+async fn select_fleet(local: &IdentityRig, fleet: &mut IdentityRig, name: &str) -> Arc<ScopedKeys> {
+    let node = &local.a;
+    start_on_old_hub(local).await;
+    seed_registry(node, A, "Workshop", "Local notes").await;
+    let keys = Arc::new(ScopedKeys {
+        old: first_id(local).await,
+        new: first_id(fleet).await,
+        old_keys: local.keys.clone(),
+        new_keys: fleet.keys.clone(),
+        state: StdMutex::default(),
+    });
+    direct(&node.handler);
+    let selected = chosen_leaf(fleet, &node.handler, name).await;
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "cd", 2);
+    activate_scoped(&node.handler, selected, &keys);
+    pending(node).await;
+    keys
+}
+
+async fn signed(
+    keys: Arc<TestKeys>,
+    writer: &str,
+    key: &str,
+    kind: &str,
+    body: Value,
+) -> (String, Vec<u8>) {
+    let id = hub_write::new_op_id().unwrap();
+    let signed = fleet_record::prepare(
+        &ClaustrumCredentialResolver::with_target(keys.clone(), 0),
+        keys.as_ref(),
+        &Header {
+            kind: kind.into(),
+            key: key.into(),
+            writer: writer.into(),
+            writer_ep: 0,
+            entry_id: id.clone(),
+        },
+        &body,
+    )
+    .await
+    .unwrap();
+    (id, signed.into_bytes())
+}
+
+#[tokio::test]
+async fn hub_join_refuses_a_computer_removed_from_the_target_log() {
+    let Some(local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    let _server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let removal = json!({"box_id":A,"epoch":1,"removal_id":"removed-before-join","key_history":[]});
+    let (id, bytes) = signed(
+        fleet.keys.clone(),
+        B,
+        LOG_SUBJECT,
+        "member.removed",
+        removal,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let head = fleet.b.leaf.log_head(deadline).await.unwrap();
+    fleet
+        .b
+        .leaf
+        .session()
+        .append(bytes, head, &id, deadline)
+        .await
+        .unwrap();
+
+    let keys = select_fleet(&local, &mut fleet, "removed-join").await;
+    let handler = &local.a.handler;
+    let outcome = within(async {
+        loop {
+            let report = served(handler, hub_join::REPORT, json!({})).await;
+            if !matches!(&report, HandlerOutcome::Error { code, .. } if code == "join_keys_pending")
+            {
+                break report;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let mut records = vec![];
+    crate::served_vectors::hub_join_vector(
+        hub_join::REPORT,
+        json!({}),
+        outcome,
+        Some("join_member_removed"),
+        &mut records,
+    );
+    assert!(fleet
+        .kv
+        .get(format!("wrapreq.{A}"))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(keys.state.lock().unwrap().imports.is_empty());
+    crate::served_vectors::published_file("hub-join-v1", "join-report-removed.json", records);
+}
+
+async fn request_id(fleet: &IdentityRig) -> Option<String> {
+    let key = format!("wrapreq.{A}");
+    let bytes = fleet.kv.get(&key).await.unwrap()?;
+    Some(
+        UnverifiedRecord::parse(&key, &bytes)
+            .unwrap()
+            .unsealed()
+            .unwrap()["request_id"]
+            .as_str()
+            .unwrap()
+            .into(),
+    )
+}
+
+#[tokio::test]
+async fn hub_join_rejects_a_paired_responder_absent_from_the_target_log() {
+    let Some(local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    let _server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let keys = select_fleet(&local, &mut fleet, "outsider-join").await;
+    // The fetcher must write the request on detection, without a report call.
+    let first = within(async {
+        loop {
+            if let Some(id) = request_id(&fleet).await {
+                break id;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let outsider = Arc::new(outsider_keys());
+    let wrap = json!({"v":1,"from":C,"to":format!("fed-computer:{A}"),"enc":"fixture","ct":URL_SAFE_NO_PAD.encode(br#"[[1,"fixture"]]"#)});
+    let bytes = serde_json::to_vec(&wrap).unwrap();
+    let sha256 = entorhinal_catalog::sha256_hex(&bytes);
+    let manifest = format!("wrapjoin.{A}.{first}");
+    let part = format!("{manifest}.{C}.0");
+    for (key, body) in [
+        (
+            &part,
+            json!({"v":1,"count":1,"sha256":sha256,"data":URL_SAFE_NO_PAD.encode(bytes)}),
+        ),
+        (
+            &manifest,
+            json!({"v":1,"responder":C,"parts":1,"sha256":sha256,"through_epoch":1}),
+        ),
+    ] {
+        let (_, wire) = signed(outsider.clone(), C, key, "wrapjoin", body).await;
+        fleet.kv.put(key, wire.into()).await.unwrap();
+    }
+    within(async {
+        // A fresh request means the earlier manifest was read and rejected.
+        while request_id(&fleet).await.as_deref() == Some(&first)
+            && keys.state.lock().unwrap().imports.is_empty()
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(keys.state.lock().unwrap().imports.is_empty());
+    assert_eq!(
+        code(served(&local.a.handler, hub_join::REPORT, json!({})).await),
+        "join_keys_pending"
+    );
 }
 
 /// A vault from before fleet scopes: it does not know the new fleet operations
@@ -1048,6 +1289,28 @@ async fn hub_join_detection_fences_writes_without_seeding_and_can_switch_back() 
         .unwrap_err();
     assert_eq!(error.code, "hub_not_ready");
     assert_eq!(error.message, "joining another hub");
+    let gauges = &node.handler.health.hub;
+    let target = gauges.movement.join_target().unwrap();
+    assert!(gauges
+        .require_join_request(&target, A, &format!("wrapreq.{A}"))
+        .is_ok());
+    for key in [
+        LOG_SUBJECT.into(),
+        "epoch".into(),
+        "residence.agent".into(),
+        format!("wrapreq.{B}"),
+        format!("wrapreq.{A}.extra"),
+        format!("wrapjoin.{A}.request"),
+    ] {
+        assert_eq!(
+            gauges
+                .require_join_request(&target, A, &key)
+                .unwrap_err()
+                .code,
+            "hub_not_ready",
+            "{key}"
+        );
+    }
     assert_eq!(
         node.handler.with_store(RegistryStore::generation).unwrap(),
         generation

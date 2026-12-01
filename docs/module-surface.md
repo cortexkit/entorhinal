@@ -590,17 +590,20 @@ are not open to every caller.
 | `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [{kind, old_id, new_id}]}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 
-Join report refusals are `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
-and `pending_writes` (`detail.count`; return to the old hub to settle those writes).
+Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
+`pending_writes` (`detail.count`; return to the old hub to settle those writes), and
+`join_member_removed` (this computer was removed from the selected fleet; readmit it first).
 Apply additionally refuses `join_report_changed`, `operator_declined`, or
-`operator_presence_unavailable`. Declining leaves the old registry intact. A
+`operator_presence_unavailable`. Declining leaves the old registry intact and drops the
+selected fleet's held keys. A
 `join_keys_pending` caller can retry every two seconds for up to a minute; a
 computer already in the selected fleet must be awake and connected to serve keys.
 See [hub join samples](../test-vectors/hub-join-v1/README.md).
 
-A cross-fleet join cannot get its keys yet. Nothing asks the selected fleet's
-computers for key wraps, so a join waits at `join_keys_pending` unless this
-computer's vault already holds that fleet's keys.
+While a cross-fleet join is pending, the only hub write the joining computer may
+make is its own signed key request. It verifies wraps against the selected fleet's
+membership log and waits for every retained key through the epoch in the fleet's
+signed epoch register.
 
 The join keeps the selected fleet's keys in the vault's held scope until apply
 makes that fleet current, then drops the old fleet. On every hub reconnect the

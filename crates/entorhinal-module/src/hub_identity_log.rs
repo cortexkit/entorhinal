@@ -37,6 +37,7 @@ const READ_BUDGET: Duration = Duration::from_secs(25);
 
 mod install_hub;
 mod join;
+pub(super) use self::{install_hub::fleet_id, join::Scratch};
 
 pub(super) trait LogTransport: Transport + Send + Sync + 'static {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery>;
@@ -204,6 +205,14 @@ impl ProjectsHandler {
             }
         }
         tokio::join!(self.stop_hub_tail(), self.stop_hub_residence());
+        self.health
+            .hub
+            .movement
+            .join_fetch
+            .lock()
+            .await
+            .stop()
+            .await;
     }
 
     pub(super) async fn stop_hub_tail(&self) {
@@ -1357,9 +1366,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         hub_sequence(self.base, self.applied).expect("valid applied hub position")
     }
 
-    fn set_join_target(&self, target: Option<crate::hub_join::Target>) {
+    fn set_join_target(&self, target: Option<crate::hub_join::Target>) -> bool {
         if self.health.hub.movement.set_join_target(target) {
             self.commits.notify_waiters();
+            true
+        } else {
+            false
         }
     }
 
@@ -1412,8 +1424,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         let head = self.link.transport.log_head(deadline).await?;
         if let Some(hub) = self.health.hub.movement.connection().hub {
             if let Some(target) = self.health.hub.movement.join_target() {
-                if hub.id != target.hub.id {
-                    let keys = self.health.hub.movement.join_keys.get();
+                if hub != target.hub {
+                    let movement = &self.health.hub.movement;
+                    let mut fetch = movement.join_fetch.lock().await;
+                    fetch.stop().await;
+                    let keys = movement.join_keys.get();
                     crate::hub_join::JoinKeys::drop(keys.as_ref(), &target.fleet).await?;
                     self.set_join_target(None);
                 }

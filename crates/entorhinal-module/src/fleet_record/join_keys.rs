@@ -99,9 +99,6 @@ impl VaultJoinKeys {
 
     /// Import a key wrap from the target fleet's computers into the vault's held
     /// scope for that fleet, never into the current one.
-    // Nothing asks another fleet's computers for wraps yet, so only tests call
-    // this. `request` answers `join_keys_pending` until that step exists.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn import(&self, fleet: &str, wrap: &Value) -> Result<Imported, HandlerError> {
         check_fleet(fleet)?;
         self.send_named("fleet.epoch_import", ImportParams { fleet, wrap })
@@ -133,13 +130,12 @@ impl JoinKeys for VaultJoinKeys {
         result
     }
 
-    async fn request(&self, fleet: &str) -> Result<(), HandlerError> {
+    async fn request(&self, fleet: &str, through_epoch: u64) -> Result<(), HandlerError> {
         if self.naming.lock().unwrap().conflict {
             return Err(name_conflict());
         }
-        // Asking the target fleet's computers for key wraps is not built yet.
-        // Keys that are already held, from an earlier import, need no request.
-        if self.status(fleet).await?.is_empty() {
+        let held = self.status(fleet).await?;
+        if !(1..=through_epoch).all(|epoch| held.contains(&epoch)) {
             return Err(hub_join::keys_pending());
         }
         Ok(())
@@ -152,6 +148,10 @@ impl JoinKeys for VaultJoinKeys {
             .await
             .map_err(join_error)?;
         Ok(status.held)
+    }
+
+    async fn import(&self, fleet: &str, wrap: &Value) -> Result<(), HandlerError> {
+        VaultJoinKeys::import(self, fleet, wrap).await.map(|_| ())
     }
 
     async fn open(

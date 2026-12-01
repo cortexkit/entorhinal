@@ -850,6 +850,10 @@ impl<T: Transport> Membership<T> {
         self.view.read().unwrap().through
     }
 
+    pub(super) fn own_box(&self) -> &str {
+        &self.source.own_box
+    }
+
     pub(super) fn current_anchor(&self, box_id: &str) -> Option<PeerAnchor> {
         self.view
             .read()
@@ -908,6 +912,18 @@ impl<T: Transport> Membership<T> {
             .timeline
             .before(box_id, applied.saturating_add(1));
         state.closed.is_none().then_some(state.episode)
+    }
+
+    pub(super) fn published_in_open_episode(&self, box_id: &str, episode: u64, head: u64) -> bool {
+        let view = self.view.read().unwrap();
+        let state = view.proof.timeline.before(box_id, head.saturating_add(1));
+        state.closed.is_none()
+            && state.episode == episode
+            && view
+                .proof
+                .published
+                .get(&(box_id.to_owned(), episode))
+                .is_some_and(|first| *first <= head)
     }
 
     pub(super) fn current_member_episode(&self, box_id: &str, applied: u64) -> Option<u64> {

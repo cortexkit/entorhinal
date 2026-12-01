@@ -1,7 +1,10 @@
 use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 use async_trait::async_trait;
-use entorhinal_core::hub_join::{JoinPlan, PendingJoin};
+use entorhinal_core::{
+    hub_join::{JoinPlan, PendingJoin},
+    hub_store::HubEpochSource,
+};
 use serde_json::json;
 
 use super::*;
@@ -36,10 +39,10 @@ impl EpochVault for PreviewVault {
     }
 }
 
-struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn open(store: &RegistryStore) -> Result<(Self, RegistryStore), HandlerError> {
+    pub(crate) fn open(store: &RegistryStore) -> Result<(Self, RegistryStore), HandlerError> {
         let name = format!("hub-join-{}", hub_write::new_op_id()?);
         let dir = store.store_folder().join(&name);
         std::fs::create_dir(&dir)
@@ -104,6 +107,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .ok_or_else(hub_join::changed)?;
         let mut step = saved.step;
         movement.join_applying.store(true, Ordering::Release);
+        movement.join_fetch.lock().await.stop().await;
         runtime.stop_for_join().await;
         if step == 0 {
             keys.adopt(&saved.fleet_id)
@@ -295,6 +299,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         now: i64,
         deadline: Instant,
     ) -> Result<JoinPlan, HandlerError> {
+        timeout_at(deadline, self.health.hub.movement.join_fetch.lock())
+            .await
+            .map_err(|_| hub_join::unavailable())?
+            .start(
+                target,
+                self.membership.own_box(),
+                &self.health,
+                &self.sql,
+                &self.link,
+            )
+            .await?;
         let (_scratch, store, own, name) = self
             .sql
             .run(deadline, "hub_join_preview", |store| {
@@ -341,7 +356,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
         let keys = self.health.hub.movement.join_keys.get();
         if review {
-            keys.request(fleet)
+            keys.request(fleet, 1)
                 .await
                 .map_err(hub_join::scoped_refusal)?;
         }
@@ -361,11 +376,19 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 vault: Arc::new(PreviewVault {
                     keys,
                     fleet: fleet.into(),
-                    held: held.into_iter().collect(),
+                    held: held.iter().copied().collect(),
                 }),
             },
         ));
         isolated.membership.discover(head, deadline).await?;
+        if review
+            && isolated
+                .membership
+                .removed_at(isolated.membership.own_box(), head)
+                .is_some()
+        {
+            return Err(hub_join::removed());
+        }
         if sql
             .run(deadline, "hub_join_base", |store| Ok(store.hub_log_base()?))
             .await?
@@ -432,6 +455,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
         if tail.sequence() != head {
             return Err(hub_join::unavailable());
+        }
+        if !review {
+            // The reset erased the old fleet's key provenance. Record what the
+            // adopted fleet's vault scope holds before the new tail can write.
+            let fleet = fleet.to_owned();
+            sql.run(deadline, "record_adopted_hub_epochs", move |store| {
+                Ok(store.record_hub_held_epochs(HubEpochSource::Join(&fleet), &held)?)
+            })
+            .await?;
         }
         let hub = hub.to_owned();
         sql.run(deadline, "finish_hub_join_replay", move |store| {

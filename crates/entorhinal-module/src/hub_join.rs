@@ -13,6 +13,8 @@ use tokio::time::{timeout_at, Instant};
 
 use crate::{fleet_record::SealedBody, hub_move::HubRef, HandlerError, ProjectsHandler, RouteKey};
 
+pub(super) mod fetch;
+
 pub(super) const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const STATUS: &str = "hub.join_status";
@@ -34,8 +36,9 @@ pub(super) struct Sealed<'a> {
 #[async_trait]
 pub(super) trait JoinKeys: Send + Sync {
     async fn name_current(&self, fleet: &str) -> Result<(), HandlerError>;
-    async fn request(&self, fleet: &str) -> Result<(), HandlerError>;
+    async fn request(&self, fleet: &str, through_epoch: u64) -> Result<(), HandlerError>;
     async fn status(&self, fleet: &str) -> Result<Vec<u64>, HandlerError>;
+    async fn import(&self, fleet: &str, wrap: &Value) -> Result<(), HandlerError>;
     async fn open(
         &self,
         fleet: &str,
@@ -53,6 +56,13 @@ pub(super) fn keys_pending() -> HandlerError {
     )
 }
 
+pub(super) fn removed() -> HandlerError {
+    HandlerError::new(
+        "join_member_removed",
+        "this computer was removed from that fleet; readmit it first",
+    )
+}
+
 /// The key source before the vault route is known. Every key step waits, and
 /// naming and dropping have nothing to change.
 struct Unavailable;
@@ -63,11 +73,15 @@ impl JoinKeys for Unavailable {
         Ok(())
     }
 
-    async fn request(&self, _fleet: &str) -> Result<(), HandlerError> {
+    async fn request(&self, _fleet: &str, _through_epoch: u64) -> Result<(), HandlerError> {
         Err(keys_pending())
     }
 
     async fn status(&self, _fleet: &str) -> Result<Vec<u64>, HandlerError> {
+        Err(keys_pending())
+    }
+
+    async fn import(&self, _fleet: &str, _wrap: &Value) -> Result<(), HandlerError> {
         Err(keys_pending())
     }
 
@@ -276,10 +290,7 @@ impl ProjectsHandler {
             Ok(confirmation) => confirmation,
             Err(error) => {
                 if error.code == "operator_declined" {
-                    let keys = self.health.hub.movement.join_keys.get();
-                    if let Err(error) = JoinKeys::drop(keys.as_ref(), &target.fleet).await {
-                        tracing::warn!(code = %error.code, "could not release preview keys after a declined join");
-                    }
+                    self.drop_declined_keys(&target).await;
                 }
                 return Err(error);
             }
@@ -290,6 +301,7 @@ impl ProjectsHandler {
             return Err(changed());
         }
         if *confirmation.cancelled.borrow() {
+            self.drop_declined_keys(&target).await;
             return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
         }
         let pending = self.save_hub_join(&target, plan, recheck).await?;
@@ -297,6 +309,18 @@ impl ProjectsHandler {
             return Err(changed());
         }
         Box::pin(self.run_hub_join(pending)).await
+    }
+
+    async fn drop_declined_keys(&self, target: &Target) {
+        let movement = &self.health.hub.movement;
+        let mut fetch = movement.join_fetch.lock().await;
+        if movement.fetches_keys_for(target) {
+            fetch.stop().await;
+            let keys = movement.join_keys.get();
+            if let Err(error) = JoinKeys::drop(keys.as_ref(), &target.fleet).await {
+                tracing::warn!(code = %error.code, "could not release preview keys after a declined join");
+            }
+        }
     }
 
     async fn save_hub_join(
@@ -308,9 +332,11 @@ impl ProjectsHandler {
         let _guard = timeout_at(deadline, self.writer.lock())
             .await
             .map_err(|_| unavailable())?;
-        if self.health.hub.movement.join_target().as_ref() != Some(target)
-            || self.health.hub.movement.connection().hub.as_ref() != Some(&target.hub)
-        {
+        let movement = &self.health.hub.movement;
+        let _fetch = timeout_at(deadline, movement.join_fetch.lock())
+            .await
+            .map_err(|_| unavailable())?;
+        if !movement.fetches_keys_for(target) {
             return Err(changed());
         }
         let saved = json!(plan);
@@ -320,7 +346,6 @@ impl ProjectsHandler {
                 s.pending_hub_join()
             })?
             .ok_or_else(changed)?;
-        let movement = &self.health.hub.movement;
         movement.join_applying.store(true, Ordering::Release);
         movement.join_changes.fetch_add(1, Ordering::Release);
         self.commits.notify_waiters();

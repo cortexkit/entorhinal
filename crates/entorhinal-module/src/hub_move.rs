@@ -38,6 +38,7 @@ pub(super) struct MoveState {
     installs: AtomicU64,
     join_target: Mutex<Option<crate::hub_join::Target>>,
     pub join_keys: crate::hub_join::KeySource,
+    pub join_fetch: tokio::sync::Mutex<crate::hub_join::fetch::Slot>,
     pub join_changes: AtomicU64,
     pub join_applying: AtomicBool,
     pub join_worker: tokio::sync::Mutex<()>,
@@ -96,6 +97,16 @@ impl MoveState {
 
     pub fn join_target(&self) -> Option<crate::hub_join::Target> {
         self.join_target.lock().unwrap().clone()
+    }
+
+    pub fn fetches_keys_for(&self, target: &crate::hub_join::Target) -> bool {
+        !self.connection().moving && self.has_join_target(target)
+    }
+
+    pub fn has_join_target(&self, target: &crate::hub_join::Target) -> bool {
+        self.connection().hub.as_ref() == Some(&target.hub)
+            && !self.join_applying.load(Ordering::Acquire)
+            && self.join_target().as_ref() == Some(target)
     }
 
     pub fn first_preference_warning(&self, hub_id: &str, role: &str) -> bool {

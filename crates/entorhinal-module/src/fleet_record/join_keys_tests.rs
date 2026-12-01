@@ -290,7 +290,7 @@ async fn a_conflicting_name_blocks_a_new_join_review_until_naming_succeeds() {
         "fleet_name_conflict"
     );
     assert_eq!(
-        keys.request(A).await.unwrap_err().code,
+        keys.request(A, 1).await.unwrap_err().code,
         "fleet_name_conflict"
     );
     assert_eq!(
@@ -299,7 +299,7 @@ async fn a_conflicting_name_blocks_a_new_join_review_until_naming_succeeds() {
         "a blocked review asks the vault nothing"
     );
     keys.name_current(B).await.unwrap();
-    keys.request(A).await.unwrap();
+    keys.request(A, 1).await.unwrap();
 }
 
 #[tokio::test]
@@ -310,9 +310,21 @@ async fn a_join_request_waits_until_the_target_fleet_keys_are_held() {
             "fleet.epoch_status",
             Ok(json!({"current":null,"held":[],"pending":null,"sealing_blocked_by":[]})),
         ),
+        (
+            "fleet.epoch_status",
+            Ok(json!({"current":2,"held":[2],"pending":null,"sealing_blocked_by":[]})),
+        ),
+        (
+            "fleet.epoch_status",
+            Ok(json!({"current":2,"held":[1,2],"pending":null,"sealing_blocked_by":[]})),
+        ),
     ]);
     let keys = VaultJoinKeys::new(script);
-    for _ in 0..2 {
-        assert_eq!(keys.request(A).await.unwrap_err().code, "join_keys_pending");
+    for _ in 0..3 {
+        assert_eq!(
+            keys.request(A, 2).await.unwrap_err().code,
+            "join_keys_pending"
+        );
     }
+    keys.request(A, 2).await.unwrap();
 }

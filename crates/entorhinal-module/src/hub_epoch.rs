@@ -1,7 +1,7 @@
 //! The signed epoch register, its writer fence, and removal-driven rotation.
 #![allow(dead_code)]
 
-mod joining;
+pub(super) mod joining;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1372,7 +1372,7 @@ impl<T: Transport> EpochReader<T> {
             .await
             .map_err(|_| busy())?;
         self.health.hub.require_bucket()?;
-        let observed = self.read_record(deadline).await;
+        let observed = self.read_record(None, deadline).await;
         match &observed {
             Ok(entry) => self.health.fleet_epoch.set_current(
                 entry
@@ -1404,7 +1404,23 @@ impl<T: Transport> EpochReader<T> {
             .map_err(|_| busy())
     }
 
-    async fn read_record(&self, deadline: Instant) -> Result<Option<Observed>, HandlerError> {
+    pub(super) async fn join_committed_epoch(
+        &self,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<Option<u64>, HandlerError> {
+        Ok(self
+            .read_record(Some(head), deadline)
+            .await?
+            .filter(|current| current.epoch.state == State::Committed)
+            .map(|current| current.epoch.e))
+    }
+
+    async fn read_record(
+        &self,
+        discovered: Option<u64>,
+        deadline: Instant,
+    ) -> Result<Option<Observed>, HandlerError> {
         let previous = self.sql.cached(KEY, deadline).await?;
         let Some(entry) = self.transport.kv_fence_entry(KEY, deadline).await? else {
             return if previous.is_none() {
@@ -1457,7 +1473,10 @@ impl<T: Transport> EpochReader<T> {
                 .membership
                 .verify_kv(
                     UnverifiedRecord::parse(KEY, bytes)?,
-                    self.applied(deadline).await?,
+                    match discovered {
+                        Some(head) => head,
+                        None => self.applied(deadline).await?,
+                    },
                     sight,
                     deadline,
                 )

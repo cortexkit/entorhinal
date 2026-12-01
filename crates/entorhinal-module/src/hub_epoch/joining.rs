@@ -8,7 +8,7 @@ use crate::{
 };
 use entorhinal_catalog::sha256_hex;
 
-const MAX_EPOCHS: u64 = 256;
+pub(crate) const MAX_EPOCHS: u64 = 256;
 // Base64url plus the signed envelope still fit inside the 12 KiB KV limit.
 const PART_BYTES: usize = 8 * 1024;
 // Allow for base64 in the vault's wrap JSON, even at the 1 MiB plaintext limit.
@@ -16,7 +16,7 @@ const MAX_PARTS: usize = 256;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     v: u8,
     request_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,6 +24,18 @@ struct Request {
 }
 
 impl Request {
+    pub(crate) fn new(after_removal_id: Option<String>) -> Result<Self, HandlerError> {
+        Ok(Self {
+            v: 1,
+            request_id: hub_write::new_op_id()?,
+            after_removal_id,
+        })
+    }
+
+    pub(crate) fn wire(&self) -> Value {
+        encode(self)
+    }
+
     fn decode(key: &str, bytes: &[u8], anchor: &PeerAnchor) -> Result<Self, HandlerError> {
         let record = UnverifiedRecord::parse(key, bytes)?;
         if record.header().writer != anchor.box_id
@@ -65,17 +77,27 @@ struct Part {
     data: String,
 }
 
-struct Assembly {
+pub(crate) struct Assembly {
     entry: KvEntry,
     manifest: Manifest,
     wrap: Value,
 }
 
-fn request_key(box_id: &str) -> String {
+impl Assembly {
+    pub(crate) fn through_epoch(&self) -> u64 {
+        self.manifest.through_epoch
+    }
+
+    pub(crate) fn wrap(&self) -> &Value {
+        &self.wrap
+    }
+}
+
+pub(crate) fn request_key(box_id: &str) -> String {
     format!("wrapreq.{box_id}")
 }
 
-fn manifest_key(box_id: &str, request: &Request) -> String {
+pub(crate) fn manifest_key(box_id: &str, request: &Request) -> String {
     format!("wrapjoin.{box_id}.{}", request.request_id)
 }
 
@@ -334,17 +356,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         let (writer_ep, after_removal_id) = removed
             .map(|(episode, _, id)| (episode, id))
             .unwrap_or((self.log.writer_episode(deadline).await.unwrap_or(0), None));
-        let request = Request {
-            v: 1,
-            request_id: hub_write::new_op_id()?,
-            after_removal_id,
-        };
+        let request = Request::new(after_removal_id)?;
         self.log
             .write_join_request(
                 writer_ep,
                 &request.write_id(),
                 expected,
-                encode(&request),
+                request.wire(),
                 deadline,
             )
             .await
@@ -686,7 +704,31 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         key: &str,
         deadline: Instant,
     ) -> Result<Option<Assembly>, HandlerError> {
-        let Some(entry) = self.reader.transport.kv_entry(key, deadline).await? else {
+        WrapReader {
+            transport: self.reader.transport.as_ref(),
+            membership: self.reader.membership.as_ref(),
+            applied: self.log.applied_sequence(deadline).await?,
+            require_publication: false,
+        }
+        .assemble(key, deadline)
+        .await
+    }
+}
+
+pub(crate) struct WrapReader<'a, T> {
+    pub transport: &'a T,
+    pub membership: &'a Membership<T>,
+    pub applied: u64,
+    pub require_publication: bool,
+}
+
+impl<T: Transport> WrapReader<'_, T> {
+    pub(crate) async fn assemble(
+        &self,
+        key: &str,
+        deadline: Instant,
+    ) -> Result<Option<Assembly>, HandlerError> {
+        let Some(entry) = self.transport.kv_entry(key, deadline).await? else {
             return Ok(None);
         };
         let Some(bytes) = &entry.value else {
@@ -706,7 +748,6 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         for index in 0..manifest.parts {
             let part_key = format!("{key}.{}.{index}", manifest.responder);
             let Some(bytes) = self
-                .reader
                 .transport
                 .kv_entry(&part_key, deadline)
                 .await?
@@ -751,18 +792,29 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
         deadline: Instant,
     ) -> Result<VerifiedRecord, HandlerError> {
         crate::hub_transport::check_kv_size(key, bytes.len())?;
-        self.reader
-            .membership
-            .verify_kv(
-                UnverifiedRecord::parse(key, bytes)?,
-                self.log.applied_sequence(deadline).await?,
-                Sight::FirstOrAfterGap,
-                deadline,
+        let record = UnverifiedRecord::parse(key, bytes)?;
+        let header = record.header();
+        // Pairing can establish a peer's identity without proving that the peer
+        // has ever belonged to the target fleet.
+        if self.require_publication
+            && !self.membership.published_in_open_episode(
+                &header.writer,
+                header.writer_ep,
+                self.applied,
             )
+        {
+            return Err(invalid(
+                "wrap responder has no current key publication in the target log",
+            ));
+        }
+        self.membership
+            .verify_kv(record, self.applied, Sight::FirstOrAfterGap, deadline)
             .await
             .map(|(record, _)| record)
     }
+}
 
+impl<T: LogTransport, U: Trust + Send + Sync + 'static> Controller<T, U> {
     async fn import_join(
         &self,
         key: &str,

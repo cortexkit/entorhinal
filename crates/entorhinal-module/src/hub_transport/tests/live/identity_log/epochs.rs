@@ -417,6 +417,84 @@ async fn devices(rig: &IdentityRig) -> (Arc<Fleet>, EpochNode, EpochNode) {
     (fleet, a, b)
 }
 
+struct ServingVault {
+    keys: Arc<TestKeys>,
+    epochs: Vault,
+}
+
+#[async_trait::async_trait]
+impl EpochVault for ServingVault {
+    fn control(&self) -> Option<&dyn EpochControl> {
+        Some(&self.epochs)
+    }
+
+    async fn seal(&self, aad: &[u8], plaintext: &[u8]) -> Result<SealedBody, HandlerError> {
+        self.keys.seal(aad, plaintext).await
+    }
+
+    async fn open(&self, aad: &[u8], body: &SealedBody) -> Result<Vec<u8>, HandlerError> {
+        self.keys.open(aad, body).await
+    }
+}
+
+pub(super) async fn join_server(rig: &IdentityRig) -> Arc<Controller<Leaf, TestKeys>> {
+    let node = &rig.b;
+    // The legacy log fixture has no bootstrap snapshot to trigger the normal
+    // key publisher. Give the serving computer its signed membership entry.
+    let key = anchor(B, &rig.keys).fleet_record_ed25519;
+    let expected = node.log.log_head(deadline()).await.unwrap();
+    let landed = node.log.write_epoch_step("join-test-target-key", "join-test-target-key", &hub_write::Step {
+        name: "member.key".into(), key: LOG_SUBJECT.into(), expected,
+        payload: hub_write::Payload::Record {
+            kind: "member.key".into(),
+            body: json!({"box_id":B,"fingerprint":B,"version":key.version,"pub":key.public,"history":[key]}),
+            snapshot_id: None,
+        },
+    }, deadline()).await.unwrap();
+    within(through(&node.handler, landed.position.unwrap())).await;
+    node.handler.stop_hub_tail().await;
+    let fleet = Arc::new(Fleet::default());
+    roster(&fleet, rig, &[B]);
+    let log = Arc::new(
+        node.handler
+            .activate_hub_identity_log(
+                node.leaf.box_id.clone(),
+                Link {
+                    transport: node.leaf.clone(),
+                    trust: rig.keys.clone(),
+                    signer: Arc::new(ClaustrumCredentialResolver::with_target(
+                        rig.keys.clone(),
+                        0,
+                    )),
+                    vault: Arc::new(ServingVault {
+                        keys: rig.keys.clone(),
+                        epochs: Vault {
+                            own: B.into(),
+                            fleet: fleet.clone(),
+                            state: StdMutex::default(),
+                        },
+                    }),
+                    peers: Arc::new(Peers {
+                        own: B.into(),
+                        current: fleet.current.clone(),
+                    }),
+                },
+            )
+            .unwrap(),
+    );
+    within(async {
+        while !log.membership_ready() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let controller = Controller::new(log).unwrap();
+    Box::pin(controller.bootstrap(deadline())).await.unwrap();
+    // Pair after the target fleet has minted its own keys.
+    roster(&fleet, rig, &[B, A, C]);
+    controller
+}
+
 fn event(id: &str, removal: &str) -> Vec<u8> {
     json!({"box_id":id,"fingerprint":id,"removal_id":removal})
         .to_string()
