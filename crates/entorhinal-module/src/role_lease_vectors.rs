@@ -292,7 +292,7 @@ async fn served_role_lease_v1_non_hub_records_match_published_files() {
     let _ = std::fs::remove_dir_all(fresh_dir);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn canceled_local_role_lease_refresh_does_not_consume_post_cancel_generation() {
     let mut fixture = Fixture::new("canceled-local-role-lease-refresh").await;
     let (entered, started) = tokio::sync::oneshot::channel();
