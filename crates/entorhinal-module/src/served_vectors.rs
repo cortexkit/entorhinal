@@ -680,7 +680,10 @@ fn agent_identity_vector(directory: &str, name: &str) -> bool {
                 | "session-lookup-cases.json"
         ) | (
             "agent-identity-reads-v1",
-            "agent-resolve.json" | "agent-resolve-merged.json" | "fleet-identity.json"
+            "agent-resolve.json"
+                | "agent-resolve-merged.json"
+                | "fleet-identity.json"
+                | "agent-list-include-gone.json"
         )
     )
 }
@@ -704,6 +707,32 @@ fn agent_identity_params_are_structurally_valid(op: &str, params: &Value) -> boo
             return params.len() == 2
                 && params.get("harness").is_some_and(Value::is_string)
                 && params.get("session").is_some_and(Value::is_string);
+        }
+        "agent.list" => {
+            // The crate models only these list filters; any other member
+            // is refused, as the handler does for unknown fields. A present
+            // null decodes as absent, as `Option` fields do.
+            for (key, value) in params {
+                match key.as_str() {
+                    "include_gone" => {
+                        if !(value.is_boolean() || value.is_null()) {
+                            return false;
+                        }
+                    }
+                    "limit" => {
+                        if !(value.is_null() || value.as_u64().is_some()) {
+                            return false;
+                        }
+                    }
+                    "cursor" => {
+                        if !(value.is_string() || value.is_null()) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            return true;
         }
         "agent.fleet_identity" => return params.keys().all(|key| key == "token"),
         _ => {}
@@ -775,6 +804,50 @@ fn check_agent_identity_record<P: DeserializeOwned, R: DeserializeOwned + Serial
                     );
                 }
             }
+            if request["method"] == "agent.list" {
+                // `gone` is omitted when empty and never null; `next_cursor` is
+                // omitted on the last page and never null. The crate keeps the
+                // absent and null spellings apart by refusing null.
+                if let aid::Outcome::Success(_) = &decoded {
+                    let result = &reply["result"];
+                    if let Some(gone) = result.get("gone") {
+                        let gone = gone.as_array().expect("{label}: gone must be an array");
+                        assert!(!gone.is_empty(), "{label}: gone must be omitted when empty");
+                        for entry in gone {
+                            let gone = &entry["gone"];
+                            if gone["reason"] == "deleted" {
+                                assert!(
+                                    gone.get("into_agent_id").is_none(),
+                                    "{label}: deleted gone must omit into_agent_id"
+                                );
+                            } else {
+                                assert!(
+                                    gone.get("into_agent_id").is_some_and(Value::is_string),
+                                    "{label}: merged gone must carry into_agent_id"
+                                );
+                            }
+                        }
+                    }
+                    if let Some(cursor) = result.get("next_cursor") {
+                        assert!(cursor.is_string(), "{label}: next_cursor must be a string");
+                    }
+                }
+                if let aid::Outcome::Refusal(refusal) = &decoded {
+                    if reply["code"] == "invalid_cursor" {
+                        assert_eq!(
+                            refusal.code,
+                            aid::RefusalCode::new("invalid_cursor"),
+                            "{label}: invalid_cursor must stay an unfamiliar code"
+                        );
+                    } else {
+                        assert_eq!(
+                            refusal.code,
+                            aid::RefusalCode::InvalidRequest,
+                            "{label}: list refusal must be invalid_request"
+                        );
+                    }
+                }
+            }
             let encoded = serde_json::to_value(decoded).unwrap();
             if *reply != encoded {
                 errors.push(format!(
@@ -829,6 +902,13 @@ fn assert_agent_identity_records(label: &str, records: &[Value]) {
                 aid::AgentFleetIdentityParams,
                 aid::AgentFleetIdentityReply,
             >(&label, record, &mut errors),
+            "agent.list" => {
+                check_agent_identity_record::<aid::AgentListParams, aid::AgentListReply>(
+                    &label,
+                    record,
+                    &mut errors,
+                )
+            }
             op => errors.push(format!("{label}: unexpected operation {op}")),
         }
     }
@@ -865,6 +945,7 @@ fn agent_identity_published_records_roundtrip_exactly() {
         ("agent-sessions-v1", "session-lookup-cases.json"),
         ("agent-identity-reads-v1", "agent-resolve.json"),
         ("agent-identity-reads-v1", "agent-resolve-merged.json"),
+        ("agent-identity-reads-v1", "agent-list-include-gone.json"),
         ("agent-identity-reads-v1", "fleet-identity.json"),
     ] {
         let path = root.join(directory).join(name);
@@ -891,6 +972,175 @@ fn agent_identity_published_records_roundtrip_exactly() {
         records.push(json!({"request": parse("request_bytes"), "reply": parse("reply_bytes")}));
     }
     assert_agent_identity_records("published identity vectors", &records);
+}
+
+#[test]
+fn hub_move_status_published_records_roundtrip_exactly() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors/hub-move-v1/move-status.json");
+    let records: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        records.len(),
+        8,
+        "published hub-move-v1/move-status.json: no records"
+    );
+    let hub_id = "1".repeat(64);
+    for (index, record) in records.iter().enumerate() {
+        let label = format!("published hub-move-v1/move-status.json[{index}]");
+        assert_eq!(record["op"], "hub.move_status", "{label}");
+        let reply = &record["reply"];
+        let decoded: aid::Outcome<aid::HubMoveStatusReply> = serde_json::from_value(reply.clone())
+            .unwrap_or_else(|error| panic!("{label}: reply decode failed: {error}; {reply}"));
+        // Decode then re-encode must reproduce the sample members exactly.
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap(),
+            *reply,
+            "{label}: reply members changed"
+        );
+        if index == 5 {
+            assert_eq!(record["request"], json!({"unknown": true}), "{label}");
+            let aid::Outcome::Refusal(refusal) = decoded else {
+                panic!("{label}: expected an invalid_params refusal");
+            };
+            assert_eq!(refusal.code, aid::RefusalCode::InvalidParams, "{label}");
+            continue;
+        }
+        assert_eq!(record["request"], json!({}), "{label}");
+        let aid::Outcome::Success(success) = decoded else {
+            panic!("{label}: expected a status reply");
+        };
+        let status = success.result;
+        let expected = match index {
+            0 => (
+                aid::HubMoveState::Installed,
+                true,
+                aid::Presence::new(1_800_700),
+            ),
+            1 | 7 => (
+                aid::HubMoveState::Installed,
+                false,
+                aid::Presence::missing(),
+            ),
+            2 => (aid::HubMoveState::Seeding, true, aid::Presence::missing()),
+            3 => (aid::HubMoveState::Fenced, true, aid::Presence::missing()),
+            4 => (
+                aid::HubMoveState::BackfillIncomplete,
+                false,
+                aid::Presence::missing(),
+            ),
+            6 => (
+                aid::HubMoveState::JoinPending,
+                true,
+                aid::Presence::missing(),
+            ),
+            _ => unreachable!("{label}: unexpected record"),
+        };
+        assert_eq!(status.state, expected.0, "{label}");
+        assert_eq!(status.moves_held, expected.1, "{label}");
+        assert_eq!(status.hold_until_ms, expected.2, "{label}");
+        // `hold_until_ms` is present only with an active deadline, even when
+        // moves are held; the crate keeps the absent spelling apart from null.
+        assert_eq!(
+            reply["result"].get("hold_until_ms").is_some(),
+            !status.hold_until_ms.is_missing(),
+            "{label}: hold_until_ms presence must track the deadline"
+        );
+        if index == 7 {
+            // No hub has been recorded yet: the reply reports a null hub id
+            // with an installed state, and the crate keeps null apart from a
+            // missing member by refusing omission.
+            assert_eq!(reply["result"]["installed_hub_id"], Value::Null, "{label}");
+            assert_eq!(status.installed_hub_id, None, "{label}");
+        } else {
+            assert_eq!(
+                reply["result"]["installed_hub_id"],
+                json!(hub_id),
+                "{label}"
+            );
+            assert_eq!(
+                status.installed_hub_id.as_deref(),
+                Some(hub_id.as_str()),
+                "{label}"
+            );
+        }
+    }
+    // A null deadline is refused while an absent deadline is accepted, and a
+    // missing hub id is refused while null is accepted.
+    assert!(serde_json::from_value::<aid::HubMoveStatusReply>(json!({
+        "installed_hub_id": Value::Null,
+        "state": "installed",
+        "moves_held": false,
+        "hold_until_ms": Value::Null,
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<aid::HubMoveStatusReply>(json!({
+        "state": "installed",
+        "moves_held": false,
+    }))
+    .is_err());
+}
+
+#[test]
+fn agent_list_reply_absent_and_null_stay_distinct() {
+    // The published list pages omit `gone` when empty and `next_cursor` on the
+    // last page, never writing null. The crate keeps the absent spelling apart
+    // from null by refusing null, and keeps an absent `into_agent_id` apart
+    // from a merged destination.
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors/agent-identity-reads-v1/agent-list-include-gone.json");
+    let records: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        records.len(),
+        8,
+        "published agent-list-include-gone.json: no records"
+    );
+    for (index, live, gone, cursor) in [
+        (0_usize, 2_usize, 2_usize, Some("agent_0000000000000704")),
+        (1, 4, 0, Some("agent_0000000000000708")),
+        (2, 1, 0, None),
+        (3, 4, 0, Some("agent_0000000000000706")),
+    ] {
+        let record = &records[index];
+        assert_eq!(record["op"], "agent.list");
+        let decoded: aid::Outcome<aid::AgentListReply> =
+            serde_json::from_value(record["reply"].clone()).unwrap();
+        let aid::Outcome::Success(success) = decoded else {
+            panic!("agent.list record {index} must succeed");
+        };
+        assert_eq!(success.result.agents.len(), live, "record {index} agents");
+        assert_eq!(success.result.gone.len(), gone, "record {index} gone");
+        assert_eq!(
+            success.result.next_cursor,
+            cursor.map_or_else(aid::Presence::missing, |id| aid::Presence::new(
+                id.to_owned()
+            )),
+            "record {index} cursor"
+        );
+        if index == 0 {
+            assert_eq!(success.result.gone[0].gone.reason, aid::GoneReason::Deleted);
+            assert!(success.result.gone[0].gone.into_agent_id.is_missing());
+            assert!(record["reply"]["result"]["gone"][0]["gone"]
+                .get("into_agent_id")
+                .is_none());
+            assert_eq!(
+                success.result.gone[1].gone.into_agent_id,
+                aid::Presence::new("agent_0000000000000705".to_owned())
+            );
+        }
+    }
+    let page = json!({"agents": [], "generation": 14, "incarnation": "0123456789abcdef"});
+    let decoded: aid::AgentListReply = serde_json::from_value(page.clone()).unwrap();
+    assert!(decoded.gone.is_empty());
+    assert!(decoded.next_cursor.is_missing());
+    assert_eq!(serde_json::to_value(decoded).unwrap(), page);
+    for field in ["gone", "next_cursor"] {
+        let mut null = page.clone();
+        null[field] = Value::Null;
+        assert!(
+            serde_json::from_value::<aid::AgentListReply>(null).is_err(),
+            "{field} null must be refused"
+        );
+    }
 }
 
 #[tokio::test]
