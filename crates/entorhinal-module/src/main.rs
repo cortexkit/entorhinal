@@ -135,6 +135,8 @@ mod user_profile;
 #[allow(dead_code)]
 mod participant_client;
 #[cfg(test)]
+mod participant_client_prefrontal_busy_detail_samples_tests;
+#[cfg(test)]
 mod participant_client_prefrontal_samples_tests;
 // The move driver uses discovery on admission, not at module startup.
 #[allow(dead_code)]

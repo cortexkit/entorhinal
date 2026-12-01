@@ -1,0 +1,129 @@
+[
+  {
+    "name": "one-item",
+    "reply": {
+      "result": {
+        "refs": [
+          {
+            "detail": {
+              "open_work": [
+                {
+                  "id": "sk_01",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Check the fixtures"
+                }
+              ],
+              "total": 1
+            },
+            "reason": "This Alfonso still has delegated work open (1): sidekick: Check the fixtures. Finish, settle or cancel it, then move the Alfonso.",
+            "reason_code": "delegated_work_open",
+            "state": "busy"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.busy",
+      "params": {
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "truncated",
+    "reply": {
+      "result": {
+        "refs": [
+          {
+            "detail": {
+              "open_work": [
+                {
+                  "id": "sk_55",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_54",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_53",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_52",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_51",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_50",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_49",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_48",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_47",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                },
+                {
+                  "id": "sk_46",
+                  "kind": "sidekick",
+                  "state": "running",
+                  "title": "Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. Inspect \"résumé\" in \\fixtures. "
+                }
+              ],
+              "total": 55,
+              "truncated": true
+            },
+            "reason": "This Alfonso still has delegated work open (55): sidekick: Inspect \"résumé\" in \\fixtures. Inspect \"résumé\"; sidekick: Inspect \"résumé\" in \\fixtures. Inspect \"résumé\"; sidekick: Inspect \"résumé\" in \\fixtures. Inspect \"résumé\". Finish, settle or cancel it, then move the Alfonso.",
+            "reason_code": "delegated_work_open",
+            "state": "busy"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.busy",
+      "params": {
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  }
+]

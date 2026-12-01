@@ -847,6 +847,58 @@ mod tests {
         );
     }
 
+    // Prefrontal's published `agent_data.busy` detail captures (one unfinished
+    // delegation, and 55 cut to keep the entry under its limit) live in
+    // `tests/fixtures/prefrontal-agent-data-busy-detail-v1/replies.json`
+    // (prefrontal commit cac848bf7c). Each busy entry must refuse the move as
+    // `agent_busy` with its `detail` passed through byte-for-byte and its
+    // `reason_code` kept.
+    #[tokio::test]
+    async fn prefrontal_busy_detail_samples_refuse_the_move_as_agent_busy() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/prefrontal-agent-data-busy-detail-v1");
+        let replies: Value = serde_json::from_slice(
+            &std::fs::read(root.join("replies.json")).expect("busy detail samples are present"),
+        )
+        .expect("busy detail samples are JSON");
+        let cases = replies.as_array().expect("busy detail samples are a list");
+        assert_eq!(
+            cases
+                .iter()
+                .map(|case| case["name"].as_str().unwrap_or("<unnamed>"))
+                .collect::<Vec<_>>(),
+            ["one-item", "truncated"],
+            "the published case list changed"
+        );
+        let mut failures = Vec::new();
+        for case in cases {
+            let name = case["name"].as_str().unwrap_or("<unnamed>");
+            let entries = case["reply"]["result"]["refs"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: busy reply has no refs"));
+            if entries.len() != 1 {
+                failures.push(format!("{name}: expected one busy entry"));
+                continue;
+            }
+            let entry = &entries[0];
+            if entry["reason_code"] != json!("delegated_work_open") {
+                failures.push(format!("{name}: reason_code is not kept"));
+                continue;
+            }
+            let refusal = participant_busy_refusal(entry.clone()).await;
+            let expected = json!({"refs": [{
+                "ref_kind": "session", "ref": "s2", "participant": "data",
+                "reason_code": entry["reason_code"],
+                "reason": entry["reason"],
+                "detail": entry["detail"],
+            }]});
+            if refusal != expected {
+                failures.push(format!("{name}: agent_busy detail differs"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     #[tokio::test]
     async fn participant_busy_detail_is_omitted_when_absent() {
         let refusal = participant_busy_refusal(json!({"state":"busy"})).await;
