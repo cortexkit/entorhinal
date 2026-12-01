@@ -298,6 +298,8 @@ impl Hub {
     fn bus_options(module: &str) -> BusClientOptions {
         let mut options = BusClientOptions::new(module).expect("valid entorhinal module id");
         options.request_timeout = REQUEST_TIMEOUT;
+        // Both connects hold a mutex. Let the caller's retry or deadline govern the wait.
+        options.startup_grace = Duration::ZERO;
         options
     }
 

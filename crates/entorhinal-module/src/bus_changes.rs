@@ -148,7 +148,9 @@ impl BusSink {
                 .consumer()
                 .await
                 .map_err(|e| format!("{e:?}"))?;
-            let options = BusClientOptions::new(module_id).map_err(|e| e.to_string())?;
+            let mut options = BusClientOptions::new(module_id).map_err(|e| e.to_string())?;
+            // The publisher retries itself; health needs the first failure without SDK backoff.
+            options.startup_grace = Duration::ZERO;
             let client = self
                 .reachability
                 .connect_bus(BusClient::connect(consumer, options))

@@ -239,8 +239,10 @@ impl BusSource {
                 .consumer()
                 .await
                 .map_err(|e| Failure::new("credential", format!("{e:?}")))?;
-            let options =
+            let mut options =
                 BusClientOptions::new(module_id).map_err(|e| Failure::new("options", e))?;
+            // The watch worker retries itself; health needs the first failure without SDK backoff.
+            options.startup_grace = Duration::ZERO;
             let client = self
                 .reachability
                 .connect_bus(BusClient::connect(consumer, options))
