@@ -1022,6 +1022,69 @@ mod tests {
             .expect("idle: the move continues");
     }
 
+    // Thalamus's recorded `agent_data.busy` replies for OpenCode 2, Pi and
+    // Claude Code live in `tests/fixtures/thalamus-agent-data-moves-v2/<host>/`
+    // (`busy-running.json` and `busy-idle.json`; checksums are pinned in
+    // `participant_client_thalamus_samples_tests`). A running entry must
+    // refuse the move as `agent_busy` with its `detail` (`run_id`) passed
+    // through unchanged and its `reason_code` kept; an idle entry lets the
+    // move continue.
+    #[tokio::test]
+    async fn thalamus_busy_samples_refuse_a_running_session_and_pass_an_idle_one() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/thalamus-agent-data-moves-v2");
+        let entry = |host: &str, step: &str| -> Value {
+            let name = format!("{host}/{step}.json");
+            let reply: Value = serde_json::from_slice(
+                &std::fs::read(root.join(&name)).unwrap_or_else(|e| panic!("{name}: {e}")),
+            )
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let entries = reply["result"]["refs"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{name}: busy reply has no refs"));
+            assert_eq!(entries.len(), 1, "{name}: one busy entry");
+            entries[0].clone()
+        };
+        for host in ["opencode2", "pi", "claude-code"] {
+            let running = entry(host, "busy-running");
+            assert!(
+                running["detail"]["run_id"].is_string(),
+                "{host}: running entry names its run"
+            );
+            let refusal = participant_busy_refusal(running.clone()).await;
+            let expected = json!({"refs": [{
+                "ref_kind": "session", "ref": "s2", "participant": "data",
+                "reason_code": running["reason_code"],
+                "reason": running["reason"],
+                "detail": running["detail"],
+            }]});
+            assert_eq!(refusal, expected, "{host}: agent_busy detail differs");
+
+            let idle = entry(host, "busy-idle");
+            let f = Fixture::new(false).await;
+            let refs = [
+                AgentRef::new("session", "s1"),
+                AgentRef::new("session", "s2"),
+            ];
+            for reference in &refs {
+                f.discovery.participant.hold(reference.clone());
+            }
+            f.discovery.participant.script(
+                "agent_data.busy",
+                Effect::Reply(json!({"refs":[{"state":"idle"}, idle]})),
+            );
+            let participants = discover_participants(f.discovery.as_ref()).await.unwrap();
+            let described = participant_client::describe_participants(&participants)
+                .await
+                .unwrap();
+            let plan = participant_client::plan_participants(described, &refs).unwrap();
+            f.handler
+                .move_idle(Instant::now(), &[], &plan)
+                .await
+                .unwrap_or_else(|e| panic!("{host}: idle must let the move continue: {e:?}"));
+        }
+    }
+
     #[tokio::test]
     async fn participant_busy_detail_is_omitted_when_absent() {
         let refusal = participant_busy_refusal(json!({"state":"busy"})).await;
