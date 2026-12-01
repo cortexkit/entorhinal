@@ -237,8 +237,48 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-#[tokio::main]
-async fn serve_module(
+/// Build the Tokio runtime the module serves on.
+///
+/// Every runtime worker and blocking-pool thread protects itself through
+/// `protect_runtime_thread` before doing any other work, so no served read,
+/// background task, or blocking SQL job ever runs unprotected. The hook is
+/// installed here, at the one place the module builds its runtime, rather
+/// than at each spawn site: Tokio owns those threads, so the builder is the
+/// only place that reaches all of them.
+fn build_module_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .on_thread_start(protect_runtime_thread)
+        .build()
+}
+
+/// Tokio `on_thread_start` hook: protect each runtime thread first.
+///
+/// A failure ends the process with a `ck-entorhinal:`-prefixed stderr line
+/// instead of running unprotected. The hook returns nothing, so there is no
+/// error to propagate; exiting is how a fatal startup failure is reported
+/// from a thread the runtime owns.
+fn protect_runtime_thread() {
+    if let Err(error) = subc_os::protect_current_thread() {
+        eprintln!("ck-entorhinal: cannot protect runtime thread: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn serve_module(
+    module_started_at: Instant,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    // Protect the main thread before building the runtime: it serves alongside
+    // the workers once `block_on` is entered. A failure returns through the
+    // module's usual fatal-startup path (`report_module_exit`), which prints
+    // the stderr line and exits nonzero.
+    subc_os::protect_current_thread()
+        .map_err(|error| format!("cannot protect module thread: {error}"))?;
+    let runtime = build_module_runtime()?;
+    runtime.block_on(serve_module_async(module_started_at))
+}
+
+async fn serve_module_async(
     module_started_at: Instant,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (handler, refusal, confirmer) = served_handler(module_started_at)?;
@@ -5421,6 +5461,26 @@ mod startup_tests {
         assert!(descriptor_from_ack(&ack(Some(json!(42))))
             .unwrap_err()
             .starts_with("storage_descriptor_invalid"));
+    }
+
+    #[test]
+    fn module_runtime_runs_async_and_blocking_work() {
+        // The module's runtime builder carries the thread-protection hook, so
+        // driving both a worker and a blocking-pool thread through it proves
+        // the hook is installed on the paths the module serves on. The call
+        // itself is a no-op on Linux and macOS; the real check is the Windows
+        // CI job, where a thread that failed to protect would end the process.
+        let runtime = build_module_runtime().expect("build module runtime");
+        runtime.block_on(async {
+            let async_answer = tokio::spawn(async { 40 + 2 })
+                .await
+                .expect("join async task");
+            assert_eq!(async_answer, 42);
+            let blocking_answer = tokio::task::spawn_blocking(|| 40 + 2)
+                .await
+                .expect("join blocking task");
+            assert_eq!(blocking_answer, 42);
+        });
     }
 
     #[tokio::test]

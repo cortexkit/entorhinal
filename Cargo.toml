@@ -7,6 +7,7 @@ members = ["crates/entorhinal-core", "crates/entorhinal-module", "crates/entorhi
 # no sibling checkouts beside it.
 subc-client-rs = "0.41.11"
 subc-control = "0.42.6"
+subc-os = "0.1.60"
 subc-protocol = "0.37.7"
 subc-transport = "0.18.0"
 

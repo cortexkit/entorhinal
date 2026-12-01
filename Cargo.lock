@@ -626,6 +626,7 @@ dependencies = [
  "sha2",
  "subc-client-rs",
  "subc-control",
+ "subc-os",
  "subc-protocol",
  "subc-transport",
  "tokio",
@@ -2056,9 +2057,9 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.50"
+version = "0.1.60"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "929587e1c8ef5d893ec31847d846987df139c7b655c388cbcc38e13b89531669"
+checksum = "3e75591d0d83686a1bb9a17ba0eb3c5043f73df527c01b4b253dfcb7d6f8b9b1"
 dependencies = [
  "libc",
  "rustix",
