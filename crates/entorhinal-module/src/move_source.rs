@@ -1882,4 +1882,130 @@ mod tests {
         assert!(log.lines[1].contains("failed safely"));
         assert!(!log.lines.join("\n").contains("session-secret"));
     }
+
+    /// Reads one of Thalamus's recorded move replies for a host (OpenCode 2,
+    /// Pi or Claude Code). Their checksums are pinned in
+    /// `participant_client_thalamus_samples_tests`.
+    fn thalamus_sample(host: &str, step: &str) -> Value {
+        let name = format!("tests/fixtures/thalamus-agent-data-moves-v2/{host}/{step}.json");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&name);
+        serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{name}: {e}")))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    const THALAMUS_HOSTS: [(&str, &str); 3] = [
+        ("opencode2", "opencode2-session"),
+        ("pi", "pi-session"),
+        ("claude-code", "claude-code-session"),
+    ];
+
+    // The source seals the cut with the items prepare answered, before export
+    // runs. Thalamus's prepare already covers the runner-state frame that ends
+    // the cut, so the sealed items must be prepare's sessionRef, stream,
+    // endOffset and digest unchanged, ending where export ends. A prepare
+    // retry with the same answer must keep that plan, and a different answer
+    // must be refused as plan_mismatch, which shows the retry check can fail.
+    #[tokio::test]
+    async fn thalamus_samples_seal_at_prepares_values_and_an_identical_retry_keeps_the_plan() {
+        for (host, kind) in THALAMUS_HOSTS {
+            let prepare = thalamus_sample(host, "prepare")["result"].clone();
+            let export = thalamus_sample(host, "export")["result"].clone();
+            let item = prepare["items"][0].clone();
+            let session = AgentRef::new(kind, item["ref"].as_str().unwrap());
+
+            let mut f = Fixture::new();
+            let thalamus = Arc::new(FakeParticipant::new(&[kind], vec![session.clone()]));
+            f.worker.discovery = Arc::new(Discovery {
+                peers: BTreeMap::from([("thalamus".into(), thalamus.clone())]),
+            });
+            let mut row = f.row();
+            let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
+            plan.participants = serde_json::from_value(json!([
+                {"module_id":"thalamus","refs":[{"ref_kind":kind,"ref":session.r#ref}],"external":[]}
+            ]))
+            .unwrap();
+            row.plan = serde_json::to_value(&plan).unwrap();
+            let answer = |prepare: Value| {
+                thalamus.script("agent_data.prepare", ParticipantEffect::Reply(prepare));
+                thalamus.script(
+                    "agent_data.export",
+                    ParticipantEffect::Reply(export.clone()),
+                );
+            };
+
+            let mut source = f.source();
+            answer(prepare.clone());
+            source
+                .freeze_export(&mut row, &mut plan)
+                .await
+                .unwrap_or_else(|e| panic!("{host}: prepare and export: {}", e.code));
+            let sealed = serde_json::to_value(source.seal_request(&plan)).unwrap();
+            assert_eq!(
+                sealed["items"],
+                json!([{
+                    "sessionRef": item["sessionRef"],
+                    "stream": item["stream"],
+                    "endOffset": item["endOffset"],
+                    "digest": item["digest"],
+                }]),
+                "{host}: cut.seal items"
+            );
+            assert_eq!(
+                sealed["items"][0]["endOffset"], export["items"][0]["endOffset"],
+                "{host}: the sealed end is export's end"
+            );
+            assert_eq!(plan.source.exports_with_items, ["thalamus"], "{host}");
+
+            let first = plan.source.items.clone();
+            answer(prepare.clone());
+            source
+                .freeze_export(&mut row, &mut plan)
+                .await
+                .unwrap_or_else(|e| panic!("{host}: identical prepare retry: {}", e.code));
+            assert_eq!(plan.source.items, first, "{host}: retry changed the plan");
+
+            let mut shorter = prepare.clone();
+            shorter["items"][0]["endOffset"] = json!(item["endOffset"].as_u64().unwrap() - 1);
+            answer(shorter);
+            let refused = source.freeze_export(&mut row, &mut plan).await;
+            assert_eq!(
+                refused.err().map(|e| e.code),
+                Some("plan_mismatch".to_owned()),
+                "{host}: a changed prepare retry"
+            );
+            assert_eq!(
+                plan.source.items, first,
+                "{host}: refused retry kept the plan"
+            );
+        }
+    }
+
+    // The source records each participant's `enforced` answer to release, per
+    // module. Thalamus answers `{"enforced": true}`; the other participant here
+    // answers false so the recorded value is shown to come from each reply.
+    // Entorhinal sends only holder releases today, so the archive-target reply
+    // (the same body) is checked only by the client decode test.
+    #[tokio::test]
+    async fn thalamus_samples_release_enforcement_is_recorded() {
+        for (host, _) in THALAMUS_HOSTS {
+            let reply = thalamus_sample(host, "release-holder")["result"].clone();
+            assert_eq!(reply, json!({"enforced": true}), "{host}: release-holder");
+            let (f, a, b, seen) = release_fixture(false).await;
+            a.script("agent_data.release", ParticipantEffect::Reply(reply));
+            b.set_enforced(false);
+            let mut row = f.row();
+            let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
+            let observed = Some((seen.body.participant_plan(), seen.revision));
+            // Both releases are sent before the hub write, which this fixture
+            // has no hub for.
+            let error = f
+                .source()
+                .release(&mut row, &mut plan, observed, Some(&seen))
+                .await;
+            assert_eq!(error.err().unwrap().code, "hub_not_ready", "{host}");
+            let saved: Plan = serde_json::from_value(f.row().plan).unwrap();
+            assert_eq!(saved.source.enforced.get("a"), Some(&true), "{host}");
+            assert_eq!(saved.source.enforced.get("b"), Some(&false), "{host}");
+        }
+    }
 }
