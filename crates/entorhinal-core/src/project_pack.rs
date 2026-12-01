@@ -528,19 +528,20 @@ fn clear_prompt(
             affected,
             default: ClearDefault::Chosen { name, .. },
         }) => {
-            format!("{name} will maintain matching memories; {affected} skipped.")
+            format!("{name} takes over; nightly upkeep skips {affected} memories.")
         }
         Some(ClearPreview {
             affected,
             default: ClearDefault::Unresolved | ClearDefault::Conflict { .. },
         }) => {
-            format!("Affected memories: {affected}; no pack will maintain them.")
+            format!("No pack takes over; nightly upkeep skips all {affected} memories.")
         }
         None => "Magic Context can't count affected memories right now.".to_owned(),
     };
     [
-        format!("Clear the recorded memory pack for project {project}? {impact}"),
-        format!("Clear the recorded memory pack for project {project_id}? {impact}"),
+        format!("Clear the memory pack for project {project}? Memories stay. {impact}"),
+        format!("Clear the memory pack for project {project_id}? Memories stay. {impact}"),
+        format!("Clear memory pack? Memories stay. {impact}"),
         format!("Clear memory pack? {impact}"),
     ]
     .into_iter()

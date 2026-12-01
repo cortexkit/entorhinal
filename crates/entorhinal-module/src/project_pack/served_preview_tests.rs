@@ -274,25 +274,25 @@ async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
             Some(DOMAIN),
             true,
             ReplyKind::Clear(DOMAIN_DEFAULT),
-            "@example/memory-clear will maintain matching memories; 3 skipped.",
+            "@example/memory-clear takes over; nightly upkeep skips 3 memories.",
         ),
         (
             None,
             true,
             ReplyKind::Clear(bundled),
-            "@cortexkit/memory-swe will maintain matching memories; 1 skipped.",
+            "@cortexkit/memory-swe takes over; nightly upkeep skips 1 memories.",
         ),
         (
             Some("@example/domain-clear-unknown"),
             true,
             ReplyKind::Clear(unresolved),
-            "Affected memories: 4; no pack will maintain them.",
+            "No pack takes over; nightly upkeep skips all 4 memories.",
         ),
         (
             Some("@example/domain-clear-conflict"),
             true,
             ReplyKind::Clear(conflict),
-            "Affected memories: 4; no pack will maintain them.",
+            "No pack takes over; nightly upkeep skips all 4 memories.",
         ),
         (
             Some(DOMAIN),
@@ -350,7 +350,7 @@ async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
             assert!(calls.is_empty());
         }
         let summary =
-            format!("Clear the recorded memory pack for project Served project? {impact}");
+            format!("Clear the memory pack for project Served project? Memories stay. {impact}");
         assert_eq!(*confirmer.summaries.lock().unwrap(), [summary]);
     }
 }

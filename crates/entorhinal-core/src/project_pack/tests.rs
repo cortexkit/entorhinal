@@ -24,9 +24,27 @@ fn project_pack_preview_clear_prompt_keeps_the_full_fallback_name_within_the_lim
         },
     };
     let summary = clear_prompt(&"🦊".repeat(200), PROJECT, Some(&preview)).unwrap();
-    assert!(summary.contains(&name), "{summary}");
-    assert!(summary.contains(&u64::MAX.to_string()), "{summary}");
+    assert_eq!(
+        summary,
+        format!(
+            "Clear memory pack? {name} takes over; nightly upkeep skips {} memories.",
+            u64::MAX
+        )
+    );
     assert!(summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT);
+}
+
+#[test]
+fn project_pack_preview_clear_prompt_tries_the_project_id_before_omitting_it() {
+    let long = "🦊".repeat(200);
+    assert_eq!(
+        clear_prompt(&long, PROJECT, None).unwrap(),
+        "Clear the memory pack for project pack-project? Memories stay. Magic Context can't count affected memories right now."
+    );
+    assert_eq!(
+        clear_prompt(&long, &long, None).unwrap(),
+        "Clear memory pack? Memories stay. Magic Context can't count affected memories right now."
+    );
 }
 
 fn register(store: &RegistryStore) {
