@@ -1118,7 +1118,9 @@ async fn lease_handback_vacancy_ignores_removed_preferred_box() {
     assert_eq!(hub.writes(ACQUIRE)[0].holder.as_deref(), Some(A));
 }
 
-#[tokio::test]
+// Tokio keeps the paused clock from auto-advancing while blocking SQL is pending.
+// The generation assertions should not depend on how quickly SQLite is scheduled.
+#[tokio::test(start_paused = true)]
 async fn role_gen_high_water_carries_hub_observation_across_restart_and_local_takes() {
     let (dir, descriptor) = crate::tests::scratch_descriptor("role-gen-high-water");
     let handler = ProjectsHandler::with_runtime("role-gen".into(), || 1);
