@@ -2814,7 +2814,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and agent identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and agent identifier changes in join order."),
-                management_operation(retired_chats::METHOD, ManagementOperationKind::Query, "List this computer's chats of agents retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only."),
+                management_operation(retired_chats::METHOD, ManagementOperationKind::Query, agent_operation_description(retired_chats::METHOD)),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(agent_ops::MUTATING_METHODS.iter().map(|method| {
@@ -2992,6 +2992,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.set_session_network" => "Record whether a host session's agent can reach the network (yes, no or unknown), stamped at commit; the current value again writes nothing. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.end_session" => "Mark a host session's binding ended, idempotently; an unknown session answers found: false. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.sessions" => "List an agent's session bindings newest first, with runner, end time, liveness and current network access, paged by an opaque cursor.",
+        retired_chats::METHOD => "List this computer's chats of agents retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only.",
         "agent.session_for_runner" => "Resolve a runner and session id to its agent binding, harness, project root and network access history. Sessions registered without a runner are not found; look those up with agent.for_session.",
         "agent.session_residence" => "Read whether this machine holds a runner's session agent from one local cache snapshot.",
         "agent.session_for_harness" => "Resolve a harness and session id to its agent binding, recorded runner, project root and network access history, including sessions registered without a runner.",

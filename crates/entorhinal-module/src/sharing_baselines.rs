@@ -650,6 +650,15 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ["registry_url", "seq", "canonical", "signature", "etag"],
         "{name}: catalog defaults columns"
     );
+    // Finding other holders of a session id adds one index and changes no
+    // table or row of the captured store.
+    let count = after_schema.len();
+    after_schema.retain(|item| item[1] != "session_binding_session_id");
+    assert_eq!(
+        count - after_schema.len(),
+        1,
+        "{name}: session id index schema"
+    );
     // SQLite rewrites these CREATE TABLE texts. Compare their retained
     // columns below, but compare every other schema object byte-for-byte.
     for items in [&mut expected_schema, &mut after_schema] {
