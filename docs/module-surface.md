@@ -589,6 +589,7 @@ are not open to every caller.
 | `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, and dropped pins. An empty registry joins without review and reports `done`. |
 | `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [{kind, old_id, new_id}]}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
+| `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
 
 Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
 `pending_writes` (`detail.count`; return to the old hub to settle those writes), and

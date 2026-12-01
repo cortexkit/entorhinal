@@ -1892,6 +1892,7 @@ mod tests {
             "hub.move_status",
             "hub.join_report",
             "hub.join_status",
+            "hub.join_history",
             "fleet.epoch_current",
             "enumerate",
             "journal_tail",

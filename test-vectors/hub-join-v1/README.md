@@ -15,6 +15,23 @@ alongside the current fleet's keys, the join replies `join_keys_pending`.
 - `join-status.json` shows all four durable/observable states. Watch `registry`
   in the account-local `entorhinal.changes` KV bucket and re-read join status;
   when it is `done`, consume `id_changes` as project and agent id mappings.
+- `join-history.json` shows no completed joins, an arrival with no id changes,
+  a join with project and agent id changes, and two joins that rename the same
+  project in succession, read before and after a module restart. Use join
+  history to catch up on every completed join, and join status to see a join in
+  progress.
+
+**Key and divergence.** Key each applied join by `(seq, hub_id, done_at_ms)`
+and apply joins in `seq` order. If the returned list contains an applied `seq`
+with a different `hub_id` or `done_at_ms`, or omits an applied `seq`, the
+histories have diverged. This can happen when this computer's entorhinal store
+is restored from a backup older than a join the reader already applied: a
+later join can reuse that `seq`. Stop, report the divergence, and apply
+nothing from the reply.
+
+**`incarnation`.** Entorhinal draws a random id at each start. It says nothing
+about the store's contents. Never compare incarnations to detect changes in
+join history.
 
 `hub.move_status` gains `join_pending`, meaning the selected hub holds a
 separate fleet. `hub-move-v1` remains unchanged. A later position mismatch

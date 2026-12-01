@@ -6,7 +6,10 @@ use std::{
 };
 
 use async_trait::async_trait;
-use entorhinal_core::hub_join::{JoinPlan, PendingJoin};
+use entorhinal_core::{
+    hub_join::{JoinPlan, PendingJoin},
+    RegistryStore,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::{timeout_at, Instant};
@@ -18,6 +21,7 @@ pub(super) mod fetch;
 pub(super) const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const STATUS: &str = "hub.join_status";
+pub(super) const HISTORY: &str = "hub.join_history";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
@@ -198,6 +202,12 @@ impl ProjectsHandler {
             json!({"state":"none","hub_id":null,"id_changes":[]})
         };
         crate::encode_result(result)
+    }
+
+    pub(super) fn hub_join_history(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let joins = self.with_store(RegistryStore::hub_join_history)?;
+        crate::encode_result(json!({"joins":joins,"incarnation":self.incarnation}))
     }
 
     pub(super) async fn hub_join_report(

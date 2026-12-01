@@ -2039,6 +2039,7 @@ impl ProjectsHandler {
             move_ops::STATUS => self.move_status(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
+            hub_join::HISTORY => self.hub_join_history(request.params),
             hub_join::REPORT | hub_join::APPLY => Err(HandlerError::new(
                 "hub_unavailable",
                 "hub join needs the asynchronous serving path",
@@ -2807,6 +2808,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and agent identifiers changed by the join."),
+                management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and agent identifier changes in join order."),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(agent_ops::MUTATING_METHODS.iter().map(|method| {
@@ -3566,6 +3568,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn hub_join_history_matches_status_admission() {
+        let handler = ProjectsHandler::new().unwrap();
+        let handle = RouteHandle::detached(7, 3);
+        let request = RouteBindRequest::new(
+            handle,
+            subc_protocol::RouteTarget::ToolProvider {
+                module_id: MODULE_ID.into(),
+            },
+            subc_protocol::BindIdentity::new("fed-computer:012345", "peer"),
+        )
+        .with_principal(reserved("callosum"));
+        handler.on_bind(&request).await;
+        let key = route_key(&handle);
+        for method in [hub_join::STATUS, hub_join::HISTORY] {
+            let body = serde_json::to_vec(&json!({"method":method,"params":{}})).unwrap();
+            let outcome = handler.handle_served_request(&body, key).await;
+            assert!(
+                matches!(&outcome, HandlerOutcome::Error { code, .. } if code == "caller_forbidden"),
+                "{method}: {outcome:?}"
+            );
+        }
+    }
+
     #[test]
     fn hub_move_manifest_shares_only_the_status_query_with_computers() {
         let manifest = serde_json::to_value(manifest()).unwrap();
@@ -3752,6 +3778,7 @@ mod tests {
             hub_move::STATUS,
             hub_join::REPORT,
             hub_join::STATUS,
+            hub_join::HISTORY,
         ] {
             for principal in [Some(reserved("aft")), Some(Principal::Unverified), None] {
                 assert!(
@@ -5263,6 +5290,7 @@ mod tests {
             (hub_join::REPORT, "query"),
             (hub_join::APPLY, "mutate"),
             (hub_join::STATUS, "query"),
+            (hub_join::HISTORY, "query"),
             ("catalog.agent_generation", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),

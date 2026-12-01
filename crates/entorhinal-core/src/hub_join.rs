@@ -46,6 +46,14 @@ pub struct JoinResult {
     pub done_at_ms: i64,
 }
 
+#[derive(serde::Serialize)]
+pub struct JoinHistoryEntry {
+    pub seq: i64,
+    pub hub_id: String,
+    pub id_changes: Value,
+    pub done_at_ms: i64,
+}
+
 pub const PENDING_WRITES_MESSAGE: &str = "this computer has changes not yet confirmed by its previous hub; switch back to it, let them finish, then join again";
 
 fn pending_writes(conn: &Connection) -> rusqlite::Result<i64> {
@@ -124,6 +132,25 @@ impl RegistryStore {
                     })
                 },
             ).optional()
+        })
+    }
+
+    /// Completed joins in sequence order, read together in one snapshot.
+    pub fn hub_join_history(&self) -> Result<Vec<JoinHistoryEntry>, RegistryError> {
+        self.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT seq,hub_id,id_changes,done_at_ms FROM hub_join_result ORDER BY seq ASC",
+            )?;
+            let joins = statement.query_map([], |row| {
+                Ok(JoinHistoryEntry {
+                    seq: row.get(0)?,
+                    hub_id: row.get(1)?,
+                    id_changes: serde_json::from_str(&row.get::<_, String>(2)?)
+                        .map_err(decode_error)?,
+                    done_at_ms: row.get(3)?,
+                })
+            })?;
+            joins.collect()
         })
     }
 
@@ -276,3 +303,6 @@ fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          WHERE id=1;",
     )
 }
+
+#[cfg(test)]
+mod tests;
