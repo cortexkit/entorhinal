@@ -598,6 +598,30 @@ Apply additionally refuses `join_report_changed`, `operator_declined`, or
 computer already in the selected fleet must be awake and connected to serve keys.
 See [hub join samples](../test-vectors/hub-join-v1/README.md).
 
+A cross-fleet join cannot get its keys yet. Nothing asks the selected fleet's
+computers for key wraps, so a join waits at `join_keys_pending` unless this
+computer's vault already holds that fleet's keys.
+
+The join keeps the selected fleet's keys in the vault's held scope until apply
+makes that fleet current, then drops the old fleet. On every hub reconnect the
+computer names its vault's current fleet after the hub log's first entry; a
+failed naming is logged and never stops the hub log. Vault answers become these
+join codes:
+
+| Vault answer | Join code | Effect |
+|---|---|---|
+| `fleet_not_held`, `fleet_epoch_unavailable`, `fleet_epoch_pending`, `fleet_unnamed` | `join_keys_pending` | Waits for keys. On `fleet_unnamed`, adopt and import name the fleet again once first. |
+| `unknown_method`, or `invalid_params` for the `fleet` selector (a vault from before fleet scopes) | `join_keys_pending` | Waits; the vault must be updated. Such a computer never starts the join. Dropping a fleet on such a vault has nothing to release and succeeds. |
+| `store_error`, `fleet_peer_keys_unavailable`, another transient refusal, or the vault route unavailable or warming | `vault_unavailable` | Waits; retry. |
+| `fleet_name_conflict` | `fleet_name_conflict` | Stops. The vault believes this computer is in a different fleet: a person must check. Until a later naming succeeds, every new report and apply refuses with it. |
+| `fleet_members_mismatch` | `fleet_members_mismatch` | Stops: this computer is not among the selected fleet's key holders. |
+| `fleet_is_current` | `fleet_is_current` | Stops: the fleet to drop is still current. |
+| `fleet_wrap_refused`, `fleet_epoch_capacity`, `fleet_epoch_open_failed`, `fleet_epoch_not_pending` | The vault's code | Stops. |
+| Another permanent refusal, such as `not_found` or `corrupt` | The vault's code | Refused; the background resume keeps retrying. |
+
+A join that stops is not retried in the background; the next `hub.join_apply`
+tries again.
+
 The `entorhinal/hub-move` peer share exposes only `hub.move_status` to paired
 computers. Callosum carries a paired computer's call on a route whose caller is
 `reserved:callosum` and whose harness, set by the daemon from Callosum's verified

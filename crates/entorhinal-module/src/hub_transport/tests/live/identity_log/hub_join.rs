@@ -1,8 +1,15 @@
 use super::{hub_move::*, *};
 use crate::{
-    fleet_record::{vault::EpochVault, SealedBody},
-    hub_join::{self, JoinKeys, Sealed},
+    fleet_record::{
+        join_keys::VaultJoinKeys,
+        vault::{EpochVault, VaultCall},
+        SealedBody,
+    },
+    hub_join,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+const FLEET_SCOPE: &str = include_str!("../../../../../tests/fixtures/fleet-scope-v1/cases.json");
 
 const DIRECT: crate::RouteKey = (81, 1);
 
@@ -63,79 +70,120 @@ impl ScopedKeys {
             &self.old_keys
         }
     }
+}
 
-    fn named(&self) -> Result<std::sync::MutexGuard<'_, Scope>, HandlerError> {
-        let scope = self.state.lock().unwrap();
-        if scope.named {
-            Ok(scope)
-        } else {
-            Err(HandlerError::new(
-                "fleet_unnamed",
-                "current fleet name not set",
-            ))
-        }
+/// A stand-in for the vault's fleet operations, answering in the shapes of the
+/// published fleet-scope samples. It opens the target fleet's records with that
+/// fleet's test keys, which check the associated data as the vault does.
+#[async_trait::async_trait]
+impl VaultCall for ScopedKeys {
+    async fn send(&self, method: &'static str, request: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
+        let request: Value = serde_json::from_slice(&request).unwrap();
+        assert_eq!(request["method"], method);
+        let params = &request["params"];
+        let fleet = params["fleet"].as_str().unwrap();
+        let refused = |code: &str| json!({"error":{"code":code,"class":"permanent"}});
+        let result = match method {
+            "fleet.name_current" => {
+                let mut state = self.state.lock().unwrap();
+                let current = if state.adopted { &self.new } else { &self.old };
+                assert_eq!(fleet, current);
+                let named = !std::mem::replace(&mut state.named, true);
+                json!({"fleet":fleet,"named":named})
+            }
+            "fleet.epoch_import" => {
+                assert_eq!(fleet, self.new);
+                assert_eq!(params["wrap"]["v"], "ck-fleet-epoch-wrap/v1");
+                let mut state = self.state.lock().unwrap();
+                if state.named {
+                    let already_held = std::mem::replace(&mut state.requested, true);
+                    let epochs: &[u64] = if already_held { &[] } else { &[1] };
+                    json!({"epochs":epochs,"already_held":already_held})
+                } else {
+                    refused("fleet_unnamed")
+                }
+            }
+            "fleet.epoch_status" => {
+                assert_eq!(fleet, self.new);
+                let state = self.state.lock().unwrap();
+                if state.requested || state.adopted {
+                    json!({"current":1,"held":[1],"pending":null,"sealing_blocked_by":[]})
+                } else {
+                    refused("fleet_not_held")
+                }
+            }
+            "fleet.epoch_open" => {
+                assert_eq!(fleet, self.new);
+                let held = {
+                    let state = self.state.lock().unwrap();
+                    state.requested || state.adopted
+                };
+                if held {
+                    assert_eq!(params["epoch"], 1);
+                    let aad = URL_SAFE_NO_PAD
+                        .decode(params["aad"].as_str().unwrap())
+                        .unwrap();
+                    let body: SealedBody = serde_json::from_value(json!({
+                        "epoch":params["epoch"],"nonce":params["nonce"],"ciphertext":params["ciphertext"]
+                    }))
+                    .unwrap();
+                    let plaintext = self.new_keys.open(&aad, &body).await?;
+                    json!({"plaintext":URL_SAFE_NO_PAD.encode(plaintext)})
+                } else {
+                    refused("fleet_not_held")
+                }
+            }
+            "fleet.adopt" => {
+                assert_eq!(fleet, self.new);
+                let mut state = self.state.lock().unwrap();
+                if state.named {
+                    assert!(state.requested || state.adopted);
+                    let adopted = !std::mem::replace(&mut state.adopted, true);
+                    json!({"fleet":fleet,"adopted":adopted})
+                } else {
+                    refused("fleet_unnamed")
+                }
+            }
+            "fleet.drop" => {
+                let mut state = self.state.lock().unwrap();
+                if fleet == self.old {
+                    if std::mem::take(&mut state.interrupt_drop) {
+                        return Err(HandlerError::new(
+                            "vault_unavailable",
+                            "fleet epoch route unavailable",
+                        ));
+                    }
+                    assert!(state.adopted);
+                    state.old_dropped = true;
+                } else {
+                    assert_eq!(fleet, self.new);
+                    state.requested = false;
+                }
+                state.drops.push(fleet.into());
+                json!({"fleet":fleet,"dropped":true})
+            }
+            other => panic!("the join does not send {other}"),
+        };
+        Ok(serde_json::to_vec(&json!({ "result": result })).unwrap())
     }
 }
 
-#[async_trait::async_trait]
-impl JoinKeys for ScopedKeys {
-    async fn name_current(&self, fleet: &str) -> Result<(), HandlerError> {
-        let mut state = self.state.lock().unwrap();
-        let current = if state.adopted { &self.new } else { &self.old };
-        assert_eq!(fleet, current);
-        state.named = true;
-        Ok(())
-    }
-
-    async fn request(&self, fleet: &str) -> Result<(), HandlerError> {
-        assert_eq!(fleet, self.new);
-        self.named()?.requested = true;
-        Ok(())
-    }
-
-    async fn status(&self, fleet: &str) -> Result<Vec<u64>, HandlerError> {
-        assert_eq!(fleet, self.new);
-        let state = self.named()?;
-        Ok(if state.requested || state.adopted {
-            vec![1]
-        } else {
-            vec![]
-        })
-    }
-
-    async fn open(
-        &self,
-        fleet: &str,
-        epoch: u64,
-        sealed: Sealed<'_>,
-    ) -> Result<Vec<u8>, HandlerError> {
-        assert_eq!(self.status(fleet).await?, [epoch]);
-        self.new_keys.open(sealed.aad, sealed.body).await
-    }
-
-    async fn adopt(&self, fleet: &str) -> Result<(), HandlerError> {
-        assert_eq!(fleet, self.new);
-        let mut state = self.named()?;
-        assert!(state.requested || state.adopted);
-        state.adopted = true;
-        Ok(())
-    }
-
-    async fn drop(&self, fleet: &str) -> Result<(), HandlerError> {
-        let mut state = self.named()?;
-        if fleet == self.old {
-            if std::mem::take(&mut state.interrupt_drop) {
-                return Err(hub_join::unavailable());
-            }
-            assert!(state.adopted);
-            state.old_dropped = true;
-        } else {
-            assert_eq!(fleet, self.new);
-            state.requested = false;
-        }
-        state.drops.push(fleet.into());
-        Ok(())
-    }
+/// Import the target fleet's keys into the vault's held scope, as a key wrap
+/// from that fleet's computers would. The wrap is the published import sample.
+async fn import_target(keys: &Arc<ScopedKeys>) {
+    let cases: Value = serde_json::from_str(FLEET_SCOPE).unwrap();
+    let wrap = cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "import_held")
+        .unwrap()["params"]["wrap"]
+        .clone();
+    let imported = VaultJoinKeys::new(keys.clone())
+        .import(&keys.new, &wrap)
+        .await
+        .unwrap();
+    assert_eq!(imported.epochs, [1]);
 }
 
 #[async_trait::async_trait]
@@ -150,7 +198,23 @@ impl EpochVault for ScopedKeys {
 }
 
 fn activate_scoped(handler: &ProjectsHandler, leaf: Arc<Leaf>, keys: &Arc<ScopedKeys>) {
-    handler.health.hub.movement.join_keys.set(keys.clone());
+    activate_with_vault(handler, leaf, keys, keys.clone());
+}
+
+/// Activate the hub log with the vault-backed join key source talking to
+/// `vault` for fleet operations, and `keys` for sealing and opening records.
+fn activate_with_vault(
+    handler: &ProjectsHandler,
+    leaf: Arc<Leaf>,
+    keys: &Arc<ScopedKeys>,
+    vault: Arc<dyn VaultCall>,
+) {
+    handler
+        .health
+        .hub
+        .movement
+        .join_keys
+        .set(Arc::new(VaultJoinKeys::new(vault)));
     let auth = keys.old_keys.clone();
     let log = handler
         .activate_hub_identity_log(
@@ -561,6 +625,7 @@ async fn hub_join_live_report_digest_decline_and_resume() {
     activate_scoped(&node.handler, landed, &keys);
     pending(node).await;
     keys.state.lock().unwrap().drops.clear();
+    import_target(&keys).await;
     let report = sample(
         &node.handler,
         hub_join::REPORT,
@@ -632,6 +697,8 @@ async fn hub_join_live_report_digest_decline_and_resume() {
         std::slice::from_ref(&keys.new)
     );
     assert_eq!(prompt.questions.lock().unwrap()[0], report["summary"][0]);
+    // Declining released the preview keys, so the next review needs them again.
+    import_target(&keys).await;
     *prompt.answer.lock().unwrap() = Err(OperatorConfirmError::PresenceUnavailable);
     sample(
         &node.handler,
@@ -646,7 +713,7 @@ async fn hub_join_live_report_digest_decline_and_resume() {
     keys.state.lock().unwrap().interrupt_drop = true;
     assert_eq!(
         code(served(&node.handler, hub_join::APPLY, request.clone()).await),
-        "hub_unavailable"
+        "vault_unavailable"
     );
     assert_eq!(
         sample(
@@ -813,6 +880,7 @@ async fn hub_join_empty_registry_completes_without_a_review() {
     observe_hub(node, "cd", 2);
     activate_scoped(&node.handler, selected, &keys);
     pending(node).await;
+    import_target(&keys).await;
     let mut records = vec![];
     let report = sample(
         &node.handler,
@@ -838,6 +906,88 @@ async fn hub_join_empty_registry_completes_without_a_review() {
         "done"
     );
     crate::served_vectors::published_file("hub-join-v1", "join-report-empty.json", records);
+}
+
+/// A vault from before fleet scopes: it does not know the new fleet operations
+/// and cannot decode the `fleet` selector on the ones it does know.
+#[derive(Default)]
+struct OlderVault(StdMutex<Vec<&'static str>>);
+
+#[async_trait::async_trait]
+impl VaultCall for OlderVault {
+    async fn send(&self, method: &'static str, _: Vec<u8>) -> Result<Vec<u8>, HandlerError> {
+        self.0.lock().unwrap().push(method);
+        let code = match method {
+            "fleet.name_current" | "fleet.adopt" | "fleet.drop" => "unknown_method",
+            _ => "invalid_params",
+        };
+        Err(HandlerError::new(code, "transport error frame"))
+    }
+}
+
+#[tokio::test]
+async fn hub_join_with_an_older_vault_waits_for_keys_and_changes_nothing() {
+    let Some(local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    start_on_old_hub(&local).await;
+    append(
+        &local.a,
+        json!({"op":"member.set_name","author":A,"display_name":"Older vault"}),
+    )
+    .await;
+    add_agent(&fleet.b, 43, "Fleet agent", json!({})).await;
+    let keys = Arc::new(ScopedKeys {
+        old: first_id(&local).await,
+        new: first_id(&fleet).await,
+        old_keys: local.keys.clone(),
+        new_keys: fleet.keys.clone(),
+        state: StdMutex::default(),
+    });
+    let older = Arc::new(OlderVault::default());
+    let node = &local.a;
+    direct(&node.handler);
+    let selected = chosen_leaf(&mut fleet, &node.handler, "older-vault-join").await;
+    node.handler.stop_hub_tail().await;
+    observe_hub(node, "cd", 2);
+    activate_with_vault(&node.handler, selected, &keys, older.clone());
+    // Reconnecting names the fleet first. The older vault refuses that, and
+    // the tail still goes on to find the other fleet's hub.
+    pending(node).await;
+    let generation = node.handler.with_store(RegistryStore::generation).unwrap();
+    assert_eq!(older.0.lock().unwrap()[0], "fleet.name_current");
+    assert!(!matches!(
+        node.handler.health.log_state.load(Ordering::Acquire),
+        4..=6
+    ));
+    for (op, params) in [
+        (hub_join::REPORT, json!({})),
+        (hub_join::APPLY, json!({"report_digest":"0".repeat(64)})),
+    ] {
+        assert_eq!(
+            code(served(&node.handler, op, params).await),
+            "join_keys_pending",
+            "{op}"
+        );
+    }
+    assert_eq!(
+        node.handler.with_store(RegistryStore::generation).unwrap(),
+        generation
+    );
+    assert!(node
+        .handler
+        .with_store(|store| store.pending_hub_join())
+        .unwrap()
+        .is_none());
+    assert_eq!(move_status(node)["state"], "join_pending");
+    assert_eq!(
+        result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
+        "join_pending"
+    );
+    let state = keys.state.lock().unwrap();
+    assert!(!state.named && !state.requested && !state.adopted && state.drops.is_empty());
+    assert!(!older.0.lock().unwrap().contains(&"fleet.adopt"));
 }
 
 fn move_status(node: &Node) -> Value {

@@ -7,6 +7,7 @@
 // The hub consumers do not call the codec until their transport is wired.
 #![allow(dead_code)]
 
+pub(super) mod join_keys;
 pub(super) mod vault;
 
 use cortexkit_claustrum_client::{CredentialResolver, PublicKeyAlgorithm};

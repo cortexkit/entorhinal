@@ -94,19 +94,23 @@ impl SubcEpochVault {
         Self { call }
     }
 
+    /// The key source a hub join uses, talking to the same vault route.
+    pub(crate) fn join_keys(&self) -> super::join_keys::VaultJoinKeys {
+        super::join_keys::VaultJoinKeys::new(self.call.clone())
+    }
+
     async fn request<T: DeserializeOwned>(
         &self,
         method: &'static str,
         params: impl Serialize,
     ) -> Result<T, HandlerError> {
-        let request = serde_json::to_vec(&Request { method, params })
-            .map_err(|_| HandlerError::new("encode_failed", "could not encode vault request"))?;
-        let reply = self.call.send(method, request).await?;
-        let reply: Reply<T> = serde_json::from_slice(&reply)
-            .map_err(|_| invalid_reply("invalid fleet epoch reply"))?;
-        match reply.result {
-            ResultBody::Refusal(Refusal { error }) => Err(refused(&error.code)),
-            ResultBody::Success(value) => Ok(value),
+        let reply = self
+            .call
+            .send(method, encode_request(method, params)?)
+            .await?;
+        match decode_answer(&reply)? {
+            Answer::Refused { code, .. } => Err(refused(&code)),
+            Answer::Done(value) => Ok(value),
         }
     }
 
@@ -228,7 +232,7 @@ impl EpochVault for SubcEpochVault {
 }
 
 #[async_trait]
-pub(super) trait VaultCall: Send + Sync {
+pub(crate) trait VaultCall: Send + Sync {
     async fn send(&self, method: &'static str, request: Vec<u8>) -> Result<Vec<u8>, HandlerError>;
 }
 
@@ -279,8 +283,35 @@ impl SealedBody {
     }
 }
 
-fn invalid_reply(message: &str) -> HandlerError {
+pub(super) fn invalid_reply(message: &str) -> HandlerError {
     HandlerError::new("invalid_reply", message)
+}
+
+/// A vault reply body: the operation's result, or a domain refusal with its
+/// code and whether the vault classed it as transient.
+pub(super) enum Answer<T> {
+    Done(T),
+    Refused { code: String, transient: bool },
+}
+
+pub(super) fn encode_request(
+    method: &'static str,
+    params: impl Serialize,
+) -> Result<Vec<u8>, HandlerError> {
+    serde_json::to_vec(&Request { method, params })
+        .map_err(|_| HandlerError::new("encode_failed", "could not encode vault request"))
+}
+
+pub(super) fn decode_answer<T: DeserializeOwned>(reply: &[u8]) -> Result<Answer<T>, HandlerError> {
+    let reply: Reply<T> =
+        serde_json::from_slice(reply).map_err(|_| invalid_reply("invalid fleet epoch reply"))?;
+    Ok(match reply.result {
+        ResultBody::Refusal(Refusal { error }) => Answer::Refused {
+            transient: matches!(error.class, RefusalClass::Transient),
+            code: error.code,
+        },
+        ResultBody::Success(value) => Answer::Done(value),
+    })
 }
 
 /// Map a vault refusal to the code Entorhinal's hub readers and writers act on.
@@ -344,8 +375,7 @@ struct Refusal {
 #[serde(deny_unknown_fields)]
 struct VaultError {
     code: String,
-    #[serde(rename = "class")]
-    _class: RefusalClass,
+    class: RefusalClass,
 }
 
 #[derive(Deserialize)]

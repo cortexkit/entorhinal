@@ -206,6 +206,12 @@ impl Switch {
             })?;
         let box_id = hub.box_id(deadline).await?;
         let vault = hub.fleet_vault(deadline).await?;
+        runtime
+            .health
+            .hub
+            .movement
+            .join_keys
+            .set(Arc::new(vault.join_keys()));
         let signer = cortexkit_claustrum_client::ClaustrumCredentialResolver::new(
             connection,
             crate::MODULE_ID,

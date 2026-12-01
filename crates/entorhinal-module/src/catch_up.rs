@@ -103,6 +103,12 @@ impl Worker {
                     if result.is_ok() {
                         break;
                     }
+                    if result.as_ref().is_err_and(crate::hub_join::stops_join) {
+                        // Retrying cannot change this vault refusal. Wait for
+                        // the next wake, such as another `hub.join_apply`.
+                        hub_retry = None;
+                        continue;
+                    }
                     hub_retry = Some(Instant::now() + backoff);
                     backoff = (backoff * 2).min(Duration::from_secs(60));
                     continue;

@@ -24,9 +24,8 @@ pub(super) struct Target {
     pub old_fleet: String,
 }
 
-// The production key provider is not connected yet. The fake opens the sealed
-// body only when its associated data matches the authenticated record header.
-#[cfg_attr(not(test), allow(dead_code))]
+// A key source opens a sealed body only when its associated data matches the
+// authenticated record header, as the vault does for the selected fleet.
 pub(super) struct Sealed<'a> {
     pub aad: &'a [u8],
     pub body: &'a SealedBody,
@@ -54,6 +53,8 @@ pub(super) fn keys_pending() -> HandlerError {
     )
 }
 
+/// The key source before the vault route is known. Every key step waits, and
+/// naming and dropping have nothing to change.
 struct Unavailable;
 
 #[async_trait]
@@ -101,7 +102,8 @@ impl KeySource {
         self.0.lock().unwrap().clone()
     }
 
-    #[cfg(test)]
+    /// Replace the key source. The daemon installs the vault-backed source each
+    /// time it builds the hub identity log.
     pub fn set(&self, keys: Arc<dyn JoinKeys>) {
         *self.0.lock().unwrap() = keys;
     }
@@ -121,6 +123,24 @@ pub(super) fn scoped_refusal(error: HandlerError) -> HandlerError {
     } else {
         error
     }
+}
+
+/// Vault refusals that retrying cannot change: the vault names a different
+/// current fleet, this computer is not among the target fleet's key holders,
+/// the fleet to drop is still current, or the vault refused or cannot store
+/// the target's keys. The background resume stops retrying a join that hits
+/// one; the next `hub.join_apply` tries again.
+pub(super) fn stops_join(error: &HandlerError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "fleet_name_conflict"
+            | "fleet_members_mismatch"
+            | "fleet_is_current"
+            | "fleet_wrap_refused"
+            | "fleet_epoch_capacity"
+            | "fleet_epoch_open_failed"
+            | "fleet_epoch_not_pending"
+    )
 }
 
 pub(super) fn unavailable() -> HandlerError {

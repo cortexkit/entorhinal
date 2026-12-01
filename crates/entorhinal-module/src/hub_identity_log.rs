@@ -1480,16 +1480,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Tail<T, U> {
         Ok(())
     }
 
+    /// Name the vault's current fleet after this hub log. Naming must never
+    /// stop the hub tail: a vault that predates fleet scopes, or one that is
+    /// briefly unavailable, still lets the registry stay in sync. The key
+    /// source logs each distinct failure and blocks a later join when needed.
     async fn name_current_fleet(&self, deadline: Instant) -> Result<(), HandlerError> {
         let first = self.seed_bytes(1, deadline).await?;
         let fleet = install_hub::fleet_id(&first).ok_or_else(position_conflict)?;
-        self.health
-            .hub
-            .movement
-            .join_keys
-            .get()
-            .name_current(&fleet)
-            .await
+        let keys = self.health.hub.movement.join_keys.get();
+        if let Err(error) = keys.name_current(&fleet).await {
+            tracing::debug!(target: "identity_log", code = %error.code, "fleet naming deferred");
+        }
+        Ok(())
     }
 
     async fn backfill(&mut self) -> Result<(), HandlerError> {
