@@ -52,6 +52,15 @@ struct TestBackend {
     writes: AtomicU64,
     reply_code: &'static str,
     advertised_node: std::sync::Mutex<Option<Value>>,
+    /// A computer whose membership join entry this backend has not applied
+    /// yet: it is neither a current nor a known member.
+    joining: std::sync::Mutex<Option<&'static str>>,
+}
+
+impl TestBackend {
+    fn not_joined(&self, holder: &str) -> bool {
+        *self.joining.lock().unwrap() == Some(holder)
+    }
 }
 
 #[async_trait]
@@ -60,9 +69,15 @@ impl Backend for TestBackend {
         true
     }
     fn current_member(&self, holder: &str, applied: u64) -> Option<u64> {
-        (!self.episode_closed(holder, 0, applied)).then_some(0)
+        (!self.episode_closed(holder, 0, applied) && !self.not_joined(holder)).then_some(0)
     }
-    fn require_known_member(&self, _: &str, _: u64, _: u64) -> Result<(), HandlerError> {
+    fn require_known_member(&self, holder: &str, _: u64, _: u64) -> Result<(), HandlerError> {
+        if self.not_joined(holder) {
+            return Err(HandlerError::new(
+                "writer_unknown",
+                "join entry not applied",
+            ));
+        }
         Ok(())
     }
     fn anchor_changes(&self) -> watch::Receiver<u64> {
@@ -177,6 +192,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             writes: AtomicU64::new(0),
             reply_code: "unexpected_write",
             advertised_node: Default::default(),
+            joining: Default::default(),
         }),
         snapshot: Arc::new(Image),
         box_id: A.into(),
@@ -245,6 +261,7 @@ impl Fixture {
             writes: AtomicU64::new(0),
             reply_code,
             advertised_node: Default::default(),
+            joining: Default::default(),
         });
         let clock = Arc::new(AtomicU64::new(1_000));
         let mut leases = role_leases::Leases::default();
@@ -313,6 +330,51 @@ impl Fixture {
             operation: Operation::Put,
             seen_current: true,
         }
+    }
+
+    async fn residence_entry(&self, writer: &str, revision: u64, body: Value) -> Entry {
+        let key = key(AGENT);
+        let value = self
+            .sign(&key, "residence", writer, &format!("{revision:032x}"), body)
+            .await;
+        Entry {
+            bucket: "residence".into(),
+            key,
+            value: value.into(),
+            revision,
+            delta: 0,
+            created: async_nats::datetime::DateTime::UNIX_EPOCH,
+            operation: Operation::Put,
+            seen_current: true,
+        }
+    }
+
+    /// Accepts an archived residence for [`AGENT`] at revision 1, written by
+    /// `A` at generation 2, and returns the cached row.
+    async fn observe_archive(&self) -> HubKvCached {
+        let body = json!({
+            "v":1,"holder":{"kind":"archive","archive_id":"de".repeat(16)},
+            "gen":2,"writer":A,"forced":false,
+        });
+        self.residence
+            .observe(
+                &self.residence_entry(A, 1, body).await,
+                Instant::now() + BUDGET,
+            )
+            .await
+            .unwrap();
+        let cached = self.cached_residence();
+        assert_eq!(cached.accepted_revision, Some(1));
+        cached
+    }
+
+    fn cached_residence(&self) -> HubKvCached {
+        self.residence
+            .sql
+            .test_store()
+            .hub_kv_cached(&key(AGENT))
+            .unwrap()
+            .unwrap()
     }
 
     async fn judge_node(&self, body: Value) -> Result<AcceptedKv, HandlerError> {
@@ -791,4 +853,160 @@ async fn hub_audit_regression_role_acquisition_after_expiry_is_not_held() {
             .accepted_revision,
         Some(2)
     );
+}
+
+#[tokio::test]
+async fn hub_restore_claim_over_archive_is_accepted_from_a_current_member() {
+    let f = Fixture::new("restore-claim-accepted", "unexpected_write");
+    f.observe_archive().await;
+    let restore = Record {
+        cut_id: Some("c".repeat(32)),
+        ..Record::new(B, 0, 3, false)
+    };
+    f.residence
+        .observe(
+            &f.residence_entry(B, 2, json!(restore)).await,
+            Instant::now() + BUDGET,
+        )
+        .await
+        .unwrap();
+    let cached = f.cached_residence();
+    assert_eq!(cached.accepted_revision, Some(2));
+    assert!(!cached.integrity_failed);
+    let body: Record = serde_json::from_value(cached.body.unwrap()).unwrap();
+    assert_eq!(body.holder.computer(), Some(B));
+    assert_eq!(body.gen, 3);
+}
+
+#[tokio::test]
+async fn hub_restore_claim_other_consecutive_records_over_archive_still_refuse() {
+    let restore = || Record::new(B, 0, 3, false);
+    let refused = [
+        (
+            "forced",
+            B,
+            json!(Record {
+                forced: true,
+                ..restore()
+            }),
+            1,
+        ),
+        (
+            "seeded",
+            B,
+            json!(Record {
+                seeded: Some(true),
+                ..restore()
+            }),
+            1,
+        ),
+        (
+            "names another holder",
+            B,
+            json!(Record {
+                holder: Holder::Computer(A.into()),
+                ..restore()
+            }),
+            1,
+        ),
+        (
+            "names another holder episode",
+            B,
+            json!(Record {
+                holder_ep: 1,
+                ..restore()
+            }),
+            1,
+        ),
+        (
+            "archives again",
+            B,
+            json!({
+                "v":1,"holder":{"kind":"archive","archive_id":"ef".repeat(16)},
+                "gen":3,"writer":B,"forced":false,
+            }),
+            1,
+        ),
+        // At applied position 2 the test backend has closed A's episode, so
+        // A is a known member but no longer a current one.
+        (
+            "writer is not current",
+            A,
+            json!(Record::new(A, 0, 3, false)),
+            2,
+        ),
+    ];
+    for (case, writer, body, applied) in refused {
+        let f = Fixture::new("restore-claim-refused", "unexpected_write");
+        let old = f.observe_archive().await;
+        f.backend.applied.store(applied, Ordering::Relaxed);
+        let key = key(AGENT);
+        let bytes = f.sign(&key, "residence", writer, CREATE_ID, body).await;
+        let error = f
+            .residence
+            .judge(
+                AGENT,
+                &key,
+                &bytes,
+                Some(&old),
+                &mut None,
+                Instant::now() + BUDGET,
+            )
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{case}: accepted a record over an archive"));
+        assert_eq!(error.code, "record_invalid", "{case}");
+        assert_eq!(
+            error.message, "cannot replace an archived residence",
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn hub_restore_claim_regression_new_member_waits_for_its_join_entry() {
+    let f = Fixture::new("restore-claim-new-member", "unexpected_write");
+    f.observe_archive().await;
+    *f.backend.joining.lock().unwrap() = Some(B);
+    let entry = f
+        .residence_entry(B, 2, json!(Record::new(B, 0, 3, false)))
+        .await;
+    let error = f
+        .residence
+        .observe(&entry, Instant::now() + BUDGET)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "writer_unknown");
+    let held = f.cached_residence();
+    assert_eq!(held.accepted_revision, Some(1));
+    assert!(!held.integrity_failed);
+    *f.backend.joining.lock().unwrap() = None;
+    f.residence
+        .observe(&entry, Instant::now() + BUDGET)
+        .await
+        .unwrap();
+    let cached = f.cached_residence();
+    assert_eq!(cached.accepted_revision, Some(2));
+    assert!(!cached.integrity_failed);
+}
+
+#[tokio::test]
+async fn hub_restore_claim_non_consecutive_record_over_archive_follows_ordinary_rules() {
+    // This computer missed the restore and every record after it up to
+    // generation 4, so the archive is still its cached previous record.
+    for forced in [false, true] {
+        let f = Fixture::new("restore-claim-non-consecutive", "unexpected_write");
+        f.observe_archive().await;
+        f.residence
+            .observe(
+                &f.residence_entry(B, 2, json!(Record::new(B, 0, 4, forced)))
+                    .await,
+                Instant::now() + BUDGET,
+            )
+            .await
+            .unwrap();
+        let cached = f.cached_residence();
+        assert_eq!(cached.accepted_revision, Some(2), "forced: {forced}");
+        assert!(!cached.integrity_failed, "forced: {forced}");
+    }
 }

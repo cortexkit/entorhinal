@@ -1090,12 +1090,6 @@ impl Residence {
             .map(serde_json::from_value::<Record>)
             .transpose()
             .map_err(crate::invalid_params)?;
-        if previous
-            .as_ref()
-            .is_some_and(|old| old.holder.archive_id().is_some())
-        {
-            return Err(bad_record("cannot replace an archived residence"));
-        }
         if body.holder.archive_id().is_some() && !body.valid_archive() {
             return Err(bad_record("invalid archive residence body"));
         }
@@ -1165,6 +1159,20 @@ impl Residence {
                 accepted.applied,
             )?;
         }
+        let self_named = body.holder.computer() == Some(header.writer.as_str())
+            && body.holder_ep == header.writer_ep;
+        // The only record that may directly follow an archived residence is a
+        // restore: an ordinary claim by a current member naming itself as the
+        // holder. This check runs after the writer membership catch-up above,
+        // so a restore by a member whose join entry has not been applied yet
+        // waits for it instead of being refused for good. A non-consecutive
+        // record over an archive is left to the ordinary rules below: this
+        // computer may have missed the restore and later records.
+        if consecutive.is_some_and(|old| old.holder.archive_id().is_some())
+            && (body.forced || body.seeded == Some(true) || !self_named || !writer_current)
+        {
+            return Err(bad_record("cannot replace an archived residence"));
+        }
         if body.forced {
             if let Some((prior, holder)) =
                 consecutive.and_then(|prior| prior.holder.computer().map(|holder| (prior, holder)))
@@ -1180,8 +1188,6 @@ impl Residence {
                 "residence writer is not eligible or generation did not advance",
             ));
         }
-        let self_named = body.holder.computer() == Some(header.writer.as_str())
-            && body.holder_ep == header.writer_ep;
         let valid = if body.forced {
             body.gen > 1
                 && self_named
@@ -1200,8 +1206,10 @@ impl Residence {
                     || (creator.is_none() && seed == Some((None, 0))))
         } else {
             consecutive.is_none_or(|old| {
-                old.holder.computer() == Some(header.writer.as_str())
-                    && header.writer_ep == old.holder_ep
+                // A restore over an archive already passed the archive check above.
+                old.holder.archive_id().is_some()
+                    || (old.holder.computer() == Some(header.writer.as_str())
+                        && header.writer_ep == old.holder_ep)
             })
         };
         if !valid {
