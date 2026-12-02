@@ -44,7 +44,7 @@ fn hub_join_history_reads_completed_rows_in_sequence_order() {
 }
 
 #[test]
-#[ignore = "review: HJ-01"]
+#[ignore = "audit: HJ-01"]
 fn hub_join_apply_refuses_an_unsettled_old_residence_write() {
     let fixture = Fixture::new("hub-join-old-residence");
     let store = &fixture.store;
@@ -66,12 +66,15 @@ fn hub_join_apply_refuses_an_unsettled_old_residence_write() {
         .unwrap();
 
     let outcome = store.begin_hub_join("target", "new", "old", &json!({}));
-    assert!(matches!(outcome, Err(RegistryError::Domain { ref code, .. }) if code == "pending_writes"), "an unsettled old-hub residence write must block apply: {outcome:?}");
+    assert!(
+        matches!(outcome, Err(RegistryError::Domain { ref code, .. }) if code == "pending_writes"),
+        "an unsettled old-hub residence write must block apply: {outcome:?}"
+    );
     assert!(store.pending_hub_join().unwrap().is_none());
 }
 
 #[test]
-#[ignore = "review: HJ-02"]
+#[ignore = "audit: HJ-02"]
 fn hub_join_history_keeps_a_second_empty_join_to_the_same_hub() {
     let fixture = Fixture::new("hub-join-empty-history");
     let store = &fixture.store;
@@ -105,6 +108,7 @@ fn join_agent(fixture: &Fixture, name: &str, id: &str) {
         .unwrap();
     fixture
         .store
+        .with_principal("test")
         .agent_mutation_with_id(
             "agent.create",
             json!({"name":name,"role":"workspace_head","workspace_id":"Work","tag":"fixture","request_key":"create"}),
@@ -115,7 +119,7 @@ fn join_agent(fixture: &Fixture, name: &str, id: &str) {
 }
 
 #[test]
-#[ignore = "review: HJ-03"]
+#[ignore = "audit: HJ-03"]
 fn hub_join_plan_allows_returning_with_an_existing_agent_identity() {
     let old = Fixture::new("hub-join-original-fleet");
     let current = Fixture::new("hub-join-current-fleet");
@@ -140,7 +144,7 @@ fn hub_join_plan_allows_returning_with_an_existing_agent_identity() {
 }
 
 #[test]
-#[ignore = "review: HJ-04"]
+#[ignore = "audit: HJ-04"]
 fn hub_join_plan_renames_a_collision_with_a_long_computer_name() {
     let local = Fixture::new("hub-join-long-computer-name");
     let target = Fixture::new("hub-join-name-collision");
@@ -162,7 +166,7 @@ fn hub_join_plan_renames_a_collision_with_a_long_computer_name() {
 }
 
 #[test]
-#[ignore = "review: HJ-06"]
+#[ignore = "audit: HJ-06"]
 fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     let local = Fixture::new("hub-join-agent-held-elsewhere");
     let target = Fixture::new("hub-join-no-matching-agent");
@@ -206,5 +210,67 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     assert!(
         !plan.claims.iter().any(|id| id == agent),
         "an agent that remains runnable in the old fleet would gain a second residence"
+    );
+}
+
+// The join publishes the agent records it planned at review time. Another
+// computer in the selected fleet can hire an agent with the same name in the
+// same workspace after that review. The planned record must still be one that
+// every fleet member can apply, or each member's log reader stops at it.
+#[test]
+#[ignore = "audit: HJ-07"]
+fn hub_join_saved_agent_write_still_applies_after_the_fleet_claims_its_name() {
+    let local = Fixture::new("hub-join-stale-plan-local");
+    let target = Fixture::new("hub-join-stale-plan-target");
+    join_agent(&local, "Robin", "agent_0000000000000001");
+    join_agent(&target, "Sparrow", "agent_0000000000000002");
+
+    let plan = JoinPlan::build(
+        "hub-b",
+        local.store.capture_hub_join(true).unwrap(),
+        target.store.capture_hub_join(false).unwrap(),
+        "box-a",
+        "Workshop",
+        200,
+    )
+    .unwrap();
+    assert!(
+        plan.report["agents"][0].get("renamed_to").is_none(),
+        "the name was free at review time"
+    );
+
+    // After the review, a fleet computer hires its own Robin in Work.
+    target
+        .store
+        .with_principal("test")
+        .agent_mutation_with_id(
+            "agent.create",
+            json!({"name":"Robin","role":"workspace_head","workspace_id":"Work","tag":"fixture","request_key":"later"}),
+            150,
+            Some("agent_0000000000000003"),
+        )
+        .unwrap();
+
+    // The apply step renumbers claims and appends the saved record as is.
+    let saved = plan
+        .writes
+        .iter()
+        .find(|write| write["op"] == "agent.create")
+        .unwrap();
+    let body = target.store.number_hub_join_claims(saved).unwrap();
+    let entry = crate::remote_apply::RemoteEntry {
+        position: 1,
+        entry_id: "join-write".into(),
+        author: "aa".repeat(16),
+        signer: "test".into(),
+        key_id: "key".into(),
+        envelope_version: crate::remote_apply::ENVELOPE_VERSION,
+        kind: "change".into(),
+        entry: crate::shared_entry::canonical_bytes(&body),
+    };
+    let applied = target.store.apply_remote_entry(&entry, None);
+    assert!(
+        applied.is_ok(),
+        "a fleet member cannot apply the join's saved agent record: {applied:?}"
     );
 }
