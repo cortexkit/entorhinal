@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 
 mod failures;
 mod race;
+mod review;
 
 fn archive_request(key: &str) -> Value {
     json!({"agent_id":AGENT,"request_key":key,"protection":{"ticket":TICKET}})

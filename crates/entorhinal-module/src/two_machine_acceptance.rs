@@ -34,7 +34,7 @@ const LOCAL: &[&str] = &[
 
 // A paused Tokio clock must not jump to network deadlines while SQLite is on
 // its worker thread. Keep this task runnable, with no real-time measurements.
-async fn drive<F: Future>(future: F) -> F::Output {
+pub(super) async fn drive<F: Future>(future: F) -> F::Output {
     let now = tokio::time::Instant::now();
     tokio::pin!(future);
     let result = loop {

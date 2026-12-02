@@ -51,6 +51,7 @@ type ArchiveWrite = (u64, String, u64, Value);
 struct TestBackend {
     keys: Arc<TestKeys>,
     applied: AtomicU64,
+    writer_episode: AtomicU64,
     writes: AtomicU64,
     reply_code: &'static str,
     advertised_node: std::sync::Mutex<Option<Value>>,
@@ -73,7 +74,13 @@ impl Backend for TestBackend {
         true
     }
     fn current_member(&self, holder: &str, applied: u64) -> Option<u64> {
-        (!self.episode_closed(holder, 0, applied) && !self.not_joined(holder)).then_some(0)
+        let episode = if holder == A {
+            self.writer_episode.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        (!self.episode_closed(holder, episode, applied) && !self.not_joined(holder))
+            .then_some(episode)
     }
     fn current_members(&self, applied: u64) -> Option<Vec<(String, u64)>> {
         Some(
@@ -105,7 +112,7 @@ impl Backend for TestBackend {
         Ok(self.applied.load(Ordering::Relaxed))
     }
     async fn writer_episode(&self, _: Instant) -> Result<u64, HandlerError> {
-        Ok(0)
+        Ok(self.writer_episode.load(Ordering::Relaxed))
     }
     async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
         Ok(self.applied.load(Ordering::Relaxed))
@@ -240,6 +247,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
         backend: Arc::new(TestBackend {
             keys: Arc::new(TestKeys::new()),
             applied: AtomicU64::new(1),
+            writer_episode: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             reply_code: "unexpected_write",
             advertised_node: Default::default(),
@@ -342,6 +350,7 @@ impl Fixture {
         let backend = Arc::new(TestBackend {
             keys: Arc::new(TestKeys::new()),
             applied: AtomicU64::new(1),
+            writer_episode: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             reply_code,
             advertised_node: Default::default(),
@@ -947,6 +956,50 @@ mod restore_driver {
         assert_eq!(abort["sourceCutId"], ARCHIVE);
         assert_eq!(abort["cutId"], cut);
         assert!(!calls.iter().any(|(op, _)| op == "agent_data.activate"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[ignore = "review: AR-05"]
+    async fn archive_review_rejoined_receiver_can_settle_an_unsent_claim() {
+        crate::two_machine_acceptance::drive(async {
+            let f = RestoreFixture::new(
+                "restore-rejoined-before-send",
+                "restore_write_ok",
+                Value::Null,
+                "",
+            )
+            .await;
+            let cut = f.admit(ARCHIVE, "before-rejoin").await.unwrap();
+            for _ in 0..4 {
+                f.tick(&cut).await;
+            }
+            let intent = f.row(&cut);
+            assert_eq!(intent.step, Step::Imported);
+            let body = intent.claim_take_body.unwrap();
+            assert_eq!(body["holder_ep"], 0);
+            assert!(f.hub.backend.restore_write.lock().unwrap().is_none());
+
+            // The archive remains at the fenced revision; only the receiver's
+            // membership changed before it could send its prepared write.
+            f.hub.backend.applied.store(4, Ordering::Relaxed);
+            f.hub.backend.writer_episode.store(4, Ordering::Relaxed);
+            let (_, replacement) = f
+                .hub
+                .residence
+                .plan_restore(AGENT, 5, &cut, ARCHIVE)
+                .await
+                .unwrap();
+            assert_eq!(replacement["holder_ep"], 4);
+            f.tick(&cut).await;
+            let resumed = f.row(&cut);
+            assert!(
+                resumed.step != Step::Imported
+                    || resumed.abort_requested.is_some()
+                    || resumed.claim_take_body.as_ref() != Some(&body),
+                "the receiver kept its unsendable claim and still refuses cancellation"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]
