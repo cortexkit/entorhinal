@@ -1,0 +1,252 @@
+[
+  {
+    "name": "archive-prepare",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "external": [],
+        "items": [
+          {
+            "digest": "6e48b1d2f5851f6c39a2f60d92393c25a5299b5d20efab6f72d3393e81938a73",
+            "endOffset": 2736,
+            "format": "prefrontal-agent/1",
+            "frozen": true,
+            "ref": "head",
+            "ref_kind": "agent",
+            "sessionRef": "f76687d84c4d615535ad3848e9e9754b",
+            "stream": "reserved:prefrontal"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.prepare",
+      "params": {
+        "cutId": "11111111111111111111111111111111",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "archive-export",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "endOffset": 2736,
+            "sessionRef": "f76687d84c4d615535ad3848e9e9754b"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.export",
+      "params": {
+        "cutId": "11111111111111111111111111111111",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "archive-release",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "enforced": true
+      }
+    },
+    "request": {
+      "method": "agent_data.release",
+      "params": {
+        "archive": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "cutId": "11111111111111111111111111111111",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "restore-diverged",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "refs": [
+          {
+            "state": "at_cut"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.diverged",
+      "params": {
+        "cutId": "22222222222222222222222222222222",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "restore-import",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "digest": "6e48b1d2f5851f6c39a2f60d92393c25a5299b5d20efab6f72d3393e81938a73",
+            "endOffset": 2736,
+            "sessionRef": "f76687d84c4d615535ad3848e9e9754b"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "cutId": "22222222222222222222222222222222",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "restore-abort",
+    "node": "origin",
+    "reply": {
+      "result": {}
+    },
+    "request": {
+      "method": "agent_data.abort",
+      "params": {
+        "cutId": "22222222222222222222222222222222",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "restore-again-diverged",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "refs": [
+          {
+            "state": "at_cut"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.diverged",
+      "params": {
+        "cutId": "33333333333333333333333333333333",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "restore-again-import",
+    "node": "origin",
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "digest": "6e48b1d2f5851f6c39a2f60d92393c25a5299b5d20efab6f72d3393e81938a73",
+            "endOffset": 2736,
+            "sessionRef": "f76687d84c4d615535ad3848e9e9754b"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "cutId": "33333333333333333333333333333333",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "restore-again-activate",
+    "node": "origin",
+    "reply": {
+      "result": {}
+    },
+    "request": {
+      "method": "agent_data.activate",
+      "params": {
+        "cutId": "33333333333333333333333333333333",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "11111111111111111111111111111111"
+      }
+    }
+  },
+  {
+    "name": "prepare-source-cut-refused",
+    "node": "origin",
+    "reply": {
+      "error": {
+        "code": "invalid_request",
+        "message": "sourceCutId is not allowed on agent_data.prepare"
+      }
+    },
+    "request": {
+      "method": "agent_data.prepare",
+      "params": {
+        "cutId": "44444444444444444444444444444444",
+        "refs": [
+          {
+            "ref": "head",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "11111111111111111111111111111111"
+      }
+    }
+  }
+]
