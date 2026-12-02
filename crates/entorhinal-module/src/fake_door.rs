@@ -26,6 +26,13 @@ pub(crate) enum Effect {
     Takeover(TakeoverProgress),
     HubTakeoverFailed(String, Option<Value>),
     Release(bool),
+    /// Sets an archive cut's write progress while the file is still being
+    /// written. Without it, the first `cut.status` after the seal reports
+    /// `written`.
+    ArchiveWrite(ArchiveProgress),
+    /// A refusal shaped like engram's archive refusals, whose wire body
+    /// repeats the code as its message: `(code, detail)`.
+    ArchiveRefuse(String, Option<Value>),
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +67,10 @@ struct State {
     scripts: BTreeMap<(String, String), VecDeque<Effect>>,
     calls: Vec<DoorCall>,
     releases: BTreeMap<(String, String), ReleaseReply>,
+    /// Archive cuts by cut id, which is also the archive id.
+    archives: BTreeMap<String, ArchiveCut>,
+    /// Restore cuts by their own fresh cut id.
+    restores: BTreeMap<String, RestoreCut>,
 }
 
 #[derive(Clone)]
@@ -163,6 +174,15 @@ impl FakeDoor {
         }) {
             return Err(refuse("cut_pending_handoff", Some(json!({"cutId":cut_id}))));
         }
+        // An archive seal freezes its streams like a hub seal until it is
+        // aborted; release then latches them like a handoff.
+        if let Some((cut_id, _)) = state.archives.iter().find(|(_, cut)| {
+            cut.author == self.author
+                && cut.outcome.is_none()
+                && cut.items.iter().any(|item| item.session_ref == session_ref)
+        }) {
+            return Err(refuse("cut_pending_handoff", Some(json!({"cutId":cut_id}))));
+        }
         Ok(())
     }
 
@@ -237,6 +257,9 @@ impl FakeDoor {
                     message: Some(message.clone()),
                 })
             }
+            Some(Effect::ArchiveRefuse(code, detail)) => {
+                return Err(archive_refusal(code, detail.clone()))
+            }
             Some(Effect::FailBefore(error)) => return Err(error.clone()),
             _ => {}
         }
@@ -297,22 +320,42 @@ fn session(
             Ok(json!({"durableOffset":end,"cloudOffset":end}))
         }
         "session.read" => {
+            let mut source_cut = None;
             let (owner, end, digest) = if let Some(cut) = params["cutId"].as_str() {
-                let record = state
-                    .cuts
-                    .get(cut)
-                    .filter(|r| r.state == SealState::Published && !r.aborted)
-                    .ok_or_else(|| refuse("not_found", None))?;
-                let item = record
-                    .items
-                    .iter()
-                    .find(|i| i.session_ref == session && i.stream == "reserved:entorhinal")
-                    .ok_or_else(|| refuse("cut_item_missing", None))?;
-                (
-                    record.author.clone(),
-                    item.end_offset as usize,
-                    Some(item.digest.clone()),
-                )
+                if let Some(restore) = state.restores.get(cut) {
+                    // A restore cut reads the archived streams once they are
+                    // imported, and names the archive it came from.
+                    if !matches!(restore.phase, RestorePhase::Taken | RestorePhase::Accepted) {
+                        return Err(refuse("cut_not_published", None));
+                    }
+                    let item = restore
+                        .items
+                        .iter()
+                        .find(|i| i.session_ref == session && i.stream == "reserved:entorhinal")
+                        .ok_or_else(|| refuse("cut_item_missing", None))?;
+                    source_cut = Some(restore.archive.archive_id.clone());
+                    (
+                        restore.source_author.clone(),
+                        item.end_offset as usize,
+                        Some(item.digest.clone()),
+                    )
+                } else {
+                    let record = state
+                        .cuts
+                        .get(cut)
+                        .filter(|r| r.state == SealState::Published && !r.aborted)
+                        .ok_or_else(|| refuse("not_found", None))?;
+                    let item = record
+                        .items
+                        .iter()
+                        .find(|i| i.session_ref == session && i.stream == "reserved:entorhinal")
+                        .ok_or_else(|| refuse("cut_item_missing", None))?;
+                    (
+                        record.author.clone(),
+                        item.end_offset as usize,
+                        Some(item.digest.clone()),
+                    )
+                }
             } else {
                 (
                     author.into(),
@@ -339,6 +382,9 @@ fn session(
             let mut reply = json!({"bytes":entorhinal_catalog::hex(bytes),"fromOffset":from,"endOffset":stop,"streamEnd":end});
             if let Some(digest) = digest {
                 reply["digest"] = json!(digest);
+            }
+            if let Some(source_cut) = source_cut {
+                reply["sourceCutId"] = json!(source_cut);
             }
             Ok(reply)
         }
@@ -426,6 +472,21 @@ fn validate(request: &Request) -> Result<(), TransportError> {
                 return Err(refuse("cut_item_duplicate", None));
             }
         }
+        if seal.receiver.is_some() && seal.archive.is_some() {
+            return Err(refuse("invalid_request", Some(json!({"field":"archive"}))));
+        }
+    }
+    if let Request::Takeover(takeover) = request {
+        if let Some(archive) = &takeover.archive {
+            // A restore names an archive and sends no hub takeover credentials.
+            if takeover.author.is_some()
+                || takeover.manifest_sha256.is_some()
+                || takeover.sealed_key.is_some()
+                || !valid_cut_id(&archive.archive_id)
+            {
+                return Err(refuse("invalid_request", Some(json!({"field":"archive"}))));
+            }
+        }
     }
     Ok(())
 }
@@ -452,7 +513,8 @@ fn local_status(cut: &Cut) -> Value {
         sealed_key: (cut.state == SealState::Sealed).then(|| "opaque-key".into()),
         handoff: Some(cut.handoff.clone()),
         takeover: None,
-        failure: cut.failure.clone()
+        failure: cut.failure.clone(),
+        archive: None,
     });
     if let Some(upload) = &cut.upload {
         status["upload"] = upload.clone();
@@ -467,7 +529,8 @@ fn remote_status(cut: &Cut, author: &str) -> Value {
         sealed_key: None,
         handoff: None,
         takeover: cut.takeovers.get(author).cloned(),
-        failure: None
+        failure: None,
+        archive: None,
     });
     if let Some(detail) = &cut.hub_takeover_detail {
         status["takeover"]["detail"] = detail.clone();
@@ -538,6 +601,9 @@ fn execute(
     request: &Request,
     effect: Option<&Effect>,
 ) -> Result<Value, TransportError> {
+    if let Some(reply) = execute_archive(state, author, request, effect)? {
+        return Ok(reply);
+    }
     let cut_id = request.cut_id();
     if let Request::Release(_) = request {
         let key = (author.to_owned(), cut_id.to_owned());
@@ -570,24 +636,7 @@ fn execute(
                 return Err(refuse("id_reused", None));
             }
         } else {
-            for item in &seal.items {
-                let local = state
-                    .streams
-                    .get(&(author.into(), item.session_ref.clone(), item.stream.clone()))
-                    .ok_or_else(|| refuse("cut_item_unknown", None))?;
-                if local.end_offset != item.end_offset {
-                    return Err(refuse(
-                        "cut_end_mismatch",
-                        Some(json!({"stream":item.stream,"endOffset":local.end_offset})),
-                    ));
-                }
-                if local.digest != item.digest {
-                    return Err(refuse(
-                        "cut_digest_mismatch",
-                        Some(json!({"stream":item.stream})),
-                    ));
-                }
-            }
+            check_items(state, author, &seal.items)?;
             state.cuts.insert(
                 cut_id.into(),
                 Cut {
@@ -729,7 +778,9 @@ fn execute(
             let mut reply = json!(TakeoverReply {
                 takeover: progress.state,
                 session_ref: progress.session_ref.clone(),
-                code: progress.code.clone()
+                code: progress.code.clone(),
+                agent_id: None,
+                participants: None,
             });
             if let Some(detail) = &cut.hub_takeover_detail {
                 reply["detail"] = detail.clone();
@@ -821,6 +872,507 @@ fn execute(
     }
 }
 
+/// Checks a seal's items against this device's streams, as engram does for
+/// hub and archive seals alike.
+fn check_items(state: &State, author: &str, items: &[CutItem]) -> Result<(), TransportError> {
+    for item in items {
+        let local = state
+            .streams
+            .get(&(author.into(), item.session_ref.clone(), item.stream.clone()))
+            .ok_or_else(|| refuse("cut_item_unknown", None))?;
+        if local.end_offset != item.end_offset {
+            return Err(refuse(
+                "cut_end_mismatch",
+                Some(json!({"stream":item.stream,"endOffset":local.end_offset})),
+            ));
+        }
+        if local.digest != item.digest {
+            return Err(refuse(
+                "cut_digest_mismatch",
+                Some(json!({"stream":item.stream})),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// Archive cuts and restores below answer as engram 3f82c098 does in its
+// recorded samples (tests/fixtures/engram-archive-v1/). The stand-in shares one
+// store across devices, so a released archive is visible to every device's
+// restore, where the real file would have been copied over first.
+
+/// A cut sealed into an archive file. Its id is the archive id.
+#[derive(Debug, Clone)]
+pub(crate) struct ArchiveCut {
+    pub(crate) author: String,
+    pub(crate) items: Vec<CutItem>,
+    pub(crate) archive: SealArchive,
+    pub(crate) write: ArchiveProgress,
+    /// `Published` after `cut.release`, `Aborted` after `cut.abort`.
+    pub(crate) outcome: Option<ReleaseOutcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RestorePhase {
+    Importing,
+    Taken,
+    Accepted,
+    Released,
+    Aborted,
+}
+
+/// A restore cut: a takeover from an archive file.
+#[derive(Debug, Clone)]
+pub(crate) struct RestoreCut {
+    pub(crate) author: String,
+    pub(crate) archive: TakeoverArchive,
+    pub(crate) phase: RestorePhase,
+    /// The failure code while importing; a failed restore never resumes here.
+    pub(crate) failure: Option<String>,
+    label: ArchiveLabel,
+    items: Vec<CutItem>,
+    /// The device whose streams the archive froze; restored reads come from
+    /// its payloads.
+    source_author: String,
+    lifted: Option<Vec<String>>,
+}
+
+impl FakeDoor {
+    pub(crate) fn archive(&self, cut_id: &str) -> Option<ArchiveCut> {
+        self.state.lock().unwrap().archives.get(cut_id).cloned()
+    }
+    pub(crate) fn restore(&self, cut_id: &str) -> Option<RestoreCut> {
+        self.state.lock().unwrap().restores.get(cut_id).cloned()
+    }
+}
+
+/// Engram's archive and receiver refusals repeat the code as the message.
+fn archive_refusal(code: &str, detail: Option<Value>) -> TransportError {
+    TransportError::Refusal {
+        code: code.into(),
+        detail,
+        message: Some(code.into()),
+    }
+}
+
+fn released_reply(outcome: ReleaseOutcome) -> Value {
+    json!(ReleaseReply {
+        outcome,
+        reservation_dropped: true,
+    })
+}
+
+fn step_unavailable(method: &str) -> TransportError {
+    archive_refusal(
+        "hub_cut_step_unavailable",
+        Some(json!({"detail":{"method":method}})),
+    )
+}
+
+/// Answers requests that seal or restore an archive, or that name an archive
+/// or restore cut. Returns `None` for hub and move cuts.
+fn execute_archive(
+    state: &mut State,
+    author: &str,
+    request: &Request,
+    effect: Option<&Effect>,
+) -> Result<Option<Value>, TransportError> {
+    let cut_id = request.cut_id();
+    match request {
+        Request::Seal(seal) if seal.archive.is_some() => {
+            seal_archive(state, author, seal, effect).map(Some)
+        }
+        Request::Takeover(takeover) if takeover.archive.is_some() => {
+            takeover_archive(state, author, takeover, effect).map(Some)
+        }
+        Request::Seal(_) | Request::Takeover(_)
+            if state.archives.contains_key(cut_id) || state.restores.contains_key(cut_id) =>
+        {
+            Err(archive_refusal("id_reused", None))
+        }
+        _ if state.archives.contains_key(cut_id) => {
+            archive_op(state, author, request, effect).map(Some)
+        }
+        _ if state.restores.contains_key(cut_id) => {
+            restore_op(state, author, request, effect).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn seal_archive(
+    state: &mut State,
+    author: &str,
+    seal: &SealRequest,
+    effect: Option<&Effect>,
+) -> Result<Value, TransportError> {
+    let cut_id = seal.cut_id.as_str();
+    let archive = seal.archive.clone().expect("an archive seal");
+    if state.cuts.contains_key(cut_id) || state.restores.contains_key(cut_id) {
+        return Err(archive_refusal("id_reused", None));
+    }
+    if let Some(cut) = state.archives.get(cut_id) {
+        // An identical seal replays the current answer; a different label,
+        // items or ticket under the same id refuses (seal-id-reused.json).
+        if cut.author != author || cut.items != seal.items || cut.archive != archive {
+            return Err(archive_refusal(
+                "id_reused",
+                Some(json!({"endOffset":null,"sessionRef":null,"stream":null})),
+            ));
+        }
+    } else {
+        check_items(state, author, &seal.items)?;
+        state.archives.insert(
+            cut_id.into(),
+            ArchiveCut {
+                author: author.into(),
+                items: seal.items.clone(),
+                archive,
+                write: ArchiveProgress {
+                    state: ArchiveWriteState::Writing,
+                    code: None,
+                    detail: None,
+                },
+                outcome: None,
+            },
+        );
+    }
+    let cut = state.archives.get_mut(cut_id).unwrap();
+    if let Some(Effect::ArchiveWrite(next)) = effect {
+        apply_write(cut, next);
+    }
+    let mut reply = archive_status(cut);
+    reply["cancelledFloors"] = json!([]);
+    Ok(reply)
+}
+
+fn apply_write(cut: &mut ArchiveCut, next: &ArchiveProgress) {
+    if cut.write.state == ArchiveWriteState::Writing && cut.outcome.is_none() {
+        cut.write = next.clone();
+    }
+}
+
+/// `{state, archive, handoff}`: top-level `pending` while writing or after a
+/// write failure, `sealed` once written, then `released` or `aborted`.
+fn archive_status(cut: &ArchiveCut) -> Value {
+    let (state, handoff_state) = match cut.outcome {
+        Some(ReleaseOutcome::Published) => (SealState::Released, HandoffState::Expiring),
+        Some(ReleaseOutcome::Aborted) => (SealState::Aborted, HandoffState::NotStarted),
+        None if cut.write.state == ArchiveWriteState::Written => {
+            (SealState::Sealed, HandoffState::NotStarted)
+        }
+        None => (SealState::Pending, HandoffState::NotStarted),
+    };
+    json!(StatusReply {
+        state,
+        manifest_sha256: None,
+        sealed_key: None,
+        handoff: Some(handoff(handoff_state)),
+        takeover: None,
+        failure: None,
+        archive: Some(cut.write.clone()),
+    })
+}
+
+fn archive_op(
+    state: &mut State,
+    author: &str,
+    request: &Request,
+    effect: Option<&Effect>,
+) -> Result<Value, TransportError> {
+    let cut_id = request.cut_id();
+    let cut = state.archives.get_mut(cut_id).unwrap();
+    if cut.author != author {
+        return Err(archive_refusal(
+            if matches!(request, Request::Release(_)) {
+                "cut_release_unknown"
+            } else {
+                "not_found"
+            },
+            None,
+        ));
+    }
+    match request {
+        Request::Status(_) => {
+            match effect {
+                Some(Effect::ArchiveWrite(next)) => apply_write(cut, next),
+                None if cut.write.state == ArchiveWriteState::Writing => {
+                    apply_write(
+                        cut,
+                        &ArchiveProgress {
+                            state: ArchiveWriteState::Written,
+                            code: None,
+                            detail: None,
+                        },
+                    );
+                }
+                _ => {}
+            }
+            Ok(archive_status(cut))
+        }
+        Request::Read(_) => Ok(json!(ReadReply {
+            items: cut.items.clone(),
+            author: cut.author.clone(),
+        })),
+        Request::Handoff(_) => Err(step_unavailable("cut.handoff")),
+        Request::Accept(_) => Err(refuse("invalid_request", None)),
+        Request::Abort(_) => {
+            // Abort before release unfreezes the streams and deletes the
+            // file; after release the source stays handed off.
+            if cut.outcome == Some(ReleaseOutcome::Published) {
+                return Err(archive_refusal("cut_handoff_started", None));
+            }
+            cut.outcome = Some(ReleaseOutcome::Aborted);
+            Ok(released_reply(ReleaseOutcome::Aborted))
+        }
+        Request::Release(_) => {
+            if let Some(outcome) = cut.outcome {
+                return Ok(released_reply(outcome));
+            }
+            if cut.write.state != ArchiveWriteState::Written {
+                return Err(archive_refusal("archive_not_written", None));
+            }
+            cut.outcome = Some(ReleaseOutcome::Published);
+            let refs: Vec<_> = cut.items.iter().map(|i| i.session_ref.clone()).collect();
+            for session_ref in refs {
+                state
+                    .handed_off
+                    .insert((author.into(), session_ref), cut_id.into());
+            }
+            Ok(released_reply(ReleaseOutcome::Published))
+        }
+        Request::Seal(_) | Request::Takeover(_) => unreachable!(),
+    }
+}
+
+fn takeover_archive(
+    state: &mut State,
+    author: &str,
+    request: &TakeoverRequest,
+    effect: Option<&Effect>,
+) -> Result<Value, TransportError> {
+    let cut_id = request.cut_id.as_str();
+    let wanted = request.archive.clone().expect("a restore takeover");
+    if state.cuts.contains_key(cut_id) || state.archives.contains_key(cut_id) {
+        return Err(archive_refusal("id_reused", None));
+    }
+    if let Some(restore) = state.restores.get(cut_id) {
+        // A replay must name the same archive and ticket.
+        if restore.author != author || restore.archive != wanted {
+            return Err(archive_refusal("id_reused", None));
+        }
+    } else {
+        // The file must exist and its writing cut must have released.
+        let archive = state
+            .archives
+            .get(&wanted.archive_id)
+            .filter(|a| {
+                a.write.state == ArchiveWriteState::Written
+                    && a.outcome == Some(ReleaseOutcome::Published)
+            })
+            .ok_or_else(|| archive_refusal("archive_not_found", None))?;
+        // An account-key archive (sealed without a ticket) takes no ticket; a
+        // password archive needs one.
+        match (&archive.archive.ticket, &wanted.ticket) {
+            (None, Some(_)) => {
+                return Err(TransportError::Refusal {
+                    code: "invalid_request".into(),
+                    detail: Some(json!({"field":"archive.ticket"})),
+                    message: Some("parameter archive.ticket is missing or malformed".into()),
+                })
+            }
+            (Some(_), None) => return Err(archive_refusal("archive_ticket_unknown", None)),
+            _ => {}
+        }
+        let restore = RestoreCut {
+            author: author.into(),
+            archive: wanted,
+            phase: RestorePhase::Importing,
+            failure: None,
+            label: archive.archive.label.clone(),
+            items: archive.items.clone(),
+            source_author: archive.author.clone(),
+            lifted: None,
+        };
+        state.restores.insert(cut_id.into(), restore);
+    }
+    let restore = state.restores.get_mut(cut_id).unwrap();
+    apply_restore(restore, effect);
+    let (phase, index) = restore_phase(restore);
+    Ok(json!({
+        "agentId": restore.label.agent_id,
+        "participants": restore.label.participants,
+        "takeover": phase,
+        "index": index,
+        "code": restore.failure,
+        "detail": null,
+    }))
+}
+
+/// A scripted `Effect::Takeover` moves an importing restore on: `taken`, a
+/// `failed` with its code, or `in_progress` to hold it there.
+fn apply_restore(restore: &mut RestoreCut, effect: Option<&Effect>) {
+    if restore.phase != RestorePhase::Importing || restore.failure.is_some() {
+        return;
+    }
+    if let Some(Effect::Takeover(next)) = effect {
+        match next.state {
+            TakeoverState::Taken => restore.phase = RestorePhase::Taken,
+            TakeoverState::Failed => {
+                restore.failure = Some(next.code.clone().unwrap_or_else(|| "failed".into()));
+            }
+            TakeoverState::Aborted => restore.phase = RestorePhase::Aborted,
+            TakeoverState::NotStarted | TakeoverState::InProgress => {}
+        }
+    }
+}
+
+/// The takeover phase string and failure `index`. A lost password ticket
+/// fails before the manifest is opened, so it names no stream; the stand-in
+/// attributes any other failure to the first stream.
+fn restore_phase(restore: &RestoreCut) -> (&'static str, Value) {
+    match (restore.phase, &restore.failure) {
+        (RestorePhase::Aborted, _) => ("aborted", Value::Null),
+        (RestorePhase::Importing, Some(code)) if code == "archive_ticket_unknown" => {
+            ("failed", Value::Null)
+        }
+        (RestorePhase::Importing, Some(_)) => ("failed", json!(0)),
+        (RestorePhase::Importing, None) => ("in_progress", Value::Null),
+        _ => ("taken", Value::Null),
+    }
+}
+
+fn restore_status(restore: &RestoreCut) -> Value {
+    let verified = restore.failure.as_deref() != Some("archive_ticket_unknown");
+    let (phase, index) = restore_phase(restore);
+    let takeover = match phase {
+        "aborted" => json!({"state":phase,"manifestVerified":verified}),
+        "failed" => json!({
+            "state":phase,"manifestVerified":verified,"index":index,
+            "code":restore.failure,"detail":null
+        }),
+        _ => {
+            let imported = phase == "taken";
+            let streams: Vec<_> = (0..restore.items.len())
+                .map(|index| {
+                    json!({"index":index,"state":if imported {"imported"} else {"pending"}})
+                })
+                .collect();
+            json!({"state":phase,"manifestVerified":verified,"streams":streams})
+        }
+    };
+    json!({"state":if verified {"sealed"} else {"pending"},"takeover":takeover})
+}
+
+/// Accept and release on a restore that is still importing: a failed one
+/// cannot resume, a running one has not finished.
+fn incomplete_refusal(restore: &RestoreCut) -> TransportError {
+    archive_refusal(
+        if restore.failure.is_some() {
+            "cut_takeover_closed"
+        } else {
+            "cut_takeover_incomplete"
+        },
+        None,
+    )
+}
+
+fn restore_op(
+    state: &mut State,
+    author: &str,
+    request: &Request,
+    effect: Option<&Effect>,
+) -> Result<Value, TransportError> {
+    let cut_id = request.cut_id();
+    let restore = state.restores.get_mut(cut_id).unwrap();
+    if restore.author != author {
+        return Err(archive_refusal("not_found", None));
+    }
+    let ticket_lost = restore.failure.as_deref() == Some("archive_ticket_unknown");
+    match request {
+        Request::Status(_) => {
+            if effect.is_none()
+                && restore.phase == RestorePhase::Importing
+                && restore.failure.is_none()
+            {
+                restore.phase = RestorePhase::Taken;
+            }
+            apply_restore(restore, effect);
+            Ok(restore_status(restore))
+        }
+        Request::Read(_) => {
+            if ticket_lost {
+                return Err(archive_refusal("archive_ticket_unknown", None));
+            }
+            if matches!(
+                restore.phase,
+                RestorePhase::Released | RestorePhase::Aborted
+            ) {
+                return Err(archive_refusal("cut_not_published", None));
+            }
+            // A restore has no hub author, so engram reports an all-zero one
+            // (cut-read-restore.json).
+            Ok(json!(ReadReply {
+                items: restore.items.clone(),
+                author: "0".repeat(32),
+            }))
+        }
+        Request::Handoff(_) => Err(step_unavailable("cut.handoff")),
+        Request::Accept(_) => match restore.phase {
+            RestorePhase::Accepted | RestorePhase::Released => {
+                Ok(json!({"lifted": restore.lifted.clone().unwrap_or_default()}))
+            }
+            RestorePhase::Aborted => Err(archive_refusal("cut_takeover_closed", None)),
+            RestorePhase::Importing if ticket_lost => {
+                Err(archive_refusal("archive_ticket_unknown", None))
+            }
+            RestorePhase::Importing => Err(incomplete_refusal(restore)),
+            RestorePhase::Taken => {
+                // Accept lifts any handoff latch this device still holds on
+                // the restored streams, as when restoring on the computer that
+                // wrote the archive.
+                let refs: BTreeSet<_> = restore
+                    .items
+                    .iter()
+                    .map(|item| item.session_ref.clone())
+                    .collect();
+                let lifted: Vec<_> = refs
+                    .into_iter()
+                    .filter(|reference| {
+                        state
+                            .handed_off
+                            .remove(&(author.into(), reference.clone()))
+                            .is_some()
+                    })
+                    .collect();
+                let restore = state.restores.get_mut(cut_id).unwrap();
+                restore.phase = RestorePhase::Accepted;
+                restore.lifted = Some(lifted.clone());
+                Ok(json!(AcceptReply { lifted }))
+            }
+        },
+        Request::Abort(_) => match restore.phase {
+            RestorePhase::Accepted | RestorePhase::Released => {
+                Err(archive_refusal("cut_takeover_closed", None))
+            }
+            _ => {
+                restore.phase = RestorePhase::Aborted;
+                Ok(released_reply(ReleaseOutcome::Aborted))
+            }
+        },
+        Request::Release(_) => match restore.phase {
+            RestorePhase::Aborted => Ok(released_reply(ReleaseOutcome::Aborted)),
+            RestorePhase::Released => Ok(released_reply(ReleaseOutcome::Published)),
+            RestorePhase::Importing | RestorePhase::Taken => Err(incomplete_refusal(restore)),
+            RestorePhase::Accepted => {
+                restore.phase = RestorePhase::Released;
+                Ok(released_reply(ReleaseOutcome::Published))
+            }
+        },
+        Request::Seal(_) | Request::Takeover(_) => unreachable!(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,6 +1396,7 @@ mod tests {
     fn seal(id: &str, items: Vec<CutItem>) -> SealRequest {
         SealRequest {
             receiver: None,
+            archive: None,
             cut_id: id.into(),
             items,
         }
@@ -1413,6 +1966,7 @@ mod release_tests {
         door.client()
             .seal(&SealRequest {
                 receiver: None,
+                archive: None,
                 cut_id: request.cut_id.clone(),
                 items: vec![item],
             })
@@ -1423,5 +1977,459 @@ mod release_tests {
         assert_eq!(first.outcome, ReleaseOutcome::Published);
         assert_eq!(receiver.client().release(&request).await.unwrap(), first);
         assert_eq!(door.release_count(), 1);
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    //! The stand-in's archive and restore answers, compared with engram's
+    //! recorded replies in `tests/fixtures/engram-archive-v1/` (copied from
+    //! engram 3f82c098). Each step names the sample it must match exactly.
+
+    use super::*;
+    use std::path::Path;
+
+    const ARCHIVE: &str = "10101010101010101010101010101010";
+    const RESTORE: &str = "20202020202020202020202020202020";
+    const REF: &str = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c";
+    const TICKET: &str = "abababababababababababababababababababababababababababababababab";
+
+    fn sample(name: &str) -> Value {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/engram-archive-v1")
+            .join(name);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// The reply body as engram's wire carries it: the result envelope, or
+    /// the refusal's code, message and detail.
+    fn wire(door: &FakeDoor, method: &str, params: Value) -> Value {
+        match door.handle("reserved:entorhinal", method, params) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Err(TransportError::Refusal {
+                code,
+                detail,
+                message,
+            }) => {
+                let mut body = json!({"code":code});
+                if let Some(message) = message {
+                    body["message"] = json!(message);
+                }
+                if let Some(detail) = detail {
+                    body["detail"] = detail;
+                }
+                body
+            }
+            Err(error) => panic!("{method}: {error:?}"),
+        }
+    }
+
+    fn answers(door: &FakeDoor, method: &str, params: Value, name: &str) {
+        let sample = sample(name);
+        assert_eq!(sample["method"], method, "{name}: method");
+        assert_eq!(wire(door, method, params), sample["reply"], "{name}");
+    }
+
+    fn label() -> Value {
+        sample("ticket-restore.json")["reply"]["result"]["label"].clone()
+    }
+
+    /// Admits engram's sample payload into this device's stream, so the
+    /// stream's end and digest are the ones the restore samples show.
+    fn sample_item(door: &FakeDoor) -> CutItem {
+        let page = &sample("session-read-restore.json")["reply"]["result"];
+        door.handle(
+            "reserved:entorhinal",
+            "session.admit",
+            json!({"sessionRef":REF,"fromOffset":0,"bytes":page["bytes"]}),
+        )
+        .unwrap();
+        let item = CutItem {
+            session_ref: REF.into(),
+            stream: "reserved:entorhinal".into(),
+            end_offset: page["endOffset"].as_u64().unwrap(),
+            digest: page["digest"].as_str().unwrap().into(),
+        };
+        assert_eq!(
+            door.state.lock().unwrap().streams
+                [&(door.author.clone(), REF.into(), item.stream.clone())],
+            item
+        );
+        item
+    }
+
+    fn seal(cut: &str, item: &CutItem, ticket: Option<&str>) -> Value {
+        let mut params = json!({"cutId":cut,"items":[item],"archive":{"label":label()}});
+        if let Some(ticket) = ticket {
+            params["archive"]["ticket"] = json!(ticket);
+        }
+        params
+    }
+
+    fn takeover(cut: &str, archive: &str, ticket: Option<&str>) -> Value {
+        let mut params = json!({"cutId":cut,"archive":{"archiveId":archive}});
+        if let Some(ticket) = ticket {
+            params["archive"]["ticket"] = json!(ticket);
+        }
+        params
+    }
+
+    fn id(cut: &str) -> Value {
+        json!({"cutId":cut})
+    }
+
+    #[test]
+    fn archive_seal_status_release_and_abort_answer_as_engram_samples() {
+        let door = FakeDoor::new([1; 16]);
+        let item = sample_item(&door);
+        answers(
+            &door,
+            "cut.seal",
+            seal(ARCHIVE, &item, None),
+            "seal-writing-replay.json",
+        );
+        answers(
+            &door,
+            "cut.seal",
+            seal(ARCHIVE, &item, None),
+            "seal-writing-replay.json",
+        );
+        // The sealed streams stay frozen while the archive is live.
+        assert!(matches!(
+            door.admit(REF).unwrap_err(),
+            TransportError::Refusal { code, .. } if code == "cut_pending_handoff"
+        ));
+        answers(
+            &door,
+            "cut.seal",
+            seal(ARCHIVE, &item, Some(TICKET)),
+            "seal-id-reused.json",
+        );
+        answers(
+            &door,
+            "cut.release",
+            id(ARCHIVE),
+            "release-not-written.json",
+        );
+        answers(&door, "cut.status", id(ARCHIVE), "status-written.json");
+        answers(
+            &door,
+            "cut.handoff",
+            id(ARCHIVE),
+            "handoff-unavailable.json",
+        );
+        // The file is not restorable until its writing cut releases.
+        let other = door.for_author([2; 16]);
+        answers(
+            &other,
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, None),
+            "takeover-source-not-released.json",
+        );
+        answers(&door, "cut.release", id(ARCHIVE), "release-archive.json");
+        answers(&door, "cut.release", id(ARCHIVE), "release-archive.json");
+        answers(&door, "cut.status", id(ARCHIVE), "status-released.json");
+        answers(
+            &door,
+            "cut.seal",
+            seal(ARCHIVE, &item, None),
+            "seal-released-replay.json",
+        );
+        answers(&door, "cut.abort", id(ARCHIVE), "abort-after-release.json");
+        assert!(matches!(
+            door.admit(REF).unwrap_err(),
+            TransportError::Refusal { code, .. } if code == "container_handed_off"
+        ));
+
+        // Abort before release deletes an archive that was already written.
+        let door = FakeDoor::new([1; 16]);
+        let item = sample_item(&door);
+        wire(&door, "cut.seal", seal(ARCHIVE, &item, None));
+        answers(&door, "cut.status", id(ARCHIVE), "status-written.json");
+        answers(
+            &door,
+            "cut.abort",
+            id(ARCHIVE),
+            "abort-written-archive.json",
+        );
+        answers(
+            &door,
+            "cut.status",
+            id(ARCHIVE),
+            "status-aborted-archive.json",
+        );
+        door.admit(REF).unwrap();
+        answers(
+            &door.for_author([2; 16]),
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, None),
+            "takeover-missing-file.json",
+        );
+
+        // Scripted write failures report engram's code and detail.
+        for (cut, code, detail, name) in [
+            (
+                "30303030303030303030303030303030",
+                "disk_full",
+                None,
+                "status-write-disk-full.json",
+            ),
+            (
+                "31313131313131313131313131313131",
+                "verify_failed",
+                Some(json!("fsync")),
+                "status-write-fsync-failed.json",
+            ),
+            (
+                "32323232323232323232323232323232",
+                "interrupted",
+                None,
+                "status-write-interrupted.json",
+            ),
+        ] {
+            let door = FakeDoor::new([1; 16]);
+            let item = sample_item(&door);
+            wire(&door, "cut.seal", seal(cut, &item, None));
+            door.script(
+                "cut.status",
+                Effect::ArchiveWrite(ArchiveProgress {
+                    state: ArchiveWriteState::Failed,
+                    code: Some(code.into()),
+                    detail,
+                }),
+            );
+            answers(&door, "cut.status", id(cut), name);
+            answers(&door, "cut.status", id(cut), name);
+        }
+
+        // Protection refusals are scripted, with engram's wire body.
+        for (code, name) in [
+            (
+                "archive_protection_unavailable",
+                "seal-protection-unavailable.json",
+            ),
+            ("archive_ticket_unknown", "seal-ticket-unknown.json"),
+        ] {
+            let door = FakeDoor::new([1; 16]);
+            let item = sample_item(&door);
+            door.script("cut.seal", Effect::ArchiveRefuse(code.into(), None));
+            answers(&door, "cut.seal", seal(ARCHIVE, &item, Some(TICKET)), name);
+        }
+    }
+
+    /// Writes and releases an archive on device 1, sealed under a ticket when
+    /// `password` is set, and returns device 2's door.
+    fn released_archive(password: bool) -> FakeDoor {
+        let door = FakeDoor::new([1; 16]);
+        let item = sample_item(&door);
+        let ticket = password.then_some(TICKET);
+        wire(&door, "cut.seal", seal(ARCHIVE, &item, ticket));
+        wire(&door, "cut.status", id(ARCHIVE));
+        wire(&door, "cut.release", id(ARCHIVE));
+        door.for_author([2; 16])
+    }
+
+    #[tokio::test]
+    async fn restore_takeover_status_accept_and_release_answer_as_engram_samples() {
+        let door = released_archive(false);
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, Some(TICKET)),
+            "takeover-account-with-ticket.json",
+        );
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, None),
+            "takeover-restore.json",
+        );
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(RESTORE, "40404040404040404040404040404040", None),
+            "takeover-id-reused.json",
+        );
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(ARCHIVE, ARCHIVE, None),
+            "takeover-id-reused.json",
+        );
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(
+                "50505050505050505050505050505050",
+                "40404040404040404040404040404040",
+                None,
+            ),
+            "takeover-missing-file.json",
+        );
+        answers(
+            &door,
+            "cut.status",
+            id(RESTORE),
+            "status-restore-taken.json",
+        );
+        // cut.read names no hub author; the items are this archive's own.
+        let read = wire(&door, "cut.read", id(RESTORE));
+        assert_eq!(
+            read["result"]["author"],
+            sample("cut-read-restore.json")["reply"]["result"]["author"]
+        );
+        assert_eq!(
+            read["result"]["items"],
+            json!([door.archive(ARCHIVE).unwrap().items[0]])
+        );
+        // The restored stream's pages carry the sample's bytes and digest and
+        // name the archive, which is the cut that sealed it.
+        let page = door
+            .client()
+            .session(
+                "session.read",
+                json!({"cutId":RESTORE,"sessionRef":REF,"fromOffset":0,"limit":1024}),
+            )
+            .await
+            .unwrap();
+        let recorded = &sample("session-read-restore.json")["reply"]["result"];
+        for member in ["bytes", "digest", "fromOffset", "endOffset", "streamEnd"] {
+            assert_eq!(page[member], recorded[member], "{member}");
+        }
+        let source: CutReadSource = serde_json::from_value(page).unwrap();
+        assert_eq!(source.source_cut_id.as_deref(), Some(ARCHIVE));
+
+        answers(
+            &door,
+            "cut.handoff",
+            id(RESTORE),
+            "handoff-unavailable.json",
+        );
+        answers(&door, "cut.accept", id(RESTORE), "accept-restore.json");
+        answers(&door, "cut.accept", id(RESTORE), "accept-restore.json");
+        answers(&door, "cut.release", id(RESTORE), "release-restore.json");
+        answers(&door, "cut.release", id(RESTORE), "release-restore.json");
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, None),
+            "takeover-released-replay.json",
+        );
+        assert_eq!(door.restore(RESTORE).unwrap().phase, RestorePhase::Released);
+    }
+
+    #[test]
+    fn restore_on_the_writing_device_lifts_its_handoff_latch() {
+        let source = released_archive(false).for_author([1; 16]);
+        assert!(source.admit(REF).is_err());
+        wire(&source, "cut.takeover", takeover(RESTORE, ARCHIVE, None));
+        wire(&source, "cut.status", id(RESTORE));
+        assert_eq!(
+            wire(&source, "cut.accept", id(RESTORE)),
+            json!({"result":{"lifted":[REF]}})
+        );
+        source.admit(REF).unwrap();
+    }
+
+    #[test]
+    fn restore_failures_answer_as_engram_samples() {
+        // A password archive needs a restore ticket.
+        let door = released_archive(true);
+        answers(
+            &door,
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, None),
+            "takeover-ticket-unknown.json",
+        );
+        // A restart drops the ticket mid-restore.
+        wire(
+            &door,
+            "cut.takeover",
+            takeover(RESTORE, ARCHIVE, Some(TICKET)),
+        );
+        door.script(
+            "cut.status",
+            Effect::Takeover(TakeoverProgress {
+                state: TakeoverState::Failed,
+                session_ref: None,
+                code: Some("archive_ticket_unknown".into()),
+            }),
+        );
+        answers(
+            &door,
+            "cut.status",
+            id(RESTORE),
+            "status-restore-ticket-lost.json",
+        );
+        answers(&door, "cut.read", id(RESTORE), "cut-read-ticket-lost.json");
+        answers(
+            &door,
+            "cut.accept",
+            id(RESTORE),
+            "accept-restore-ticket-lost.json",
+        );
+        answers(&door, "cut.abort", id(RESTORE), "abort-restore.json");
+        answers(&door, "cut.abort", id(RESTORE), "abort-restore.json");
+        answers(
+            &door,
+            "cut.accept",
+            id(RESTORE),
+            "accept-restore-closed.json",
+        );
+
+        // A stream that fails verification fails the restore at that stream.
+        let door = released_archive(false);
+        wire(&door, "cut.takeover", takeover(RESTORE, ARCHIVE, None));
+        door.script(
+            "cut.status",
+            Effect::Takeover(TakeoverProgress {
+                state: TakeoverState::Failed,
+                session_ref: None,
+                code: Some("verify_failed".into()),
+            }),
+        );
+        answers(
+            &door,
+            "cut.status",
+            id(RESTORE),
+            "status-restore-verify-failed.json",
+        );
+
+        // Refusals engram raises before admission are scripted.
+        for (code, reason, name) in [
+            (
+                "archive_unreadable",
+                Some("password"),
+                "takeover-wrong-password.json",
+            ),
+            (
+                "archive_unreadable",
+                Some("damaged"),
+                "takeover-damaged.json",
+            ),
+            (
+                "archive_unreadable",
+                Some("account"),
+                "takeover-foreign-account.json",
+            ),
+            (
+                "archive_protection_unavailable",
+                None,
+                "takeover-protection-unavailable.json",
+            ),
+            ("receiver_disk_full", None, "takeover-disk-full.json"),
+        ] {
+            let door = released_archive(false);
+            door.script(
+                "cut.takeover",
+                Effect::ArchiveRefuse(code.into(), reason.map(|r| json!({"reason":r}))),
+            );
+            answers(
+                &door,
+                "cut.takeover",
+                takeover(RESTORE, ARCHIVE, None),
+                name,
+            );
+        }
     }
 }
