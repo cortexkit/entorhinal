@@ -208,6 +208,7 @@ mod tests {
                 cut_id: CUT.into(),
                 items: vec![item],
                 receiver: None,
+                archive: None,
             }))
             .await
             .unwrap();
