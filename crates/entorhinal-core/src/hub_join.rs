@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::{mutations::domain, shared_entry::decode_error, RegistryError, RegistryStore};
 
 mod data;
-pub(crate) use data::{replay_roots, LOCAL_ROOTS};
+pub(crate) use data::{public_roots_payload, replay_roots, LOCAL_ROOTS};
 pub use data::{JoinImage, JoinPlan};
 
 pub(crate) const V31_HUB_JOIN: &str = r#"

@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use crate::folder_approval::folder_summary;
 use crate::mutations::{append, canonical, validate_workspace_id, Action};
 use crate::{
-    domain, file_id, Approval, JournalWriter, RegistryError, RegistryStore, SetWorkspaceRootRequest,
+    domain, Approval, JournalWriter, RegistryError, RegistryStore, SetWorkspaceRootRequest,
 };
 
 pub(crate) const V29_WORKSPACE_ROOT_APPROVAL: &str = r#"
@@ -29,8 +29,12 @@ BEGIN
 END;
 "#;
 
+pub(crate) const V37_WORKSPACE_VOLUME_UUID: &str =
+    "ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;";
+
 pub const APPROVE: &str = "approve_workspace_root";
 pub const UNAPPROVE: &str = "unapprove_workspace_root";
+pub(crate) const UPDATE_IDENTITY: &str = "update_workspace_root_approval_identity";
 const SET: &str = "set_workspace_root";
 const FILE_ID_UNAVAILABLE: &str = "file_id_unavailable";
 
@@ -59,11 +63,12 @@ struct Workspace {
     updated_at: Option<i64>,
     approved_seq: Option<i64>,
     approved_file: Option<String>,
+    approved_volume: Option<String>,
 }
 
 fn workspace(conn: &Connection, id: &str) -> rusqlite::Result<Option<Workspace>> {
     conn.query_row(
-        "SELECT w.name, w.created_at, r.root, r.updated_at, a.journal_seq, a.file_id
+        "SELECT w.name, w.created_at, r.root, r.updated_at, a.journal_seq, a.file_id, a.volume_uuid
          FROM workspace w LEFT JOIN workspace_root r USING(workspace_id)
          LEFT JOIN workspace_root_approval a ON a.workspace_id=w.workspace_id AND a.root=r.root
          WHERE w.workspace_id=?1",
@@ -76,6 +81,7 @@ fn workspace(conn: &Connection, id: &str) -> rusqlite::Result<Option<Workspace>>
                 updated_at: r.get(3)?,
                 approved_seq: r.get(4)?,
                 approved_file: r.get(5)?,
+                approved_volume: r.get(6)?,
             })
         },
     )
@@ -87,7 +93,7 @@ pub struct WorkspaceRootPlan {
     summary: String,
     workspace: Workspace,
     root: String,
-    file_id: Option<String>,
+    identity: Option<FolderIdentity>,
 }
 
 impl WorkspaceRootPlan {
@@ -114,9 +120,47 @@ pub(crate) fn validate_root(root: &str) -> Result<(), RegistryError> {
     Ok(())
 }
 
-pub(crate) fn current_file_id(root: &str) -> Option<String> {
-    let path = Path::new(root);
-    path.is_dir().then(|| file_id(path)).flatten()
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FolderIdentity {
+    pub(crate) file_id: String,
+    pub(crate) volume_uuid: Option<String>,
+}
+
+impl FolderIdentity {
+    pub(crate) fn read(root: &str) -> Option<Self> {
+        let path = Path::new(root);
+        let metadata = path.metadata().ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        let file_id = crate::unix_file_id(&metadata);
+        #[cfg(not(unix))]
+        let file_id = crate::file_id(path)?;
+        Some(Self {
+            file_id,
+            volume_uuid: crate::volume_uuid::read(path, &metadata),
+        })
+    }
+
+    // Callers only compare identities for the same stored root path.
+    pub(crate) fn matches(&self, stored_file: &str, stored_volume: Option<&str>) -> bool {
+        let volumes = self.volume_uuid.as_deref().zip(stored_volume);
+        if self.file_id == stored_file {
+            return volumes.is_none_or(|(current, stored)| current == stored);
+        }
+        volumes.is_some_and(|(current, stored)| current == stored)
+            && unix_parts(&self.file_id)
+                .zip(unix_parts(stored_file))
+                .is_some_and(|((dev, ino), (stored_dev, stored_ino))| {
+                    dev != stored_dev && ino == stored_ino
+                })
+    }
+}
+
+fn unix_parts(file_id: &str) -> Option<(u64, u64)> {
+    let (dev, ino) = file_id.strip_prefix("unix:")?.split_once(':')?;
+    Some((dev.parse().ok()?, ino.parse().ok()?))
 }
 
 pub(crate) fn approval(journal_seq: Option<i64>) -> Approval {
@@ -176,8 +220,8 @@ impl WorkspaceRootWrite {
             .read(|conn| workspace(conn, &id))?
             .ok_or_else(|| domain("not_found", &id))?;
         let root = self.target(&before)?.to_owned();
-        let file_id = current_file_id(&root);
-        let action = match (self, &file_id) {
+        let identity = FolderIdentity::read(&root);
+        let action = match (self, &identity) {
             (Self::Set(_), Some(_)) => "Set and approve the root of",
             (Self::Set(_), None) => "Set the root (without approval) of",
             (Self::Approve(_), Some(_)) => "Approve the root of",
@@ -199,7 +243,7 @@ impl WorkspaceRootWrite {
             summary,
             workspace: before,
             root,
-            file_id,
+            identity,
         })))
     }
 
@@ -225,18 +269,25 @@ impl WorkspaceRootWrite {
             let current = workspace(tx, &id)?.ok_or_else(stale)?;
             if current != plan.workspace
                 || self.target(&current).is_err()
-                || current_file_id(&plan.root) != plan.file_id
+                || FolderIdentity::read(&plan.root) != plan.identity
             {
                 return Err(stale());
             }
             let root_changed = current.root.as_deref() != Some(plan.root.as_str());
             let mut approved_seq = current.approved_seq.filter(|_| {
-                !root_changed && plan.file_id.is_some() && plan.file_id == current.approved_file
+                !root_changed
+                    && plan
+                        .identity
+                        .as_ref()
+                        .zip(current.approved_file.as_deref())
+                        .is_some_and(|(identity, stored)| {
+                            identity.matches(stored, current.approved_volume.as_deref())
+                        })
             });
-            let needs_approval = plan.file_id.is_some() && approved_seq.is_none();
+            let needs_approval = plan.identity.is_some() && approved_seq.is_none();
             // A path change already clears the old approval through the root projection.
             let needs_revocation =
-                !root_changed && plan.file_id.is_none() && current.approved_seq.is_some();
+                !root_changed && plan.identity.is_none() && current.approved_seq.is_some();
             let changed = root_changed || needs_approval || needs_revocation;
             let mut written = match self {
                 // Keep the set reply and its request key on the root operation,
@@ -256,7 +307,14 @@ impl WorkspaceRootWrite {
                     ApprovalChange {
                         workspace_id: id.clone(),
                         root: plan.root.clone(),
-                        file_id: plan.file_id.clone(),
+                        file_id: plan
+                            .identity
+                            .as_ref()
+                            .map(|identity| identity.file_id.clone()),
+                        volume_uuid: plan
+                            .identity
+                            .as_ref()
+                            .and_then(|identity| identity.volume_uuid.clone()),
                         actor: actor.into(),
                     },
                     now,
@@ -274,7 +332,7 @@ impl WorkspaceRootWrite {
                 "workspaceId": id, "root": plan.root,
                 "approval": approval(approved_seq),
             });
-            if plan.file_id.is_none() {
+            if plan.identity.is_none() {
                 value["unapprovedReason"] = json!(FILE_ID_UNAVAILABLE);
             }
             Ok(Action {
@@ -325,6 +383,7 @@ impl JournalWriter<'_> {
                         workspace_id: id.clone(),
                         root: root.clone(),
                         file_id: None,
+                        volume_uuid: None,
                         actor: "operator".into(),
                     },
                     now,
@@ -353,6 +412,8 @@ struct ApprovalChange {
     workspace_id: String,
     root: String,
     file_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    volume_uuid: Option<String>,
     actor: String,
 }
 
@@ -360,11 +421,12 @@ impl ApprovalChange {
     fn apply(&self, tx: &Transaction<'_>, seq: i64, now: i64) -> rusqlite::Result<()> {
         if let Some(file_id) = &self.file_id {
             tx.execute(
-            "INSERT INTO workspace_root_approval(workspace_id,root,file_id,journal_seq,actor,approved_at)
-             VALUES(?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(workspace_id) DO UPDATE SET root=excluded.root,file_id=excluded.file_id,
-                journal_seq=excluded.journal_seq,actor=excluded.actor,approved_at=excluded.approved_at",
-                params![self.workspace_id, self.root, file_id, seq, self.actor, now],
+             "INSERT INTO workspace_root_approval(workspace_id,root,file_id,journal_seq,actor,approved_at,volume_uuid)
+              VALUES(?1,?2,?3,?4,?5,?6,?7)
+              ON CONFLICT(workspace_id) DO UPDATE SET root=excluded.root,file_id=excluded.file_id,
+                 journal_seq=excluded.journal_seq,actor=excluded.actor,approved_at=excluded.approved_at,
+                 volume_uuid=excluded.volume_uuid",
+                 params![self.workspace_id, self.root, file_id, seq, self.actor, now, self.volume_uuid],
             )?;
         } else {
             tx.execute(
@@ -385,6 +447,104 @@ pub(crate) fn replay(
     let change: ApprovalChange =
         serde_json::from_value(payload).map_err(crate::shared_entry::decode_error)?;
     change.apply(tx, seq, now)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityUpdate {
+    workspace_id: String,
+    root: String,
+    approval_seq: i64,
+    file_id: String,
+    volume_uuid: String,
+}
+
+impl IdentityUpdate {
+    fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        // Updating the evidence does not grant a new approval or change who
+        // gave it. Replay targets the approval that startup actually checked.
+        tx.execute(
+            "UPDATE workspace_root_approval SET file_id=?1, volume_uuid=?2
+             WHERE workspace_id=?3 AND root=?4 AND journal_seq=?5",
+            params![
+                self.file_id,
+                self.volume_uuid,
+                self.workspace_id,
+                self.root,
+                self.approval_seq
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) fn replay_identity_update(tx: &Transaction<'_>, payload: Value) -> rusqlite::Result<()> {
+    let update: IdentityUpdate =
+        serde_json::from_value(payload).map_err(crate::shared_entry::decode_error)?;
+    update.apply(tx)
+}
+
+pub(crate) fn maintain_identities(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        maintain_identities_with(tx, now, FolderIdentity::read)?;
+    }
+    Ok(())
+}
+
+fn maintain_identities_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    observe: impl Fn(&str) -> Option<FolderIdentity>,
+) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT a.workspace_id, a.root, a.journal_seq, a.file_id, a.volume_uuid
+             FROM workspace_root_approval a JOIN workspace_root r
+             ON a.workspace_id=r.workspace_id AND a.root=r.root ORDER BY a.workspace_id",
+    )?;
+    let approvals = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (workspace_id, root, approval_seq, stored_file, stored_volume) in approvals {
+        let Some(current) = observe(&root) else {
+            continue;
+        };
+        // Legacy approvals can only learn a UUID from an exact file ID
+        // match; refreshes of a renumbered device require an existing UUID.
+        if !current.matches(&stored_file, stored_volume.as_deref())
+            || (current.file_id == stored_file && stored_volume.is_some())
+        {
+            continue;
+        }
+        let Some(volume_uuid) = current.volume_uuid else {
+            continue;
+        };
+        let update = IdentityUpdate {
+            workspace_id,
+            root,
+            approval_seq,
+            file_id: current.file_id,
+            volume_uuid,
+        };
+        append(
+            tx,
+            UPDATE_IDENTITY,
+            &json!(update),
+            "entorhinal",
+            None,
+            now,
+            "entorhinal",
+        )?;
+        update.apply(tx)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -427,6 +587,309 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn workspace_approval_survives_device_renumbering() {
+        let f = fixture();
+        f.store
+            .check_store_origin(Some("first-machine"), 40)
+            .unwrap();
+        let root = f.dir("folder");
+        f.store
+            .set_workspace_root(set_request(Some(root.clone())))
+            .unwrap();
+        let mut current = FolderIdentity::read(&root).unwrap();
+        let live_volume_available = current.volume_uuid.is_some();
+        let volume_uuid = current
+            .volume_uuid
+            .get_or_insert_with(|| "same-volume".into())
+            .clone();
+        let (dev, inode) = unix_parts(&current.file_id).unwrap();
+        let stored_file = format!("unix:{}:{inode}", dev ^ 1);
+        let payload = json!({"workspace_root_approval":[{
+            "workspace_id":"studio", "root":root, "file_id":stored_file, "volume_uuid":volume_uuid,
+            "journal_seq":0, "actor":"operator", "approved_at":42,
+        }]});
+        let seq = f
+            .store
+            .db
+            .with_conn_fenced(|tx| {
+                let seq = append(
+                    tx,
+                    crate::hub_join::LOCAL_ROOTS,
+                    &payload,
+                    "operator",
+                    None,
+                    42,
+                    "direct",
+                )?;
+                crate::hub_join::replay_roots(tx, payload, seq)?;
+                Ok(seq)
+            })
+            .unwrap();
+
+        assert!(current.matches(&stored_file, Some(&volume_uuid)));
+        let journal = f.store.journal_tail(seq - 1, 1).unwrap();
+        let public: Value = serde_json::from_str(&journal.entries[0].payload_json).unwrap();
+        let published_approval = &public["workspace_root_approval"][0];
+        assert_eq!(published_approval["file_id"], stored_file);
+        assert!(published_approval.get("volume_uuid").is_none());
+        assert!(!current.matches(&stored_file, None));
+        assert!(!current.matches(&stored_file, Some("another-volume")));
+        assert!(!current.matches(&current.file_id, Some("another-volume")));
+        assert!(!current.matches(
+            &format!("unix:{}:{}", dev ^ 1, inode ^ 1),
+            Some(&volume_uuid)
+        ));
+        if live_volume_available {
+            let listed = f.store.enumerate(Some("studio")).unwrap();
+            assert_eq!(listed.workspaces[0].approval, Some(approval(Some(seq))));
+            assert_eq!(
+                listed.workspaces[0].file_id.as_deref(),
+                Some(current.file_id.as_str())
+            );
+            assert_eq!(listed.generation, seq, "reads do not journal a refresh");
+            f.store
+                .check_store_origin(Some("second-machine"), 43)
+                .unwrap();
+            assert!(f.store.is_foreign());
+            let listed = f.store.enumerate(None).unwrap();
+            assert_eq!(
+                listed.workspaces[0].approval,
+                Some(approval(None)),
+                "foreign reads only use exact IDs"
+            );
+            assert_eq!(listed.generation, seq, "foreign startup does not refresh");
+            f.store.adopt_store("second-machine", true, 44).unwrap();
+        } else {
+            f.store
+                .db
+                .with_conn_fenced(|tx| {
+                    maintain_identities_with(tx, 44, |path| {
+                        assert_eq!(path, root);
+                        Some(current.clone())
+                    })
+                })
+                .unwrap();
+        }
+        assert_eq!(f.store.generation().unwrap(), seq + 1);
+        assert!(f.store.journal_tail(seq, 1).unwrap().entries.is_empty());
+        assert!(f.store.verify().unwrap().ok);
+        f.store
+            .db
+            .with_conn_fenced(|tx| maintain_identities_with(tx, 44, |_| Some(current.clone())))
+            .unwrap();
+        assert_eq!(
+            f.store.generation().unwrap(),
+            seq + 1,
+            "nothing to refresh again"
+        );
+
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "UPDATE workspace_root_approval SET volume_uuid=NULL, file_id=?1",
+                    [&stored_file],
+                )
+            })
+            .unwrap();
+        let drift = f.store.verify().unwrap();
+        assert!(!drift.ok);
+        assert_eq!(f.store.rebuild().unwrap().replay, drift.replay);
+        assert!(f.store.verify().unwrap().ok);
+        let restored = f
+            .store
+            .read(|conn| workspace(conn, "studio"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            restored.approved_volume.as_deref(),
+            Some(volume_uuid.as_str())
+        );
+        assert_eq!(
+            restored.approved_file.as_deref(),
+            Some(current.file_id.as_str())
+        );
+        assert_eq!(restored.approved_seq, Some(seq));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn workspace_approval_macos_reads_volume_uuid_for_subdirectory() {
+        let f = fixture();
+        let root = f.dir("folder");
+        let child = f.dir("folder/nested");
+        let volume = FolderIdentity::read(&root)
+            .unwrap()
+            .volume_uuid
+            .expect("test volume UUID");
+        assert_eq!(volume.len(), 32);
+        assert_eq!(
+            FolderIdentity::read(&child).unwrap().volume_uuid,
+            Some(volume)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_approval_migrates_v36_copy_without_adopting_stale_approval() {
+        use cortexkit_store_types::StorageBackend;
+        use std::time::Instant;
+
+        let f = Fixture::new("ws-approval-migration");
+        let descriptor_for = |name| {
+            let mut descriptor = f.store.descriptor.as_ref().clone();
+            descriptor.module_id.push_str("-copy");
+            descriptor.backend = StorageBackend::Sqlite {
+                path: f.root.join(name).into_os_string().into_string().unwrap(),
+            };
+            descriptor
+        };
+        let old_descriptor = descriptor_for("v36.db");
+        let old =
+            RegistryStore::open_with_migrations(&old_descriptor, &crate::MIGRATIONS[..36]).unwrap();
+        old.db
+            .with_conn_fenced(|tx| {
+                tx.execute("INSERT INTO store_origin VALUES('this-machine', 1)", [])
+            })
+            .unwrap();
+        let current_root = f.dir("current");
+        let stale_root = f.dir("stale");
+        for (workspace, root) in [("current", &current_root), ("stale", &stale_root)] {
+            old.with_principal("direct")
+                .create_workspace_at(
+                    CreateWorkspaceRequest {
+                        workspace_id: workspace.into(),
+                        name: workspace.into(),
+                    },
+                    1,
+                )
+                .unwrap();
+            old.set_workspace_root(SetWorkspaceRootRequest {
+                workspace_id: workspace.into(),
+                root: Some(root.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let mut current = FolderIdentity::read(&current_root).unwrap();
+        let stale_file = FolderIdentity::read(&stale_root).unwrap().file_id;
+
+        let seed_approval = |op, payload: Value, workspace, root, file: &str| {
+            old.db.with_conn_fenced(|tx| {
+                let seq = append(tx, op, &payload, "operator", None, 42, "direct")?;
+                tx.execute(
+                    "INSERT INTO workspace_root_approval(workspace_id,root,file_id,journal_seq,actor,approved_at)
+                     VALUES(?1,?2,?3,?4,'operator',42)",
+                    params![workspace, root, file, seq],
+                )?;
+                Ok(seq)
+            }).unwrap()
+        };
+        let current_seq = seed_approval(
+            APPROVE,
+            json!({
+                "workspaceId":"current", "root":current_root, "fileId":current.file_id, "actor":"operator",
+            }),
+            "current",
+            &current_root,
+            &current.file_id,
+        );
+        // A pre-migration local hub-join snapshot also lacks the UUID column.
+        let stale_seq = seed_approval(
+            crate::hub_join::LOCAL_ROOTS,
+            json!({
+                "workspace_root_approval":[{
+                    "workspace_id":"stale", "root":stale_root, "file_id":stale_file,
+                    "journal_seq":0, "actor":"operator", "approved_at":42,
+                }],
+            }),
+            "stale",
+            &stale_root,
+            &stale_file,
+        );
+        std::fs::rename(&stale_root, f.root.join("original")).unwrap();
+        std::fs::create_dir(&stale_root).unwrap();
+        let mut replacement = FolderIdentity::read(&stale_root).unwrap();
+        assert_ne!(replacement.file_id, stale_file);
+
+        let copy = descriptor_for("copy.db");
+        old.db
+            .with_conn(|conn| {
+                conn.execute("VACUUM INTO ?1", [f.root.join("copy.db").to_str().unwrap()])
+            })
+            .unwrap();
+        drop(old);
+        let start = Instant::now();
+        let migrated = RegistryStore::open(&copy).unwrap();
+        let open = start.elapsed();
+        assert_eq!(migrated.generation().unwrap(), stale_seq);
+        migrated
+            .check_store_origin(Some("other-machine"), 43)
+            .unwrap();
+        assert!(migrated.is_foreign());
+        assert_eq!(
+            migrated.generation().unwrap(),
+            stale_seq,
+            "no refresh for a foreign store"
+        );
+        migrated.check_store_origin(None, 44).unwrap();
+        assert_eq!(
+            migrated.generation().unwrap(),
+            stale_seq,
+            "no refresh for an unverified origin"
+        );
+
+        let start = Instant::now();
+        migrated
+            .check_store_origin(Some("this-machine"), 45)
+            .unwrap();
+        assert!(!migrated.is_foreign());
+        eprintln!(
+            "v36 fixture copy (2 approvals) to v37: open {open:?}, origin check and upkeep {:?}; live volume UUID available: {}",
+            start.elapsed(),
+            current.volume_uuid.is_some()
+        );
+
+        // CI on Linux often uses an overlay with no block-device UUID link.
+        // In that case supply volume evidence to exercise the same upkeep.
+        if current.volume_uuid.is_none() {
+            assert_eq!(migrated.generation().unwrap(), stale_seq);
+            current.volume_uuid = Some("test-volume".into());
+            replacement.volume_uuid.clone_from(&current.volume_uuid);
+            migrated
+                .db
+                .with_conn_fenced(|tx| {
+                    maintain_identities_with(tx, 46, |path| match path {
+                        path if path == current_root => Some(current.clone()),
+                        path if path == stale_root => Some(replacement.clone()),
+                        _ => panic!("unexpected root {path}"),
+                    })
+                })
+                .unwrap();
+        }
+        assert_eq!(migrated.generation().unwrap(), stale_seq + 1);
+        let (valid, stale) = migrated
+            .read(|conn| {
+                Ok((
+                    workspace(conn, "current")?.unwrap(),
+                    workspace(conn, "stale")?.unwrap(),
+                ))
+            })
+            .unwrap();
+        assert_eq!(valid.approved_seq, Some(current_seq));
+        assert_eq!(valid.approved_volume, current.volume_uuid);
+        assert_eq!(stale.approved_file.as_deref(), Some(stale_file.as_str()));
+        assert_eq!(stale.approved_volume, None);
+        assert_eq!(
+            migrated.enumerate(Some("stale")).unwrap().workspaces[0].approval,
+            Some(approval(None))
+        );
+        assert!(migrated.verify().unwrap().ok);
+        assert!(migrated.rebuild().unwrap().replay.ok);
+    }
+
     #[test]
     fn workspace_approval_shortens_only_the_prompt_for_a_long_root() {
         let f = fixture();
@@ -462,7 +925,7 @@ mod tests {
     fn workspace_approval_verify_and_rebuild_restore_exact_record_even_after_replacement() {
         let f = fixture();
         let root = f.dir("folder");
-        let original = current_file_id(&root).unwrap();
+        let original = FolderIdentity::read(&root).unwrap().file_id;
         let mut req = set_request(Some(root.clone()));
         req.workspace_id = " \u{2003}studio\t".into();
         req.actor = Some("Named operator".into());
@@ -473,7 +936,7 @@ mod tests {
 
         std::fs::rename(&root, f.root.join("original-folder")).unwrap();
         std::fs::create_dir(&root).unwrap();
-        assert_ne!(current_file_id(&root).as_deref(), Some(original.as_str()));
+        assert_ne!(FolderIdentity::read(&root).unwrap().file_id, original);
         assert_eq!(
             f.store.enumerate(None).unwrap().workspaces[0].approval,
             Some(approval(None))

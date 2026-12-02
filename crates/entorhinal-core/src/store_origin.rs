@@ -72,8 +72,9 @@ impl RegistryStore {
         self.foreign.load(Ordering::Acquire)
     }
 
-    /// Compare before any startup work. An absent daemon id never invents an
-    /// origin or changes an existing one. Returns the recorded store id.
+    /// Compare provenance before startup work. Workspace approvals may learn
+    /// from this machine's filesystem only after the daemon confirms the origin.
+    /// An absent daemon id never invents or changes an origin. Returns the store id.
     pub fn check_store_origin(
         &self,
         daemon: Option<&str>,
@@ -82,14 +83,17 @@ impl RegistryStore {
         let origin = self
             .db
             .with_conn_fenced(|tx| {
-                let origin: Option<String> = tx
+                let mut origin: Option<String> = tx
                     .query_row("SELECT machine_id FROM store_origin", [], |r| r.get(0))
                     .optional()?;
                 if origin.is_none() {
                     if let Some(id) = daemon {
                         tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![id, now])?;
-                        return Ok(Some(id.to_owned()));
+                        origin = Some(id.to_owned());
                     }
+                }
+                if daemon.is_some() && daemon == origin.as_deref() {
+                    crate::workspace_approval::maintain_identities(tx, now)?;
                 }
                 Ok(origin)
             })
@@ -128,6 +132,9 @@ impl RegistryStore {
             }
             tx.execute("DELETE FROM store_origin", [])?;
             tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![daemon,now])?;
+            if same_machine {
+                crate::workspace_approval::maintain_identities(tx, now)?;
+            }
             Ok(true)
         }).map_err(RegistryError::Store)?;
         if !adopted {

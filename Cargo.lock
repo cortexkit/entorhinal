@@ -610,6 +610,7 @@ dependencies = [
  "getrandom 0.2.17",
  "icu_casemap",
  "icu_normalizer 1.5.0",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

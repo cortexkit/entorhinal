@@ -600,9 +600,31 @@ pub(crate) fn replay_roots(tx: &Transaction<'_>, payload: Value, seq: i64) -> ru
         if *table == "workspace_root_approval" {
             for row in &mut rows {
                 row.insert("journal_seq".into(), seq.into());
+                // Local root snapshots written before volume UUIDs had no column.
+                row.entry("volume_uuid".into()).or_insert(Value::Null);
             }
         }
         crate::shared_entry::restore_join_roots(tx, table, &rows)?;
     }
     Ok(())
+}
+
+pub(crate) fn public_roots_payload(payload: String) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(&payload) else {
+        return payload;
+    };
+    let mut changed = false;
+    if let Some(rows) = value
+        .get_mut("workspace_root_approval")
+        .and_then(Value::as_array_mut)
+    {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            changed |= row.remove("volume_uuid").is_some();
+        }
+    }
+    if changed {
+        value.to_string()
+    } else {
+        payload
+    }
 }

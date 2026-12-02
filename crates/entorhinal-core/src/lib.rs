@@ -64,6 +64,7 @@ pub mod shared_entry;
 mod sql_integer;
 pub mod store_origin;
 pub mod user_profile;
+mod volume_uuid;
 mod where_notify;
 pub use binding::*;
 pub use mutations::*;
@@ -249,7 +250,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 36] = [
+const MIGRATIONS: [Migration; 37] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -393,6 +394,10 @@ const MIGRATIONS: [Migration; 36] = [
     Migration {
         version: 36,
         statements: move_store::V36_AGENT_MOVE_KIND,
+    },
+    Migration {
+        version: 37,
+        statements: workspace_approval::V37_WORKSPACE_VOLUME_UUID,
     },
 ];
 
@@ -743,27 +748,29 @@ impl RegistryStore {
     pub fn enumerate(&self, workspace_id: Option<&str>) -> Result<EnumerateReply, RegistryError> {
         // Root records read each root's checkout; the first pass names them.
         let mut checkouts = binding::Checkouts::default();
+        // A known foreign store may not use new local approval evidence until adopted.
+        let allow_stable_volume = !self.is_foreign();
         self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
             let workspaces = if let Some(workspace_id) = workspace_id {
                 conn.query_row(
-                    "SELECT w.workspace_id, w.name, r.root, a.file_id, a.journal_seq FROM workspace w
+                    "SELECT w.workspace_id, w.name, r.root, a.file_id, a.journal_seq, a.volume_uuid FROM workspace w
                      LEFT JOIN workspace_root r ON r.workspace_id=w.workspace_id
                      LEFT JOIN workspace_root_approval a ON a.workspace_id=w.workspace_id AND a.root=r.root
                      WHERE w.workspace_id = ?1",
                     params![workspace_id],
-                    |row| Ok(vec![WorkspaceSummary::from_row(row)?]),
+                    |row| Ok(vec![WorkspaceSummary::from_row(row, allow_stable_volume)?]),
                 )
                 .optional()?
                 .unwrap_or_default()
             } else {
                 let mut statement = conn.prepare(
-                    "SELECT w.workspace_id, w.name, r.root, a.file_id, a.journal_seq FROM workspace w
+                    "SELECT w.workspace_id, w.name, r.root, a.file_id, a.journal_seq, a.volume_uuid FROM workspace w
                      LEFT JOIN workspace_root r ON r.workspace_id=w.workspace_id
                      LEFT JOIN workspace_root_approval a ON a.workspace_id=w.workspace_id AND a.root=r.root
                      ORDER BY w.workspace_id",
                 )?;
                 let rows = statement
-                    .query_map([], WorkspaceSummary::from_row)?
+                    .query_map([], |row| WorkspaceSummary::from_row(row, allow_stable_volume))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 rows
             };
@@ -868,7 +875,7 @@ impl RegistryStore {
                 "SELECT seq, op, payload_json, actor, request_key, created_at, principal
                  FROM registry_journal
                   WHERE seq > ?1 AND op NOT IN ({}, '{}', '{}', '{}', 'user.set', 'store.adopt',
-                     'log.migrated', 'hub.snapshot', 'hub.local_write', 'member.set_box', 'member.key', 'member.removed', 'member.admitted', '{}', '{}')
+                     'log.migrated', 'hub.snapshot', 'hub.local_write', 'member.set_box', 'member.key', 'member.removed', 'member.admitted', '{}', '{}', '{}')
                  ORDER BY seq
                  LIMIT ?2",
                 agent::change_ops_sql(),
@@ -878,13 +885,21 @@ impl RegistryStore {
                  project_pack::SET_OP,
                 workspace_approval::APPROVE,
                 workspace_approval::UNAPPROVE,
+                workspace_approval::UPDATE_IDENTITY,
             ))?;
             let entries = statement
                 .query_map(params![after_seq, limit], |row| {
+                    let op: String = row.get(1)?;
+                    let payload: String = row.get(2)?;
+                    let payload_json = if op == hub_join::LOCAL_ROOTS {
+                        hub_join::public_roots_payload(payload)
+                    } else {
+                        user_profile::public_journal_payload(payload)
+                    };
                     Ok(JournalEntry {
                         seq: row.get(0)?,
-                        op: row.get(1)?,
-                        payload_json: user_profile::public_journal_payload(row.get(2)?),
+                        op,
+                        payload_json,
                         actor: row.get(3)?,
                         request_key: row.get(4)?,
                         created_at: row.get(5)?,
@@ -1689,24 +1704,31 @@ pub struct WorkspaceSummary {
 }
 
 impl WorkspaceSummary {
-    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(row: &rusqlite::Row<'_>, allow_stable_volume: bool) -> rusqlite::Result<Self> {
         let root: Option<String> = row.get(2)?;
         let approved_file: Option<String> = row.get(3)?;
         let journal_seq: Option<i64> = row.get(4)?;
-        let file_id = root
+        let approved_volume: Option<String> = if allow_stable_volume {
+            row.get(5)?
+        } else {
+            None
+        };
+        let current = root
             .as_deref()
-            .and_then(workspace_approval::current_file_id);
-        let approval = root.as_ref().map(|_| {
-            // Use the same filesystem observation for fileId and approval.
-            workspace_approval::approval(
-                journal_seq.filter(|_| file_id.is_some() && file_id == approved_file),
-            )
-        });
+            .and_then(workspace_approval::FolderIdentity::read);
+        let approval =
+            root.as_ref().map(|_| {
+                workspace_approval::approval(journal_seq.filter(|_| {
+                    current.as_ref().zip(approved_file.as_deref()).is_some_and(
+                        |(current, stored)| current.matches(stored, approved_volume.as_deref()),
+                    )
+                }))
+            });
         Ok(Self {
             workspace_id: row.get(0)?,
             name: row.get(1)?,
             root,
-            file_id,
+            file_id: current.map(|identity| identity.file_id),
             approval,
         })
     }
@@ -2008,9 +2030,14 @@ fn device_id(_path: &Path) -> Option<u64> {
 /// compare it only for equality. `None` when the folder cannot be read.
 #[cfg(unix)]
 pub fn file_id(path: &Path) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::metadata(path).ok()?;
-    Some(format!("unix:{}:{}", metadata.dev(), metadata.ino()))
+    Some(unix_file_id(&metadata))
+}
+
+#[cfg(unix)]
+fn unix_file_id(metadata: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!("unix:{}:{}", metadata.dev(), metadata.ino())
 }
 
 #[cfg(windows)]

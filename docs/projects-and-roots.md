@@ -230,6 +230,15 @@ at the same path must be approved again. Approval stays on this machine.
 Neither prompts. On a machine without operator presence support, setting or
 approving a workspace root is refused.
 
+When a stable volume UUID is available, a workspace root keeps its approval
+across device renumbering only if its path, volume UUID, and inode still
+match. The registry records the new device number at startup. Existing
+approvals learn a volume UUID at startup only if their full file ID still
+matches; otherwise they need a new approval. Where no UUID is available,
+approval still requires an exact file ID match. The `fileId` in replies is
+always the current filesystem ID, not the UUID. Project approvals still use
+the registered Git checkout binding, not file IDs.
+
 Reverse: assign the project back, or run
 `ck workspaces clear-root <workspace-id>`.
 

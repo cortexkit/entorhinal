@@ -2180,6 +2180,9 @@ fn replay(
         crate::workspace_approval::APPROVE | crate::workspace_approval::UNAPPROVE => {
             crate::workspace_approval::replay(tx, seq, v, now)?;
         }
+        crate::workspace_approval::UPDATE_IDENTITY => {
+            crate::workspace_approval::replay_identity_update(tx, v)?;
+        }
         // Mirrors the live `set_workspace_root`. The journal holds the value
         // that was validated when it was set, so replay never re-reads disk: a
         // root directory removed since then still rebuilds to what was recorded.
