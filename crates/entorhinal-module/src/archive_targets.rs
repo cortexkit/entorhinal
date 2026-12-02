@@ -12,10 +12,10 @@
 use crate::{
     encode_result,
     hub_moves::{Formats, Node},
+    session_move::restore_plan::RestorePlan,
     HandlerError, ProjectsHandler,
 };
 use entorhinal_core::{
-    move_record::MoveParticipant,
     move_store::{AgentMove, MoveKind},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
     RegistryStore,
@@ -198,43 +198,19 @@ fn live_source(own: &Node, agent_kinds: &BTreeSet<String>) -> Vec<SourceModule> 
         .collect()
 }
 
-/// The members of an archive checkpoint's plan this read needs: the frozen
-/// participants and, by module then ref kind, the formats they wrote. These
-/// are what entorhinal seals into the file as its restore plan.
-#[derive(Deserialize)]
-struct ArchivePlan {
-    participants: Vec<MoveParticipant>,
-    #[serde(default)]
-    formats: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-/// What an archive this computer wrote holds, read from its checkpoint.
-/// `None` when the plan doesn't decode, so every target reads unknown.
+/// What an archive this computer wrote holds: the restore plan its checkpoint
+/// seals into the file, built the same way here as at export. `None` when
+/// the plan doesn't decode, so every target reads unknown.
 fn archived_source(row: &AgentMove) -> Option<Vec<SourceModule>> {
-    let plan: ArchivePlan = serde_json::from_value(row.plan.clone()).ok()?;
+    let plan = RestorePlan::from_archive(row).ok()?;
     Some(
         plan.participants
             .into_iter()
-            .map(|participant| {
-                let kinds: BTreeSet<String> = participant
-                    .refs
-                    .iter()
-                    .map(|r| r.ref_kind.clone())
-                    .collect();
-                let writes = plan
-                    .formats
-                    .get(&participant.module_id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(kind, _)| kinds.contains(*kind))
-                    .map(|(kind, format)| (kind.clone(), format.clone()))
-                    .collect();
-                SourceModule {
-                    module: participant.module_id,
-                    optional: participant.optional,
-                    kinds,
-                    writes,
-                }
+            .map(|participant| SourceModule {
+                kinds: participant.refs.into_iter().map(|r| r.ref_kind).collect(),
+                module: participant.module,
+                optional: participant.optional,
+                writes: participant.formats.unwrap_or_default(),
             })
             .collect(),
     )

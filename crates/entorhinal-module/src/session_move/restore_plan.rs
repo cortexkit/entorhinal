@@ -92,7 +92,9 @@ struct ArchivePlan {
 }
 
 impl RestorePlan {
-    fn from_archive(row: &AgentMove) -> Result<Self, HandlerError> {
+    /// The plan an archive checkpoint seals: also what `agent.archive_targets`
+    /// judges an archived agent's targets from, so both read it one way.
+    pub(crate) fn from_archive(row: &AgentMove) -> Result<Self, HandlerError> {
         let plan: ArchivePlan = serde_json::from_value(row.plan.clone())
             .map_err(|e| HandlerError::new("invalid_state", format!("archive plan: {e}")))?;
         let participants = plan
