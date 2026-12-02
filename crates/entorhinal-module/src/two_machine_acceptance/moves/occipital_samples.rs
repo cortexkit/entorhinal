@@ -1,8 +1,23 @@
-//! Replay Occipital's tagged agent-data exchanges through the participant client.
+//! Replay Occipital's recorded `agent-data/v1` exchanges through the
+//! participant client.
+//!
+//! Occipital (chat display rows for an agent) is an optional participant. Its
+//! owner recorded what its real handler answered, under
+//! `cortexkit-role-agent-data` 0.4.2; a byte-exact copy lives in
+//! `tests/fixtures/occipital-agent-data-v3/`, with its origin in `SOURCE.txt`
+//! and Occipital's description of every file in `README.md`. Each file is a
+//! list of `{op, principal, request, reply}` exchanges.
+//!
+//! Every exchange is sent through the client with the recorded params and
+//! answered with the recorded reply, so a reply entorhinal would reject or
+//! read differently fails naming its file and index. The other tests check
+//! what the driver does with the parts this set added over the first one:
+//! `describe`'s `archive` and `formats`, a release to an archive file, and a
+//! restore that names the archiving cut as `sourceCutId`.
 
 use std::{
-    collections::BTreeMap,
-    path::Path,
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -10,25 +25,55 @@ use async_trait::async_trait;
 use cortexkit_role_agent_data::errors::{
     allowed_refusals, driver_action_for, DriverAction, RefusalCode,
 };
-use cortexkit_role_agent_data::ops::{BUSY, DESCRIBE, EXPORT, RELEASE};
-use serde::{Deserialize, Serialize};
+use cortexkit_role_agent_data::ops::{
+    ACTIVATE, BUSY, DESCRIBE, DIVERGED, EXPORT, IMPORT, PREPARE, RELEASE, STATUS,
+};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use subc_protocol::Principal;
 
 use crate::log_client::{service_call_error, LogTransport, TransportError};
-use crate::move_driver::participant_action;
-use crate::participant_client::{ClientError, ParticipantClient, Refusal, Request};
+use crate::move_driver::{advertised_participant, participant_action, InvalidFormats};
+use crate::participant_client::{
+    describe_participants, ClientError, CutRequest, DivergedReply, DivergedState, ImportReply,
+    ParticipantClient, Refusal, ReleaseReply, ReleaseTarget, Request, StatusReply, Step,
+};
 use crate::participant_discovery::Participant;
 
 const MODULE: &str = "occipital";
+const DIR: &str = "tests/fixtures/occipital-agent-data-v3";
 const SOURCE: &str = "source.json";
 const RELEASE_FILE: &str = "release.json";
 const EMPTY: &str = "empty-agent.json";
 const REFUSALS: &str = "refusals.json";
-const FILES: [&str; 5] = [SOURCE, "receiver.json", RELEASE_FILE, EMPTY, REFUSALS];
+const ARCHIVE: &str = "archive.json";
+const RESTORE: &str = "restore.json";
+/// Every sample file, in the order `SHA256SUMS` lists them.
+const FILES: [&str; 7] = [
+    SOURCE,
+    "receiver.json",
+    RELEASE_FILE,
+    EMPTY,
+    REFUSALS,
+    ARCHIVE,
+    RESTORE,
+];
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "283d6831e56ab3b4242ab73fb103fc76bff9c18db29b9d24831d01109e9b3269";
+const SUMS_SHA256: &str = "062248e497cb246c729bd6a727df0a6e1020228df192e7e12d1a6f090d121e74";
+// The published checksum list does not cover its README.
+const README_SHA256: &str = "ce30cad4a354dd2a4b2beb1ad1b91e96c6f5a8f0ce6020d78d2631702d51a22b";
+
+/// Every exchange whose reply is a refusal: file, index, op and code. Any
+/// other exchange must answer `{"result": ...}`.
+const REFUSAL_SAMPLES: [(&str, usize, &str, &str); 6] = [
+    (REFUSALS, 0, DESCRIBE, "caller_forbidden"),
+    (REFUSALS, 1, BUSY, "invalid_request"),
+    (REFUSALS, 2, EXPORT, "cut_unknown"),
+    (REFUSALS, 3, RELEASE, "id_reused"),
+    (ARCHIVE, 2, RELEASE, "id_reused"),
+    (RESTORE, 4, PREPARE, "invalid_request"),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,16 +91,37 @@ struct SampleRequest {
     params: Value,
 }
 
+fn samples_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR)
+}
+
 fn load_samples() -> BTreeMap<&'static str, Vec<Sample>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/occipital-agent-data-v1");
+    let root = samples_dir();
     let read =
         |name: &str| std::fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     let sums = read("SHA256SUMS");
     assert_eq!(
         format!("{:x}", Sha256::digest(&sums)),
         SUMS_SHA256,
-        "SHA256SUMS differs from the tagged list"
+        "SHA256SUMS differs from the published list"
     );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(read("README.md"))),
+        README_SHA256,
+        "README.md differs from the published copy"
+    );
+    // The folder holds the published files, the README and list, and
+    // entorhinal's own SOURCE.txt, and nothing else.
+    let present: BTreeSet<String> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{DIR}: {e}"))
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let expected: BTreeSet<String> = FILES
+        .into_iter()
+        .chain(["README.md", "SHA256SUMS", "SOURCE.txt"])
+        .map(String::from)
+        .collect();
+    assert_eq!(present, expected, "{DIR} holds other files");
     let sums = std::str::from_utf8(&sums).expect("SHA256SUMS is UTF-8");
     assert_eq!(
         sums.lines().count(),
@@ -74,7 +140,7 @@ fn load_samples() -> BTreeMap<&'static str, Vec<Sample>> {
             assert_eq!(
                 format!("{:x}", Sha256::digest(&bytes)),
                 hash,
-                "{name} differs from the tagged bytes"
+                "{name} differs from the published bytes"
             );
             (
                 name,
@@ -82,6 +148,26 @@ fn load_samples() -> BTreeMap<&'static str, Vec<Sample>> {
             )
         })
         .collect()
+}
+
+/// Decodes an exchange's successful `result` with the contract type the
+/// client uses for that op, so the checks below read what the driver reads.
+fn typed<T: DeserializeOwned>(
+    samples: &BTreeMap<&str, Vec<Sample>>,
+    file: &str,
+    index: usize,
+) -> T {
+    let sample = &samples[file][index];
+    serde_json::from_value(sample.reply["result"].clone())
+        .unwrap_or_else(|e| panic!("{file}[{index}].reply.result: {e}"))
+}
+
+/// Decodes an exchange's request the way a participant would receive it.
+fn request(samples: &BTreeMap<&str, Vec<Sample>>, file: &str, index: usize) -> Request {
+    let sample = &samples[file][index];
+    assert_eq!(sample.op, sample.request.method, "{file}[{index}].op");
+    Request::decode(&sample.op, &sample.request.params)
+        .unwrap_or_else(|e| panic!("{file}[{index}].request does not decode: {e:?}"))
 }
 
 struct SampleTransport {
@@ -101,6 +187,25 @@ impl LogTransport for SampleTransport {
             .take()
             .unwrap_or_else(|| panic!("{}: the client sent the request twice", self.at))
     }
+}
+
+/// A participant whose route checks the client sends the recorded request,
+/// then answers it once with `answer`.
+fn sample_participant(
+    at: &str,
+    sample: &Sample,
+    answer: Result<Vec<u8>, TransportError>,
+) -> (Participant, Arc<SampleTransport>) {
+    let transport = Arc::new(SampleTransport {
+        at: at.into(),
+        expected: sample.request.clone(),
+        answer: Mutex::new(Some(answer)),
+    });
+    let participant = Participant {
+        module_id: MODULE.into(),
+        transport: transport.clone(),
+    };
+    (participant, transport)
 }
 
 async fn send(client: &ParticipantClient, request: &Request) -> Result<Value, ClientError> {
@@ -134,8 +239,30 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
         },
         "{at}.principal"
     );
-    let request = Request::decode(&sample.op, &sample.request.params)
-        .unwrap_or_else(|e| panic!("{at}.request ({}) does not decode: {e:?}", sample.op));
+    let request = match Request::decode(&sample.op, &sample.request.params) {
+        Ok(request) => request,
+        // The restore's `prepare` carries `sourceCutId`, which the contract
+        // allows only on import, activate and abort. Entorhinal's decoder
+        // refuses it with the same code and reason Occipital answered; the
+        // request is still built from the recorded params so the client
+        // sends exactly the call Occipital refused.
+        Err(refused) if refusal == Some((PREPARE, "invalid_request")) => {
+            assert_eq!(
+                refused.code,
+                RefusalCode::InvalidRequest,
+                "{at}.request: entorhinal's own decode"
+            );
+            assert_eq!(
+                Some(refused.message.as_str()),
+                sample.reply["message"].as_str(),
+                "{at}.request: entorhinal refuses for Occipital's reason"
+            );
+            let cut: CutRequest = serde_json::from_value(sample.request.params.clone())
+                .unwrap_or_else(|e| panic!("{at}.request.params: {e}"));
+            Request::Prepare(cut)
+        }
+        Err(e) => panic!("{at}.request ({}) does not decode: {e:?}", sample.op),
+    };
 
     let (answer, expected_error) = match refusal {
         Some((method, code)) => {
@@ -159,17 +286,16 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
                 Some(expected_error),
             )
         }
-        None => (Ok(serde_json::to_vec(&sample.reply).unwrap()), None),
+        None => {
+            assert!(
+                sample.reply.get("result").is_some(),
+                "{at}.reply: a refusal not listed in REFUSAL_SAMPLES"
+            );
+            (Ok(serde_json::to_vec(&sample.reply).unwrap()), None)
+        }
     };
-    let transport = Arc::new(SampleTransport {
-        at: at.into(),
-        expected: sample.request.clone(),
-        answer: Mutex::new(Some(answer)),
-    });
-    let client = ParticipantClient::new(&Participant {
-        module_id: MODULE.into(),
-        transport: transport.clone(),
-    });
+    let (participant, transport) = sample_participant(at, sample, answer);
+    let client = ParticipantClient::new(&participant);
     let decoded = send(&client, &request).await;
     assert!(
         transport.answer.lock().unwrap().is_none(),
@@ -195,7 +321,9 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
                 "{at}.reply.code: {code} is not allowed for {}",
                 op.method()
             );
-            // All four samples reject this attempt, rather than asking for a retry.
+            // Every recorded refusal rejects this attempt rather than asking
+            // for a retry: a forbidden caller, a malformed request, an unknown
+            // cut, and a cut already released elsewhere all end the move.
             assert_eq!(
                 driver_action_for(op, &code),
                 DriverAction::Abort,
@@ -213,20 +341,19 @@ async fn replay(at: &str, sample: &Sample, refusal: Option<(&str, &str)>) {
 #[tokio::test(start_paused = true)]
 async fn occipital_agent_data_samples_match_entorhinal_move_driver() {
     let samples = load_samples();
-    let refusals = [
-        (DESCRIBE, "caller_forbidden"),
-        (BUSY, "invalid_request"),
-        (EXPORT, "cut_unknown"),
-        (RELEASE, "id_reused"),
-    ];
-    assert_eq!(
-        samples[REFUSALS].len(),
-        refusals.len(),
-        "{REFUSALS}: refusal count"
-    );
+    for (file, index, _, _) in REFUSAL_SAMPLES {
+        assert!(
+            index < samples[file].len(),
+            "{file}[{index}]: listed refusal is missing"
+        );
+    }
+    assert_eq!(samples[REFUSALS].len(), 4, "{REFUSALS}: refusal count");
     for name in FILES {
         for (index, sample) in samples[name].iter().enumerate() {
-            let refusal = (name == REFUSALS).then(|| refusals[index]);
+            let refusal = REFUSAL_SAMPLES
+                .iter()
+                .find(|(file, at, _, _)| *file == name && *at == index)
+                .map(|&(_, _, op, code)| (op, code));
             replay(&format!("{name}[{index}]"), sample, refusal).await;
         }
     }
@@ -250,4 +377,170 @@ async fn occipital_agent_data_samples_match_entorhinal_move_driver() {
             "empty-agent.json[{index}].reply.result.items"
         );
     }
+}
+
+// The move driver advertises every participant's `describe` in this
+// computer's `node.<box>` hub record, and other computers choose a receiver by
+// the formats it writes and reads. Occipital's declared formats must reach the
+// record unchanged: a declaration beyond the record's limits would be dropped
+// with a warning instead.
+#[tokio::test(start_paused = true)]
+async fn occipital_agent_data_samples_describe_archive_and_formats_reach_the_hub_record() {
+    let samples = load_samples();
+    let sample = &samples[SOURCE][0];
+    assert_eq!(sample.op, DESCRIBE, "source.json[0].op");
+    let (participant, _) = sample_participant(
+        "source.json[0]",
+        sample,
+        Ok(serde_json::to_vec(&sample.reply).unwrap()),
+    );
+    let described = describe_participants(&[participant])
+        .await
+        .unwrap_or_else(|e| panic!("source.json[0]: describe refused: {e:?}"));
+    assert_eq!(described.len(), 1);
+    let description = described[0].description.clone();
+    assert!(
+        description.archive,
+        "source.json[0]: archive is read as true"
+    );
+    assert!(description.optional, "source.json[0]: optional");
+    assert!(!description.external, "source.json[0]: external");
+    assert_eq!(
+        description.ref_kinds,
+        ["agent"],
+        "source.json[0]: ref_kinds"
+    );
+    let formats = description
+        .formats
+        .clone()
+        .expect("source.json[0]: formats are read");
+    assert_eq!(
+        formats.writes,
+        BTreeMap::from([("agent".to_owned(), "occipital-chat-display/v1".to_owned())]),
+        "source.json[0]: formats.writes"
+    );
+    assert_eq!(
+        formats.reads,
+        ["occipital-chat-display/v1"],
+        "source.json[0]: formats.reads"
+    );
+
+    let mut invalid = InvalidFormats::new();
+    let advertised = advertised_participant(
+        described[0].client.module_id.clone(),
+        description,
+        &mut invalid,
+    );
+    assert!(invalid.is_empty(), "the declared formats are within limits");
+    let record = serde_json::to_value(&advertised).unwrap();
+    assert_eq!(
+        record,
+        json!({
+            "module": MODULE,
+            "ref_kinds": ["agent"],
+            "optional": true,
+            "formats": sample.reply["result"]["formats"],
+        }),
+        "the node record's participant entry"
+    );
+    let read_back: crate::hub_moves::Participant = serde_json::from_value(record).unwrap();
+    assert_eq!(read_back, advertised, "the entry reads back unchanged");
+    assert!(read_back.formats.as_ref().is_some_and(|f| f.valid()));
+}
+
+// An archive saves the agent to a file held by no computer. Occipital answers
+// the archive-form release `enforced: true` (it refuses its own writes from
+// then on), reports the cut `released`, and refuses a second release of the
+// same cut naming a computer instead. The source records `enforced` per
+// participant; `move_source`'s tests feed this reply through that path.
+#[tokio::test(start_paused = true)]
+async fn occipital_agent_data_samples_archive_release_is_enforced_and_not_reused() {
+    let samples = load_samples();
+    let Request::Release(release) = request(&samples, ARCHIVE, 0) else {
+        panic!("archive.json[0]: not a release");
+    };
+    let ReleaseTarget::Archive { archive } = &release.target else {
+        panic!("archive.json[0]: release names no archive: {release:?}");
+    };
+    assert_eq!(archive.as_str(), "00112233445566778899aabbccddeeff");
+    let reply: ReleaseReply = typed(&samples, ARCHIVE, 0);
+    assert!(reply.enforced, "archive.json[0]: enforced");
+
+    let Request::Status(status) = request(&samples, ARCHIVE, 1) else {
+        panic!("archive.json[1]: not a status");
+    };
+    assert_eq!(status.cut_id, release.cut_id, "archive.json[1]: same cut");
+    let reply: StatusReply = typed(&samples, ARCHIVE, 1);
+    assert_eq!(reply.step, Step::Released, "archive.json[1]: step");
+
+    let Request::Release(again) = request(&samples, ARCHIVE, 2) else {
+        panic!("archive.json[2]: not a release");
+    };
+    assert_eq!(again.cut_id, release.cut_id, "archive.json[2]: same cut");
+    assert!(
+        matches!(again.target, ReleaseTarget::Holder { .. }),
+        "archive.json[2]: names a computer"
+    );
+    assert_eq!(
+        samples[ARCHIVE][2].reply["code"], "id_reused",
+        "archive.json[2]: refused"
+    );
+}
+
+// A restore brings the archived agent back to a computer that never held it,
+// under the restore's own cut. `import` and `activate` name the archiving cut
+// as `sourceCutId`, because the archive's stream was sealed under it. The
+// receiver goes on to import only when `diverged` answers `at_cut`; any
+// `advanced` or `unknown` entry aborts the restore as diverged.
+#[tokio::test(start_paused = true)]
+async fn occipital_agent_data_samples_restore_names_the_archive_cut_and_is_at_cut() {
+    let samples = load_samples();
+    let Request::Release(archived) = request(&samples, ARCHIVE, 0) else {
+        panic!("archive.json[0]: not a release");
+    };
+    let ops: Vec<&str> = samples[RESTORE].iter().map(|s| s.op.as_str()).collect();
+    assert_eq!(
+        ops,
+        [DIVERGED, IMPORT, ACTIVATE, STATUS, PREPARE],
+        "restore.json ops"
+    );
+
+    let Request::Diverged(cut) = request(&samples, RESTORE, 0) else {
+        panic!("restore.json[0]: not a diverged");
+    };
+    assert_ne!(cut.cut_id, archived.cut_id, "the restore has its own cut");
+    assert_eq!(cut.source_cut_id, None, "restore.json[0]: sourceCutId");
+    let (participant, _) = sample_participant(
+        "restore.json[0]",
+        &samples[RESTORE][0],
+        Ok(serde_json::to_vec(&samples[RESTORE][0].reply).unwrap()),
+    );
+    let reply: DivergedReply = ParticipantClient::new(&participant)
+        .diverged(&cut)
+        .await
+        .unwrap_or_else(|e| panic!("restore.json[0]: {e:?}"));
+    assert_eq!(reply.refs.len(), 1, "restore.json[0]: one entry");
+    assert_eq!(reply.refs[0].state, DivergedState::AtCut, "restore.json[0]");
+    assert!(reply.refs[0].reason.is_none(), "restore.json[0]: reason");
+
+    for index in [1, 2] {
+        let (Request::Import(step) | Request::Activate(step)) = request(&samples, RESTORE, index)
+        else {
+            panic!("restore.json[{index}]: not import or activate");
+        };
+        assert_eq!(step.cut_id, cut.cut_id, "restore.json[{index}]: cutId");
+        assert_eq!(
+            step.source_cut_id.as_ref(),
+            Some(&archived.cut_id),
+            "restore.json[{index}]: sourceCutId is the archiving cut"
+        );
+    }
+    let import: ImportReply = typed(&samples, RESTORE, 1);
+    assert_eq!(import.items.len(), 1, "restore.json[1]: one item");
+    assert!(
+        import.items[0].dropped.is_none(),
+        "restore.json[1]: dropped"
+    );
+    let status: StatusReply = typed(&samples, RESTORE, 3);
+    assert_eq!(status.step, Step::Activated, "restore.json[3]: step");
 }

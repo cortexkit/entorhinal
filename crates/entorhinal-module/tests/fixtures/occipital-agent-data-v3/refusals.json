@@ -71,7 +71,7 @@
     "reply": {
       "code": "id_reused",
       "detail": null,
-      "message": "this cut was released to another holder"
+      "message": "this cut was released to another destination"
     },
     "request": {
       "method": "agent_data.release",

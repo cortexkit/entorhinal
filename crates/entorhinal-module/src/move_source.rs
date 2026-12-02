@@ -2008,4 +2008,53 @@ mod tests {
             assert_eq!(saved.source.enforced.get("b"), Some(&false), "{host}");
         }
     }
+
+    /// Reads one exchange from Occipital's recorded agent-data samples. Their
+    /// checksums are pinned in `two_machine_acceptance`'s `occipital_samples`.
+    fn occipital_sample(file: &str, index: usize) -> Value {
+        let name = format!("tests/fixtures/occipital-agent-data-v3/{file}");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&name);
+        let samples: Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{name}: {e}")))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        samples[index].clone()
+    }
+
+    // Occipital answers both a release to another computer and a release to
+    // an archive file `{"enforced": true}`. Fed through the source's release
+    // the same way as Thalamus's reply above, each must be recorded as true
+    // for the module that answered it; the other participant answers false so
+    // the recorded value is shown to come from each reply.
+    #[tokio::test]
+    async fn occipital_samples_release_enforcement_is_recorded() {
+        for (file, index, op) in [
+            ("release.json", 0, "holder"),
+            ("archive.json", 0, "archive"),
+        ] {
+            let sample = occipital_sample(file, index);
+            assert_eq!(sample["op"], "agent_data.release", "{file}[{index}]");
+            assert!(
+                sample["request"]["params"].get(op).is_some(),
+                "{file}[{index}]: releases to {op}"
+            );
+            let reply = sample["reply"]["result"].clone();
+            assert_eq!(reply, json!({"enforced": true}), "{file}[{index}]");
+            let (f, a, b, seen) = release_fixture(false).await;
+            a.script("agent_data.release", ParticipantEffect::Reply(reply));
+            b.set_enforced(false);
+            let mut row = f.row();
+            let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
+            let observed = Some((seen.body.participant_plan(), seen.revision));
+            // Both releases are sent before the hub write, which this fixture
+            // has no hub for.
+            let error = f
+                .source()
+                .release(&mut row, &mut plan, observed, Some(&seen))
+                .await;
+            assert_eq!(error.err().unwrap().code, "hub_not_ready", "{file}");
+            let saved: Plan = serde_json::from_value(f.row().plan).unwrap();
+            assert_eq!(saved.source.enforced.get("a"), Some(&true), "{file}");
+            assert_eq!(saved.source.enforced.get("b"), Some(&false), "{file}");
+        }
+    }
 }
