@@ -1,0 +1,21 @@
+{
+  "frame": "response",
+  "name": "archive-status-after-release",
+  "reply": {
+    "result": {
+      "step": "released"
+    }
+  },
+  "request": {
+    "method": "agent_data.status",
+    "params": {
+      "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ]
+    }
+  }
+}

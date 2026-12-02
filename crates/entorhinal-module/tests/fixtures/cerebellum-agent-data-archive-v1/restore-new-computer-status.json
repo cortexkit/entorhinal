@@ -1,0 +1,21 @@
+{
+  "frame": "response",
+  "name": "restore-new-computer-status",
+  "reply": {
+    "result": {
+      "step": "activated"
+    }
+  },
+  "request": {
+    "method": "agent_data.status",
+    "params": {
+      "cutId": "cccccccccccccccccccccccccccccccc",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ]
+    }
+  }
+}

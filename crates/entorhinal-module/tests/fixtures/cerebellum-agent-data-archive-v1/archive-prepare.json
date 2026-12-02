@@ -1,0 +1,33 @@
+{
+  "frame": "response",
+  "name": "archive-prepare",
+  "reply": {
+    "result": {
+      "external": [],
+      "items": [
+        {
+          "digest": "0559714dd398612f7b91e4b27c1bb2db56f6d4e025b5ef831500eb713450fbe5",
+          "endOffset": 57,
+          "format": "cerebellum-marks/v1",
+          "frozen": false,
+          "ref": "agent-x",
+          "ref_kind": "agent",
+          "sessionRef": "0d4fb1b8398154d5bd409616fdd5e814",
+          "stream": "reserved:cerebellum"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "agent_data.prepare",
+    "params": {
+      "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "frame": "response",
+  "name": "restore-abort",
+  "reply": {
+    "result": {}
+  },
+  "request": {
+    "method": "agent_data.abort",
+    "params": {
+      "cutId": "cccccccccccccccccccccccccccccccc",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ],
+      "sourceCutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "frame": "response",
+  "name": "restore-writing-computer-import",
+  "reply": {
+    "result": {
+      "items": [
+        {
+          "digest": "0559714dd398612f7b91e4b27c1bb2db56f6d4e025b5ef831500eb713450fbe5",
+          "endOffset": 57,
+          "sessionRef": "0d4fb1b8398154d5bd409616fdd5e814"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "agent_data.import",
+    "params": {
+      "cutId": "cccccccccccccccccccccccccccccccc",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ],
+      "sourceCutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}

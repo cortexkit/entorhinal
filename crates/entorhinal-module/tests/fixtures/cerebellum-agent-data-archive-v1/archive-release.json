@@ -1,0 +1,22 @@
+{
+  "frame": "response",
+  "name": "archive-release",
+  "reply": {
+    "result": {
+      "enforced": false
+    }
+  },
+  "request": {
+    "method": "agent_data.release",
+    "params": {
+      "archive": "0123456789abcdef0123456789abcdef",
+      "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "frame": "response",
+  "name": "describe",
+  "reply": {
+    "result": {
+      "archive": true,
+      "external": false,
+      "formats": {
+        "reads": [
+          "cerebellum-flags/1"
+        ],
+        "writes": {
+          "agent": "cerebellum-flags/1"
+        }
+      },
+      "ref_kinds": [
+        "agent"
+      ],
+      "stores": [
+        {
+          "name": "cerebellum-marks/v1",
+          "sync_class": "agent"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "agent_data.describe",
+    "params": {}
+  }
+}

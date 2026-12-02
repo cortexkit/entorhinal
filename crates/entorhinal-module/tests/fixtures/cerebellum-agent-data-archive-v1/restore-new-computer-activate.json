@@ -1,0 +1,20 @@
+{
+  "frame": "response",
+  "name": "restore-new-computer-activate",
+  "reply": {
+    "result": {}
+  },
+  "request": {
+    "method": "agent_data.activate",
+    "params": {
+      "cutId": "cccccccccccccccccccccccccccccccc",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ],
+      "sourceCutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+}
