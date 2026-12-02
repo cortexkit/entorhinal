@@ -779,6 +779,8 @@ mod tests {
             activated_at_ms: None,
             created_at_ms: 0,
             updated_at_ms: 0,
+            kind: None,
+            archive_id: None,
         };
         store.insert_agent_move(&row("bad")).unwrap();
         store.insert_agent_move(&row("other")).unwrap();

@@ -64,6 +64,8 @@ fn pickup_row(record: &MoveRecord, peer: &str, version: i64, now: i64) -> AgentM
         activated_at_ms: None,
         created_at_ms: now,
         updated_at_ms: now,
+        kind: None,
+        archive_id: None,
     }
 }
 
@@ -1466,6 +1468,8 @@ mod tests {
                 activated_at_ms: None,
                 created_at_ms: 1000,
                 updated_at_ms: 1000,
+                kind: None,
+                archive_id: None,
             };
             slot.lock()
                 .unwrap()

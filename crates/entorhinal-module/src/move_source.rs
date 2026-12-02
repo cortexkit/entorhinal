@@ -1486,6 +1486,8 @@ mod tests {
                 activated_at_ms: None,
                 created_at_ms: 1000,
                 updated_at_ms: 1000,
+                kind: None,
+                archive_id: None,
             };
             slot.lock()
                 .unwrap()

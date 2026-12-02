@@ -61,6 +61,66 @@ ALTER TABLE session_binding_v9 RENAME TO session_binding;
 CREATE UNIQUE INDEX session_binding_session ON session_binding(harness, session_id);
 "#;
 
+/// Migration 36 lets agent_move hold archive and restore checkpoints beside
+/// moves. SQLite cannot change a CHECK list in place, so the table is rebuilt
+/// with the extended step list and the two new nullable columns; every row,
+/// both indexes and the request_key uniqueness carry over. A NULL `kind` is a
+/// move, so every existing row stays a move. `archive_id` belongs only to
+/// archive and restore rows, and each kind keeps to its own side.
+pub const V36_AGENT_MOVE_KIND: &str = r#"
+CREATE TABLE agent_move_v36 (
+    cut_id TEXT PRIMARY KEY NOT NULL,
+    agent_id TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('source','receiver')),
+    peer TEXT NOT NULL,
+    step TEXT NOT NULL CHECK(step IN (
+        'preparing','exported','sealed','published','releasing','released','aborted',
+        'picked_up','imported','staged','claimed','activating','activated','done','taken_over',
+        'waiting_for_turn','written','location_moved'
+    )),
+    plan TEXT NOT NULL,
+    request_body TEXT NULL,
+    record_version INTEGER NOT NULL,
+    claim_version INTEGER NULL,
+    claim_take_body TEXT NULL,
+    claim_take_version INTEGER NULL,
+    claim_landed_version INTEGER NULL,
+    seal_sent INTEGER NOT NULL CHECK(seal_sent IN (0,1)),
+    abort_requested TEXT NULL,
+    hold TEXT NULL,
+    cut_accept TEXT NULL,
+    reason TEXT NULL,
+    detail TEXT NULL,
+    request_key TEXT UNIQUE NULL,
+    attempts INTEGER NOT NULL,
+    activated_at_ms INTEGER NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    receiver_decision TEXT NULL
+        CHECK(receiver_decision IS NULL OR (side = 'receiver' AND receiver_decision IN ('abort','activate'))),
+    kind TEXT NULL CHECK(kind IS NULL
+        OR (kind = 'archive' AND side = 'source')
+        OR (kind = 'restore' AND side = 'receiver')),
+    archive_id TEXT NULL CHECK(archive_id IS NULL OR kind IS NOT NULL)
+);
+INSERT INTO agent_move_v36 (
+    cut_id, agent_id, side, peer, step, plan, request_body, record_version, claim_version,
+    claim_take_body, claim_take_version, claim_landed_version, seal_sent, abort_requested,
+    hold, cut_accept, reason, detail, request_key, attempts, activated_at_ms, created_at_ms,
+    updated_at_ms, receiver_decision)
+    SELECT cut_id, agent_id, side, peer, step, plan, request_body, record_version, claim_version,
+    claim_take_body, claim_take_version, claim_landed_version, seal_sent, abort_requested,
+    hold, cut_accept, reason, detail, request_key, attempts, activated_at_ms, created_at_ms,
+    updated_at_ms, receiver_decision
+    FROM agent_move;
+DROP TABLE agent_move;
+ALTER TABLE agent_move_v36 RENAME TO agent_move;
+CREATE UNIQUE INDEX agent_move_open_agent ON agent_move(agent_id)
+    WHERE step NOT IN ('released','aborted','done','taken_over');
+CREATE INDEX agent_move_agent_history
+    ON agent_move(agent_id, created_at_ms, cut_id);
+"#;
+
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,6 +153,9 @@ macro_rules! text_enum {
 }
 
 text_enum!(MoveSide { Source => "source", Receiver => "receiver" });
+// Which driver owns a checkpoint row. Moves keep a NULL kind, so readers that
+// serve only moves filter `kind IS NULL`.
+text_enum!(MoveKind { Archive => "archive", Restore => "restore" });
 text_enum!(MoveStep {
     Preparing => "preparing",
     Exported => "exported",
@@ -109,15 +172,38 @@ text_enum!(MoveStep {
     Activated => "activated",
     Done => "done",
     TakenOver => "taken_over",
+    WaitingForTurn => "waiting_for_turn",
+    Written => "written",
+    LocationMoved => "location_moved",
 });
 
 impl MoveStep {
+    /// Whether a move row at this step can still be aborted. Archive and
+    /// restore rows use [`MoveStep::before_boundary_for`] with their kind.
     pub fn before_boundary(self, side: MoveSide) -> bool {
+        self.before_boundary_for(side, None)
+    }
+
+    /// The boundary is the step after which the agent no longer stays where it
+    /// was. A move's receiver crosses it at the hub record's activation, so
+    /// `Claimed` is still before it. A restore has no hub record: its boundary
+    /// is the landed residence swap, recorded as `Claimed`, so `Claimed` and
+    /// every later step are past it. An archive's source steps up to `Written`
+    /// are before its swap; `LocationMoved` is after it.
+    pub fn before_boundary_for(self, side: MoveSide, kind: Option<MoveKind>) -> bool {
         match side {
             MoveSide::Source => matches!(
                 self,
-                Self::Preparing | Self::Exported | Self::Sealed | Self::Published
+                Self::WaitingForTurn
+                    | Self::Preparing
+                    | Self::Exported
+                    | Self::Sealed
+                    | Self::Published
+                    | Self::Written
             ),
+            MoveSide::Receiver if kind == Some(MoveKind::Restore) => {
+                matches!(self, Self::PickedUp | Self::Imported | Self::Staged)
+            }
             MoveSide::Receiver => matches!(
                 self,
                 Self::PickedUp | Self::Imported | Self::Staged | Self::Claimed
@@ -161,9 +247,28 @@ pub struct AgentMove {
     pub activated_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    /// NULL for a move. Left out of serialized rows when absent, so move views
+    /// and samples keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MoveKind>,
+    /// The archive an archive row wrote (set with `Written`) or a restore row
+    /// reads (set at admission); always NULL for a move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_id: Option<String>,
 }
 
 impl AgentMove {
+    /// [`MoveStep::before_boundary_for`] for this row's side and kind.
+    pub fn before_boundary(&self) -> bool {
+        self.step.before_boundary_for(self.side, self.kind)
+    }
+
+    /// A request_key replay returns the stored row only for the same kind of
+    /// request with the same body; anything else reuses the key.
+    pub fn replays(&self, kind: Option<MoveKind>, request_body: Option<&Value>) -> bool {
+        self.kind == kind && self.request_body.as_ref() == request_body
+    }
+
     pub fn abort_stuck(&self) -> bool {
         self.abort_requested.is_some()
             && self
@@ -367,7 +472,7 @@ pub(crate) type WhereMoveView = (Option<Value>, Vec<Value>, Vec<Value>, Vec<Valu
 
 fn where_moves_sql() -> String {
     format!(
-        "SELECT {MOVE_COLUMNS} FROM agent_move WHERE agent_id=?1 ORDER BY created_at_ms, cut_id"
+        "SELECT {MOVE_COLUMNS} FROM agent_move WHERE agent_id=?1 AND {MOVES_ONLY} ORDER BY created_at_ms, cut_id"
     )
 }
 
@@ -445,7 +550,11 @@ pub struct MoveSetting {
 const MOVE_COLUMNS: &str = "cut_id, agent_id, side, peer, step, plan, request_body,
     record_version, claim_version, claim_take_body, claim_take_version, claim_landed_version,
     seal_sent, abort_requested, hold, cut_accept, reason, detail, request_key, attempts,
-    activated_at_ms, created_at_ms, updated_at_ms";
+    activated_at_ms, created_at_ms, updated_at_ms, kind, archive_id";
+
+// Readers that serve only moves add this to their WHERE clause, so archive and
+// restore checkpoints never show up as moves.
+const MOVES_ONLY: &str = "kind IS NULL";
 
 fn json_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<Value>> {
     let text: Option<String> = row.get(index)?;
@@ -491,6 +600,8 @@ impl AgentMove {
             activated_at_ms: row.get(20)?,
             created_at_ms: row.get(21)?,
             updated_at_ms: row.get(22)?,
+            kind: row.get(23)?,
+            archive_id: row.get(24)?,
         })
     }
 
@@ -499,7 +610,7 @@ impl AgentMove {
             format!(
                 "INSERT INTO agent_move ({MOVE_COLUMNS}) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)"
+                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
             )
         } else {
             "UPDATE agent_move SET agent_id=?2, side=?3, peer=?4, step=?5, plan=?6,
@@ -507,7 +618,7 @@ impl AgentMove {
                 claim_take_version=?11, claim_landed_version=?12, seal_sent=?13,
                 abort_requested=?14, hold=?15, cut_accept=?16, reason=?17, detail=?18,
                 request_key=?19, attempts=?20, activated_at_ms=?21, created_at_ms=?22,
-                updated_at_ms=?23 WHERE cut_id=?1"
+                updated_at_ms=?23, kind=?24, archive_id=?25 WHERE cut_id=?1"
                 .into()
         };
         conn.execute(
@@ -536,6 +647,8 @@ impl AgentMove {
                 self.activated_at_ms,
                 self.created_at_ms,
                 self.updated_at_ms,
+                self.kind,
+                self.archive_id,
             ],
         )
     }
@@ -628,7 +741,7 @@ impl RegistryStore {
                     )
                     .optional()?;
                 if let Some(existing) = existing {
-                    return if existing.request_body == row.request_body {
+                    return if existing.replays(row.kind, row.request_body.as_ref()) {
                         Ok(existing)
                     } else {
                         Err(crate::session_refusal(
@@ -810,7 +923,7 @@ impl RegistryStore {
             if row.step == MoveStep::Aborted {
                 return Ok(Ok(row));
             }
-            if !row.step.before_boundary(row.side) {
+            if !row.before_boundary() {
                 return Ok(Err(crate::session_refusal(
                     "invalid_state",
                     "move has crossed the abort boundary",
@@ -956,8 +1069,22 @@ impl RegistryStore {
             .collect())
     }
 
-    /// Read the committed checkpoint without waiting for the writer connection.
+    /// Read the committed move checkpoint without waiting for the writer
+    /// connection. Archive and restore rows are not moves and read as absent.
     pub fn agent_move_snapshot(&self, cut_id: &str) -> Result<Option<AgentMove>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                &format!("SELECT {MOVE_COLUMNS} FROM agent_move WHERE cut_id=?1 AND {MOVES_ONLY}"),
+                [cut_id],
+                AgentMove::from_row,
+            )
+            .optional()
+        })
+    }
+
+    /// Read the committed checkpoint of any kind without waiting for the writer
+    /// connection. Callers that serve only moves use [`Self::agent_move_snapshot`].
+    pub fn agent_move(&self, cut_id: &str) -> Result<Option<AgentMove>, RegistryError> {
         self.read(|conn| {
             conn.query_row(
                 &format!("SELECT {MOVE_COLUMNS} FROM agent_move WHERE cut_id=?1"),
@@ -966,10 +1093,6 @@ impl RegistryStore {
             )
             .optional()
         })
-    }
-
-    pub fn agent_move(&self, cut_id: &str) -> Result<Option<AgentMove>, RegistryError> {
-        self.agent_move_snapshot(cut_id)
     }
 
     /// Consume only this move's explicit operator request to retry a stuck abort.
@@ -996,7 +1119,7 @@ impl RegistryStore {
     pub fn move_status_view(&self, cut_id: &str) -> Result<Option<Value>, RegistryError> {
         self.read(|conn| {
             conn.query_row(
-                &format!("SELECT {MOVE_COLUMNS} FROM agent_move WHERE cut_id=?1"),
+                &format!("SELECT {MOVE_COLUMNS} FROM agent_move WHERE cut_id=?1 AND {MOVES_ONLY}"),
                 [cut_id],
                 AgentMove::from_row,
             )
@@ -1010,7 +1133,7 @@ impl RegistryStore {
         self.read(|conn| {
             let mut stmt = conn.prepare(&format!(
                 "SELECT {MOVE_COLUMNS} FROM agent_move
-                WHERE step NOT IN ('released','aborted','done','taken_over')
+                WHERE step NOT IN ('released','aborted','done','taken_over') AND {MOVES_ONLY}
                 ORDER BY created_at_ms, cut_id"
             ))?;
             let mut rows = stmt
@@ -1018,7 +1141,7 @@ impl RegistryStore {
                 .collect::<Result<Vec<_>, _>>()?;
             let mut stmt = conn.prepare(&format!(
                 "SELECT {MOVE_COLUMNS} FROM agent_move
-                WHERE step IN ('released','aborted','done','taken_over')
+                WHERE step IN ('released','aborted','done','taken_over') AND {MOVES_ONLY}
                 ORDER BY updated_at_ms DESC, cut_id DESC LIMIT 32"
             ))?;
             rows.extend(
@@ -1031,6 +1154,8 @@ impl RegistryStore {
 
     /// Look up agent_move.request_key independently of registry_journal.request_key;
     /// the same key may identify one move and one unrelated journal operation.
+    /// The key is unique across every kind, so this finds archive and restore
+    /// rows too; a replay checks [`AgentMove::replays`] before reusing a row.
     pub fn agent_move_by_request_key(
         &self,
         request_key: &str,
@@ -1045,10 +1170,11 @@ impl RegistryStore {
         })
     }
 
+    /// Every move checkpoint, without archive and restore rows.
     pub fn list_agent_moves(&self) -> Result<Vec<AgentMove>, RegistryError> {
         self.read(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {MOVE_COLUMNS} FROM agent_move ORDER BY created_at_ms, cut_id"
+                "SELECT {MOVE_COLUMNS} FROM agent_move WHERE {MOVES_ONLY} ORDER BY created_at_ms, cut_id"
             ))?;
             let rows = stmt
                 .query_map([], AgentMove::from_row)?
@@ -1057,6 +1183,8 @@ impl RegistryStore {
         })
     }
 
+    /// Every open checkpoint of any kind: a move, archive or restore each takes
+    /// the agent's one open slot and counts toward the cap.
     pub fn list_open_agent_moves(&self) -> Result<Vec<AgentMove>, RegistryError> {
         self.read(|conn| {
             let mut stmt = conn.prepare(&format!(
@@ -1153,8 +1281,13 @@ pub(crate) fn check_moving_registration(
                         | MoveStep::Claimed
                         | MoveStep::Activating
                 ));
+        // A receiver installs its incoming bindings only at the end of
+        // Activating, so its refs stay fenced through Claimed and Activating.
+        // Both are named here because a restore row at Claimed is already past
+        // its boundary yet has not installed its bindings.
         let reserves_ref = row.side == MoveSide::Receiver
-            && (row.step.before_boundary(MoveSide::Receiver) || row.step == MoveStep::Activating)
+            && (row.before_boundary()
+                || matches!(row.step, MoveStep::Claimed | MoveStep::Activating))
             && row.agent_id != request.agent_id
             && row
                 .plan
@@ -1255,6 +1388,8 @@ mod tests {
             activated_at_ms: Some(99),
             created_at_ms: 1,
             updated_at_ms: 2,
+            kind: None,
+            archive_id: None,
         }
     }
 
@@ -1312,7 +1447,14 @@ mod tests {
     #[test]
     fn move_session_regression_where_searches_only_this_agents_moves_in_order() {
         let f = Fixture::with_migrations(&crate::MIGRATIONS[..crate::MIGRATIONS.len() - 1]);
-        f.store.insert_agent_move(&view_row()).unwrap();
+        // Raw SQL: the typed writer names columns a later migration adds.
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute("INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms) VALUES('cut','agent_00000001','receiver','peer-author','picked_up','{}',3,1,7,1,2)", [])?;
+                Ok(())
+            })
+            .unwrap();
         drop(f.store);
         let store = RegistryStore::open(&f.descriptor).unwrap();
         let plan = store
@@ -2159,5 +2301,452 @@ mod tests {
         assert_eq!(store.list_agent_moves().unwrap(), vec![row]);
         assert_eq!(store.move_setting().unwrap(), setting);
         assert!(store.verify().unwrap().ok);
+    }
+
+    const ARCHIVE_ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn archive_row(cut_id: &str) -> AgentMove {
+        let mut row = checkpoint(cut_id, MoveSide::Source);
+        row.step = MoveStep::WaitingForTurn;
+        row.kind = Some(MoveKind::Archive);
+        row.archive_id = Some(ARCHIVE_ID.into());
+        row.abort_requested = None;
+        row.hold = None;
+        row
+    }
+
+    fn restore_row(cut_id: &str) -> AgentMove {
+        let mut row = checkpoint(cut_id, MoveSide::Receiver);
+        row.kind = Some(MoveKind::Restore);
+        row.archive_id = Some(ARCHIVE_ID.into());
+        row.abort_requested = None;
+        row.hold = None;
+        row
+    }
+
+    /// Every column migration 36 found, in a fixed order, as raw SQL values.
+    const PRE_KIND_COLUMNS: &str = "cut_id, agent_id, side, peer, step, plan, request_body,
+        record_version, claim_version, claim_take_body, claim_take_version, claim_landed_version,
+        seal_sent, abort_requested, hold, cut_accept, reason, detail, request_key, attempts,
+        activated_at_ms, created_at_ms, updated_at_ms, receiver_decision";
+
+    fn raw_move_rows(
+        conn: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {PRE_KIND_COLUMNS} FROM agent_move ORDER BY cut_id"
+        ))?;
+        let columns = stmt.column_count();
+        let rows = stmt
+            .query_map([], |row| (0..columns).map(|i| row.get(i)).collect())?
+            .collect();
+        rows
+    }
+
+    fn move_indexes(
+        conn: &rusqlite::Connection,
+    ) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+        let mut stmt = conn.prepare(
+            "SELECT name, sql FROM sqlite_schema WHERE type='index' AND tbl_name='agent_move' ORDER BY name",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect();
+        rows
+    }
+
+    #[test]
+    fn kind_migration_keeps_rows_indexes_and_request_key_uniqueness() {
+        // Find the migration in the chain rather than naming its number, so
+        // the test keeps working when later migrations are appended.
+        let position = crate::MIGRATIONS
+            .iter()
+            .position(|m| m.statements == V36_AGENT_MOVE_KIND)
+            .expect("the kind migration is in the chain");
+        let version = crate::MIGRATIONS[position].version;
+        let Fixture {
+            store,
+            descriptor,
+            _cleanup,
+        } = Fixture::with_migrations(&crate::MIGRATIONS[..position]);
+        store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(&format!(
+                    "INSERT INTO agent_move ({PRE_KIND_COLUMNS}) VALUES
+                    ('open','agent-1','source','peer','published','{{\"p\":1}}','{{\"b\":2}}',3,4,
+                     '{{\"take\":1}}',5,6,1,'{{\"reason\":\"operator\"}}','{{\"hold\":1}}',NULL,'why',
+                     '{{\"d\":[1,null]}}','key-open',7,NULL,10,11,NULL),
+                    ('done','agent-1','receiver','peer','done','{{}}',NULL,1,NULL,NULL,NULL,NULL,0,
+                     NULL,NULL,'{{\"state\":\"accepted\"}}',NULL,NULL,'key-done',0,9,1,2,'activate')"
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+        let (rows, indexes) = store
+            .read(|conn| Ok((raw_move_rows(conn)?, move_indexes(conn)?)))
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(indexes
+            .iter()
+            .any(|(name, _)| name == "agent_move_open_agent"));
+        assert!(indexes
+            .iter()
+            .any(|(name, _)| name == "agent_move_agent_history"));
+        drop(store);
+
+        let store =
+            RegistryStore::open_with_migrations(&descriptor, &crate::MIGRATIONS[..=position])
+                .unwrap();
+        store
+            .db
+            .with_conn_fenced(|tx| {
+                let applied: i64 = tx.query_row(
+                    "SELECT MAX(version) FROM cortexkit_schema_version WHERE namespace=?1",
+                    [crate::MIGRATION_NAMESPACE],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(applied, i64::from(version));
+                assert_eq!(raw_move_rows(tx)?, rows, "a row changed in the rebuild");
+                assert_eq!(move_indexes(tx)?, indexes, "an agent_move index changed");
+                let kinds: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM agent_move WHERE kind IS NULL AND archive_id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )?;
+                assert_eq!(kinds, 2, "existing rows stay moves");
+                // request_key stays unique and one agent keeps one open row.
+                let duplicate_key = tx.execute(
+                    "INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms,request_key) VALUES('k','agent-2','source','peer','preparing','{}',1,0,0,1,1,'key-open')",
+                    [],
+                );
+                assert!(duplicate_key
+                    .unwrap_err()
+                    .to_string()
+                    .contains("agent_move.request_key"));
+                let second_open = tx.execute(
+                    "INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms) VALUES('o','agent-1','receiver','peer','picked_up','{}',1,0,0,1,1)",
+                    [],
+                );
+                assert!(second_open
+                    .unwrap_err()
+                    .to_string()
+                    .contains("agent_move.agent_id"));
+                // Each kind keeps to its side, and only archive and restore
+                // rows carry an archive id.
+                for (side, kind, archive_id) in [
+                    ("receiver", "'archive'", "NULL"),
+                    ("source", "'restore'", "NULL"),
+                    ("source", "'other'", "NULL"),
+                    ("source", "NULL", "'a'"),
+                ] {
+                    let refused = tx.execute(
+                        &format!("INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms,kind,archive_id) VALUES('c','agent-3','{side}','peer','written','{{}}',1,0,0,1,1,{kind},{archive_id})"),
+                        [],
+                    );
+                    assert!(refused.is_err(), "{side} {kind} {archive_id}");
+                }
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let store = RegistryStore::open(&descriptor).unwrap();
+        assert!(store.verify().unwrap().ok);
+    }
+
+    #[test]
+    fn new_steps_and_kind_columns_round_trip_and_stay_out_of_move_rows() {
+        let f = Fixture::new();
+        let mut archive = archive_row("archive");
+        f.store.insert_agent_move(&archive).unwrap();
+        for step in [
+            MoveStep::WaitingForTurn,
+            MoveStep::Written,
+            MoveStep::LocationMoved,
+        ] {
+            archive.step = step;
+            assert!(f.store.update_agent_move(&archive).unwrap());
+            assert_eq!(
+                f.store.agent_move("archive").unwrap(),
+                Some(archive.clone())
+            );
+        }
+        let mut restore = restore_row("restore");
+        restore.agent_id = "agent-2".into();
+        f.store.insert_agent_move(&restore).unwrap();
+        assert_eq!(
+            f.store.agent_move("restore").unwrap(),
+            Some(restore.clone())
+        );
+
+        let archive = serde_json::to_value(&archive).unwrap();
+        assert_eq!(archive["kind"], "archive");
+        assert_eq!(archive["archive_id"], ARCHIVE_ID);
+        assert_eq!(archive["step"], "location_moved");
+        let mv = serde_json::to_value(checkpoint("move", MoveSide::Source)).unwrap();
+        let object = mv.as_object().unwrap();
+        assert!(!object.contains_key("kind") && !object.contains_key("archive_id"));
+        assert_eq!(
+            serde_json::from_value::<AgentMove>(mv).unwrap(),
+            checkpoint("move", MoveSide::Source)
+        );
+    }
+
+    #[test]
+    fn boundary_is_kind_aware_and_a_restore_claim_is_past_it() {
+        use MoveStep::*;
+        let all = [
+            Preparing,
+            Exported,
+            Sealed,
+            Published,
+            Releasing,
+            Released,
+            Aborted,
+            PickedUp,
+            Imported,
+            Staged,
+            Claimed,
+            Activating,
+            Activated,
+            Done,
+            TakenOver,
+            WaitingForTurn,
+            Written,
+            LocationMoved,
+        ];
+        let before = |side, kind| {
+            all.into_iter()
+                .filter(|step| step.before_boundary_for(side, kind))
+                .collect::<Vec<_>>()
+        };
+        let source = vec![
+            Preparing,
+            Exported,
+            Sealed,
+            Published,
+            WaitingForTurn,
+            Written,
+        ];
+        assert_eq!(before(MoveSide::Source, None), source);
+        assert_eq!(before(MoveSide::Source, Some(MoveKind::Archive)), source);
+        assert_eq!(
+            before(MoveSide::Receiver, None),
+            vec![PickedUp, Imported, Staged, Claimed]
+        );
+        assert_eq!(
+            before(MoveSide::Receiver, Some(MoveKind::Restore)),
+            vec![PickedUp, Imported, Staged]
+        );
+        for step in all {
+            for side in [MoveSide::Source, MoveSide::Receiver] {
+                assert_eq!(
+                    step.before_boundary(side),
+                    step.before_boundary_for(side, None)
+                );
+            }
+        }
+        for step in [WaitingForTurn, Written, LocationMoved] {
+            assert!(!step.is_terminal(), "{step:?}");
+        }
+
+        // An abort reaches a move receiver at Claimed but not a restore there.
+        let f = Fixture::new();
+        let mut restore = restore_row("restore");
+        restore.step = Claimed;
+        f.store.insert_agent_move(&restore).unwrap();
+        assert!(!restore.before_boundary());
+        assert_eq!(
+            f.store
+                .request_agent_move_abort("restore", 50)
+                .unwrap_err()
+                .code,
+            "invalid_state"
+        );
+        assert_eq!(f.store.agent_move("restore").unwrap(), Some(restore));
+        let mut mv = checkpoint("move", MoveSide::Receiver);
+        mv.agent_id = "agent-2".into();
+        mv.step = Claimed;
+        mv.abort_requested = None;
+        mv.hold = None;
+        f.store.insert_agent_move(&mv).unwrap();
+        assert!(mv.before_boundary());
+        assert!(f
+            .store
+            .request_agent_move_abort("move", 50)
+            .unwrap()
+            .abort_requested
+            .is_some());
+    }
+
+    #[test]
+    fn a_restore_at_claimed_keeps_fencing_its_refs_until_activation() {
+        let f = Fixture::new();
+        let mut restore = restore_row("restore");
+        f.store.insert_agent_move(&restore).unwrap();
+        for step in [
+            MoveStep::PickedUp,
+            MoveStep::Imported,
+            MoveStep::Staged,
+            MoveStep::Claimed,
+            MoveStep::Activating,
+            MoveStep::Activated,
+            MoveStep::Done,
+        ] {
+            restore.step = step;
+            f.store.update_agent_move(&restore).unwrap();
+            f.store
+                .db
+                .with_conn_fenced(|tx| {
+                    let fenced = !step.is_terminal() && step != MoveStep::Activated;
+                    let own = check_moving_registration(tx, &registration("agent-1"));
+                    assert_eq!(own.is_err(), fenced, "{step:?}");
+                    let other = check_moving_registration(tx, &registration("other"));
+                    assert_eq!(other.is_err(), fenced, "{step:?}");
+                    if fenced {
+                        assert_eq!(other.unwrap_err().detail, Some(move_detail(&restore)));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
+        // An archive fences its own agent, like any source row, and no one
+        // else's refs.
+        let mut archive = archive_row("archive");
+        archive.agent_id = "agent-2".into();
+        f.store.insert_agent_move(&archive).unwrap();
+        for step in [
+            MoveStep::WaitingForTurn,
+            MoveStep::Written,
+            MoveStep::LocationMoved,
+        ] {
+            archive.step = step;
+            f.store.update_agent_move(&archive).unwrap();
+            f.store
+                .db
+                .with_conn_fenced(|tx| {
+                    assert!(check_moving_registration(tx, &registration("agent-2")).is_err());
+                    assert!(check_moving_registration(tx, &registration("other")).is_ok());
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn open_slot_cap_and_request_keys_count_every_kind() {
+        let f = Fixture::new();
+        let archive = archive_row("archive");
+        f.store.insert_agent_move(&archive).unwrap();
+        assert!(f
+            .store
+            .insert_agent_move(&checkpoint("second", MoveSide::Receiver))
+            .unwrap_err()
+            .to_string()
+            .contains("agent_move.agent_id"));
+        let mut mv = checkpoint("move", MoveSide::Source);
+        mv.step = MoveStep::Preparing;
+        let refused = f.store.admit_agent_move(&mv, &[]).unwrap_err();
+        assert_eq!(refused.code, "move_in_progress");
+        assert_eq!(refused.detail, Some(move_detail(&archive)));
+        let refused = f
+            .store
+            .admit_received_move(&checkpoint("received", MoveSide::Receiver))
+            .unwrap_err();
+        assert_eq!(refused.code, "move_in_progress");
+        assert_eq!(
+            f.store.list_open_agent_moves().unwrap(),
+            vec![archive.clone()]
+        );
+
+        for n in 1..4 {
+            let mut row = if n % 2 == 0 {
+                archive_row(&format!("archive-{n}"))
+            } else {
+                restore_row(&format!("restore-{n}"))
+            };
+            row.agent_id = format!("other-{n}");
+            f.store.insert_agent_move(&row).unwrap();
+        }
+        let mut fresh = mv.clone();
+        fresh.agent_id = "fresh".into();
+        assert_eq!(
+            f.store.admit_agent_move(&fresh, &[]).unwrap_err().code,
+            "move_cap"
+        );
+        let mut received = checkpoint("received", MoveSide::Receiver);
+        received.agent_id = "fresh".into();
+        assert_eq!(
+            f.store.admit_received_move(&received).unwrap_err().code,
+            "move_cap"
+        );
+
+        // The key is unique across kinds, and a replay must match kind and body.
+        assert_eq!(
+            f.store
+                .agent_move_by_request_key(archive.request_key.as_deref().unwrap())
+                .unwrap(),
+            Some(archive.clone())
+        );
+        assert!(archive.replays(Some(MoveKind::Archive), archive.request_body.as_ref()));
+        assert!(!archive.replays(None, archive.request_body.as_ref()));
+        assert!(!archive.replays(Some(MoveKind::Restore), archive.request_body.as_ref()));
+        assert!(!archive.replays(Some(MoveKind::Archive), Some(&json!({}))));
+        let mut same_key = fresh;
+        same_key.request_key = archive.request_key.clone();
+        same_key.request_body = archive.request_body.clone();
+        assert_eq!(
+            f.store.admit_agent_move(&same_key, &[]).unwrap_err().code,
+            "request_key_reused"
+        );
+        assert_eq!(f.store.list_open_agent_moves().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn move_only_reads_leave_out_archive_and_restore_rows() {
+        let f = Fixture::new();
+        view_agent(&f);
+        let mv = view_row();
+        f.store.insert_agent_move(&mv).unwrap();
+        let views = |store: &RegistryStore| {
+            (
+                store
+                    .read(|conn| where_moves(conn, "agent_00000001"))
+                    .unwrap(),
+                store.moves_view().unwrap(),
+                store.move_status_view("cut").unwrap(),
+                store.list_agent_moves().unwrap(),
+                store.agent_move_snapshot("cut").unwrap(),
+            )
+        };
+        let before = views(&f.store);
+        assert!(before.0 .0.is_some() && before.2.is_some() && before.4.is_some());
+
+        let mut archive = archive_row("archive");
+        archive.agent_id = "agent_00000001".into();
+        archive.step = MoveStep::Released;
+        let mut restore = restore_row("restore");
+        restore.agent_id = "agent_00000002".into();
+        restore.step = MoveStep::Claimed;
+        f.store.insert_agent_move(&archive).unwrap();
+        f.store.insert_agent_move(&restore).unwrap();
+
+        assert_eq!(views(&f.store), before);
+        assert_eq!(
+            f.store
+                .read(|conn| where_moves(conn, "agent_00000002"))
+                .unwrap(),
+            (None, vec![], vec![], vec![])
+        );
+        for cut in ["archive", "restore"] {
+            assert_eq!(f.store.agent_move_snapshot(cut).unwrap(), None);
+            assert_eq!(f.store.move_status_view(cut).unwrap(), None);
+        }
+        assert_eq!(f.store.agent_move("archive").unwrap(), Some(archive));
+        assert_eq!(
+            f.store.agent_move("restore").unwrap(),
+            Some(restore.clone())
+        );
+        assert_eq!(f.store.list_open_agent_moves().unwrap(), vec![mv, restore]);
     }
 }
