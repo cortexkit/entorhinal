@@ -249,7 +249,7 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 35] = [
+const MIGRATIONS: [Migration; 36] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -389,6 +389,10 @@ const MIGRATIONS: [Migration; 35] = [
     Migration {
         version: 35,
         statements: retired_chats::V35_SESSION_ID_INDEX,
+    },
+    Migration {
+        version: 36,
+        statements: move_store::V36_AGENT_MOVE_KIND,
     },
 ];
 

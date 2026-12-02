@@ -134,6 +134,8 @@ fn agent_move(cut: &str, side: MoveSide, step: MoveStep, refs: &[MoveRef]) -> Ag
         activated_at_ms: None,
         created_at_ms: 1,
         updated_at_ms: 1,
+        kind: None,
+        archive_id: None,
     }
 }
 

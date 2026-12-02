@@ -155,7 +155,7 @@ impl Moving {
             request_body: None, record_version: 0, claim_version: Some(1), claim_take_body: None,
             claim_take_version: None, claim_landed_version: None, seal_sent: false, abort_requested: None,
             hold: None, cut_accept: None, reason: None, detail: None, request_key: None,
-            attempts: 0, activated_at_ms: None, created_at_ms: now, updated_at_ms: now,
+            attempts: 0, activated_at_ms: None, created_at_ms: now, updated_at_ms: now, kind: None, archive_id: None,
         }).unwrap();
         Some(Self {
             rig,

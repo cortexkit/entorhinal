@@ -244,6 +244,8 @@ mod tests {
                     activated_at_ms: None,
                     created_at_ms: clock(),
                     updated_at_ms: clock(),
+                    kind: None,
+                    archive_id: None,
                 })
                 .unwrap();
             Self {

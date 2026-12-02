@@ -131,7 +131,7 @@ impl ProjectsHandler {
         let (view, row) = self.with_store(|s| {
             Ok((
                 s.move_status_view(&request.cut_id)?,
-                s.agent_move(&request.cut_id)?,
+                s.agent_move_snapshot(&request.cut_id)?,
             ))
         })?;
         let mut view = view.ok_or_else(unknown_move)?;
@@ -199,8 +199,10 @@ impl ProjectsHandler {
         require_key(&request.request_key)?;
         let cut = request.cut_id.clone();
         let row = self
+            // The move-only read: an archive or restore cut is not a move, so it
+            // answers unknown_move and never reaches the move abort.
             .move_sql(received, move |handler| {
-                handler.with_store(|s| s.agent_move(&cut))
+                handler.with_store(|s| s.agent_move_snapshot(&cut))
             })
             .await?
             .ok_or_else(unknown_move)?;
@@ -211,7 +213,7 @@ impl ProjectsHandler {
             ));
         }
         if row.step.is_terminal() && row.step != entorhinal_core::move_store::MoveStep::Aborted
-            || !row.step.is_terminal() && !row.step.before_boundary(row.side)
+            || !row.step.is_terminal() && !row.before_boundary()
         {
             return Err(HandlerError {
                 code: "invalid_state".into(),
@@ -474,6 +476,8 @@ mod tests {
             activated_at_ms: None,
             created_at_ms: 1,
             updated_at_ms: 1,
+            kind: None,
+            archive_id: None,
         }
     }
 
@@ -817,5 +821,52 @@ mod tests {
             &["retry stuck abort of move \"stuck\" for agent \"stuck\""]
         );
         f.handler.stop_move_driver().await;
+    }
+
+    #[tokio::test]
+    async fn move_ops_answer_unknown_move_for_archive_and_restore_cuts() {
+        use entorhinal_core::move_store::MoveKind;
+        let f = Fixture::new(Ok(()));
+        let archive_cut = "0123456789abcdef0123456789abcdef";
+        let restore_cut = "fedcba9876543210fedcba9876543210";
+        let mut archive = row(archive_cut);
+        archive.kind = Some(MoveKind::Archive);
+        let mut restore = row(restore_cut);
+        restore.side = MoveSide::Receiver;
+        restore.step = MoveStep::PickedUp;
+        restore.kind = Some(MoveKind::Restore);
+        restore.archive_id = Some(archive_cut.into());
+        for checkpoint in [&archive, &restore] {
+            f.store().insert_agent_move(checkpoint).unwrap();
+        }
+        for checkpoint in [&archive, &restore] {
+            let cut = checkpoint.cut_id.as_str();
+            assert_eq!(
+                code(f.call(STATUS, json!({"cut_id":cut}), OTHER).await),
+                "unknown_move"
+            );
+            assert_eq!(
+                code(f.call(REFS, json!({"cutId":cut}), OTHER).await),
+                "unknown_move"
+            );
+            for key in [DIRECT, ORCH] {
+                assert_eq!(
+                    code(
+                        f.call(ABORT, json!({"cut_id":cut,"request_key":"k"}), key)
+                            .await
+                    ),
+                    "unknown_move"
+                );
+            }
+            assert_eq!(
+                f.store().agent_move(cut).unwrap().as_ref(),
+                Some(checkpoint)
+            );
+        }
+        assert_eq!(
+            result(f.call(MOVES, json!({}), OTHER).await),
+            json!({"moves":[]})
+        );
+        assert!(f.prompt.summaries.lock().unwrap().is_empty());
     }
 }

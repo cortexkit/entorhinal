@@ -70,6 +70,8 @@ fn node(side: MoveSide) -> (ProjectsHandler, PathBuf) {
             activated_at_ms: None,
             created_at_ms: 800,
             updated_at_ms: 800,
+            kind: None,
+            archive_id: None,
         })
         .unwrap();
     (handler, dir)
