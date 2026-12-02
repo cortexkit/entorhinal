@@ -410,6 +410,108 @@ impl Residence {
         result
     }
 
+    pub(crate) fn restore_writer(
+        &self,
+        store: &RegistryStore,
+        agent: &str,
+        generation: i64,
+        archive_id: &str,
+    ) -> Result<String, HandlerError> {
+        let cached = store
+            .hub_kv_cached(&key(agent))?
+            .ok_or_else(|| self.not_ready())?;
+        if cached.integrity_failed || !self.fresh(agent, Some(cached.revision)) {
+            return Err(self.not_ready());
+        }
+        let record: Record = serde_json::from_value(cached.body.ok_or_else(|| self.not_ready())?)
+            .map_err(crate::invalid_params)?;
+        if record.gen != generation
+            || record.holder.archive_id() != Some(archive_id)
+            || record.cut_id.as_deref() != Some(archive_id)
+        {
+            return Err(self.not_ready());
+        }
+        Ok(record.writer)
+    }
+
+    pub(crate) async fn plan_restore(
+        &self,
+        agent: &str,
+        generation: i64,
+        cut: &str,
+        archive_id: &str,
+    ) -> Result<(u64, Value), HandlerError> {
+        let (previous, expected) = self
+            .move_residence(agent)
+            .await?
+            .ok_or_else(|| self.not_ready())?;
+        if previous.gen < generation {
+            return Err(self.not_ready());
+        }
+        if previous.gen != generation
+            || previous.holder.archive_id() != Some(archive_id)
+            || previous.cut_id.as_deref() != Some(archive_id)
+        {
+            return Err(location_moved(&previous));
+        }
+        let episode = self
+            .move_member(&self.box_id)
+            .await?
+            .ok_or_else(|| self.not_ready())?;
+        let next = generation
+            .checked_add(1)
+            .ok_or_else(|| bad_record("residence generation exhausted"))?;
+        let mut body = Record::new(&self.box_id, episode, next, false);
+        body.cut_id = Some(cut.into());
+        Ok((expected, json!(body)))
+    }
+
+    pub(crate) async fn transfer_restore(
+        &self,
+        agent: &str,
+        cut: &str,
+        expected: u64,
+        body: &Value,
+    ) -> Result<u64, HandlerError> {
+        let intent = Record::deserialize(body).map_err(crate::invalid_params)?;
+        if intent.holder.computer() != Some(self.box_id.as_str())
+            || intent.writer != self.box_id
+            || intent.cut_id.as_deref() != Some(cut)
+            || intent.forced
+            || intent.seeded == Some(true)
+        {
+            return Err(bad_record("invalid restore claim intent"));
+        }
+        let result =
+            if self.backend.writer_episode(Instant::now() + BUDGET).await? == intent.holder_ep {
+                self.write_step(
+                    cut,
+                    intent.clone().step("archive.restore", key(agent), expected),
+                    Some(intent.holder_ep),
+                )
+                .await
+            } else {
+                Err(self.not_ready())
+            };
+        let Err(error) = &result else { return result };
+        let Some((current, revision)) = self.move_residence(agent).await? else {
+            return result;
+        };
+        if revision > expected && current.gen == intent.gen {
+            return if json!(current) == *body {
+                Ok(revision)
+            } else {
+                Err(location_moved(&current))
+            };
+        }
+        // A later generation does not prove that our claim lost unless the
+        // write operation confirms that it did not land.
+        if error.code == "hub_write_superseded" && revision > expected {
+            return Err(location_moved(&current));
+        }
+        result
+    }
+
     pub(crate) async fn write_move(
         &self,
         body: &Move,

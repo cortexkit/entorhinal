@@ -55,6 +55,7 @@ struct TestBackend {
     reply_code: &'static str,
     advertised_node: std::sync::Mutex<Option<Value>>,
     archive_write: std::sync::Mutex<Option<ArchiveWrite>>,
+    restore_write: std::sync::Mutex<Option<ArchiveWrite>>,
     /// A computer whose membership join entry this backend has not applied
     /// yet: it is neither a current nor a known member.
     joining: std::sync::Mutex<Option<&'static str>>,
@@ -177,6 +178,24 @@ impl Backend for TestBackend {
                 });
             }
         }
+        if step.name == "archive.restore" {
+            let Payload::Record { kind, body, .. } = &step.payload else {
+                panic!("restore claim must write a residence record");
+            };
+            assert_eq!(kind, "residence");
+            *self.restore_write.lock().unwrap() = Some((
+                request.writer_ep,
+                step.key.clone(),
+                step.expected,
+                body.clone(),
+            ));
+            if self.reply_code == "restore_write_ok" {
+                return Ok(hub_write::Landed {
+                    op_id: CREATE_ID.into(),
+                    position: Some(step.expected + 1),
+                });
+            }
+        }
         Err(HandlerError::new(self.reply_code, "test write reply"))
     }
 }
@@ -225,6 +244,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             reply_code: "unexpected_write",
             advertised_node: Default::default(),
             archive_write: Default::default(),
+            restore_write: Default::default(),
             joining: Default::default(),
         }),
         snapshot: Arc::new(Image),
@@ -326,6 +346,7 @@ impl Fixture {
             reply_code,
             advertised_node: Default::default(),
             archive_write: Default::default(),
+            restore_write: Default::default(),
             joining: Default::default(),
         });
         let clock = Arc::new(AtomicU64::new(1_000));
@@ -537,6 +558,478 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.slot.lock().unwrap().take();
         let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+mod restore_driver {
+    use super::*;
+    use crate::{
+        agent_ops::tests::Yes,
+        door_client::{DoorClient, Request as DoorRequest},
+        fake_daemon::{DaemonSnapshot, FakeDaemon},
+        fake_door::{Effect, FakeDoor, RestorePhase},
+        fake_participant::FakeParticipant,
+        log_client::{LogConnector, LogTransport, TransportError},
+        move_driver::{MoveWake, SqlOperations, Worker},
+        move_receiver::Receiver,
+        participant_client::AgentRef,
+        participant_discovery::{provider_role, ParticipantDiscovery},
+        session_move::restore_plan::plan_session_ref,
+        RouteAdmission,
+    };
+    use cortexkit_role_agent_data::diverged::DivergedState;
+    use entorhinal_core::move_store::{AgentMove, MoveStep as Step};
+
+    const ARCHIVE: &str = "10101010101010101010101010101010";
+    const TICKET: &str = "restore-checkpoint-secret";
+    const DIRECT: RouteKey = (82, 1);
+
+    struct Discovery(FakeDaemon, Arc<FakeParticipant>);
+
+    #[async_trait]
+    impl ParticipantDiscovery for Discovery {
+        async fn supervisor_list(
+            &self,
+        ) -> Result<subc_client_rs::SupervisorListResponse, TransportError> {
+            self.0.supervisor_list().await
+        }
+
+        async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+            self.0.catalog_list().await
+        }
+
+        async fn open_participant(
+            &self,
+            module: &str,
+        ) -> Result<Arc<dyn LogTransport>, TransportError> {
+            assert_eq!(module, "runner");
+            Ok(self.1.clone())
+        }
+    }
+
+    #[derive(Clone)]
+    struct AlterRead(FakeDoor, &'static str);
+
+    #[async_trait]
+    impl LogConnector for AlterRead {
+        async fn connect(&self) -> Result<Arc<dyn LogTransport>, TransportError> {
+            Ok(Arc::new(self.clone()))
+        }
+    }
+
+    #[async_trait]
+    impl LogTransport for AlterRead {
+        async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+            let bytes = self.0.call(method, params).await?;
+            let field = match (self.1, method) {
+                ("cut_author_mismatch", "cut.read") => "author",
+                ("archive_superseded", "session.read") => "sourceCutId",
+                _ => return Ok(bytes),
+            };
+            let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+            reply["result"][field] = json!(B);
+            Ok(serde_json::to_vec(&reply).unwrap())
+        }
+    }
+
+    struct RestoreFixture {
+        hub: Fixture,
+        handler: ProjectsHandler,
+        participant: Arc<FakeParticipant>,
+        door: FakeDoor,
+    }
+
+    impl RestoreFixture {
+        async fn new(
+            name: &str,
+            cas_reply: &'static str,
+            extra: Value,
+            fault: &'static str,
+        ) -> Self {
+            let hub = Fixture::new(name, cas_reply);
+            hub.archive_predecessor(B, 0);
+            hub.residence
+                .observe(
+                    &hub.residence_entry(
+                        B,
+                        8,
+                        json!({
+                            "v":1,"holder":{"kind":"archive","archive_id":ARCHIVE},"gen":5,
+                            "writer":B,"forced":false,"cut_id":ARCHIVE,
+                        }),
+                    )
+                    .await,
+                    Instant::now() + BUDGET,
+                )
+                .await
+                .unwrap();
+            let store = hub.residence.sql.test_store();
+            store
+                .apply_entry("agent.cutover", "{}", "fixture", None, |_| Ok(()))
+                .unwrap();
+            store.apply_entry("fixture.restore", "{}", "fixture", None, |tx| {
+                tx.execute("INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms) VALUES(?1,'Agent','R','assistant',1,1)", [AGENT])?;
+                tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=0,hub_ready=1 WHERE id=1", [])?;
+                Ok(())
+            }).unwrap();
+            let source = FakeDoor::new([0xbb; 16]);
+            let door = source.for_author([0xaa; 16]);
+            let mut participants = vec![json!({"module":"runner","optional":false,
+                "refs":[{"refKind":"agent","ref":AGENT}]})];
+            if !extra.is_null() {
+                participants.push(extra);
+            }
+            let plan =
+                serde_json::to_vec(&json!({"v":1,"agentId":AGENT,"participants":participants}))
+                    .unwrap();
+            let plan_ref = plan_session_ref(
+                AGENT,
+                if fault == "archive_plan_unreadable" {
+                    A
+                } else {
+                    ARCHIVE
+                },
+            );
+            source.call("session.admit", json!({"sessionRef":plan_ref,"fromOffset":0,"bytes":entorhinal_catalog::hex(&plan)})).await.unwrap();
+            let label_agent = if fault == "archive_agent_mismatch" {
+                "agent_0000000000000099"
+            } else {
+                AGENT
+            };
+            source.call("cut.seal", json!({"cutId":ARCHIVE,"items":[{
+                "sessionRef":plan_ref,"stream":"reserved:entorhinal","endOffset":plan.len(),
+                "digest":entorhinal_catalog::sha256_hex(&plan)
+            }],"archive":{"ticket":TICKET,"label":{"agentId":label_agent,"name":"Agent",
+                "computerName":"Source","participants":[{"module":"display-only","format":"display/1"}]}}})).await.unwrap();
+            source
+                .call("cut.status", json!({"cutId":ARCHIVE}))
+                .await
+                .unwrap();
+            source
+                .call("cut.release", json!({"cutId":ARCHIVE}))
+                .await
+                .unwrap();
+            let participant = Arc::new(FakeParticipant::new(&["agent"], Vec::new()));
+            let daemon = FakeDaemon::new(DaemonSnapshot::new(
+                1,
+                vec![
+                    json!({"module_id":"runner","state":"running","enabled":true,"live":true,"health":"ok"}),
+                ],
+                vec![
+                    json!({"module_id":"runner","ready":true,"roles":[provider_role()],"control_ops":[],
+                    "capabilities":{"provides":["agent-data/v1"],"requires":[]}}),
+                ],
+            ));
+            let mut handler = ProjectsHandler::with_runtime("restore-driver".into(), || 1000);
+            *handler.store.lock().unwrap() = Some(store);
+            handler.health.store_ready.store(true, Ordering::Relaxed);
+            handler.health.hub_membership.store(1, Ordering::Relaxed);
+            *handler.hub_residence.lock().unwrap() = Some(Running {
+                service: hub.residence.clone(),
+                watch: tokio::spawn(std::future::pending()),
+                recovery: tokio::spawn(std::future::pending()),
+                seed: None,
+                epochs: None,
+            });
+            handler.operator_confirmer = Arc::new(Yes);
+            handler.participant_discovery = Arc::new(Discovery(daemon, participant.clone()));
+            handler.door_client = DoorClient::new(Arc::new(AlterRead(door.clone(), fault)));
+            handler.route_admissions().insert(
+                DIRECT,
+                RouteAdmission::from_bind(Some(subc_protocol::Principal::Direct), None),
+            );
+            Self {
+                hub,
+                handler,
+                participant,
+                door,
+            }
+        }
+
+        async fn admit(&self, archive: &str, key: &str) -> Result<String, HandlerError> {
+            let bytes = self
+                .handler
+                .admit_restore(
+                    json!({"agent_id":AGENT,"archive_id":archive,
+                "request_key":key,"protection":{"ticket":TICKET}}),
+                    DIRECT,
+                    Instant::now(),
+                )
+                .await?;
+            Ok(
+                serde_json::from_slice::<Value>(&bytes).unwrap()["result"]["cut_id"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            )
+        }
+
+        fn row(&self, cut: &str) -> AgentMove {
+            self.hub
+                .residence
+                .sql
+                .test_store()
+                .agent_move(cut)
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn tick(&self, cut: &str) {
+            let wake = Arc::new(MoveWake::default());
+            wake.attach_hub(Some(&self.hub.residence));
+            let worker = Worker {
+                store: Arc::downgrade(&self.hub.slot),
+                sql_operations: Arc::new(SqlOperations::default()),
+                door: self.handler.door_client.clone(),
+                discovery: self.handler.participant_discovery.clone(),
+                catalog: None,
+                health: self.handler.health.clone(),
+                clock: self.handler.clock,
+                wake,
+            };
+            Receiver::new(worker, cut.into(), self.handler.liveness.clone())
+                .tick()
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_driver_admits_checks_claims_and_restarts_at_claimed() {
+        let f = RestoreFixture::new(
+            "restore-driver-winner",
+            "restore_write_ok",
+            json!({
+                "module":"optional","optional":true,"refs":[{"refKind":"agent","ref":AGENT}]
+            }),
+            "",
+        )
+        .await;
+        let wrong = f.admit(A, "restore").await.unwrap_err();
+        assert_eq!(wrong.code, "archive_superseded");
+        assert_eq!(
+            wrong.detail,
+            Some(json!({"status":"archived","archive_id":ARCHIVE}))
+        );
+
+        let cut = f.admit(ARCHIVE, "restore").await.unwrap();
+        assert_ne!(cut, ARCHIVE);
+        assert_eq!(f.admit(ARCHIVE, "restore").await.unwrap(), cut);
+        let admitted = f.row(&cut);
+        assert_eq!(admitted.claim_version, Some(5));
+        assert_eq!(admitted.peer, B);
+        assert_eq!(admitted.plan["source_cut_id"], ARCHIVE);
+        assert_eq!(admitted.plan["from"], B);
+        assert_eq!(admitted.plan["to"], A);
+        assert_eq!(
+            admitted.request_body,
+            Some(json!({"agent_id":AGENT,"archive_id":ARCHIVE}))
+        );
+        assert!(admitted.protection_ticket.is_some());
+
+        f.tick(&cut).await;
+        let acknowledged = f.row(&cut);
+        assert!(acknowledged.protection_ticket.is_none());
+        assert!(!serde_json::to_string(&acknowledged)
+            .unwrap()
+            .contains(TICKET));
+        let takeover = f
+            .door
+            .calls()
+            .into_iter()
+            .find_map(|call| match call.request {
+                DoorRequest::Takeover(request) => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(takeover.cut_id, cut);
+        assert_eq!(takeover.archive.unwrap().archive_id, ARCHIVE);
+        f.tick(&cut).await;
+        assert_eq!(f.row(&cut).plan["participants"][1]["module_id"], "runner");
+        f.tick(&cut).await;
+        assert_eq!(f.row(&cut).step, Step::Imported);
+        assert_eq!(
+            f.row(&cut).plan["_receiver"]["restore"]["missing"],
+            json!([
+                {"module":"optional","optional":true,"reason":"absent"}
+            ])
+        );
+        f.tick(&cut).await;
+        assert_eq!(f.row(&cut).claim_take_version, Some(8));
+        let wrong_predecessor = f
+            .hub
+            .residence
+            .plan_restore(AGENT, 5, &cut, A)
+            .await
+            .unwrap_err();
+        assert_eq!(wrong_predecessor.code, "location_moved");
+        assert!(f.hub.backend.restore_write.lock().unwrap().is_none());
+        f.tick(&cut).await;
+        assert_eq!(f.row(&cut).step, Step::Claimed);
+        let (_, _, expected, body) = f.hub.backend.restore_write.lock().unwrap().clone().unwrap();
+        assert_eq!(expected, 8);
+        assert_eq!(
+            body,
+            json!({"v":1,"holder":A,"holder_ep":0,"gen":6,"writer":A,"forced":false,"cut_id":cut})
+        );
+        f.hub
+            .residence
+            .observe(
+                &f.hub.residence_entry(A, 9, body).await,
+                Instant::now() + BUDGET,
+            )
+            .await
+            .unwrap();
+
+        for expected in [Step::Activating, Step::Activated, Step::Done] {
+            f.tick(&cut).await;
+            assert_eq!(f.row(&cut).step, expected);
+        }
+        assert_eq!(f.door.restore(&cut).unwrap().phase, RestorePhase::Released);
+        let data_calls = f.participant.wire_calls();
+        for (method, source) in [
+            ("agent_data.diverged", Value::Null),
+            ("agent_data.import", json!(ARCHIVE)),
+            ("agent_data.activate", json!(ARCHIVE)),
+        ] {
+            let (_, params) = data_calls.iter().find(|(op, _)| op == method).unwrap();
+            assert_eq!(params["cutId"], cut);
+            assert_eq!(params["sourceCutId"], source, "{method}");
+        }
+        let old = f.admit(ARCHIVE, "second").await.unwrap_err();
+        assert_eq!(old.code, "archive_superseded");
+        assert_eq!(old.detail, Some(json!({"status":"held_here","holder":A})));
+    }
+
+    #[tokio::test]
+    async fn restore_driver_lost_claim_aborts_its_imports() {
+        let f = RestoreFixture::new(
+            "restore-driver-loser",
+            "hub_write_unsettled",
+            Value::Null,
+            "",
+        )
+        .await;
+        let cut = f.admit(ARCHIVE, "restore").await.unwrap();
+        for _ in 0..4 {
+            f.tick(&cut).await;
+        }
+        assert_eq!(f.row(&cut).step, Step::Imported);
+        assert_eq!(f.row(&cut).claim_take_version, Some(8));
+        assert!(!f.participant.staged().is_empty());
+        let mut winner = Record::new(B, 0, 6, false);
+        winner.cut_id = Some("20".repeat(16));
+        f.hub
+            .residence
+            .observe(
+                &f.hub.residence_entry(B, 9, json!(winner)).await,
+                Instant::now() + BUDGET,
+            )
+            .await
+            .unwrap();
+        f.tick(&cut).await;
+        f.tick(&cut).await;
+        let failed = f.row(&cut);
+        assert_eq!(failed.step, Step::Aborted);
+        assert_eq!(
+            failed.plan["_receiver"]["restore"]["failed_step"],
+            "claiming"
+        );
+        assert_eq!(failed.reason.as_deref(), Some("restore_lost"));
+        assert_eq!(failed.detail, Some(json!({"holder":B})));
+        assert!(f.participant.staged().is_empty());
+        assert_eq!(f.door.restore(&cut).unwrap().phase, RestorePhase::Aborted);
+        let calls = f.participant.wire_calls();
+        let (_, abort) = calls
+            .iter()
+            .find(|(op, _)| op == "agent_data.abort")
+            .unwrap();
+        assert_eq!(abort["sourceCutId"], ARCHIVE);
+        assert_eq!(abort["cutId"], cut);
+        assert!(!calls.iter().any(|(op, _)| op == "agent_data.activate"));
+    }
+
+    #[tokio::test]
+    async fn restore_driver_rejects_bad_author_source_label_or_plan_before_checking() {
+        for code in [
+            "cut_author_mismatch",
+            "archive_superseded",
+            "archive_agent_mismatch",
+            "archive_plan_unreadable",
+            "archive_ticket_unknown",
+        ] {
+            let f = RestoreFixture::new(code, "unexpected_write", Value::Null, code).await;
+            let cut = f.admit(ARCHIVE, "restore").await.unwrap();
+            if code == "archive_ticket_unknown" {
+                f.door
+                    .script("cut.takeover", Effect::ArchiveRefuse(code.into(), None));
+            }
+            for _ in 0..3 {
+                f.tick(&cut).await;
+            }
+            let failed = f.row(&cut);
+            assert_eq!(failed.step, Step::Aborted, "{code}: {failed:?}");
+            assert_eq!(failed.reason.as_deref(), Some(code));
+            assert_eq!(
+                failed.plan["_receiver"]["restore"]["failed_step"],
+                "taking_over"
+            );
+            assert!(failed.protection_ticket.is_none());
+            if code == "archive_plan_unreadable" {
+                assert_eq!(failed.detail, Some(json!({"reason":"missing"})));
+            }
+            assert!(f.participant.wire_calls().is_empty());
+            assert_eq!(f.hub.backend.writes.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_driver_rejects_missing_required_participant_and_divergence_before_import() {
+        for (name, diverged) in [
+            ("restore_runner_missing", None),
+            ("advanced", Some(DivergedState::Advanced)),
+            ("unknown", Some(DivergedState::Unknown)),
+        ] {
+            let missing = if diverged.is_none() {
+                json!({"module":"required","optional":false,"refs":[{"refKind":"agent","ref":AGENT}]})
+            } else {
+                Value::Null
+            };
+            let f = RestoreFixture::new(name, "unexpected_write", missing, "").await;
+            let cut = f.admit(ARCHIVE, "restore").await.unwrap();
+            if let Some(state) = diverged {
+                let reference = AgentRef::new("agent", AGENT);
+                f.participant.hold(reference.clone());
+                f.participant.set_diverged(reference, state);
+            }
+            for _ in 0..4 {
+                f.tick(&cut).await;
+            }
+            let failed = f.row(&cut);
+            assert_eq!(failed.step, Step::Aborted, "{name}: {failed:?}");
+            assert_eq!(
+                failed.plan["_receiver"]["restore"]["failed_step"],
+                "checking"
+            );
+            if name == "restore_runner_missing" {
+                assert_eq!(failed.reason.as_deref(), Some(name));
+                assert_eq!(
+                    failed.detail,
+                    Some(
+                        json!({"missing":[{"module":"required","optional":false,"reason":"absent"}]})
+                    )
+                );
+            } else {
+                assert_eq!(failed.reason.as_deref(), Some("diverged"));
+                assert_eq!(failed.detail.unwrap()["state"], name);
+            }
+            assert!(!f
+                .participant
+                .wire_calls()
+                .iter()
+                .any(|(op, _)| op == "agent_data.import"));
+            assert_eq!(f.hub.backend.writes.load(Ordering::Relaxed), 0);
+        }
     }
 }
 

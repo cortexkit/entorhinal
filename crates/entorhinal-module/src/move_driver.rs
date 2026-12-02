@@ -518,9 +518,6 @@ impl ProjectsHandler {
                     };
                     let _ = worker.gauges().await;
                     for row in rows {
-                        if row.kind == Some(MoveKind::Restore) {
-                            continue;
-                        }
                         let owner = (row.cut_id.clone(), false);
                         if owners.acquire(owner.clone()) {
                             let worker = worker.clone();
@@ -531,7 +528,7 @@ impl ProjectsHandler {
                                     (None, MoveSide::Source) => {
                                         Source::new(worker, cut.clone()).run().await
                                     }
-                                    (None, MoveSide::Receiver) => {
+                                    (None, MoveSide::Receiver) | (Some(MoveKind::Restore), _) => {
                                         Receiver::new(worker, cut.clone(), liveness).run().await
                                     }
                                     (Some(MoveKind::Archive), _) => {
@@ -545,7 +542,6 @@ impl ProjectsHandler {
                                         }
                                         Source::new(worker, cut.clone()).run().await;
                                     }
-                                    (Some(MoveKind::Restore), _) => {}
                                 }
                                 (cut, false)
                             });

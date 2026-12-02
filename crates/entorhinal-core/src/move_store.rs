@@ -841,6 +841,14 @@ impl RegistryStore {
     /// cut_id already has a checkpoint, return it unchanged so an inbox poll
     /// after a crash cannot insert a second receiver row for the same move.
     pub fn admit_received_move(&self, row: &AgentMove) -> Result<AgentMove, AgentMutationError> {
+        self.admit_received_move_at(row, row.created_at_ms)
+    }
+
+    pub fn admit_received_move_at(
+        &self,
+        row: &AgentMove,
+        hold_clock_ms: i64,
+    ) -> Result<AgentMove, AgentMutationError> {
         let outcome = self.with_where_move_changes(|tx| {
             let check = || -> Result<AgentMove, AgentMutationError> {
                 if row.side != MoveSide::Receiver
@@ -860,7 +868,51 @@ impl RegistryStore {
                     )
                     .optional()?
                 {
+                    if row.kind == Some(MoveKind::Restore)
+                        && (row.request_key.is_none()
+                            || row.request_key != existing.request_key
+                            || !existing.replays(row.kind, row.request_body.as_ref()))
+                    {
+                        return Err(crate::session_refusal(
+                            "request_key_reused",
+                            "restore cut belongs to a different move request",
+                            None,
+                        ));
+                    }
                     return Ok(existing);
+                }
+                if row.kind == Some(MoveKind::Restore) {
+                    if row.step != MoveStep::PickedUp
+                        || row.request_key.is_none()
+                        || row.request_body.is_none()
+                    {
+                        return Err(crate::session_refusal(
+                            "invalid_request",
+                            "invalid restore checkpoint",
+                            None,
+                        ));
+                    }
+                    let existing = tx
+                        .query_row(
+                            &format!("SELECT {MOVE_COLUMNS} FROM agent_move WHERE request_key=?1"),
+                            [&row.request_key],
+                            AgentMove::from_row,
+                        )
+                        .optional()?;
+                    if let Some(existing) = existing {
+                        return if existing.replays(row.kind, row.request_body.as_ref()) {
+                            Ok(existing)
+                        } else {
+                            Err(crate::session_refusal(
+                                "request_key_reused",
+                                "request key belongs to a different move request",
+                                None,
+                            ))
+                        };
+                    }
+                    if crate::hub_move::active_hold(tx, hold_clock_ms)?.is_some() {
+                        return Err(crate::session_refusal("hub_moving", "hub is moving", None));
+                    }
                 }
                 {
                     let open = open_moves(tx)?;
@@ -915,10 +967,10 @@ impl RegistryStore {
             let current = load_move(tx, &row.cut_id)?;
             let starts_activation =
                 row.step == MoveStep::Activating && current.step == MoveStep::Claimed;
-            let starts_archive_swap = current.kind == Some(MoveKind::Archive)
+            let starts_residence_swap = current.kind.is_some()
                 && current.claim_take_body.is_none()
                 && row.claim_take_body.is_some();
-            if current.abort_requested.is_some() && (starts_activation || starts_archive_swap) {
+            if current.abort_requested.is_some() && (starts_activation || starts_residence_swap) {
                 return Ok(current);
             }
             let mut next = row.clone();
@@ -1821,6 +1873,58 @@ mod tests {
         assert_eq!(saved, accepted);
         assert!(saved.claim_take_body.is_none());
         assert_eq!(f.store.agent_move("cut").unwrap(), Some(accepted));
+    }
+
+    #[test]
+    fn restore_swap_start_cannot_overwrite_an_accepted_abort() {
+        let f = Fixture::new();
+        let mut row = checkpoint("cut", MoveSide::Receiver);
+        row.kind = Some(MoveKind::Restore);
+        row.step = MoveStep::Imported;
+        row.archive_id = Some("aa".repeat(16));
+        row.abort_requested = None;
+        row.claim_take_body = None;
+        row.claim_take_version = None;
+        f.store.insert_agent_move(&row).unwrap();
+        let cancelled = f.store.request_agent_move_abort("cut", 99).unwrap();
+        row.claim_take_body = Some(json!({"holder":"self","cut_id":"cut"}));
+        row.claim_take_version = Some(3);
+        assert_eq!(
+            f.store.checkpoint_agent_move(&row, false).unwrap(),
+            cancelled
+        );
+        assert_eq!(f.store.agent_move("cut").unwrap(), Some(cancelled));
+    }
+
+    #[test]
+    fn restore_receiver_admission_replays_only_same_kind_and_body_before_open_check() {
+        let f = Fixture::new();
+        let mut row = checkpoint("restore", MoveSide::Receiver);
+        row.kind = Some(MoveKind::Restore);
+        row.request_body = Some(json!({"agent_id":"agent-1","archive_id":"aa".repeat(16)}));
+        row.archive_id = Some("aa".repeat(16));
+        f.store.admit_received_move_at(&row, 0).unwrap();
+        let mut replay = row.clone();
+        replay.cut_id = "new-cut".into();
+        assert_eq!(f.store.admit_received_move_at(&replay, 0).unwrap(), row);
+        replay.request_body = Some(json!({"agent_id":"agent-1","archive_id":"bb".repeat(16)}));
+        assert_eq!(
+            f.store.admit_received_move_at(&replay, 0).unwrap_err().code,
+            "request_key_reused"
+        );
+        assert_eq!(
+            f.store
+                .admit_agent_move_at(&replay, &[], 0)
+                .unwrap_err()
+                .code,
+            "invalid_request"
+        );
+        replay.request_key = Some("new-key".into());
+        assert_eq!(
+            f.store.admit_received_move_at(&replay, 0).unwrap_err().code,
+            "move_in_progress"
+        );
+        assert!(f.store.agent_move("new-cut").unwrap().is_none());
     }
 
     #[test]

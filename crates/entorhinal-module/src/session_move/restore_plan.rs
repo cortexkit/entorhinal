@@ -16,7 +16,7 @@
 //! the cut the archive was sealed under (see [`read_restore_plan`]).
 use super::{private_dir, unavailable, unhex, SessionMove, CALL_CAP, STREAM};
 use crate::{
-    door_client::{CutItem, CutRequest as DoorCut, DoorClient},
+    door_client::{CutItem, CutRequest as DoorCut, DoorClient, DoorError},
     HandlerError,
 };
 use entorhinal_catalog::sha256_hex;
@@ -248,6 +248,25 @@ fn unreadable(reason: &str, message: impl Into<String>) -> HandlerError {
     error
 }
 
+fn read_failure(error: DoorError) -> HandlerError {
+    if error.retryable()
+        || matches!(
+            error.code(),
+            "cut_not_ready"
+                | "cut_import_pending"
+                | "cut_takeover_incomplete"
+                | "cut_not_published"
+        )
+    {
+        unavailable(error)
+    } else {
+        unreadable(
+            "read_differs",
+            "engram could not read the sealed restore plan",
+        )
+    }
+}
+
 /// Read the restore plan sealed into the archive behind `restore_cut`.
 ///
 /// `source_cut` is the cut the archive was sealed under: the plan item's
@@ -256,7 +275,6 @@ fn unreadable(reason: &str, message: impl Into<String>) -> HandlerError {
 /// `unavailable`, which a caller retries; a file whose plan is missing,
 /// differs from its sealed digest or doesn't decode is
 /// `archive_plan_unreadable`, with `detail.reason` saying which.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn read_restore_plan(
     door: &DoorClient,
     restore_cut: &str,
@@ -268,7 +286,17 @@ pub(crate) async fn read_restore_plan(
             cut_id: restore_cut.into(),
         })
         .await
-        .map_err(unavailable)?;
+        .map_err(read_failure)?;
+    // Archive restore cuts have no hub author. Engram reports the archive ID
+    // on the cut-bound session read, not in the cut manifest reply.
+    const RESTORE_AUTHOR: &str = "00000000000000000000000000000000";
+    if read.author != RESTORE_AUTHOR {
+        return Err(HandlerError {
+            code: "cut_author_mismatch".into(),
+            message: "the restore cut has a hub author".into(),
+            detail: Some(json!({"author":read.author,"expected_author":RESTORE_AUTHOR})),
+        });
+    }
     let wanted = plan_session_ref(agent, source_cut);
     let item = read
         .items
@@ -288,7 +316,14 @@ pub(crate) async fn read_restore_plan(
                 "limit":item.end_offset,"cutId":restore_cut}),
         )
         .await
-        .map_err(unavailable)?;
+        .map_err(read_failure)?;
+    if reply["sourceCutId"].as_str() != Some(source_cut) {
+        return Err(HandlerError {
+            code: "archive_superseded".into(),
+            message: "the restored stream is not from the admitted archive".into(),
+            detail: Some(json!({"archive_id":source_cut,"source_cut_id":reply["sourceCutId"]})),
+        });
+    }
     if reply["fromOffset"].as_u64() != Some(0)
         || reply["endOffset"].as_u64() != Some(item.end_offset)
         || reply["streamEnd"].as_u64() != Some(item.end_offset)

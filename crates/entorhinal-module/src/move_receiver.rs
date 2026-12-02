@@ -17,7 +17,7 @@ use cortexkit_role_agent_data::errors::DriverAction;
 use cortexkit_role_agent_data::{busy::BusyState, diverged::DivergedState};
 use entorhinal_core::{
     move_record::{self as wire, MoveReason, MoveRecord, MoveRecordState as State},
-    move_store::{AgentMove, MoveSide, MoveStep as Step},
+    move_store::{AgentMove, MoveKind, MoveSide, MoveStep as Step},
     session_carry::{is_binding_ref_kind, CarriedBinding, CarriedInstall, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
@@ -31,6 +31,7 @@ use std::{
 use subc_client_rs::{CatalogList, SupervisorListResponse};
 
 mod hub;
+mod restore;
 
 fn error(code: &str) -> HandlerError {
     HandlerError::new(code, code)
@@ -154,6 +155,8 @@ struct Progress {
     /// bytes they had before this field existed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     dropped: BTreeMap<String, ImportDrops>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restore: Option<restore::Progress>,
 }
 /// One participant's reported drops: `sessionRef` to reason to count.
 type ImportDrops = BTreeMap<String, BTreeMap<String, u64>>;
@@ -528,6 +531,21 @@ impl Receiver {
                 .map_err(|_| Failure::hold("invalid_cut_id", json!({"op":"plan.read"})))?,
         ))
     }
+
+    fn data_request(
+        &self,
+        row: &AgentMove,
+        p: &wire::MoveParticipant,
+    ) -> Result<CutRequest, Failure> {
+        let mut request = self.request(p)?;
+        if row.kind == Some(MoveKind::Restore) {
+            request.source_cut_id = Some(
+                cortexkit_role_agent_data::refs::CutId::new(restore::source_cut(row)?.to_owned())
+                    .map_err(|_| Failure::hold("invalid_cut_id", Value::Null))?,
+            );
+        }
+        Ok(request)
+    }
     fn step(row: &mut AgentMove, progress: &mut Progress, step: Step) {
         row.step = step;
         row.attempts = 0;
@@ -540,6 +558,9 @@ impl Receiver {
         let mut row = self.worker.row(&self.cut).await?;
         if row.step.is_terminal() {
             return Ok(None);
+        }
+        if row.kind == Some(MoveKind::Restore) {
+            return self.tick_restore(row).await;
         }
         let mut plan_value = row.plan.clone();
         // Release metadata is local bookkeeping, never part of the shared plan.
@@ -763,48 +784,53 @@ impl Receiver {
         }
         self.catalog_preflight(plan).await?;
         let (supervisor, catalog) = self.discovery_lists().await?;
-        // The source plans every module that declares agent data, even one with
-        // no data for this agent. A module that is not on this machine at all cannot
-        // hold local data for the agent. Skip an optional module or one that
-        // carries no data for the rest of the move. Decide once and persist the set:
-        // later steps and restarts must not call a module this machine never checked.
-        // A configured but disabled or warming module is not absent: it may still
-        // keep data on disk, so the move holds below until it is enabled and
-        // its fork check (agent_data.diverged) can run.
-        self.decide_skipped_absent(row, plan, progress, &supervisor, &catalog)
-            .await?;
-        for p in called(plan, progress) {
-            let configured = supervisor
-                .modules
-                .iter()
-                .find(|m| m.module_id == p.module_id);
-            let registered = catalog.modules.iter().find(|m| m.module_id == p.module_id);
-            if configured.is_none() && registered.is_none() {
-                return Err(Failure::abort(
-                    MoveReason::ReceiverPrecondition,
-                    json!({"code":"participant_unavailable","module_id":p.module_id,"absent":true}),
-                ));
-            }
-            if !configured.is_some_and(|m| m.enabled) || !registered.is_some_and(|m| m.ready) {
-                return Err(Failure::hold(
-                    "participant_unavailable",
-                    json!({"module_id":p.module_id,"state":configured.map(|m| &m.state),"not_ready":registered.and_then(|m| m.not_ready.as_ref())}),
-                ));
-            }
-            let client = self.client(&p.module_id).await?;
-            let description = client
-                .describe()
-                .await
-                .map_err(|e| Failure::participant(&p.module_id, "agent_data.describe", e))?;
-            if let Some(r) = p
-                .refs
-                .iter()
-                .find(|r| !description.ref_kinds.contains(&r.ref_kind))
-            {
-                return Err(Failure::abort(
-                    MoveReason::ReceiverPrecondition,
-                    json!({"code":"participant_unavailable","module_id":p.module_id,"ref_kind":r.ref_kind}),
-                ));
+        if row.kind == Some(MoveKind::Restore) {
+            self.check_restore_participants(row, plan, progress, &supervisor, &catalog)
+                .await?;
+        } else {
+            // The source plans every module that declares agent data, even one with
+            // no data for this agent. A module that is not on this machine at all cannot
+            // hold local data for the agent. Skip an optional module or one that
+            // carries no data for the rest of the move. Decide once and persist the set:
+            // later steps and restarts must not call a module this machine never checked.
+            // A configured but disabled or warming module is not absent: it may still
+            // keep data on disk, so the move holds below until it is enabled and
+            // its fork check (agent_data.diverged) can run.
+            self.decide_skipped_absent(row, plan, progress, &supervisor, &catalog)
+                .await?;
+            for p in called(plan, progress) {
+                let configured = supervisor
+                    .modules
+                    .iter()
+                    .find(|m| m.module_id == p.module_id);
+                let registered = catalog.modules.iter().find(|m| m.module_id == p.module_id);
+                if configured.is_none() && registered.is_none() {
+                    return Err(Failure::abort(
+                        MoveReason::ReceiverPrecondition,
+                        json!({"code":"participant_unavailable","module_id":p.module_id,"absent":true}),
+                    ));
+                }
+                if !configured.is_some_and(|m| m.enabled) || !registered.is_some_and(|m| m.ready) {
+                    return Err(Failure::hold(
+                        "participant_unavailable",
+                        json!({"module_id":p.module_id,"state":configured.map(|m| &m.state),"not_ready":registered.and_then(|m| m.not_ready.as_ref())}),
+                    ));
+                }
+                let client = self.client(&p.module_id).await?;
+                let description = client
+                    .describe()
+                    .await
+                    .map_err(|e| Failure::participant(&p.module_id, "agent_data.describe", e))?;
+                if let Some(r) = p
+                    .refs
+                    .iter()
+                    .find(|r| !description.ref_kinds.contains(&r.ref_kind))
+                {
+                    return Err(Failure::abort(
+                        MoveReason::ReceiverPrecondition,
+                        json!({"code":"participant_unavailable","module_id":p.module_id,"ref_kind":r.ref_kind}),
+                    ));
+                }
             }
         }
         let id = plan.agent_id.clone();
@@ -1036,11 +1062,11 @@ impl Receiver {
             match pending.op.as_str() {
                 "agent_data.import" => {
                     let reply = client
-                        .import(&self.request(p)?)
+                        .import(&self.data_request(row, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
                     progress.record_drops(&p.module_id, &reply);
-                    if progress.hub_items.is_some() {
+                    if progress.hub_items.is_some() || row.kind == Some(MoveKind::Restore) {
                         progress.hub_imported.push(p.module_id.clone());
                     }
                 }
@@ -1052,17 +1078,19 @@ impl Receiver {
                 }
                 "agent_data.abort" => {
                     client
-                        .abort(&self.request(p)?)
+                        .abort(&self.data_request(row, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
                     progress.aborted.push(p.module_id.clone());
                 }
                 "agent_data.activate" => {
                     client
-                        .activate(&self.request(p)?)
+                        .activate(&self.data_request(row, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
-                    if progress.hub_decision == Some(Decision::Activate) {
+                    if progress.hub_decision == Some(Decision::Activate)
+                        || row.kind == Some(MoveKind::Restore)
+                    {
                         progress.hub_activated.push(p.module_id.clone());
                     }
                 }
@@ -1073,6 +1101,154 @@ impl Receiver {
         }
         Ok(())
     }
+    async fn check_diverged(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &MoveRecord,
+        progress: &mut Progress,
+    ) -> Result<(), Failure> {
+        for p in called(plan, progress) {
+            if progress.hub_imported.contains(&p.module_id) {
+                continue;
+            }
+            let client = self.client(&p.module_id).await?;
+            progress.pending = Some(PendingCall {
+                module: p.module_id.clone(),
+                op: "agent_data.diverged".into(),
+            });
+            if !progress.touched.contains(&p.module_id) {
+                progress.touched.push(p.module_id.clone());
+            }
+            self.save(row, progress).await?;
+            if row.kind == Some(MoveKind::Restore) && row.abort_requested.is_some() {
+                progress.pending = None;
+                return self.save(row, progress).await;
+            }
+            let answer = client.diverged(&self.request(p)?).await;
+            if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
+                progress.pending = None;
+                self.save(row, progress).await?;
+            }
+            let answer =
+                answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.diverged", e))?;
+            if let Some((reference, r)) =
+                p.refs.iter().zip(&answer.refs).find(|(_, r)| {
+                    matches!(r.state, DivergedState::Advanced | DivergedState::Unknown)
+                })
+            {
+                // Preserve the participant's validated reason beside the ref.
+                let mut detail =
+                    json!({"module_id":p.module_id,"ref":reference.reference,"state":r.state});
+                if let Some(reason) = &r.reason {
+                    detail["reason"] = json!(reason);
+                }
+                return Err(Failure::abort(MoveReason::Diverged, detail));
+            }
+        }
+        Ok(())
+    }
+
+    async fn import_participants(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &MoveRecord,
+        progress: &mut Progress,
+    ) -> Result<(), Failure> {
+        for p in called(plan, progress) {
+            if progress.hub_imported.contains(&p.module_id) {
+                continue;
+            }
+            let client = self.client(&p.module_id).await?;
+            progress.pending = Some(PendingCall {
+                module: p.module_id.clone(),
+                op: "agent_data.import".into(),
+            });
+            self.save(row, progress).await?;
+            if row.kind == Some(MoveKind::Restore) && row.abort_requested.is_some() {
+                progress.pending = None;
+                return self.save(row, progress).await;
+            }
+            let answer = client.import(&self.data_request(row, p)?).await;
+            // Drops are durable before the receiver goes on to the next participant.
+            if let Ok(reply) = &answer {
+                progress.record_drops(&p.module_id, reply);
+                progress.hub_imported.push(p.module_id.clone());
+            }
+            if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
+                progress.pending = None;
+                self.save(row, progress).await?;
+            }
+            answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.import", e))?;
+        }
+        // Every binding the source carried must be one the plan names.
+        self.carried_bindings(plan).await?;
+        Self::step(row, progress, Step::Imported);
+        self.save(row, progress).await
+    }
+
+    async fn activate_participants(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &MoveRecord,
+        progress: &mut Progress,
+    ) -> Result<(), Failure> {
+        self.settle_pending(row, plan, progress).await?;
+        for p in called(plan, progress) {
+            if progress.hub_activated.contains(&p.module_id) {
+                continue;
+            }
+            let client = self.client(&p.module_id).await?;
+            progress.pending = Some(PendingCall {
+                module: p.module_id.clone(),
+                op: "agent_data.activate".into(),
+            });
+            self.save(row, progress).await?;
+            let answer = client.activate(&self.data_request(row, p)?).await;
+            if answer.is_ok() {
+                progress.hub_activated.push(p.module_id.clone());
+            }
+            if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
+                progress.pending = None;
+                self.save(row, progress).await?;
+            }
+            answer.map_err(|e| Failure::participant(&p.module_id, "agent_data.activate", e))?;
+        }
+        Ok(())
+    }
+
+    async fn install_bindings(
+        &self,
+        row: &mut AgentMove,
+        plan: &MoveRecord,
+        progress: &mut Progress,
+    ) -> Result<(), Failure> {
+        let mut next = row.clone();
+        let mut activated_progress = progress.clone();
+        Self::step(&mut next, &mut activated_progress, Step::Activated);
+        next.activated_at_ms = Some((self.worker.clock)());
+        next.updated_at_ms = (self.worker.clock)();
+        next.plan["_receiver"] = serde_json::to_value(&activated_progress)
+            .map_err(|e| Failure::hold("plan_malformed", json!({"error":e.to_string()})))?;
+        let refs = plan
+            .participants
+            .iter()
+            .flat_map(|p| p.refs.clone())
+            .filter(|r| is_binding_ref_kind(&r.ref_kind))
+            .collect::<Vec<_>>();
+        let carried = self.carried_bindings(plan).await?;
+        let (activated, installed) = self
+            .worker
+            .sql(move |s| Ok(s.activate_agent_move_carrying(&next, &refs, &carried)))
+            .await?
+            .map_err(HandlerError::from)?;
+        *row = activated;
+        self.count_installed(installed);
+        *progress = activated_progress;
+        self.worker.gauges().await?;
+        self.worker.wake.notify_one();
+        Ok(())
+    }
+
     async fn advance(
         &mut self,
         row: &mut AgentMove,
@@ -1086,73 +1262,13 @@ impl Receiver {
             Step::PickedUp => {
                 self.settle_pending(row, plan, progress).await?;
                 self.preconditions(row, plan, progress).await?;
-                for p in called(plan, progress) {
-                    if progress.hub_imported.contains(&p.module_id) {
-                        continue;
-                    }
-                    let client = self.client(&p.module_id).await?;
-                    progress.pending = Some(PendingCall {
-                        module: p.module_id.clone(),
-                        op: "agent_data.diverged".into(),
-                    });
-                    if !progress.touched.contains(&p.module_id) {
-                        progress.touched.push(p.module_id.clone());
-                    }
-                    self.save(row, progress).await?;
-                    let answer = client.diverged(&self.request(p)?).await;
-                    if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
-                        progress.pending = None;
-                        self.save(row, progress).await?;
-                    }
-                    let answer = answer.map_err(|e| {
-                        Failure::participant(&p.module_id, "agent_data.diverged", e)
-                    })?;
-                    if let Some((reference, r)) = p.refs.iter().zip(&answer.refs).find(|(_, r)| {
-                        matches!(r.state, DivergedState::Advanced | DivergedState::Unknown)
-                    }) {
-                        // Preserve the participant's validated reason in the checkpoint and shared abort detail
-                        // so either machine can show it beside the participant and ref.
-                        let mut detail = json!({"module_id":p.module_id,"ref":reference.reference,"state":r.state});
-                        if let Some(reason) = &r.reason {
-                            detail["reason"] = json!(reason);
-                        }
-                        return Err(Failure::abort(MoveReason::Diverged, detail));
-                    }
-                }
+                self.check_diverged(row, plan, progress).await?;
                 // Diverged asks each participant whether this machine has data past
                 // the cut. A host can write while that call is in flight, so recheck
                 // session-binding ownership and active local writers before import.
                 self.local_writers(plan, progress).await?;
                 self.catalog_preflight(plan).await?;
-                for p in called(plan, progress) {
-                    if progress.hub_imported.contains(&p.module_id) {
-                        continue;
-                    }
-                    let client = self.client(&p.module_id).await?;
-                    progress.pending = Some(PendingCall {
-                        module: p.module_id.clone(),
-                        op: "agent_data.import".into(),
-                    });
-                    self.save(row, progress).await?;
-                    let answer = client.import(&self.request(p)?).await;
-                    // Saved with the cleared pending call below, so the drops a
-                    // reply reports are durable before the move goes on.
-                    if let Ok(reply) = &answer {
-                        progress.record_drops(&p.module_id, reply);
-                        progress.hub_imported.push(p.module_id.clone());
-                    }
-                    if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
-                        progress.pending = None;
-                        self.save(row, progress).await?;
-                    }
-                    answer
-                        .map_err(|e| Failure::participant(&p.module_id, "agent_data.import", e))?;
-                }
-                // Before the claim moves: every binding the source carried
-                // must be one the move names.
-                self.carried_bindings(plan).await?;
-                Self::step(row, progress, Step::Imported);
-                self.save(row, progress).await?;
+                self.import_participants(row, plan, progress).await?;
             }
             Step::Imported => {
                 self.catalog_preflight(plan).await?;
@@ -1173,29 +1289,7 @@ impl Receiver {
                 self.save(row, progress).await?;
             }
             Step::Activating => {
-                self.settle_pending(row, plan, progress).await?;
-                for p in called(plan, progress) {
-                    if progress.hub_activated.contains(&p.module_id) {
-                        continue;
-                    }
-                    let client = self.client(&p.module_id).await?;
-                    progress.pending = Some(PendingCall {
-                        module: p.module_id.clone(),
-                        op: "agent_data.activate".into(),
-                    });
-                    self.save(row, progress).await?;
-                    let answer = client.activate(&self.request(p)?).await;
-                    if answer.is_ok() {
-                        progress.hub_activated.push(p.module_id.clone());
-                    }
-                    if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
-                        progress.pending = None;
-                        self.save(row, progress).await?;
-                    }
-                    answer.map_err(|e| {
-                        Failure::participant(&p.module_id, "agent_data.activate", e)
-                    })?;
-                }
+                self.activate_participants(row, plan, progress).await?;
                 // Resend activation even if its CAS landed before a crash. The
                 // pinned participant operations are idempotent for this cut.
                 if observed.state == State::Claimed {
@@ -1208,30 +1302,7 @@ impl Receiver {
                         json!({"state":observed.state}),
                     ));
                 }
-                let mut next = row.clone();
-                let mut activated_progress = progress.clone();
-                Self::step(&mut next, &mut activated_progress, Step::Activated);
-                next.activated_at_ms = Some((self.worker.clock)());
-                next.updated_at_ms = (self.worker.clock)();
-                next.plan["_receiver"] = serde_json::to_value(&activated_progress)
-                    .map_err(|e| Failure::hold("plan_malformed", json!({"error":e.to_string()})))?;
-                let refs = plan
-                    .participants
-                    .iter()
-                    .flat_map(|p| p.refs.clone())
-                    .filter(|r| is_binding_ref_kind(&r.ref_kind))
-                    .collect::<Vec<_>>();
-                let carried = self.carried_bindings(plan).await?;
-                let (activated, installed) = self
-                    .worker
-                    .sql(move |s| Ok(s.activate_agent_move_carrying(&next, &refs, &carried)))
-                    .await?
-                    .map_err(HandlerError::from)?;
-                *row = activated;
-                self.count_installed(installed);
-                *progress = activated_progress;
-                self.worker.gauges().await?;
-                self.worker.wake.notify_one();
+                self.install_bindings(row, plan, progress).await?;
             }
             _ => {}
         }
@@ -1256,6 +1327,19 @@ impl Receiver {
             .ok_or_else(|| Failure::hold("abort_request_missing", Value::Null))?;
         row.reason = request["reason"].as_str().map(str::to_owned);
         row.detail = request.get("detail").filter(|d| !d.is_null()).cloned();
+        self.abort_participants(row, plan, progress).await?;
+        // Discard participant staging before clearing the door's write block.
+        self.abort_hub_cut().await?;
+        Self::step(row, progress, Step::Aborted);
+        self.save(row, progress).await
+    }
+
+    async fn abort_participants(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &MoveRecord,
+        progress: &mut Progress,
+    ) -> Result<(), Failure> {
         for p in called(plan, progress) {
             if progress.aborted.contains(&p.module_id) || !progress.touched.contains(&p.module_id) {
                 continue;
@@ -1285,19 +1369,14 @@ impl Receiver {
             });
             self.save(row, progress).await?;
             client
-                .abort(&self.request(p)?)
+                .abort(&self.data_request(row, p)?)
                 .await
                 .map_err(|e| Failure::participant(&p.module_id, "agent_data.abort", e))?;
             progress.pending = None;
             progress.aborted.push(p.module_id.clone());
             self.save(row, progress).await?;
         }
-        // Discard participant staging before asking engram to clear its
-        // write block and release its reservation. After a crash, repeat
-        // the idempotent door call, not the checkpointed participant aborts.
-        self.abort_hub_cut().await?;
-        Self::step(row, progress, Step::Aborted);
-        self.save(row, progress).await
+        Ok(())
     }
 }
 

@@ -1826,8 +1826,15 @@ impl ProjectsHandler {
                 self.move_wake.notify_one();
             }
             result
-        } else if request.method == archive_ops::ARCHIVE {
-            let result = self.admit_archive(request.params, key, received).await;
+        } else if matches!(
+            request.method.as_str(),
+            archive_ops::ARCHIVE | archive_ops::RESTORE
+        ) {
+            let result = if request.method == archive_ops::RESTORE {
+                self.admit_restore(request.params, key, received).await
+            } else {
+                self.admit_archive(request.params, key, received).await
+            };
             if result.is_ok() {
                 self.start_move_driver();
                 self.move_wake.notify_one();
@@ -1835,7 +1842,7 @@ impl ProjectsHandler {
             result
         } else if matches!(
             request.method.as_str(),
-            archive_ops::RESTORE | archive_ops::ARCHIVE_CANCEL | archive_ops::RESTORE_CANCEL
+            archive_ops::ARCHIVE_CANCEL | archive_ops::RESTORE_CANCEL
         ) {
             let admission = self.admission_for(key);
             refuse_flow_write(&request.method, admission.flow_id.as_deref()).and_then(|_| {
@@ -2934,7 +2941,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, "Take a role from Direct with operator confirmation and an idempotent request id.")
             })).chain(std::iter::once(hub_residence::TAKE).map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, "Take an agent held on a removed computer, with Direct operator confirmation.")
-            })).chain([move_admission::MOVE, archive_ops::ARCHIVE].into_iter().map(|method| {
+            })).chain([move_admission::MOVE, archive_ops::ARCHIVE, archive_ops::RESTORE].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD]).map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
@@ -3090,6 +3097,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.refresh_claims" => "Refresh live agents' claim records from engram without waiting for the shared-log writer.",
         "agent.move" => "Admit an idle agent move to a named member, with Direct confirmation, an orchestrator relay or enabled lid-close moves.",
         archive_ops::ARCHIVE => "Admit an archive with Direct confirmation or an orchestrator relay, waiting for a running turn to end.",
+        archive_ops::RESTORE => "Restore an archived agent with Direct confirmation or an orchestrator relay.",
         "agent.move_status" => "Read a local move checkpoint, holds, warnings and diagnostics without calling a participant or engram.",
         "agent.move_refs" => "Read the frozen session references carried by a local move, excluding synthetic participant references.",
         "agent.moves" => "Read open local moves followed by the last 32 finished moves, including warnings and diagnostics.",

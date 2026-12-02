@@ -16,7 +16,7 @@ use super::{
     HandlerError, LivenessState, ProjectsHandler, RouteKey, SessionKey,
 };
 use entorhinal_core::{
-    agent::{self, AgentAvatar},
+    agent::{self, AgentAvatar, AgentRow},
     claim_cache::AgentWhere,
     move_record::{MoveParticipant, MoveRef},
     move_store::{AgentMove, MoveKind, MoveSide, MoveStep, ProtectionTicket},
@@ -54,6 +54,24 @@ struct Request {
 #[serde(deny_unknown_fields)]
 struct Protection {
     ticket: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RestoreRequest {
+    agent_id: String,
+    archive_id: String,
+    request_key: String,
+    protection: Option<Protection>,
+}
+
+#[derive(PartialEq, Eq)]
+struct RestoreSnapshot {
+    agent: AgentRow,
+    own: String,
+    writer: String,
+    generation: i64,
+    source_cut: String,
 }
 
 #[derive(PartialEq, Eq)]
@@ -119,7 +137,51 @@ fn stale() -> HandlerError {
     )
 }
 
+fn restore_location(location: &AgentWhere, archive: &str) -> Result<(), HandlerError> {
+    if location.stale {
+        return Err(claim_unavailable());
+    }
+    if location.archive_id.as_deref() == Some(archive)
+        && location.cut_id.as_deref() == Some(archive)
+    {
+        return Ok(());
+    }
+    let mut detail = json!({"status":location.status});
+    if let Some(holder) = &location.holder {
+        detail["holder"] = json!(holder);
+    }
+    if let Some(archive_id) = &location.archive_id {
+        detail["archive_id"] = json!(archive_id);
+    }
+    Err(HandlerError {
+        code: "archive_superseded".into(),
+        message: "the requested archive is not the agent's current residence".into(),
+        detail: Some(detail),
+    })
+}
+
 impl ProjectsHandler {
+    async fn archive_admission(&self, method: &str, key: RouteKey) -> Result<bool, HandlerError> {
+        let admission = self.admission_for(key);
+        super::refuse_flow_write(method, admission.flow_id.as_deref())?;
+        if admission.principal == Some(Principal::Direct) {
+            return Ok(true);
+        }
+        if matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id != "engram")
+            && self.move_orchestrator(&admission).await
+        {
+            return Ok(false);
+        }
+        Err(HandlerError::new(
+            "caller_forbidden",
+            if method == RESTORE {
+                "caller cannot restore agents"
+            } else {
+                "caller cannot archive agents"
+            },
+        ))
+    }
+
     async fn archive_snapshot(
         &self,
         received: Instant,
@@ -227,17 +289,7 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        let admission = self.admission_for(key);
-        super::refuse_flow_write(ARCHIVE, admission.flow_id.as_deref())?;
-        let direct = admission.principal == Some(Principal::Direct);
-        let relay = matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id != "engram")
-            && self.move_orchestrator(&admission).await;
-        if !direct && !relay {
-            return Err(HandlerError::new(
-                "caller_forbidden",
-                "caller cannot archive agents",
-            ));
-        }
+        let direct = self.archive_admission(ARCHIVE, key).await?;
         // Never echo a malformed protection value in a decode error.
         if params.get("protection").is_some_and(Value::is_null) {
             return Err(HandlerError::new(
@@ -261,7 +313,7 @@ impl ProjectsHandler {
         }
         let body = json!({"agent_id":request.agent_id});
         if let Some(row) = self
-            .archive_replay(received, &request.request_key, &body)
+            .archive_replay(received, &request.request_key, MoveKind::Archive, &body)
             .await?
         {
             return encode_result(json!({"cut_id":row.cut_id}));
@@ -272,7 +324,7 @@ impl ProjectsHandler {
         if let Err(error) = self.move_open_check(received, &request.agent_id).await {
             if error.code == "move_in_progress" {
                 if let Some(row) = self
-                    .archive_replay(received, &request.request_key, &body)
+                    .archive_replay(received, &request.request_key, MoveKind::Archive, &body)
                     .await?
                 {
                     return encode_result(json!({"cut_id":row.cut_id}));
@@ -391,10 +443,190 @@ impl ProjectsHandler {
         encode_result(json!({"cut_id":row.cut_id}))
     }
 
+    fn restore_snapshot(
+        &self,
+        agent_id: &str,
+        archive_id: &str,
+    ) -> Result<RestoreSnapshot, HandlerError> {
+        let store = self.with_store(|store| Ok(store.clone()))?;
+        let agent = store
+            .agent_row(agent_id)?
+            .ok_or_else(|| HandlerError::new("unknown_agent", "unknown agent"))?;
+        if let Some(gone) = agent.gone() {
+            return Err(HandlerError {
+                code: "gone".into(),
+                message: "agent is gone".into(),
+                detail: Some(gone),
+            });
+        }
+        let hub = self
+            .residence()
+            .filter(|_| self.hub_backend_selected())
+            .ok_or_else(claim_unavailable)?;
+        let location = hub.with_context(|context| store.hub_agent_where(agent_id, context))?;
+        restore_location(&location, archive_id)?;
+        let writer = hub
+            .restore_writer(&store, agent_id, location.epoch, archive_id)
+            .map_err(|error| {
+                if error.code == "hub_not_ready" {
+                    claim_unavailable()
+                } else {
+                    error
+                }
+            })?;
+        Ok(RestoreSnapshot {
+            agent,
+            own: hub.move_box().into(),
+            writer,
+            generation: location.epoch,
+            source_cut: location.cut_id.ok_or_else(claim_unavailable)?,
+        })
+    }
+
+    pub(super) async fn admit_restore(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let direct = self.archive_admission(RESTORE, key).await?;
+        let invalid = || HandlerError::new("invalid_request", "invalid restore request");
+        if params.get("protection").is_some_and(Value::is_null) {
+            return Err(invalid());
+        }
+        let request: RestoreRequest = serde_json::from_value(params).map_err(|_| invalid())?;
+        if !agent::valid_agent_id(&request.agent_id)
+            || !super::hub_membership::box_id(&request.archive_id)
+            || request.request_key.is_empty()
+            || request
+                .protection
+                .as_ref()
+                .is_some_and(|p| p.ticket.is_empty())
+        {
+            return Err(invalid());
+        }
+        let body = json!({"agent_id":request.agent_id,"archive_id":request.archive_id});
+        if let Some(row) = self
+            .archive_replay(received, &request.request_key, MoveKind::Restore, &body)
+            .await?
+        {
+            return encode_result(json!({"cut_id":row.cut_id}));
+        }
+        if self.health.hub.movement.moves_held() {
+            return Err(super::hub_move::moving());
+        }
+        let (agent_id, archive_id) = (request.agent_id.clone(), request.archive_id.clone());
+        let snapshot = self
+            .move_sql(received, move |handler| {
+                handler.restore_snapshot(&agent_id, &archive_id)
+            })
+            .await?;
+        if let Err(error) = self.move_open_check(received, &request.agent_id).await {
+            if error.code == "move_in_progress" {
+                if let Some(row) = self
+                    .archive_replay(received, &request.request_key, MoveKind::Restore, &body)
+                    .await?
+                {
+                    return encode_result(json!({"cut_id":row.cut_id}));
+                }
+            }
+            return Err(error);
+        }
+        self.discover_move_participants().await?;
+        let confirmation = if direct {
+            let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+            if !self.route_admissions().contains_key(&key) {
+                return Err(OperatorConfirmError::Declined.into());
+            }
+            let summary = format!(
+                "restore agent \"{}\" (\"{}\")",
+                snapshot.agent.name, snapshot.agent.agent_id
+            );
+            tokio::select! {
+                biased;
+                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+                result = timeout_at(received + super::shared_write::OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, key)) => {
+                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
+                }
+            }
+            Some(guard)
+        } else {
+            None
+        };
+
+        let mut random = [0; 16];
+        let cut_id = loop {
+            getrandom::getrandom(&mut random)
+                .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
+            let candidate = super::log_client::encode_hex(&random);
+            if candidate != request.archive_id {
+                break candidate;
+            }
+        };
+        let now = (self.clock)();
+        let row = AgentMove {
+            cut_id,
+            agent_id: request.agent_id,
+            side: MoveSide::Receiver,
+            peer: snapshot.writer.clone(),
+            step: MoveStep::PickedUp,
+            plan: json!({"from":snapshot.writer,"to":snapshot.own,"source_cut_id":snapshot.source_cut}),
+            request_body: Some(body),
+            record_version: 0,
+            claim_version: Some(snapshot.generation),
+            claim_take_body: None,
+            claim_take_version: None,
+            claim_landed_version: None,
+            seal_sent: false,
+            abort_requested: None,
+            hold: None,
+            cut_accept: None,
+            reason: None,
+            detail: None,
+            request_key: Some(request.request_key),
+            attempts: 0,
+            activated_at_ms: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+            kind: Some(MoveKind::Restore),
+            archive_id: Some(request.archive_id.clone()),
+            protection_ticket: request.protection.map(|p| ProtectionTicket(p.ticket)),
+        };
+        let row = self
+            .move_sql(received, move |handler| {
+                if confirmation.as_ref().is_some_and(|g| {
+                    *g.cancelled.borrow()
+                        || Instant::now() >= received + super::shared_write::OPERATOR_BOUND
+                }) {
+                    return Err(OperatorConfirmError::Declined.into());
+                }
+                let refreshed = handler
+                    .restore_snapshot(&row.agent_id, &request.archive_id)
+                    .map_err(|error| {
+                        if confirmation.is_some() && error.code != "archive_superseded" {
+                            stale()
+                        } else {
+                            error
+                        }
+                    })?;
+                if snapshot != refreshed {
+                    return Err(stale());
+                }
+                if handler.health.hub.movement.moves_held() {
+                    return Err(super::hub_move::moving());
+                }
+                let now = handler.with_store(|store| handler.hub_move_clock_ms(store))?;
+                handler.with_agent_store(|store| store.admit_received_move_at(&row, now))
+            })
+            .await?;
+        encode_result(json!({"cut_id":row.cut_id}))
+    }
+
     async fn archive_replay(
         &self,
         received: Instant,
         key: &str,
+        kind: MoveKind,
         body: &Value,
     ) -> Result<Option<AgentMove>, HandlerError> {
         let key = key.to_owned();
@@ -405,7 +637,7 @@ impl ProjectsHandler {
             .await?;
         if found
             .as_ref()
-            .is_some_and(|row| !row.replays(Some(MoveKind::Archive), Some(body)))
+            .is_some_and(|row| !row.replays(Some(kind), Some(body)))
         {
             return Err(HandlerError::new(
                 "request_key_reused",
