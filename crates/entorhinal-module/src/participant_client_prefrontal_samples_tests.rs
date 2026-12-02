@@ -1,7 +1,7 @@
 //! Replays the published Prefrontal `agent-data/v1` samples through the move
 //! driver's participant client.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::log_client::{service_call_error, LogTransport, TransportError};
-use crate::move_driver::participant_action;
+use crate::move_driver::{advertised_participant, participant_action, InvalidFormats};
 use crate::participant_client::{
     describe_participants, plan_participants, AgentRef, ClientError, Op, ParticipantClient,
     Refusal, Request,
@@ -24,9 +24,9 @@ use crate::participant_discovery::Participant;
 
 const MODULE: &str = "prefrontal";
 
-const SUMS_SHA256: &str = "295e44df026b96029162bd4cf3cc002b0adc14ae8bb041509e0e734ab5aa3f19";
+const SUMS_SHA256: &str = "0f129571484c4a5f284782ab2b08ea17c34fdbfbe65ab5d6fdfca07732b6bd31";
 // The published checksum list does not cover its README.
-const README_SHA256: &str = "2a15601b79293bde77c4717eb314d660397e8ad98d90d781fc7c20576ddcb4dc";
+const README_SHA256: &str = "89da3db164dd95741bbb4734fe4491a9e633313f49cfdee4d20380b9b44e5438";
 
 fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prefrontal-agent-data-v1")
@@ -281,4 +281,64 @@ async fn prefrontal_agent_data_samples_admission_adds_required_agent_ref() {
     assert_eq!(plan[0].client.module_id, MODULE);
     assert!(!plan[0].description.optional, "Prefrontal is required");
     assert_eq!(plan[0].refs, [AgentRef::new("agent", agent_id)]);
+}
+
+// The move driver advertises every participant's `describe` in this
+// computer's `node.<box>` hub record, and other computers choose a receiver by
+// the formats it writes and reads. Prefrontal's declared formats must reach the
+// record unchanged: a declaration beyond the record's limits would be dropped
+// with a warning instead.
+#[tokio::test]
+async fn prefrontal_agent_data_samples_describe_formats_reach_the_hub_record() {
+    let samples = read_samples();
+    let sample = samples
+        .iter()
+        .find(|sample| sample.request.method == DESCRIBE)
+        .expect("published describe sample");
+    let SampleReply::Result(published) = &sample.reply else {
+        panic!("describe sample must succeed");
+    };
+    let (participant, _) = sample_participant(sample, Ok(result_envelope(published)));
+    let described = describe_participants(&[participant]).await.unwrap();
+    assert_eq!(described.len(), 1);
+    let description = described[0].description.clone();
+    // The published describe declares exactly one written format per ref kind
+    // and the matching readable format, under `cortexkit-role-agent-data`
+    // 0.4.2.
+    let formats = description
+        .formats
+        .clone()
+        .expect("describe: formats are read");
+    assert_eq!(
+        formats.writes,
+        BTreeMap::from([("agent".to_owned(), "prefrontal-agent/1".to_owned())]),
+        "describe: formats.writes"
+    );
+    assert_eq!(
+        formats.reads,
+        ["prefrontal-agent/1"],
+        "describe: formats.reads"
+    );
+
+    let mut invalid = InvalidFormats::new();
+    let advertised = advertised_participant(
+        described[0].client.module_id.clone(),
+        description,
+        &mut invalid,
+    );
+    assert!(invalid.is_empty(), "the declared formats are within limits");
+    let record = serde_json::to_value(&advertised).unwrap();
+    assert_eq!(
+        record,
+        json!({
+            "module": MODULE,
+            "ref_kinds": ["agent"],
+            "optional": false,
+            "formats": published["formats"],
+        }),
+        "the node record's participant entry"
+    );
+    let read_back: crate::hub_moves::Participant = serde_json::from_value(record).unwrap();
+    assert_eq!(read_back, advertised, "the entry reads back unchanged");
+    assert!(read_back.formats.as_ref().is_some_and(|f| f.valid()));
 }

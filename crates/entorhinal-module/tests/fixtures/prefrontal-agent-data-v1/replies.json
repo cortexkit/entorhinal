@@ -4,7 +4,16 @@
     "node": "origin",
     "reply": {
       "result": {
+        "archive": true,
         "external": false,
+        "formats": {
+          "reads": [
+            "prefrontal-agent/1"
+          ],
+          "writes": {
+            "agent": "prefrontal-agent/1"
+          }
+        },
         "ref_kinds": [
           "agent"
         ],
