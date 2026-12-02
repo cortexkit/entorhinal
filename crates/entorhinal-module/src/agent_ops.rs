@@ -1586,7 +1586,7 @@ pub(crate) mod tests {
                         || *method == "move_root_to_new_project"
                         || *method == "workspace.set_document"
                         || crate::hub_move::WRITES.contains(method)
-                        || *method == crate::hub_join::APPLY
+                        || crate::hub_join::WRITES.contains(method)
                         || *method == crate::project_pack::SEED
                         || crate::catalog_ops::WRITES
                             .iter()

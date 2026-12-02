@@ -888,6 +888,7 @@ const MUTATING_METHODS: &[&str] = &[
     hub_move::ADMIT,
     hub_move::CANCEL,
     hub_join::APPLY,
+    hub_join::CANCEL,
     permissions::REVOKE,
     permissions::SET_CAP,
 ];
@@ -979,7 +980,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || method == "move_root_to_new_project"
         || method == "identity_log.enable"
         || hub_move::WRITES.contains(&method)
-        || method == hub_join::APPLY
+        || hub_join::WRITES.contains(&method)
         || catalog_ops::WRITES.contains(&method)
         || method == catalog_publish::PUBLISH
         || method == catalog_seed::SEED
@@ -1281,7 +1282,7 @@ impl ProjectsHandler {
             .join_applying
             .load(Ordering::Acquire)
             && MUTATING_METHODS.contains(&method)
-            && method != hub_join::APPLY
+            && !hub_join::WRITES.contains(&method)
         {
             return Err(if method == move_admission::MOVE {
                 hub_move::moving()
@@ -1864,6 +1865,8 @@ impl ProjectsHandler {
                 .await
         } else if request.method == hub_join::APPLY {
             Box::pin(self.hub_join_apply(request.params, key, received)).await
+        } else if request.method == hub_join::CANCEL {
+            self.hub_join_cancel(request.params, key, received).await
         } else if request.method == move_ops::ABORT {
             self.abort_move(request.params, key, received).await
         } else if request.method == move_ops::SET_LID {
@@ -2153,7 +2156,7 @@ impl ProjectsHandler {
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
-            hub_join::REPORT | hub_join::APPLY => Err(HandlerError::new(
+            hub_join::REPORT | hub_join::APPLY | hub_join::CANCEL => Err(HandlerError::new(
                 "hub_unavailable",
                 "hub join needs the asynchronous serving path",
             )),
@@ -2923,6 +2926,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new agent moves are held."),
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
+                management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, presence prompt."),
                 management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and agent identifiers changed by the join."),
                 management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and agent identifier changes in join order."),
                 management_operation(retired_chats::METHOD, ManagementOperationKind::Query, agent_operation_description(retired_chats::METHOD)),
@@ -3184,6 +3188,10 @@ fn install_store_with_time(
                 "writing engram backup catalog"
             );
         }
+        // No join preview or key fetch runs before the store is installed, so
+        // every scratch copy left in the store folder is from a process that
+        // stopped before removing it.
+        hub_identity_log::remove_leftover_scratch(opened.store_folder());
     });
     let mut guard = store
         .lock()
@@ -3801,7 +3809,7 @@ mod tests {
                 || *method == "move_root_to_new_project"
                 || *method == "identity_log.enable"
                 || hub_move::WRITES.contains(method)
-                || *method == hub_join::APPLY
+                || hub_join::WRITES.contains(method)
                 || *method == "placement.backfill"
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
@@ -5460,6 +5468,7 @@ mod tests {
             (hub_move::STATUS, "query"),
             (hub_join::REPORT, "query"),
             (hub_join::APPLY, "mutate"),
+            (hub_join::CANCEL, "mutate"),
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),
             (retired_chats::METHOD, "query"),

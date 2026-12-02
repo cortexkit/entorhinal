@@ -22,6 +22,9 @@ pub(super) const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const STATUS: &str = "hub.join_status";
 pub(super) const HISTORY: &str = "hub.join_history";
+pub(super) const CANCEL: &str = "hub.join_cancel";
+/// Join operations that change state; both are Direct only.
+pub(super) const WRITES: &[&str] = &[APPLY, CANCEL];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Target {
@@ -40,6 +43,11 @@ pub(super) struct Sealed<'a> {
 #[async_trait]
 pub(super) trait JoinKeys: Send + Sync {
     async fn name_current(&self, fleet: &str) -> Result<(), HandlerError>;
+    /// Remember `fleet` as the name of the vault's current fleet without
+    /// asking the vault, so a later `fleet_unnamed` refusal can name it. A
+    /// join resumed after a restart knows the old fleet only from its saved
+    /// plan, because naming otherwise happens when the hub tail connects.
+    fn remember_current(&self, _fleet: &str) {}
     async fn request(&self, fleet: &str, through_epoch: u64) -> Result<(), HandlerError>;
     async fn status(&self, fleet: &str) -> Result<Vec<u64>, HandlerError>;
     async fn import(&self, fleet: &str, wrap: &Value) -> Result<(), HandlerError>;
@@ -143,11 +151,16 @@ pub(super) fn scoped_refusal(error: HandlerError) -> HandlerError {
     }
 }
 
-/// Vault refusals that retrying cannot change: the vault names a different
+/// Refusals that retrying cannot change. From the vault: it names a different
 /// current fleet, this computer is not among the target fleet's key holders,
 /// the fleet to drop is still current, or the vault refused or cannot store
-/// the target's keys. The background resume stops retrying a join that hits
-/// one; the next `hub.join_apply` tries again.
+/// the target's keys. From the join itself: the saved target or plan no
+/// longer matches the hub (`join_report_changed`), the plan cannot be read
+/// (`invalid_params`), the bus now serves a different hub
+/// (`join_hub_replaced`), or a saved record or residence claim conflicts with
+/// the selected fleet. The background resume stops retrying a join that hits
+/// one; the next `hub.join_apply` tries again, and `hub.join_cancel` can
+/// withdraw a join that has not started changing anything.
 pub(super) fn stops_join(error: &HandlerError) -> bool {
     matches!(
         error.code.as_str(),
@@ -158,6 +171,19 @@ pub(super) fn stops_join(error: &HandlerError) -> bool {
             | "fleet_epoch_capacity"
             | "fleet_epoch_open_failed"
             | "fleet_epoch_not_pending"
+            | "join_report_changed"
+            | "invalid_params"
+            | "join_hub_replaced"
+            | "join_record_refused"
+            | "join_agent_name_unavailable"
+            | "join_agent_held_in_fleet"
+    )
+}
+
+pub(super) fn hub_replaced() -> HandlerError {
+    HandlerError::new(
+        "join_hub_replaced",
+        "the bus now serves a different hub than the one this join applies to; switch back to it, or cancel the join if it has not started changing anything",
     )
 }
 
@@ -169,6 +195,13 @@ pub(super) fn changed() -> HandlerError {
     HandlerError::new(
         "join_report_changed",
         "the join report changed; review it again",
+    )
+}
+
+fn not_cancellable() -> HandlerError {
+    HandlerError::new(
+        "join_not_cancellable",
+        "this join has started changing this computer's keys or registry; it can only finish",
     )
 }
 
@@ -231,7 +264,7 @@ impl ProjectsHandler {
             return crate::encode_result(done.report);
         }
         let (target, mut plan) = self.build_join_report(deadline).await?;
-        if ["agents", "projects", "workspaces"]
+        if ["agents", "projects", "workspaces", "staying"]
             .iter()
             .all(|key| plan.report[key].as_array().is_some_and(Vec::is_empty))
         {
@@ -319,6 +352,72 @@ impl ProjectsHandler {
             return Err(changed());
         }
         Box::pin(self.run_hub_join(pending)).await
+    }
+
+    /// Withdraw a confirmed join that has not changed anything yet: it is at
+    /// checkpoint 0, so the vault still treats the old fleet as current and the
+    /// registry is untouched. The target's held keys are released, as after a
+    /// declined review, and the join returns to `join_pending` while the bus
+    /// serves the selected hub.
+    pub(super) async fn hub_join_cancel(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit(CANCEL, key)?;
+        let _: Empty = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let pending = self
+            .with_store(|s| s.pending_hub_join())?
+            .ok_or_else(no_join)?;
+        if pending.step != 0 {
+            return Err(not_cancellable());
+        }
+        let summary = format!(
+            "Cancel joining hub {}? Nothing on this computer has changed yet.",
+            pending.hub_id
+        );
+        let confirmation = self.confirm_move_control(&summary, key, received).await?;
+        let deadline = Instant::now() + crate::catch_up::READ_DEADLINE;
+        let movement = &self.health.hub.movement;
+        // The background resume holds this lock for each attempt, so the
+        // checkpoint read below cannot move while the keys are released.
+        let _join = timeout_at(deadline, movement.join_worker.lock())
+            .await
+            .map_err(|_| unavailable())?;
+        let current = self.with_store(|s| s.pending_hub_join())?;
+        if current.as_ref().map(|p| (&p.hub_id, &p.fleet_id, p.step))
+            != Some((&pending.hub_id, &pending.fleet_id, 0))
+        {
+            return Err(not_cancellable());
+        }
+        if *confirmation.cancelled.borrow() {
+            return Err(crate::agent_ops::OperatorConfirmError::Declined.into());
+        }
+        movement.join_fetch.lock().await.stop().await;
+        let keys = movement.join_keys.get();
+        // Adoption is the first change, and it is recorded by advancing past
+        // checkpoint 0. If the vault already made the target fleet current
+        // without that record, it refuses this drop with `fleet_is_current`,
+        // and the join can only go forward.
+        JoinKeys::drop(keys.as_ref(), &pending.fleet_id)
+            .await
+            .map_err(|error| {
+                if error.code == "fleet_is_current" {
+                    not_cancellable()
+                } else {
+                    error
+                }
+            })?;
+        if !self.with_store(|s| s.cancel_hub_join())? {
+            return Err(not_cancellable());
+        }
+        movement.join_applying.store(false, Ordering::Release);
+        movement.join_changes.fetch_add(1, Ordering::Release);
+        self.commits.notify_waiters();
+        self.start_catch_up();
+        self.catch_up_wake.notify_one();
+        crate::encode_result(json!({"cancelled":true,"hub_id":pending.hub_id}))
     }
 
     async fn drop_declined_keys(&self, target: &Target) {

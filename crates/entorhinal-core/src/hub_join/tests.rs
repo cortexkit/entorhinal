@@ -44,7 +44,6 @@ fn hub_join_history_reads_completed_rows_in_sequence_order() {
 }
 
 #[test]
-#[ignore = "audit: HJ-01"]
 fn hub_join_apply_refuses_an_unsettled_old_residence_write() {
     let fixture = Fixture::new("hub-join-old-residence");
     let store = &fixture.store;
@@ -74,7 +73,6 @@ fn hub_join_apply_refuses_an_unsettled_old_residence_write() {
 }
 
 #[test]
-#[ignore = "audit: HJ-02"]
 fn hub_join_history_keeps_a_second_empty_join_to_the_same_hub() {
     let fixture = Fixture::new("hub-join-empty-history");
     let store = &fixture.store;
@@ -118,8 +116,30 @@ fn join_agent(fixture: &Fixture, name: &str, id: &str) {
         .unwrap();
 }
 
+/// Record the old fleet's verified residence for `agent` in the claim cache.
+fn residence(fixture: &Fixture, agent: &str, revision: u64, body: serde_json::Value) {
+    fixture
+        .store
+        .record_hub_kv(
+            &format!("residence.{agent}"),
+            revision,
+            Some((b"verified", Some(&body))),
+            100,
+        )
+        .unwrap();
+}
+
+/// The joining computer holds `agent` in the old fleet.
+fn held_here(fixture: &Fixture, agent: &str) {
+    residence(
+        fixture,
+        agent,
+        1,
+        json!({"v":1,"gen":1,"holder":"box-a","holder_ep":1,"writer":"box-a","forced":false}),
+    );
+}
+
 #[test]
-#[ignore = "audit: HJ-03"]
 fn hub_join_plan_allows_returning_with_an_existing_agent_identity() {
     let old = Fixture::new("hub-join-original-fleet");
     let current = Fixture::new("hub-join-current-fleet");
@@ -127,6 +147,7 @@ fn hub_join_plan_allows_returning_with_an_existing_agent_identity() {
     // Both fleets know the same live identity after it was carried on the first join.
     join_agent(&old, "Robin", agent);
     join_agent(&current, "Robin", agent);
+    held_here(&current, agent);
 
     let plan = JoinPlan::build(
         "hub-a",
@@ -141,15 +162,50 @@ fn hub_join_plan_allows_returning_with_an_existing_agent_identity() {
         .writes
         .iter()
         .all(|write| write["op"] != "agent.create"));
+    // The returning agent is held here, so its residence is claimed again.
+    assert_eq!(plan.claims, [agent]);
+    assert_eq!(plan.report["agents"][0]["returning"], true);
 }
 
 #[test]
-#[ignore = "audit: HJ-04"]
+fn hub_join_plan_refuses_an_agent_retired_in_the_fleet() {
+    let old = Fixture::new("hub-join-retired-original");
+    let current = Fixture::new("hub-join-retired-current");
+    let agent = "agent_0000000000000001";
+    join_agent(&old, "Robin", agent);
+    join_agent(&current, "Robin", agent);
+    held_here(&current, agent);
+    old.store
+        .with_principal("test")
+        .agent_mutation_with_id(
+            "agent.dispose",
+            json!({"agent_id":agent,"request_key":"retire"}),
+            150,
+            None,
+        )
+        .unwrap();
+    let refused = JoinPlan::build(
+        "hub-a",
+        current.store.capture_hub_join(true).unwrap(),
+        old.store.capture_hub_join(false).unwrap(),
+        "box-a",
+        "Workshop",
+        200,
+    );
+    assert!(
+        matches!(&refused, Err(RegistryError::Domain { code, .. }) if code == "join_agent_retired_in_fleet"),
+        "{:?}",
+        refused.err()
+    );
+}
+
+#[test]
 fn hub_join_plan_renames_a_collision_with_a_long_computer_name() {
     let local = Fixture::new("hub-join-long-computer-name");
     let target = Fixture::new("hub-join-name-collision");
     join_agent(&local, "Robin", "agent_0000000000000001");
     join_agent(&target, "Robin", "agent_0000000000000002");
+    held_here(&local, "agent_0000000000000001");
 
     let plan = JoinPlan::build(
         "hub-b",
@@ -161,12 +217,23 @@ fn hub_join_plan_renames_a_collision_with_a_long_computer_name() {
     )
     .unwrap_or_else(|error| panic!("a computer name must not prevent a collision rename: {error}"));
     let renamed = plan.report["agents"][0]["renamed_to"].as_str().unwrap();
-    assert_ne!(renamed, "Robin");
+    assert_eq!(renamed, "Robin-Computer with a lo");
     assert!(crate::agent::normalize_agent_name(renamed).is_ok());
 }
 
 #[test]
-#[ignore = "audit: HJ-06"]
+fn hub_join_rename_falls_back_to_a_number_when_no_machine_part_fits() {
+    // Neither the whole machine name nor one character of it fits beside a
+    // 24-character name, so the suffix is only a number.
+    let long = "Robin with a long name x";
+    let machine = "Computer with a long display name";
+    let first = super::data::renamed(long, machine, |_| false).unwrap();
+    assert_eq!(first.stored_name, "Robin with a long name-2");
+    let next = super::data::renamed(long, machine, |name| name.ends_with("-2")).unwrap();
+    assert_eq!(next.stored_name, "Robin with a long name-3");
+}
+
+#[test]
 fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     let local = Fixture::new("hub-join-agent-held-elsewhere");
     let target = Fixture::new("hub-join-no-matching-agent");
@@ -211,6 +278,68 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
         !plan.claims.iter().any(|id| id == agent),
         "an agent that remains runnable in the old fleet would gain a second residence"
     );
+    assert!(plan.writes.iter().all(|write| write["agent_id"] != agent));
+    assert_eq!(
+        plan.report["staying"],
+        json!([{"agent_id":agent,"name":"Robin","holder":old_peer,"holder_name":null}])
+    );
+    assert_eq!(
+        plan.report["residence"],
+        json!({"revision":1,"read_at_ms":100})
+    );
+    assert_eq!(
+        plan.report["summary"][0],
+        "Add this computer's 0 agents and 0 projects to the other fleet? 1 agent stays in the old fleet."
+    );
+}
+
+#[test]
+fn hub_join_carries_agents_held_or_archived_here_and_refuses_unknown_residence() {
+    let local = Fixture::new("hub-join-residence-split");
+    let target = Fixture::new("hub-join-residence-target");
+    join_agent(&local, "Robin", "agent_0000000000000001");
+    local
+        .store
+        .with_principal("test")
+        .agent_mutation_with_id(
+            "agent.create",
+            json!({"name":"Sparrow","role":"workspace_head","workspace_id":"Work","tag":"fixture","request_key":"second"}),
+            100,
+            Some("agent_0000000000000002"),
+        )
+        .unwrap();
+    held_here(&local, "agent_0000000000000001");
+    let capture = || local.store.capture_hub_join(true).unwrap();
+    let build = || {
+        JoinPlan::build(
+            "hub-b",
+            capture(),
+            target.store.capture_hub_join(false).unwrap(),
+            "box-a",
+            "Workshop",
+            200,
+        )
+    };
+    let refused = build();
+    assert!(
+        matches!(&refused, Err(RegistryError::Domain { code, message, .. })
+            if code == "join_residence_unknown" && message.contains("Sparrow")),
+        "{:?}",
+        refused.err()
+    );
+    // An archive written by this computer travels with it.
+    residence(
+        &local,
+        "agent_0000000000000002",
+        2,
+        json!({"v":1,"gen":2,"holder":{"kind":"archive","archive_id":"ab".repeat(16)},"holder_ep":0,"writer":"box-a","forced":false}),
+    );
+    let plan = build().unwrap();
+    assert_eq!(
+        plan.claims,
+        ["agent_0000000000000001", "agent_0000000000000002"]
+    );
+    assert_eq!(plan.report["staying"], json!([]));
 }
 
 // The join publishes the agent records it planned at review time. Another
@@ -218,12 +347,12 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
 // same workspace after that review. The planned record must still be one that
 // every fleet member can apply, or each member's log reader stops at it.
 #[test]
-#[ignore = "audit: HJ-07"]
 fn hub_join_saved_agent_write_still_applies_after_the_fleet_claims_its_name() {
     let local = Fixture::new("hub-join-stale-plan-local");
     let target = Fixture::new("hub-join-stale-plan-target");
     join_agent(&local, "Robin", "agent_0000000000000001");
     join_agent(&target, "Sparrow", "agent_0000000000000002");
+    held_here(&local, "agent_0000000000000001");
 
     let plan = JoinPlan::build(
         "hub-b",
@@ -251,17 +380,36 @@ fn hub_join_saved_agent_write_still_applies_after_the_fleet_claims_its_name() {
         )
         .unwrap();
 
-    // The apply step renumbers claims and appends the saved record as is.
-    let saved = plan
+    // The apply step prepares the saved record against the caught-up store
+    // before publishing it, as the pending join's checkpoint for that write.
+    let index = plan
         .writes
         .iter()
-        .find(|write| write["op"] == "agent.create")
+        .position(|write| write["op"] == "agent.create")
         .unwrap();
-    let body = target.store.number_hub_join_claims(saved).unwrap();
+    let step = index as i64 + 3;
+    let saved = plan.writes[index].clone();
+    let author = "aa".repeat(16);
+    target
+        .store
+        .begin_hub_join("hub-b", "new", "old", &json!(plan))
+        .unwrap();
+    target
+        .store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute("UPDATE pending_join SET step=?1", [step])?;
+            Ok(())
+        })
+        .unwrap();
+    let body = target
+        .store
+        .prepare_hub_join_record(step, &author, &saved)
+        .unwrap();
     let entry = crate::remote_apply::RemoteEntry {
         position: 1,
         entry_id: "join-write".into(),
-        author: "aa".repeat(16),
+        author,
         signer: "test".into(),
         key_id: "key".into(),
         envelope_version: crate::remote_apply::ENVELOPE_VERSION,
@@ -272,5 +420,63 @@ fn hub_join_saved_agent_write_still_applies_after_the_fleet_claims_its_name() {
     assert!(
         applied.is_ok(),
         "a fleet member cannot apply the join's saved agent record: {applied:?}"
+    );
+    // The new name is saved with the pending join, so the join's result and a
+    // resumed apply both use it.
+    let pending = target.store.pending_hub_join().unwrap().unwrap();
+    assert_eq!(body["row"]["name"], "Robin-Workshop");
+    assert_eq!(pending.plan["writes"][index], body);
+    assert_eq!(
+        pending.plan["id_changes"],
+        json!([{"kind":"agent_name","agent_id":"agent_0000000000000001","old_name":"Robin","new_name":"Robin-Workshop"}])
+    );
+    assert_eq!(
+        pending.plan["report"]["agents"][0]["renamed_to"],
+        "Robin-Workshop"
+    );
+}
+
+#[test]
+fn hub_join_refuses_a_saved_record_the_fleet_would_not_apply() {
+    let local = Fixture::new("hub-join-unappliable-local");
+    let target = Fixture::new("hub-join-unappliable-target");
+    join_agent(&local, "Robin", "agent_0000000000000001");
+    join_agent(&target, "Sparrow", "agent_0000000000000002");
+    held_here(&local, "agent_0000000000000001");
+    let plan = JoinPlan::build(
+        "hub-b",
+        local.store.capture_hub_join(true).unwrap(),
+        target.store.capture_hub_join(false).unwrap(),
+        "box-a",
+        "Workshop",
+        200,
+    )
+    .unwrap();
+    // A record naming a supervisor the fleet does not know fails every
+    // member's foreign key check.
+    let mut saved = plan
+        .writes
+        .iter()
+        .find(|write| write["op"] == "agent.create")
+        .unwrap()
+        .clone();
+    saved["row"]["supervisor_agent_id"] = "agent_00000000000000ff".into();
+    let before = target.store.generation().unwrap();
+    let refused = target
+        .store
+        .prepare_hub_join_record(3, &"aa".repeat(16), &saved);
+    assert!(
+        matches!(&refused, Err(RegistryError::Domain { code, .. }) if code == "join_record_refused"),
+        "{refused:?}"
+    );
+    // The preview left nothing behind.
+    assert_eq!(target.store.generation().unwrap(), before);
+    assert_eq!(
+        target
+            .store
+            .identity_log_status()
+            .unwrap()
+            .last_applied_position,
+        0
     );
 }

@@ -103,9 +103,11 @@ impl MoveState {
         !self.connection().moving && self.has_join_target(target)
     }
 
+    /// The join target is still selected on this hub. Applying a join keeps it
+    /// selected until replay ends, so the key fetch can run again before
+    /// adoption; the apply stops that fetch itself before adopting.
     pub fn has_join_target(&self, target: &crate::hub_join::Target) -> bool {
         self.connection().hub.as_ref() == Some(&target.hub)
-            && !self.join_applying.load(Ordering::Acquire)
             && self.join_target().as_ref() == Some(target)
     }
 

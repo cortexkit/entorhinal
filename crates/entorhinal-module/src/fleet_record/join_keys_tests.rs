@@ -272,6 +272,35 @@ async fn an_unnamed_fleet_is_named_again_once_before_giving_up() {
 }
 
 #[tokio::test]
+async fn a_resumed_join_names_the_remembered_fleet_before_adopting() {
+    // After a restart nothing has named the vault's current fleet in this
+    // process. The join remembers the old fleet from its saved plan, so an
+    // unnamed vault is named with it before adoption is tried again.
+    let script = Script::new(vec![
+        ("fleet.adopt", refusal("fleet_unnamed", "permanent")),
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", Ok(json!({"fleet":A,"adopted":true}))),
+    ]);
+    let keys = VaultJoinKeys::new(script.clone());
+    keys.remember_current(B);
+    keys.adopt(A).await.unwrap();
+    assert_eq!(script.sent().len(), 3);
+
+    // A name the process already asked for is not replaced.
+    let script = Script::new(vec![
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", refusal("fleet_unnamed", "permanent")),
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", Ok(json!({"fleet":A,"adopted":true}))),
+    ]);
+    let keys = VaultJoinKeys::new(script.clone());
+    keys.name_current(B).await.unwrap();
+    keys.remember_current(A);
+    keys.adopt(A).await.unwrap();
+    assert!(script.sent()[2].1.contains(B));
+}
+
+#[tokio::test]
 async fn a_conflicting_name_blocks_a_new_join_review_until_naming_succeeds() {
     let script = Script::new(vec![
         (
