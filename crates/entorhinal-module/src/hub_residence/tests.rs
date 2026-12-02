@@ -8,6 +8,7 @@ use crate::{
     fleet_record::Header,
     hub_moves::{node_key, Node, Participant},
     hub_write::tests::TestKeys,
+    move_driver::{advertised_participant, InvalidFormats},
 };
 use async_nats::jetstream::kv::Entry;
 use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
@@ -437,9 +438,12 @@ fn runner_formats() -> Formats {
 
 /// Builds the node record this computer would sign from the given `describe`
 /// replies, the way the advertisement loop does, and returns its body with
-/// the log text printed while the participants were built.
+/// the log text printed while the participants were built. `invalid` carries
+/// the remembered bad declarations from one build to the next, as the loop
+/// does across ticks.
 async fn advertise_described(
     f: &Fixture,
+    invalid: &mut InvalidFormats,
     described: Vec<(&str, DescribeReply)>,
 ) -> (Value, String) {
     let logs = Logs::default();
@@ -452,7 +456,7 @@ async fn advertise_described(
     let participants = tracing::subscriber::with_default(subscriber, || {
         described
             .into_iter()
-            .map(|(module, reply)| crate::move_driver::advertised_participant(module.into(), reply))
+            .map(|(module, reply)| advertised_participant(module.into(), reply, invalid))
             .collect()
     });
     f.residence.watched.write().unwrap().initial = true;
@@ -472,7 +476,8 @@ async fn hub_node_record_advertises_declared_formats() {
     let f = Fixture::new("node-declared-formats", "captured_node");
     let reply = DescribeReply::new(vec!["session".into()], Vec::new(), false)
         .with_formats(runner_formats());
-    let (body, logs) = advertise_described(&f, vec![("runner", reply)]).await;
+    let (body, logs) =
+        advertise_described(&f, &mut InvalidFormats::new(), vec![("runner", reply)]).await;
     assert_eq!(
         entorhinal_catalog::jcs::to_string(&body).unwrap(),
         NODE_WITH_FORMATS
@@ -488,7 +493,8 @@ async fn hub_node_record_drops_formats_beyond_record_limits() {
     let f = Fixture::new("node-invalid-declared-formats", "captured_node");
     let reply = DescribeReply::new(vec!["session".into()], Vec::new(), false)
         .with_formats(Formats::new(BTreeMap::new(), vec!["session 2".into()]));
-    let (body, logs) = advertise_described(&f, vec![("runner", reply)]).await;
+    let (body, logs) =
+        advertise_described(&f, &mut InvalidFormats::new(), vec![("runner", reply)]).await;
     assert_eq!(
         entorhinal_catalog::jcs::to_string(&body).unwrap(),
         NODE_WITHOUT_FORMATS
@@ -505,6 +511,7 @@ async fn hub_node_record_keeps_each_participants_own_formats() {
     let too_many_reads = Formats::new(BTreeMap::new(), vec!["f".into(); 65]);
     let (body, logs) = advertise_described(
         &f,
+        &mut InvalidFormats::new(),
         vec![
             (
                 "alpha",
@@ -535,6 +542,41 @@ async fn hub_node_record_keeps_each_participants_own_formats() {
             ("gamma", None),
         ]
     );
+}
+
+#[tokio::test]
+async fn hub_node_record_warns_once_per_bad_formats_declaration() {
+    let f = Fixture::new("node-bad-formats-warn-once", "captured_node");
+    let mut invalid = InvalidFormats::new();
+    let describe = |formats: Option<Formats>| {
+        let reply = DescribeReply::new(vec!["session".into()], Vec::new(), false);
+        let reply = match formats {
+            Some(formats) => reply.with_formats(formats),
+            None => reply,
+        };
+        vec![("runner", reply)]
+    };
+    let bad = |token: &str| Some(Formats::new(BTreeMap::new(), vec![token.into()]));
+    // Each step is one advertisement tick: what runner declares, and how many
+    // warnings that tick should log.
+    let ticks = [
+        ("first bad declaration", bad("session 2"), 1),
+        ("same bad declaration again", bad("session 2"), 0),
+        ("changed bad declaration", bad("session 3"), 1),
+        ("changed one repeated", bad("session 3"), 0),
+        ("valid declaration", Some(runner_formats()), 0),
+        ("earlier bad one after a valid one", bad("session 2"), 1),
+        ("no declaration", None, 0),
+        ("bad again after none", bad("session 2"), 1),
+    ];
+    for (tick, formats, warnings) in ticks {
+        let (body, logs) = advertise_described(&f, &mut invalid, describe(formats)).await;
+        assert_eq!(logs.matches("WARN").count(), warnings, "{tick}: {logs}");
+        if warnings > 0 {
+            assert!(logs.contains("module=runner"), "{tick}: {logs}");
+        }
+        f.judge_node(body).await.unwrap();
+    }
 }
 
 #[tokio::test]

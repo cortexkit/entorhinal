@@ -581,6 +581,7 @@ impl ProjectsHandler {
 async fn advertise_nodes(worker: Worker) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut invalid_formats = InvalidFormats::new();
     loop {
         interval.tick().await;
         let Some(hub) = worker.hub() else {
@@ -597,7 +598,9 @@ async fn advertise_nodes(worker: Worker) {
         };
         let mut participants: Vec<_> = described
             .into_iter()
-            .map(|p| advertised_participant(p.client.module_id, p.description))
+            .map(|p| {
+                advertised_participant(p.client.module_id, p.description, &mut invalid_formats)
+            })
             .collect();
         participants.sort_by(|a, b| a.module.cmp(&b.module));
         let Ok(engram_hub_cuts) = crate::hub_switch::local_hub_cuts(
@@ -612,17 +615,26 @@ async fn advertise_nodes(worker: Worker) {
     }
 }
 
+/// The last out-of-limits `formats` declaration each module made, kept so its
+/// warning is logged once per declaration rather than on every advertisement
+/// tick.
+pub(crate) type InvalidFormats = HashMap<String, crate::hub_moves::Formats>;
+
 /// Builds one participant's entry in this computer's `node.<box>` hub record
 /// from its `describe` reply.
 ///
 /// Every reader refuses a whole node record when any participant's `formats`
 /// break the record's limits, so a participant whose declared formats would
-/// break them is advertised without formats, with one warning naming it.
-/// The rest of the record, and every other participant's formats, still
-/// publish.
+/// break them is advertised without formats. The record is rebuilt every 15
+/// seconds, so the warning naming the module is logged only when its bad
+/// declaration first appears or changes; `invalid_formats` remembers the last
+/// one. A valid or absent declaration forgets the module, so a later bad one
+/// warns again. The rest of the record, and every other participant's
+/// formats, still publish.
 pub(crate) fn advertised_participant(
     module: String,
     description: DescribeReply,
+    invalid_formats: &mut InvalidFormats,
 ) -> crate::hub_moves::Participant {
     let mut ref_kinds = description.ref_kinds;
     ref_kinds.sort();
@@ -630,14 +642,20 @@ pub(crate) fn advertised_participant(
     let formats = description.formats.map(crate::hub_moves::Formats::from);
     let formats = match formats {
         Some(formats) if !formats.valid() => {
-            tracing::warn!(
-                target: "move_driver",
-                module = %module,
-                "participant declared formats beyond the node record's limits; advertising it without formats"
-            );
+            if invalid_formats.get(&module) != Some(&formats) {
+                tracing::warn!(
+                    target: "move_driver",
+                    module = %module,
+                    "participant declared formats beyond the node record's limits; advertising it without formats"
+                );
+                invalid_formats.insert(module.clone(), formats);
+            }
             None
         }
-        formats => formats,
+        formats => {
+            invalid_formats.remove(&module);
+            formats
+        }
     };
     crate::hub_moves::Participant {
         module,
