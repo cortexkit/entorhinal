@@ -1,0 +1,26 @@
+{
+  "frame": "response",
+  "name": "archive-export",
+  "reply": {
+    "result": {
+      "items": [
+        {
+          "endOffset": 57,
+          "sessionRef": "0d4fb1b8398154d5bd409616fdd5e814"
+        }
+      ]
+    }
+  },
+  "request": {
+    "method": "agent_data.export",
+    "params": {
+      "cutId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "refs": [
+        {
+          "ref": "agent-x",
+          "ref_kind": "agent"
+        }
+      ]
+    }
+  }
+}
