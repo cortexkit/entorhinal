@@ -1040,6 +1040,45 @@ impl RegistryStore {
         .map_err(|e| crate::session_refusal("storage_error", e.to_string(), None))?
     }
 
+    /// Record cancellation in a write transaction so it cannot race with
+    /// recording the start of the swap. If a competing residence write won,
+    /// the driver can be cleaning up the cut's staged data while its swap
+    /// intent remains.
+    pub fn request_archive_cancel(
+        &self,
+        cut_id: &str,
+        kind: MoveKind,
+        now_ms: i64,
+    ) -> Result<AgentMove, AgentMutationError> {
+        self.with_where_move_changes(|tx| {
+            let Some(mut row) = load_move(tx, cut_id)
+                .optional()?
+                .filter(|row| row.kind == Some(kind))
+            else {
+                return Ok(Err(crate::session_refusal(
+                    "unknown_cut",
+                    "no local cut of this kind has that cut_id",
+                    None,
+                )));
+            };
+            if row.step == MoveStep::Aborted || row.abort_requested.is_some() {
+                return Ok(Ok(row));
+            }
+            if row.claim_take_body.is_some() || !row.before_boundary() {
+                return Ok(Err(crate::session_refusal(
+                    "cancel_too_late",
+                    "the residence swap has already started",
+                    None,
+                )));
+            }
+            row.abort_requested = Some(serde_json::json!({"reason":"operator","detail":null}));
+            row.updated_at_ms = now_ms;
+            row.write(tx, false)?;
+            Ok(Ok(row))
+        })
+        .map_err(|e| crate::session_refusal("storage_error", e.to_string(), None))?
+    }
+
     /// Record activation and ref ownership together. Existing bindings for this
     /// agent retain their host metadata; new ones have no local host session yet.
     pub fn activate_agent_move(
