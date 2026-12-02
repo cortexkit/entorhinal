@@ -1,0 +1,1 @@
+{"code":"incompatible_version","detail":{"found":"opencode2/2.4.2/1","required":"opencode2/2.4.3/1"},"message":"the cut is in format opencode2/2.4.2/1; this computer runs OpenCode 2 2.4.3 and needs opencode2/2.4.3/1. A move between other versions is refused until that pair passes a real test"}

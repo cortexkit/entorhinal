@@ -1,0 +1,1 @@
+{"code":"busy","detail":{"refs":[{"reason":"the session has an active or pending run","reason_code":"run_active","ref":"b1493e74a5af2b284d7961ddd5070fd6","ref_kind":"claude-code-session"}]},"message":"one or more sessions are busy"}

@@ -131,7 +131,7 @@ const REPLIES: [&str; 17] = [
 
 /// The move's cut, and the later cut that moves the conversation back.
 const MOVE_CUT: &str = "0123456789abcdef0123456789abcdef";
-const RETURN_CUT: &str = "fedcba9876543210fedcba9876543210";
+pub(super) const RETURN_CUT: &str = "fedcba9876543210fedcba9876543210";
 const HOLDER: &str = "02020202020202020202020202020202";
 const ARCHIVE: &str = "03030303030303030303030303030303";
 
@@ -148,7 +148,7 @@ fn read_json(host: &Host, step: &str) -> Value {
     serde_json::from_slice(&read_bytes(&name)).unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
-fn check_digest(name: &str, bytes: &[u8], expected: &str) {
+pub(super) fn check_digest(name: &str, bytes: &[u8], expected: &str) {
     assert_eq!(
         format!("{:x}", Sha256::digest(bytes)),
         expected,
@@ -169,13 +169,6 @@ fn session(host: &Host) -> AgentRef {
     )
 }
 
-fn cut(host: &Host, cut_id: &str) -> CutRequest {
-    CutRequest::new(
-        Refs::new(vec![session(host)]).expect("one ref is a valid set"),
-        CutId::new(cut_id).expect("test cut id is valid"),
-    )
-}
-
 /// The request entorhinal sends at the step a sample records.
 fn request_for(host: &Host, step: &str) -> Request {
     let (cut_id, op) = match step.strip_prefix("return-") {
@@ -184,17 +177,22 @@ fn request_for(host: &Host, step: &str) -> Request {
         Some(rest) => (RETURN_CUT, rest.split_once('-').map_or(rest, |(_, op)| op)),
         None => (MOVE_CUT, step),
     };
-    let refs = || Refs::new(vec![session(host)]).expect("one ref is a valid set");
+    request_for_session(&session(host), cut_id, op)
+}
+
+pub(super) fn request_for_session(session: &AgentRef, cut_id: &str, op: &str) -> Request {
+    let refs = || Refs::new(vec![session.clone()]).expect("one ref is a valid set");
     let cut_id_value = || CutId::new(cut_id).expect("test cut id is valid");
+    let cut = || CutRequest::new(refs(), cut_id_value());
     match op {
         "describe" => Request::Describe(DescribeRequest::new()),
         "busy-idle" | "busy-running" => Request::Busy(BusyRequest::new(refs())),
-        "prepare" => Request::Prepare(cut(host, cut_id)),
-        "export" => Request::Export(cut(host, cut_id)),
-        "diverged" => Request::Diverged(cut(host, cut_id)),
-        "import" => Request::Import(cut(host, cut_id)),
-        "activate" => Request::Activate(cut(host, cut_id)),
-        "abort-after-prepare" | "abort-after-export" => Request::Abort(cut(host, cut_id)),
+        "prepare" => Request::Prepare(cut()),
+        "export" => Request::Export(cut()),
+        "diverged" => Request::Diverged(cut()),
+        "import" => Request::Import(cut()),
+        "activate" => Request::Activate(cut()),
+        "abort-after-prepare" | "abort-after-export" => Request::Abort(cut()),
         "release-holder" => Request::Release(ReleaseRequest::new(
             refs(),
             cut_id_value(),
@@ -205,7 +203,7 @@ fn request_for(host: &Host, step: &str) -> Request {
             cut_id_value(),
             ArchiveId::new(ARCHIVE).expect("test archive id is valid"),
         )),
-        other => panic!("{}/{step}: no request for {other}", host.dir),
+        other => panic!("{session:?}: no request for {other}"),
     }
 }
 
@@ -253,7 +251,7 @@ fn reply_value<T: Serialize>(reply: T) -> Value {
 
 // Use the operation-specific methods, not serde alone: the client also checks
 // busy and diverged against the requested refs and classifies refusals.
-async fn replay(
+pub(super) async fn replay(
     at: &str,
     request: &Request,
     answer: Result<Vec<u8>, TransportError>,
