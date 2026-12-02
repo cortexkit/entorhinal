@@ -3844,6 +3844,7 @@ async fn session_lookup_cases_match_published_file() {
         updated_at_ms: 700,
         kind: None,
         archive_id: None,
+        protection_ticket: None,
     };
     fixture.store().insert_agent_move(&moving).unwrap();
     let carried = fixture
@@ -4803,6 +4804,7 @@ async fn moving_agent_where_reports_checkpoints_and_waiting_ms() {
             updated_at_ms: 650,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         };
         let store = fixture.store();
         if side == MoveSide::Source {
@@ -6573,6 +6575,7 @@ async fn memory_context_v1_populated_records_match_published_file() {
             updated_at_ms: 650,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         })
         .unwrap();
 

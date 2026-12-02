@@ -12,7 +12,10 @@ use cortexkit_role_agent_data::{
     errors::{driver_action_for, DriverAction, ErrorBody, RefusalCode},
     Op,
 };
-use entorhinal_core::{move_store::AgentMove, RegistryError, RegistryStore};
+use entorhinal_core::{
+    move_store::{AgentMove, MoveKind, MoveSide, MoveStep},
+    RegistryError, RegistryStore,
+};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -515,19 +518,33 @@ impl ProjectsHandler {
                     };
                     let _ = worker.gauges().await;
                     for row in rows {
+                        // Archive source work starts here only for the turn wait.
+                        // Preparing and later use the archive source steps, never
+                        // the hub-move source path.
+                        if row.kind.is_some()
+                            && !(row.kind == Some(MoveKind::Archive)
+                                && row.step == MoveStep::WaitingForTurn
+                                && row.abort_requested.is_none())
+                        {
+                            continue;
+                        }
                         let owner = (row.cut_id.clone(), false);
                         if owners.acquire(owner.clone()) {
                             let worker = worker.clone();
                             let liveness = liveness.clone();
                             let task = tasks.spawn(async move {
                                 let cut = row.cut_id;
-                                match row.side {
-                                    entorhinal_core::move_store::MoveSide::Source => {
+                                match (row.kind, row.side) {
+                                    (None, MoveSide::Source) => {
                                         Source::new(worker, cut.clone()).run().await
                                     }
-                                    entorhinal_core::move_store::MoveSide::Receiver => {
+                                    (None, MoveSide::Receiver) => {
                                         Receiver::new(worker, cut.clone(), liveness).run().await
                                     }
+                                    (Some(MoveKind::Archive), _) => {
+                                        crate::archive_ops::run_wait(worker, &cut, liveness).await
+                                    }
+                                    (Some(MoveKind::Restore), _) => {}
                                 }
                                 (cut, false)
                             });
@@ -781,6 +798,7 @@ mod tests {
             updated_at_ms: 0,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         };
         store.insert_agent_move(&row("bad")).unwrap();
         store.insert_agent_move(&row("other")).unwrap();

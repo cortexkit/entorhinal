@@ -246,6 +246,7 @@ mod tests {
                     updated_at_ms: clock(),
                     kind: None,
                     archive_id: None,
+                    protection_ticket: None,
                 })
                 .unwrap();
             Self {

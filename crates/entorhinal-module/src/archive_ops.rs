@@ -1,0 +1,1268 @@
+//! Admit archive cuts and wait for an existing turn without freezing its runner.
+
+use super::{
+    agent_ops::{ConfirmationGuard, OperatorConfirmError},
+    door_client::{ArchiveLabel, ArchiveParticipant},
+    encode_result,
+    liveness_bus::Read,
+    move_admission::{
+        busy_refusal, check_live_ref_cap, freeze_participants, move_busy, pin_digest,
+        plan_move_participants, BusyProbe,
+    },
+    move_driver::{backoff, Worker},
+    participant_client::{AgentRef, ParticipantClient, PlannedParticipant},
+    participant_discovery::Participant,
+    sessions::MoveLiveness,
+    HandlerError, LivenessState, ProjectsHandler, RouteKey, SessionKey,
+};
+use entorhinal_core::{
+    agent::{self, AgentAvatar},
+    claim_cache::AgentWhere,
+    move_record::{MoveParticipant, MoveRef},
+    move_store::{AgentMove, MoveKind, MoveSide, MoveStep, ProtectionTicket},
+    session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
+    RegistryStore, SessionBinding,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use subc_protocol::Principal;
+use tokio::time::{timeout_at, Instant};
+
+pub(super) const ARCHIVE: &str = "agent.archive";
+pub(super) const RESTORE: &str = "agent.restore";
+pub(super) const ARCHIVE_CANCEL: &str = "agent.archive_cancel";
+pub(super) const RESTORE_CANCEL: &str = "agent.restore_cancel";
+
+const WAIT: &str = "_archive_wait";
+const LIVENESS: &str = "agent.session_liveness";
+type Formats = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    agent_id: String,
+    request_key: String,
+    protection: Option<Protection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Protection {
+    ticket: String,
+}
+
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    own: String,
+    generation: i64,
+    last_cut: Option<String>,
+    refs: Vec<MoveRef>,
+    pin_digest: Option<String>,
+    participants: Vec<MoveParticipant>,
+    formats: Formats,
+    label: ArchiveLabel,
+}
+
+fn claim_unavailable() -> HandlerError {
+    HandlerError::new("claim_unavailable", "the agent's claim is not current")
+}
+
+fn held_here(location: AgentWhere) -> Result<AgentWhere, HandlerError> {
+    if location.stale || location.epoch == 0 {
+        Err(claim_unavailable())
+    } else if location.archive_id.is_some() {
+        Err(HandlerError::new("agent_archived", "the agent is archived"))
+    } else if location.status != "held_here" {
+        Err(HandlerError {
+            code: "held_elsewhere".into(),
+            message: "the agent is held by another computer".into(),
+            detail: Some(
+                json!({"holder":location.holder,"holder_name":location.holder_name,"epoch":location.epoch}),
+            ),
+        })
+    } else {
+        Ok(location)
+    }
+}
+
+fn label_participants(
+    participants: &[MoveParticipant],
+    formats: &Formats,
+) -> Vec<ArchiveParticipant> {
+    participants
+        .iter()
+        .filter_map(|p| {
+            let writes = formats.get(&p.module_id)?;
+            let mut used = p.refs.iter().filter_map(|r| writes.get(&r.ref_kind));
+            let format = used.next()?;
+            // Engram's display label can show only one format per module. The
+            // sealed restore-plan item carries the actual per-kind formats.
+            used.all(|f| f == format).then(|| ArchiveParticipant {
+                module: p.module_id.clone(),
+                format: format.clone(),
+            })
+        })
+        .collect()
+}
+
+fn stale() -> HandlerError {
+    HandlerError::new(
+        "operator_approval_stale",
+        "the archive changed during approval",
+    )
+}
+
+impl ProjectsHandler {
+    async fn archive_snapshot(
+        &self,
+        received: Instant,
+        agent_id: &str,
+    ) -> Result<(Snapshot, Vec<PlannedParticipant>), HandlerError> {
+        let hub = self.residence().filter(|_| self.hub_backend_selected());
+        let id = agent_id.to_owned();
+        let (agent, own, location, refs, digest, formats) = self
+            .move_sql(received, move |handler| {
+                if handler
+                    .with_store(|store| store.hub_move_held(handler.hub_move_clock_ms(store)?))?
+                {
+                    return Err(super::hub_move::moving());
+                }
+                let agent = handler
+                    .with_store(|store| store.agent_row(&id))?
+                    .ok_or_else(|| HandlerError::new("unknown_agent", "unknown agent"))?;
+                if let Some(gone) = agent.gone() {
+                    return Err(HandlerError {
+                        code: "gone".into(),
+                        message: "agent is gone".into(),
+                        detail: Some(gone),
+                    });
+                }
+                let hub = hub.ok_or_else(claim_unavailable)?;
+                let location = held_here(handler.with_agent_store(|store| {
+                    hub.with_context(|context| store.hub_agent_where(&id, context))
+                })?)?;
+                let own = hub.move_box().to_owned();
+                let (refs, pins, node) = handler.with_store(|store| {
+                    let node = hub
+                        .cached_members(store)
+                        .and_then(|members| members.into_iter().find(|(member, _)| member == &own))
+                        .and_then(|(_, episode)| hub.cached_node(store, &own, episode));
+                    Ok((store.agent_bound_refs(&id)?, store.catalog_pins(&id)?, node))
+                })?;
+                let formats: Formats = node
+                    .into_iter()
+                    .flat_map(|node| node.participants)
+                    .filter_map(|p| {
+                        p.formats
+                            .filter(|f| !f.writes.is_empty())
+                            .map(|f| (p.module, f.writes))
+                    })
+                    .collect();
+                Ok((agent, own, location, refs, pin_digest(&pins)?, formats))
+            })
+            .await?;
+
+        check_live_ref_cap(&refs)?;
+        let available = self.discover_move_participants().await?;
+        let mut plan =
+            plan_move_participants(&available, agent_id, &refs, digest.is_some(), true).await?;
+        plan.retain(|p| !p.refs.is_empty());
+        if !plan.iter().any(|p| {
+            p.client.module_id == "entorhinal"
+                && p.refs.iter().any(|r| r.ref_kind == SESSION_BINDINGS_KIND)
+                && (digest.is_none() || p.refs.iter().any(|r| r.ref_kind == PACKAGE_CLOSURE_KIND))
+        }) {
+            return Err(HandlerError {
+                code: "participant_unavailable".into(),
+                message: "entorhinal cannot carry the archive restore plan".into(),
+                detail: Some(json!({"module_id":"entorhinal"})),
+            });
+        }
+        if let Some(p) = plan.iter().find(|p| !p.description.archive) {
+            return Err(HandlerError {
+                code: "archive_runner_unready".into(),
+                message: "a participant does not support archives".into(),
+                detail: Some(json!({"module":p.client.module_id})),
+            });
+        }
+        let participants = freeze_participants(&plan);
+        let label = ArchiveLabel {
+            agent_id: agent.agent_id,
+            name: agent.name,
+            computer_name: location.holder_name.unwrap_or_else(|| own.clone()),
+            avatar_fingerprint: agent.avatar.map(|avatar| {
+                agent::avatar_fingerprint(&AgentAvatar {
+                    genome: avatar.genome,
+                    avatar_type: Some(avatar.avatar_type),
+                    version: avatar.version,
+                })
+            }),
+            participants: label_participants(&participants, &formats),
+        };
+        Ok((
+            Snapshot {
+                own,
+                generation: location.epoch,
+                last_cut: location.cut_id,
+                refs,
+                pin_digest: digest,
+                participants,
+                formats,
+                label,
+            },
+            plan,
+        ))
+    }
+
+    pub(super) async fn admit_archive(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let admission = self.admission_for(key);
+        super::refuse_flow_write(ARCHIVE, admission.flow_id.as_deref())?;
+        let direct = admission.principal == Some(Principal::Direct);
+        let relay = matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id != "engram")
+            && self.move_orchestrator(&admission).await;
+        if !direct && !relay {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "caller cannot archive agents",
+            ));
+        }
+        // Never echo a malformed protection value in a decode error.
+        if params.get("protection").is_some_and(Value::is_null) {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "invalid archive request",
+            ));
+        }
+        let request: Request = serde_json::from_value(params)
+            .map_err(|_| HandlerError::new("invalid_request", "invalid archive request"))?;
+        if !agent::valid_agent_id(&request.agent_id)
+            || request.request_key.is_empty()
+            || request
+                .protection
+                .as_ref()
+                .is_some_and(|p| p.ticket.is_empty())
+        {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "invalid archive request",
+            ));
+        }
+        let body = json!({"agent_id":request.agent_id});
+        if let Some(row) = self
+            .archive_replay(received, &request.request_key, &body)
+            .await?
+        {
+            return encode_result(json!({"cut_id":row.cut_id}));
+        }
+        if self.health.hub.movement.moves_held() {
+            return Err(super::hub_move::moving());
+        }
+        if let Err(error) = self.move_open_check(received, &request.agent_id).await {
+            if error.code == "move_in_progress" {
+                if let Some(row) = self
+                    .archive_replay(received, &request.request_key, &body)
+                    .await?
+                {
+                    return encode_result(json!({"cut_id":row.cut_id}));
+                }
+            }
+            return Err(error);
+        }
+        let (mut snapshot, mut plan) = self.archive_snapshot(received, &request.agent_id).await?;
+        let mut confirmation = None;
+        if direct {
+            let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+            if !self.route_admissions().contains_key(&key) {
+                return Err(OperatorConfirmError::Declined.into());
+            }
+            let summary = format!(
+                "archive agent \"{}\" (\"{}\")",
+                snapshot.label.name, snapshot.label.agent_id
+            );
+            let deadline = received + super::shared_write::OPERATOR_BOUND;
+            tokio::select! {
+                biased;
+                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+                result = timeout_at(deadline, self.operator_confirmer.confirm_operator(&summary, key)) => {
+                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
+                }
+            }
+            let refreshed = tokio::select! {
+                biased;
+                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+                result = timeout_at(deadline, self.archive_snapshot(received, &request.agent_id)) => {
+                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))?.map_err(|_| stale())?
+                }
+            };
+            if snapshot != refreshed.0 {
+                return Err(stale());
+            }
+            (snapshot, plan) = refreshed;
+            confirmation = Some(guard);
+        }
+
+        let busy = self.move_busy(received, &snapshot.refs, &plan);
+        let busy = if let Some(guard) = confirmation.as_mut() {
+            tokio::select! {
+                biased;
+                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+                result = timeout_at(received + super::shared_write::OPERATOR_BOUND, busy) => {
+                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??
+                }
+            }
+        } else {
+            busy.await?
+        };
+        let now = (self.clock)();
+        let mut stored_plan = json!({"agent_id":request.agent_id,"from":snapshot.own,
+            "claim_version":snapshot.generation,"hub_gen":snapshot.generation,
+            "participants":snapshot.participants,"formats":snapshot.formats,"label":snapshot.label});
+        if let Some(digest) = snapshot.pin_digest {
+            stored_plan["pin_digest"] = json!(digest);
+        }
+        let step = match classify_busy(&busy, false)? {
+            Busy::Running(entry) => {
+                let turn = turn(entry, self.move_sql(received, binding_read(entry)).await?);
+                stored_plan[WAIT] = json!({"turn":turn,"retry_at_ms":now.saturating_add(1000)});
+                MoveStep::WaitingForTurn
+            }
+            Busy::Idle => MoveStep::Preparing,
+            Busy::Unknown => unreachable!("unknown is refused at admission"),
+        };
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random)
+            .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
+        let row = AgentMove {
+            cut_id: super::log_client::encode_hex(&random),
+            agent_id: request.agent_id,
+            side: MoveSide::Source,
+            peer: snapshot.own,
+            step,
+            plan: stored_plan,
+            request_body: Some(body),
+            record_version: 0,
+            claim_version: Some(snapshot.generation),
+            claim_take_body: None,
+            claim_take_version: None,
+            claim_landed_version: None,
+            seal_sent: false,
+            abort_requested: None,
+            hold: None,
+            cut_accept: None,
+            reason: None,
+            detail: None,
+            request_key: Some(request.request_key),
+            attempts: i64::from(step == MoveStep::WaitingForTurn),
+            activated_at_ms: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+            kind: Some(MoveKind::Archive),
+            archive_id: None,
+            protection_ticket: request.protection.map(|p| ProtectionTicket(p.ticket)),
+        };
+        let row = self
+            .move_sql(received, move |handler| {
+                if confirmation.as_ref().is_some_and(|g| {
+                    *g.cancelled.borrow()
+                        || Instant::now() >= received + super::shared_write::OPERATOR_BOUND
+                }) {
+                    return Err(OperatorConfirmError::Declined.into());
+                }
+                if handler.health.hub.movement.moves_held() {
+                    return Err(super::hub_move::moving());
+                }
+                let now = handler.with_store(|store| handler.hub_move_clock_ms(store))?;
+                handler
+                    .with_agent_store(|store| store.admit_agent_move_at(&row, &snapshot.refs, now))
+            })
+            .await?;
+        encode_result(json!({"cut_id":row.cut_id}))
+    }
+
+    async fn archive_replay(
+        &self,
+        received: Instant,
+        key: &str,
+        body: &Value,
+    ) -> Result<Option<AgentMove>, HandlerError> {
+        let key = key.to_owned();
+        let found = self
+            .move_sql(received, move |handler| {
+                handler.with_store(|store| store.agent_move_by_request_key(&key))
+            })
+            .await?;
+        if found
+            .as_ref()
+            .is_some_and(|row| !row.replays(Some(MoveKind::Archive), Some(body)))
+        {
+            return Err(HandlerError::new(
+                "request_key_reused",
+                "request key belongs to a different move request",
+            ));
+        }
+        Ok(found)
+    }
+}
+
+enum Busy<'a> {
+    Idle,
+    Running(&'a Value),
+    Unknown,
+}
+
+fn classify_busy(busy: &[Value], waiting: bool) -> Result<Busy<'_>, HandlerError> {
+    let has = |entry: &Value, code: &str| entry["reason_code"] == code;
+    if busy.iter().any(|entry| has(entry, "delegated_work_open")) {
+        return Err(busy_refusal("delegated_work_open", busy.to_vec()));
+    }
+    let running: Vec<_> = busy
+        .iter()
+        .filter(|entry| has(entry, "run_active"))
+        .collect();
+    let belongs_to_turn = |entry: &Value| {
+        has(entry, "run_active")
+            || (entry["participant"] == LIVENESS
+                && has(entry, "session_active")
+                && running.iter().any(|turn| {
+                    turn["ref_kind"] == entry["ref_kind"] && turn["ref"] == entry["ref"]
+                }))
+    };
+    if busy
+        .iter()
+        .any(|entry| !(belongs_to_turn(entry) || waiting && has(entry, "liveness_unknown")))
+    {
+        return Err(busy_refusal("agent_busy", busy.to_vec()));
+    }
+    Ok(match running.first() {
+        Some(entry) => Busy::Running(entry),
+        None if busy.is_empty() => Busy::Idle,
+        None => Busy::Unknown,
+    })
+}
+
+#[derive(Serialize)]
+struct Turn<'a> {
+    module: &'a Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+}
+
+fn turn(entry: &Value, binding: Option<SessionBinding>) -> Turn<'_> {
+    let (harness, session) = binding.map_or((None, None), |binding| {
+        (binding.harness, binding.session_id)
+    });
+    Turn {
+        module: &entry["participant"],
+        run_id: entry["detail"]["run_id"].as_str(),
+        harness,
+        session,
+    }
+}
+
+fn read_binding(
+    store: &RegistryStore,
+    entry: &Value,
+) -> Result<Option<SessionBinding>, entorhinal_core::RegistryError> {
+    match (entry["ref_kind"].as_str(), entry["ref"].as_str()) {
+        (Some(kind), Some(reference)) => Ok(store
+            .session_bindings_for_refs(&[(kind, reference)])?
+            .pop()
+            .flatten()),
+        _ => Ok(None),
+    }
+}
+
+fn binding_read(
+    entry: &Value,
+) -> impl FnOnce(&ProjectsHandler) -> Result<Option<SessionBinding>, HandlerError> + Send + 'static
+{
+    let entry = entry.clone();
+    move |handler| handler.with_store(|store| read_binding(store, &entry))
+}
+
+pub(super) async fn run_wait(worker: Worker, cut: &str, liveness: Arc<Mutex<LivenessState>>) {
+    loop {
+        let delay = match wait_tick(&worker, cut, &liveness).await {
+            Ok(Some(delay)) => delay,
+            Ok(None) => return,
+            Err(_) => Duration::from_secs(1),
+        };
+        tokio::time::sleep(delay).await;
+    }
+}
+
+async fn wait_tick(
+    worker: &Worker,
+    cut: &str,
+    liveness: &Mutex<LivenessState>,
+) -> Result<Option<Duration>, HandlerError> {
+    let mut row = worker.row(cut).await?;
+    if row.kind != Some(MoveKind::Archive)
+        || row.step != MoveStep::WaitingForTurn
+        || row.abort_requested.is_some()
+    {
+        return Ok(None);
+    }
+    let due = row.plan[WAIT]["retry_at_ms"].as_i64().unwrap_or_default();
+    let remaining = due.saturating_sub((worker.clock)());
+    if remaining > 0 {
+        return Ok(Some(
+            Duration::from_millis(remaining as u64).min(Duration::from_secs(30)),
+        ));
+    }
+
+    let participants: Vec<MoveParticipant> =
+        serde_json::from_value(row.plan["participants"].clone())
+            .map_err(|_| HandlerError::new("invalid_state", "invalid archive participants"))?;
+    let mut routes = Vec::new();
+    for participant in &participants {
+        let refs: Vec<_> = participant
+            .refs
+            .iter()
+            .map(|r| AgentRef::new(&r.ref_kind, &r.reference))
+            .collect();
+        let client = worker
+            .discovery
+            .open_participant(&participant.module_id)
+            .await
+            .ok()
+            .map(|transport| {
+                ParticipantClient::new(&Participant {
+                    module_id: participant.module_id.clone(),
+                    transport,
+                })
+            });
+        routes.push((refs, client));
+    }
+    let probes: Vec<_> = participants
+        .iter()
+        .zip(&routes)
+        .map(|(p, (refs, client))| BusyProbe {
+            module: &p.module_id,
+            refs,
+            client: client.as_ref(),
+        })
+        .collect();
+
+    // Re-read the current open bindings, not only the refs the participant
+    // plan froze. A host that opened during the wait may not be a participant.
+    let id = row.agent_id.clone();
+    let (refs, bindings) = worker
+        .sql(move |store| {
+            let refs = store.agent_bound_refs(&id)?;
+            let keys: Vec<_> = refs
+                .iter()
+                .map(|r| (r.ref_kind.as_str(), r.reference.as_str()))
+                .collect();
+            let bindings = store.session_bindings_for_refs(&keys)?;
+            Ok((refs, bindings))
+        })
+        .await?;
+    let answers = {
+        let state = liveness.lock().unwrap_or_else(|e| e.into_inner());
+        bindings
+            .iter()
+            .map(|binding| match binding {
+                Some(binding) => match (&binding.harness, &binding.session_id) {
+                    (Some(harness), Some(session)) => {
+                        match state.read(&SessionKey::new(harness, session)) {
+                            Read::Idle => MoveLiveness::Idle {
+                                runner: binding.runner.clone(),
+                            },
+                            Read::Active => MoveLiveness::Active,
+                            Read::Gone => MoveLiveness::Gone,
+                            Read::Unknown(cause) => MoveLiveness::Unknown(cause.map(str::to_owned)),
+                        }
+                    }
+                    _ => MoveLiveness::Gone,
+                },
+                None => MoveLiveness::Unknown(None),
+            })
+            .collect()
+    };
+    let busy = move_busy(&refs, answers, &probes).await;
+    match classify_busy(&busy, true) {
+        Ok(Busy::Idle) => {
+            row.step = MoveStep::Preparing;
+            row.attempts = 0;
+            row.plan
+                .as_object_mut()
+                .expect("decoded archive plan")
+                .remove(WAIT);
+            worker.save(&mut row, false).await?;
+            Ok(None)
+        }
+        Ok(result) => {
+            if let Busy::Running(entry) = result {
+                let raw = entry.clone();
+                let binding = worker.sql(move |store| read_binding(store, &raw)).await?;
+                row.plan[WAIT]["turn"] = json!(turn(entry, binding));
+            }
+            row.attempts = row.attempts.saturating_add(1);
+            let delay = backoff(row.attempts).min(Duration::from_secs(30));
+            row.plan[WAIT]["retry_at_ms"] =
+                json!((worker.clock)().saturating_add(delay.as_millis() as i64));
+            worker.save(&mut row, false).await?;
+            Ok(Some(delay))
+        }
+        Err(error) => {
+            // The wait has made no cut or freeze calls, so it has nothing to
+            // unwind before failing. Keep the failed step and peer detail.
+            row.step = MoveStep::Aborted;
+            row.reason = Some(error.code);
+            row.detail = error.detail;
+            row.plan[WAIT]["failed_step"] = json!("waiting_for_turn");
+            worker.save(&mut row, false).await?;
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        agent_ops::OperatorConfirmer,
+        fake_daemon::{DaemonSnapshot, FakeDaemon},
+        fake_participant::FakeParticipant,
+        hub_residence::{install_observed_archive, install_observed_claim, install_observed_node},
+        liveness_bus::tests::{put, reconcile},
+        log_client::{LogTransport, TransportError},
+        move_driver::SqlOperations,
+        participant_discovery::{provider_role, ParticipantDiscovery},
+        sessions::{FakeResolver, ProviderResolution, ORCHESTRATOR_CAPABILITY},
+        tests::{flow_stamp, reserved, scratch_descriptor},
+        RouteAdmission,
+    };
+    use async_trait::async_trait;
+    use cortexkit_role_agent_data::busy::{BusyEntry as BusyRef, BusyState};
+    use entorhinal_core::shared_entry::MemberName;
+    use std::{
+        path::PathBuf,
+        sync::atomic::{AtomicI64, Ordering},
+    };
+    use subc_client_rs::{CatalogList, HandlerOutcome, SupervisorListResponse};
+
+    const HERE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const AWAY: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const RELAY: RouteKey = (81, 1);
+    const DIRECT: RouteKey = (82, 1);
+    const ENGRAM: RouteKey = (83, 1);
+    const OTHER: RouteKey = (84, 1);
+    const SCOPED: RouteKey = (85, 1);
+    const AGENT_ROUTE: RouteKey = (86, 1);
+    const TICKET: &str = "bearer-secret-not-in-any-view";
+
+    struct Discovery {
+        daemon: FakeDaemon,
+        participants: BTreeMap<String, Arc<FakeParticipant>>,
+    }
+
+    #[async_trait]
+    impl ParticipantDiscovery for Discovery {
+        async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
+            self.daemon.supervisor_list().await
+        }
+
+        async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+            self.daemon.catalog_list().await
+        }
+
+        async fn open_participant(
+            &self,
+            module: &str,
+        ) -> Result<Arc<dyn LogTransport>, TransportError> {
+            self.daemon.open_participant(module).await?;
+            Ok(self.participants[module].clone())
+        }
+    }
+
+    type OnPrompt = Box<dyn FnOnce() + Send>;
+
+    #[derive(Default)]
+    struct Prompt {
+        calls: Mutex<Vec<String>>,
+        on_prompt: Mutex<Option<OnPrompt>>,
+    }
+
+    #[async_trait]
+    impl OperatorConfirmer for Prompt {
+        async fn confirm_operator(
+            &self,
+            summary: &str,
+            _: RouteKey,
+        ) -> Result<(), OperatorConfirmError> {
+            self.calls.lock().unwrap().push(summary.into());
+            if let Some(action) = self.on_prompt.lock().unwrap().take() {
+                action();
+            }
+            Ok(())
+        }
+    }
+
+    struct Fixture {
+        handler: Arc<ProjectsHandler>,
+        discovery: Arc<Discovery>,
+        prompt: Arc<Prompt>,
+        agent: String,
+        dir: PathBuf,
+    }
+
+    impl Fixture {
+        async fn new(name: &str, clock: fn() -> i64) -> Self {
+            let (dir, descriptor) = scratch_descriptor(name);
+            let mut handler = ProjectsHandler::with_runtime("0123456789abcdef".into(), clock);
+            let store = RegistryStore::open(&descriptor).unwrap();
+            store
+                .apply_entry("agent.cutover", "{}", "fixture", None, |_| Ok(()))
+                .unwrap();
+            *handler.store.lock().unwrap() = Some(store);
+            handler.health.store_ready.store(true, Ordering::Relaxed);
+            let resolver = FakeResolver::new();
+            resolver.set(
+                ORCHESTRATOR_CAPABILITY,
+                ProviderResolution::Provider("prefrontal".into()),
+            );
+            handler.provider_resolver = resolver;
+            for (key, principal) in [
+                (RELAY, reserved("prefrontal")),
+                (DIRECT, Principal::Direct),
+                (ENGRAM, reserved("engram")),
+                (OTHER, reserved("other")),
+                (SCOPED, reserved("prefrontal")),
+            ] {
+                let stamp = flow_stamp(Some("flow_archive"));
+                handler.route_admissions().insert(
+                    key,
+                    RouteAdmission::from_bind(Some(principal), (key == SCOPED).then_some(&stamp)),
+                );
+            }
+            let modules = ["entorhinal", "runner"];
+            let discovery = Arc::new(Discovery {
+                daemon: FakeDaemon::new(DaemonSnapshot::new(1,
+                    modules.iter().map(|module| json!({"module_id":module,"state":"running","enabled":true,"live":true,"health":"ok"})).collect(),
+                    modules.iter().map(|module| json!({"module_id":module,"ready":true,"not_ready":null,"control_ops":[],"roles":[provider_role()],
+                        "capabilities":{"provides":["agent-data/v1"],"requires":[],"must_never_reach":[]}})).collect(),
+                )),
+                participants: [
+                    ("entorhinal".into(), Arc::new(FakeParticipant::new(&[SESSION_BINDINGS_KIND, PACKAGE_CLOSURE_KIND], vec![]))),
+                    ("runner".into(), Arc::new(FakeParticipant::new(&["agent", "session"], vec![]))),
+                ].into(),
+            });
+            for participant in discovery.participants.values() {
+                participant.set_archive(true);
+            }
+            handler.participant_discovery = discovery.clone();
+            let prompt = Arc::new(Prompt::default());
+            handler.operator_confirmer = prompt.clone();
+            let handler = Arc::new(handler);
+            let agent = result(handler.handle_served_request(&body("agent.create", json!({
+                "name":"Archive me","role":"assistant","tag":"test","request_key":"create",
+             })), RELAY).await)["agent"]["agent_id"].as_str().unwrap().to_owned();
+            handler.route_admissions().insert(
+                AGENT_ROUTE,
+                RouteAdmission::from_bind(Some(reserved(&agent)), None),
+            );
+            discovery.participants["entorhinal"].hold(AgentRef::new(SESSION_BINDINGS_KIND, &agent));
+            discovery.participants["runner"].hold(AgentRef::new("agent", &agent));
+            Self {
+                handler,
+                discovery,
+                prompt,
+                agent,
+                dir,
+            }
+        }
+
+        fn store(&self) -> RegistryStore {
+            self.handler.with_store(|store| Ok(store.clone())).unwrap()
+        }
+
+        fn runner(&self) -> &FakeParticipant {
+            &self.discovery.participants["runner"]
+        }
+
+        fn bind(&self, session: &str, runner: &str) {
+            self.store().apply_entry("fixture", "{}", "fixture", None, |tx| {
+                tx.execute("INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,runner) VALUES('session',?2,?1,'host',?2,'/project','host',1000,?3)",
+                    rusqlite::params![self.agent, session, runner])?;
+                Ok(())
+            }).unwrap();
+            self.runner().hold(AgentRef::new("session", session));
+        }
+
+        fn set_liveness(&self, session: &str, state: &str) {
+            let mut liveness = self.handler.liveness.lock().unwrap();
+            reconcile(&mut liveness);
+            liveness
+                .bus
+                .apply(put(session, "host", session, state))
+                .unwrap();
+        }
+
+        fn worker(&self) -> Worker {
+            Worker {
+                store: Arc::downgrade(&self.handler.store),
+                sql_operations: Arc::new(SqlOperations::default()),
+                door: self.handler.door_client.clone(),
+                discovery: self.discovery.clone(),
+                catalog: None,
+                health: self.handler.health.clone(),
+                clock: self.handler.clock,
+                wake: self.handler.move_wake.clone(),
+            }
+        }
+
+        async fn serve(&self, key: RouteKey, method: &str, params: Value) -> HandlerOutcome {
+            self.handler
+                .handle_served_request(&body(method, params), key)
+                .await
+        }
+
+        async fn admit(&self, key: RouteKey) -> Result<Value, HandlerError> {
+            self.handler.admit_archive(json!({"agent_id":self.agent,"request_key":"archive","protection":{"ticket":TICKET}}), key, Instant::now())
+                .await.map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone())
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn body(method: &str, params: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({"method":method,"params":params})).unwrap()
+    }
+
+    fn result(outcome: HandlerOutcome) -> Value {
+        match outcome {
+            HandlerOutcome::Response(bytes) => {
+                serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone()
+            }
+            other => panic!("expected a result, got {other:?}"),
+        }
+    }
+
+    fn code(outcome: HandlerOutcome) -> String {
+        match outcome {
+            HandlerOutcome::Error { code, .. } | HandlerOutcome::ErrorWithDetail { code, .. } => {
+                code
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    fn running(run_id: &str) -> BusyRef {
+        let mut sample: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/broca-busy-run-id-1201/running.json"
+        ))
+        .unwrap();
+        let entry = &mut sample["result"]["refs"][0];
+        entry["detail"]["run_id"] = json!(run_id);
+        serde_json::from_value(entry.take()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn archive_admission_route_and_location_refusals() {
+        let f = Fixture::new("archive-routes", || 700).await;
+        let args = json!({"agent_id":f.agent,"request_key":"archive"});
+        f.store()
+            .set_move_setting(entorhinal_core::move_store::MoveSetting {
+                lid_close_moves: true,
+            })
+            .unwrap();
+        for key in [ENGRAM, OTHER, AGENT_ROUTE, (999, 1)] {
+            assert_eq!(
+                code(f.serve(key, ARCHIVE, args.clone()).await),
+                "caller_forbidden"
+            );
+        }
+        for method in [ARCHIVE, RESTORE, ARCHIVE_CANCEL, RESTORE_CANCEL] {
+            assert_eq!(
+                code(f.serve(SCOPED, method, args.clone()).await),
+                "flow_scope_not_admitted"
+            );
+            assert_eq!(
+                code(
+                    f.handler
+                        .handle_request(&body(method, args.clone()), DIRECT)
+                ),
+                "served_path_required"
+            );
+        }
+        install_observed_claim(&f.handler, &f.agent, AWAY);
+        let error = f.admit(RELAY).await.unwrap_err();
+        assert_eq!(error.code, "held_elsewhere");
+        assert_eq!(
+            error.detail.unwrap(),
+            json!({"holder":AWAY,"holder_name":null,"epoch":1})
+        );
+        assert_eq!(
+            code(
+                f.serve(
+                    RELAY,
+                    crate::move_admission::MOVE,
+                    json!({"agent_id":f.agent,"request_key":"move","to":HERE})
+                )
+                .await
+            ),
+            "not_holder"
+        );
+        assert!(f.prompt.calls.lock().unwrap().is_empty());
+        let archived = Fixture::new("archive-archived", || 700).await;
+        install_observed_archive(&archived.handler, &archived.agent);
+        assert_eq!(
+            archived.admit(RELAY).await.unwrap_err().code,
+            "agent_archived"
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_admission_busy_refusals_match_move_detail() {
+        let f = Fixture::new("archive-admission-busy", || 700).await;
+        install_observed_claim(&f.handler, &f.agent, HERE);
+        f.bind("s", "runner");
+        f.set_liveness("s", "active");
+        let reference = AgentRef::new("session", "s");
+        f.runner().set_busy(
+            reference.clone(),
+            BusyRef::new(BusyState::Busy).with_reason_code("delegated_work_open"),
+        );
+        let error = f.admit(RELAY).await.unwrap_err();
+        assert_eq!(error.code, "delegated_work_open");
+        assert_eq!(
+            error.detail.unwrap()["refs"],
+            json!([
+                {"ref_kind":"session","ref":"s","participant":"agent.session_liveness","reason_code":"session_active","reason":null},
+                {"ref_kind":"session","ref":"s","participant":"runner","reason_code":"delegated_work_open","reason":null}
+            ])
+        );
+        f.runner()
+            .set_busy(reference, BusyRef::new(BusyState::Idle));
+        assert_eq!(f.admit(RELAY).await.unwrap_err().code, "agent_busy");
+        f.runner().set_archive(false);
+        let error = f.admit(RELAY).await.unwrap_err();
+        assert_eq!(error.code, "archive_runner_unready");
+        assert_eq!(error.detail, Some(json!({"module":"runner"})));
+        assert!(f.store().list_open_agent_moves().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn archive_admission_presence_revalidates_residence_plan_and_label() {
+        for change in ["residence", "plan", "label"] {
+            let f = Fixture::new(change, || 700).await;
+            install_observed_claim(&f.handler, &f.agent, HERE);
+            let handler = f.handler.clone();
+            let agent = f.agent.clone();
+            let runner = f.discovery.participants["runner"].clone();
+            let store = f.store();
+            *f.prompt.on_prompt.lock().unwrap() = Some(Box::new(move || match change {
+                "residence" => {
+                    handler.hub_residence.lock().unwrap().take();
+                    install_observed_claim(&handler, &agent, AWAY);
+                }
+                "plan" => runner.set_optional(),
+                _ => {
+                    store
+                        .set_member_name(
+                            MemberName {
+                                author: HERE.into(),
+                                display_name: "Studio".into(),
+                            },
+                            "test",
+                        )
+                        .unwrap();
+                }
+            }));
+            assert_eq!(
+                f.admit(DIRECT).await.unwrap_err().code,
+                "operator_approval_stale",
+                "{change}"
+            );
+            assert_eq!(
+                f.prompt.calls.lock().unwrap().as_slice(),
+                [format!("archive agent \"Archive me\" (\"{}\")", f.agent)]
+            );
+            assert!(f.store().list_open_agent_moves().unwrap().is_empty());
+        }
+        let f = Fixture::new("archive-turn-ends-in-prompt", || 700).await;
+        install_observed_claim(&f.handler, &f.agent, HERE);
+        f.bind("s", "runner");
+        f.set_liveness("s", "idle");
+        let runner = f.discovery.participants["runner"].clone();
+        let reference = AgentRef::new("session", "s");
+        runner.set_busy(reference.clone(), running("run-during-prompt"));
+        *f.prompt.on_prompt.lock().unwrap() = Some(Box::new(move || {
+            runner.set_busy(reference, BusyRef::new(BusyState::Idle));
+        }));
+        let reply = f.admit(DIRECT).await.unwrap();
+        let row = f
+            .store()
+            .agent_move(reply["cut_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.step, MoveStep::Preparing);
+    }
+
+    #[tokio::test]
+    async fn archive_admission_freezes_published_formats_and_keeps_ticket_out_of_views() {
+        let f = Fixture::new("archive-row", || 700).await;
+        install_observed_claim(&f.handler, &f.agent, HERE);
+        f.store()
+            .set_member_name(
+                MemberName {
+                    author: HERE.into(),
+                    display_name: "Studio".into(),
+                },
+                "test",
+            )
+            .unwrap();
+        install_observed_node(&f.handler, HERE, json!({"v":1,"box":HERE,"engram_hub_cuts":true,"written_at":10,"participants":[
+            {"module":"entorhinal","optional":false,"ref_kinds":["package-closure","session-bindings"],
+                "formats":{"writes":{"session-bindings":"bindings/1","package-closure":"pins/1"},"reads":[]}},
+            {"module":"runner","optional":false,"ref_kinds":["agent","session"],"formats":{"writes":{},"reads":[]}}
+        ]})).await;
+        let reply = result(
+            f.serve(
+                RELAY,
+                ARCHIVE,
+                json!({"agent_id":f.agent,"request_key":"archive","protection":{"ticket":TICKET}}),
+            )
+            .await,
+        );
+        f.handler.stop_move_driver().await;
+        let cut = reply["cut_id"].as_str().unwrap();
+        assert_eq!(reply, json!({"cut_id":cut}));
+        let mut row = f.store().agent_move(cut).unwrap().unwrap();
+        assert_eq!(row.kind, Some(MoveKind::Archive));
+        assert_eq!(row.side, MoveSide::Source);
+        assert_eq!(row.peer, HERE);
+        assert_eq!(row.request_body, Some(json!({"agent_id":f.agent})));
+        assert_eq!(row.protection_ticket, Some(ProtectionTicket(TICKET.into())));
+        assert_eq!(
+            row.plan["participants"][0],
+            json!({"module_id":"entorhinal","refs":[{"ref_kind":"session-bindings","ref":f.agent}],"external":[]})
+        );
+        assert_eq!(
+            row.plan["formats"],
+            json!({"entorhinal":{"session-bindings":"bindings/1","package-closure":"pins/1"}})
+        );
+        let mut label = row.plan["label"].clone();
+        let fingerprint = label
+            .as_object_mut()
+            .unwrap()
+            .remove("avatarFingerprint")
+            .unwrap();
+        let fingerprint = fingerprint.as_str().unwrap();
+        assert_eq!(fingerprint.len(), 32);
+        assert!(fingerprint
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        assert_eq!(
+            label,
+            json!({"agentId":f.agent,"name":"Archive me","computerName":"Studio","participants":[{"module":"entorhinal","format":"bindings/1"}]})
+        );
+        let serialized = serde_json::to_string(&row).unwrap();
+        assert!(!serialized.contains(TICKET) && !serialized.contains("protection_ticket"));
+        assert!(!format!("{row:?}").contains(TICKET));
+        let status = f
+            .serve(RELAY, crate::move_ops::STATUS, json!({"cut_id":cut}))
+            .await;
+        assert!(!format!("{status:?}").contains(TICKET));
+        assert_eq!(code(status), "unknown_move");
+        let replay = result(f.serve(RELAY, ARCHIVE, json!({"agent_id":f.agent,"request_key":"archive","protection":{"ticket":"replacement"}})).await);
+        f.handler.stop_move_driver().await;
+        assert_eq!(replay, reply);
+        assert_eq!(
+            f.store()
+                .agent_move(cut)
+                .unwrap()
+                .unwrap()
+                .protection_ticket,
+            Some(ProtectionTicket(TICKET.into()))
+        );
+        row.step = MoveStep::Sealed;
+        assert!(f
+            .store()
+            .checkpoint_agent_move(&row, false)
+            .unwrap()
+            .protection_ticket
+            .is_none());
+        assert!(f
+            .store()
+            .agent_move(cut)
+            .unwrap()
+            .unwrap()
+            .protection_ticket
+            .is_none());
+    }
+
+    #[test]
+    fn archive_admission_label_only_displays_unambiguous_formats() {
+        use crate::session_move::{archive_tests::row, restore_plan::RestorePlan};
+        let participants: Vec<MoveParticipant> = serde_json::from_value(json!([
+            {"module_id":"one","refs":[{"ref_kind":"agent","ref":"a"},{"ref_kind":"session","ref":"r"}],"external":[]},
+            {"module_id":"several","refs":[{"ref_kind":"agent","ref":"a"},{"ref_kind":"session","ref":"r"}],"external":[]},
+            {"module_id":"none","refs":[{"ref_kind":"agent","ref":"a"}],"external":[]}
+        ])).unwrap();
+        let formats: Formats = serde_json::from_value(json!({
+            "one":{"agent":"shared/1","session":"shared/1","unadmitted":"unrelated/1"},
+            "several":{"agent":"agent/1","session":"session/2"},
+        }))
+        .unwrap();
+        let display = label_participants(&participants, &formats);
+        assert_eq!(
+            serde_json::to_value(display).unwrap(),
+            json!([{"module":"one","format":"shared/1"}])
+        );
+        let mut row = row(
+            "display-only",
+            MoveSide::Source,
+            Some(MoveKind::Archive),
+            json!({
+                "participants":participants,"formats":formats,"label":{"participants":[{"module":"one","format":"shared/1"}]},
+            }),
+        );
+        let plan = RestorePlan::from_archive(&row).unwrap();
+        assert_eq!(
+            plan.participants[1].formats,
+            Some(formats["several"].clone())
+        );
+        row.plan["label"] = json!({"participants":[{"module":"several","format":"wrong/1"}]});
+        assert_eq!(RestorePlan::from_archive(&row).unwrap(), plan);
+    }
+
+    #[tokio::test]
+    async fn archive_admission_wait_clock_resumes_updates_run_and_caps_backoff() {
+        static NOW: AtomicI64 = AtomicI64::new(700);
+        let f = Fixture::new("archive-wait-clock", || NOW.load(Ordering::Relaxed)).await;
+        install_observed_claim(&f.handler, &f.agent, HERE);
+        f.bind("s", "runner");
+        f.set_liveness("s", "active");
+        let reference = AgentRef::new("session", "s");
+        f.runner().set_busy(reference.clone(), running("run-one"));
+        assert_eq!(
+            code(
+                f.serve(
+                    RELAY,
+                    crate::move_admission::MOVE,
+                    json!({
+                        "agent_id":f.agent,"request_key":"move-while-running","to":AWAY,
+                    })
+                )
+                .await
+            ),
+            "agent_busy"
+        );
+        let reply = f.admit(RELAY).await.unwrap();
+        let cut = reply["cut_id"].as_str().unwrap();
+        let read = || f.store().agent_move(cut).unwrap().unwrap();
+        assert_eq!(read().step, MoveStep::WaitingForTurn);
+        assert_eq!(
+            read().plan[WAIT]["turn"],
+            json!({"module":"runner","run_id":"run-one","harness":"host","session":"s"})
+        );
+        assert_eq!(read().plan[WAIT]["retry_at_ms"], 1700);
+
+        // A new task has only the stored checkpoint and a liveness bus that
+        // hasn't been reconciled yet. Neither losing the old process nor an
+        // early wake should forget the turn or issue an early probe.
+        let worker = f.worker();
+        *f.handler.liveness.lock().unwrap() = LivenessState::default();
+        f.runner()
+            .set_busy(reference.clone(), BusyRef::new(BusyState::Idle));
+        let calls = f.runner().calls().len();
+        NOW.store(1699, Ordering::Relaxed);
+        assert_eq!(
+            wait_tick(&worker, cut, &f.handler.liveness).await.unwrap(),
+            Some(Duration::from_millis(1))
+        );
+        assert_eq!(f.runner().calls().len(), calls);
+        NOW.store(1700, Ordering::Relaxed);
+        assert_eq!(
+            wait_tick(&worker, cut, &f.handler.liveness).await.unwrap(),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(read().plan[WAIT]["turn"]["run_id"], "run-one");
+        assert_eq!(read().step, MoveStep::WaitingForTurn);
+
+        f.set_liveness("s", "active");
+        f.runner().set_busy(reference.clone(), running("run-two"));
+        for (now, after) in [(3700, 4), (7700, 8), (15700, 16), (31700, 30), (61700, 30)] {
+            NOW.store(now, Ordering::Relaxed);
+            assert_eq!(
+                wait_tick(&worker, cut, &f.handler.liveness).await.unwrap(),
+                Some(Duration::from_secs(after))
+            );
+            assert_eq!(read().plan[WAIT]["turn"]["run_id"], "run-two");
+            assert_eq!(read().plan[WAIT]["retry_at_ms"], now + after as i64 * 1000);
+        }
+        f.runner()
+            .set_busy(reference, BusyRef::new(BusyState::Idle));
+        f.set_liveness("s", "idle");
+        NOW.store(91700, Ordering::Relaxed);
+        assert_eq!(
+            wait_tick(&worker, cut, &f.handler.liveness).await.unwrap(),
+            None
+        );
+        assert_eq!(read().step, MoveStep::Preparing);
+        assert_eq!(read().attempts, 0);
+        assert_eq!(
+            read().protection_ticket,
+            Some(ProtectionTicket(TICKET.into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_admission_wait_fails_from_waiting_for_new_nonparticipant_session() {
+        static NOW: AtomicI64 = AtomicI64::new(700);
+        let f = Fixture::new("archive-wait-failure", || NOW.load(Ordering::Relaxed)).await;
+        install_observed_claim(&f.handler, &f.agent, HERE);
+        f.bind("s", "runner");
+        f.bind("other", "local-only-host");
+        f.set_liveness("s", "active");
+        f.runner()
+            .set_busy(AgentRef::new("session", "s"), running("run-one"));
+        let reply = f.admit(RELAY).await.unwrap();
+        let cut = reply["cut_id"].as_str().unwrap();
+        f.set_liveness("other", "active");
+        NOW.store(1700, Ordering::Relaxed);
+        f.handler.start_move_driver();
+        f.handler.move_wake.notify_one();
+        let row = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let row = f.worker().row(cut).await.unwrap();
+                if row.step == MoveStep::Aborted {
+                    break row;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the restarted driver dispatches the archive wait");
+        f.handler.stop_move_driver().await;
+        assert_eq!(row.reason.as_deref(), Some("agent_busy"));
+        assert_eq!(row.plan[WAIT]["failed_step"], "waiting_for_turn");
+        assert_eq!(
+            row.detail.unwrap()["refs"][0],
+            json!({"ref_kind":"session","ref":"other",
+            "participant":"agent.session_liveness","reason_code":"session_active","reason":null})
+        );
+        assert!(row.protection_ticket.is_none());
+    }
+}

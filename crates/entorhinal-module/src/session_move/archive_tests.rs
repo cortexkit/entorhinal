@@ -65,6 +65,7 @@ pub(crate) fn row(cut: &str, side: MoveSide, kind: Option<MoveKind>, plan: Value
         updated_at_ms: 1000,
         kind,
         archive_id: (kind == Some(MoveKind::Restore)).then(|| ARCHIVE.into()),
+        protection_ticket: None,
     }
 }
 

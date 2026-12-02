@@ -63,7 +63,7 @@ CREATE UNIQUE INDEX session_binding_session ON session_binding(harness, session_
 
 /// Migration 36 lets agent_move hold archive and restore checkpoints beside
 /// moves. SQLite cannot change a CHECK list in place, so the table is rebuilt
-/// with the extended step list and the two new nullable columns; every row,
+/// with the extended step list and the new nullable columns; every row,
 /// both indexes and the request_key uniqueness carry over. A NULL `kind` is a
 /// move, so every existing row stays a move. `archive_id` belongs only to
 /// archive and restore rows, and each kind keeps to its own side.
@@ -101,7 +101,8 @@ CREATE TABLE agent_move_v36 (
     kind TEXT NULL CHECK(kind IS NULL
         OR (kind = 'archive' AND side = 'source')
         OR (kind = 'restore' AND side = 'receiver')),
-    archive_id TEXT NULL CHECK(archive_id IS NULL OR kind IS NOT NULL)
+    archive_id TEXT NULL CHECK(archive_id IS NULL OR kind IS NOT NULL),
+    protection_ticket TEXT NULL CHECK(protection_ticket IS NULL OR kind IS NOT NULL)
 );
 INSERT INTO agent_move_v36 (
     cut_id, agent_id, side, peer, step, plan, request_body, record_version, claim_version,
@@ -219,6 +220,16 @@ impl MoveStep {
     }
 }
 
+/// A one-use engram bearer secret, kept out of views and diagnostics.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProtectionTicket(pub String);
+
+impl std::fmt::Debug for ProtectionTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProtectionTicket(<redacted>)")
+    }
+}
+
 /// A durable move checkpoint. Storage preserves the JSON values without
 /// interpreting them: the participant/ref plan and the claim body prepared for
 /// a compare-and-swap must be available unchanged when the driver restarts.
@@ -255,6 +266,8 @@ pub struct AgentMove {
     /// reads (set at admission); always NULL for a move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_id: Option<String>,
+    #[serde(skip)]
+    pub protection_ticket: Option<ProtectionTicket>,
 }
 
 impl AgentMove {
@@ -550,7 +563,7 @@ pub struct MoveSetting {
 const MOVE_COLUMNS: &str = "cut_id, agent_id, side, peer, step, plan, request_body,
     record_version, claim_version, claim_take_body, claim_take_version, claim_landed_version,
     seal_sent, abort_requested, hold, cut_accept, reason, detail, request_key, attempts,
-    activated_at_ms, created_at_ms, updated_at_ms, kind, archive_id";
+    activated_at_ms, created_at_ms, updated_at_ms, kind, archive_id, protection_ticket";
 
 // Readers that serve only moves add this to their WHERE clause, so archive and
 // restore checkpoints never show up as moves.
@@ -571,6 +584,16 @@ fn json_column(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option
 }
 
 impl AgentMove {
+    fn needs_protection_ticket(&self) -> bool {
+        matches!(
+            (self.kind, self.step),
+            (
+                Some(MoveKind::Archive),
+                MoveStep::WaitingForTurn | MoveStep::Preparing | MoveStep::Exported
+            ) | (Some(MoveKind::Restore), MoveStep::PickedUp)
+        )
+    }
+
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             cut_id: row.get(0)?,
@@ -602,6 +625,7 @@ impl AgentMove {
             updated_at_ms: row.get(22)?,
             kind: row.get(23)?,
             archive_id: row.get(24)?,
+            protection_ticket: row.get::<_, Option<String>>(25)?.map(ProtectionTicket),
         })
     }
 
@@ -610,7 +634,7 @@ impl AgentMove {
             format!(
                 "INSERT INTO agent_move ({MOVE_COLUMNS}) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
             )
         } else {
             "UPDATE agent_move SET agent_id=?2, side=?3, peer=?4, step=?5, plan=?6,
@@ -618,9 +642,15 @@ impl AgentMove {
                 claim_take_version=?11, claim_landed_version=?12, seal_sent=?13,
                 abort_requested=?14, hold=?15, cut_accept=?16, reason=?17, detail=?18,
                 request_key=?19, attempts=?20, activated_at_ms=?21, created_at_ms=?22,
-                updated_at_ms=?23, kind=?24, archive_id=?25 WHERE cut_id=?1"
+                 updated_at_ms=?23, kind=?24, archive_id=?25, protection_ticket=?26 WHERE cut_id=?1"
                 .into()
         };
+        // A checkpoint after the ticket-bearing reply never stores the ticket,
+        // even if the driver advanced by cloning its previous row.
+        let ticket = self
+            .protection_ticket
+            .as_ref()
+            .filter(|_| self.needs_protection_ticket());
         conn.execute(
             &sql,
             params![
@@ -649,6 +679,7 @@ impl AgentMove {
                 self.updated_at_ms,
                 self.kind,
                 self.archive_id,
+                ticket.map(|ticket| ticket.0.as_str()),
             ],
         )
     }
@@ -723,7 +754,9 @@ impl RegistryStore {
         let outcome = self.with_where_move_changes(|tx| {
             let check = || -> Result<AgentMove, AgentMutationError> {
                 if row.side != MoveSide::Source
-                    || row.step != MoveStep::Preparing
+                    || !(row.step == MoveStep::Preparing
+                        || row.kind == Some(MoveKind::Archive)
+                            && row.step == MoveStep::WaitingForTurn)
                     || row.request_key.is_none()
                     || row.request_body.is_none()
                 {
@@ -897,13 +930,17 @@ impl RegistryStore {
             // checkpoint must not erase its retry deadline or completed outcome.
             if let Some(release) = current.plan.get("_cut_release") {
                 next.plan["_cut_release"] = release.clone();
-            } else if next.side == MoveSide::Source
+            } else if next.kind.is_none()
+                && next.side == MoveSide::Source
                 && next.step == MoveStep::Aborted
                 && next.seal_sent
                 && next.plan["_source"]["seal_refused"].is_null()
             {
                 next.plan["_cut_release"] =
                     serde_json::json!({"state":"pending","attempts":0,"retry_at_ms":0});
+            }
+            if !next.needs_protection_ticket() {
+                next.protection_ticket = None;
             }
             next.write(tx, false)?;
             Ok(next)
@@ -1419,6 +1456,7 @@ mod tests {
             updated_at_ms: 2,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         }
     }
 
@@ -2439,7 +2477,7 @@ mod tests {
                 assert_eq!(raw_move_rows(tx)?, rows, "a row changed in the rebuild");
                 assert_eq!(move_indexes(tx)?, indexes, "an agent_move index changed");
                 let kinds: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM agent_move WHERE kind IS NULL AND archive_id IS NULL",
+                    "SELECT COUNT(*) FROM agent_move WHERE kind IS NULL AND archive_id IS NULL AND protection_ticket IS NULL",
                     [],
                     |r| r.get(0),
                 )?;

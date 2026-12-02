@@ -136,6 +136,7 @@ fn agent_move(cut: &str, side: MoveSide, step: MoveStep, refs: &[MoveRef]) -> Ag
         updated_at_ms: 1,
         kind: None,
         archive_id: None,
+        protection_ticket: None,
     }
 }
 
