@@ -1095,6 +1095,35 @@ impl RegistryStore {
         })
     }
 
+    /// The archive checkpoint that wrote `archive_id`, from the read
+    /// connection. Only `kind = 'archive'` rows count: a restore row names
+    /// the archive it read, not one this computer wrote, so it holds no
+    /// record of what went into the file.
+    pub fn archive_checkpoint(&self, archive_id: &str) -> Result<Option<AgentMove>, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {MOVE_COLUMNS} FROM agent_move WHERE kind='archive' AND archive_id=?1"
+                ),
+                [archive_id],
+                AgentMove::from_row,
+            )
+            .optional()
+        })
+    }
+
+    /// The display name of each fleet computer named by box id, in order,
+    /// with the same lookup `agent.where` uses for its holder name; `None`
+    /// for a computer with no recorded name.
+    pub fn member_names(&self, boxes: &[String]) -> Result<Vec<Option<String>>, RegistryError> {
+        self.read(|conn| {
+            boxes
+                .iter()
+                .map(|box_id| crate::claim_cache::holder_name(conn, Some(box_id)))
+                .collect()
+        })
+    }
+
     /// Consume only this move's explicit operator request to retry a stuck abort.
     /// Persisting the flag lets a stopped move driver honor it when it starts again.
     pub fn consume_move_abort_retry(&self, cut_id: &str) -> Result<bool, RegistryError> {

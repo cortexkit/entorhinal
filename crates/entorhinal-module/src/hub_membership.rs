@@ -939,6 +939,30 @@ impl<T: Transport> Membership<T> {
         state.closed.is_none().then_some(state.episode)
     }
 
+    /// Every current member with its open episode as of `applied`, the same
+    /// answer [`Self::current_member_episode`] gives one box at a time. `None`
+    /// while the roster has not loaded, so a caller can tell an unknown fleet
+    /// from an empty one.
+    pub(super) fn current_member_episodes(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        let view = self.view.read().unwrap();
+        view.through?;
+        Some(
+            view.current
+                .iter()
+                .filter_map(|peer| {
+                    let state = view
+                        .proof
+                        .timeline
+                        .before(&peer.box_id, applied.saturating_add(1));
+                    state
+                        .closed
+                        .is_none()
+                        .then(|| (peer.box_id.clone(), state.episode))
+                })
+                .collect(),
+        )
+    }
+
     pub(super) fn require_known_member(
         &self,
         box_id: &str,

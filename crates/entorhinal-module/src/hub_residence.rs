@@ -34,12 +34,13 @@ const CREATE_KV: &str = "residence.create";
 const BUDGET: Duration = Duration::from_secs(5);
 mod moves;
 mod role_control;
+mod targets;
 #[cfg(test)]
 mod tests;
 pub(super) use moves::{Position as MovePosition, Transfer as MoveTransfer};
 use role_control::role_key_name;
 #[cfg(test)]
-pub(super) use tests::{install_observed_archive, install_observed_claim};
+pub(super) use tests::{install_observed_archive, install_observed_claim, install_observed_node};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +157,8 @@ pub(super) struct Runtime {
 trait Backend: Send + Sync {
     fn membership_ready(&self) -> bool;
     fn current_member(&self, holder: &str, applied: u64) -> Option<u64>;
+    /// Every current member with its open episode; `None` until the roster loads.
+    fn current_members(&self, applied: u64) -> Option<Vec<(String, u64)>>;
     fn require_known_member(
         &self,
         holder: &str,
@@ -218,6 +221,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Backend for IdentityLog<
     }
     fn current_member(&self, holder: &str, applied: u64) -> Option<u64> {
         self.current_member_episode(holder, applied)
+    }
+    fn current_members(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        self.current_member_episodes(applied)
     }
     fn require_known_member(
         &self,

@@ -59,6 +59,7 @@ const DEFAULT_STORAGE_NAMESPACE: &str = "default";
 
 mod agent_ops;
 mod agent_reads;
+mod archive_targets;
 mod bus_changes;
 mod bus_health;
 mod catalog_agent;
@@ -2092,6 +2093,7 @@ impl ProjectsHandler {
                 "move writes require the asynchronous served path",
             )),
             move_ops::STATUS => self.move_status(request.params),
+            archive_targets::METHOD => self.archive_targets(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
@@ -2901,7 +2903,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, "Take an agent held on a removed computer, with Direct operator confirmation.")
             })).chain(std::iter::once(move_admission::MOVE).map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
-            })).chain(move_ops::READS.iter().map(|method| {
+            })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD]).map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(move_ops::WRITES.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
@@ -3057,6 +3059,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.move_status" => "Read a local move checkpoint, holds, warnings and diagnostics without calling a participant or engram.",
         "agent.move_refs" => "Read the frozen session references carried by a local move, excluding synthetic participant references.",
         "agent.moves" => "Read open local moves followed by the last 32 finished moves, including warnings and diagnostics.",
+        archive_targets::METHOD => "List each fleet computer, judged from cached participant records only, with whether it can take back an agent held here or archived by this computer, and why not.",
         "agent.move_abort" => "Request move cleanup before the irreversible boundary; Direct confirms, or the orchestrator relays. Only Direct can retry a stuck abort.",
         "agent.set_lid_close_moves" => "Enable or disable engram's lid-close moves on this machine, from Direct with operator confirmation.",
         "member.set_name" => "Set this identity-log member's display name (Direct only).",

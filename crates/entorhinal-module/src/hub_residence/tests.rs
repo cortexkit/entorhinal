@@ -71,6 +71,17 @@ impl Backend for TestBackend {
     fn current_member(&self, holder: &str, applied: u64) -> Option<u64> {
         (!self.episode_closed(holder, 0, applied) && !self.not_joined(holder)).then_some(0)
     }
+    fn current_members(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        Some(
+            [A, B]
+                .into_iter()
+                .filter_map(|holder| {
+                    self.current_member(holder, applied)
+                        .map(|episode| (holder.to_owned(), episode))
+                })
+                .collect(),
+        )
+    }
     fn require_known_member(&self, holder: &str, _: u64, _: u64) -> Result<(), HandlerError> {
         if self.not_joined(holder) {
             return Err(HandlerError::new(
@@ -225,6 +236,37 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
         })
         .is_none());
     handler.health.hub_membership.store(1, Ordering::Release);
+}
+
+/// Cache `box_id`'s signed `node.<box>` record, written in episode 0, as the
+/// watch accepts it, on a residence [`install_observed_claim`] or
+/// [`install_observed_archive`] installed.
+pub(crate) async fn install_observed_node(handler: &ProjectsHandler, box_id: &str, body: Value) {
+    let key = node_key(box_id);
+    let keys = Arc::new(TestKeys::new());
+    let signer = ClaustrumCredentialResolver::with_target(keys.clone(), 0);
+    let header = Header {
+        kind: "node".into(),
+        key: key.clone(),
+        writer: box_id.into(),
+        writer_ep: 0,
+        entry_id: CREATE_ID.into(),
+    };
+    let bytes = crate::fleet_record::prepare(&signer, keys.as_ref(), &header, &body)
+        .await
+        .unwrap()
+        .into_bytes();
+    let store = handler.with_store(|s| Ok(s.clone())).unwrap();
+    store
+        .record_hub_kv(
+            &key,
+            1,
+            Some((bytes.as_slice(), Some(&body))),
+            (handler.clock)(),
+        )
+        .unwrap();
+    let residence = handler.residence().unwrap();
+    residence.watched.write().unwrap().revisions.insert(key, 1);
 }
 
 #[test]

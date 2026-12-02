@@ -752,6 +752,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         self.membership.current_member_episode(holder, applied)
     }
 
+    pub(super) fn current_member_episodes(&self, applied: u64) -> Option<Vec<(String, u64)>> {
+        self.membership.current_member_episodes(applied)
+    }
+
     pub(super) fn episode_closed(&self, holder: &str, episode: u64, applied: u64) -> bool {
         self.membership.episode_closed(holder, episode, applied)
     }

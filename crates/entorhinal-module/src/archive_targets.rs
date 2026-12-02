@@ -1,0 +1,803 @@
+//! `agent.archive_targets`: which fleet computers could take an agent back
+//! from an archive file.
+//!
+//! The answer comes only from records this computer has already cached: the
+//! agent's residence, this computer's archive checkpoints, and each member's
+//! signed `node.<box>` record, which lists the agent-data participants that
+//! computer runs and the data formats each one writes and reads. Nothing here
+//! calls the hub, engram or a participant, so the app can ask as often as it
+//! redraws. A computer whose record isn't cached is reported as unknown rather
+//! than left out or judged able.
+
+use crate::{
+    encode_result,
+    hub_moves::{Formats, Node},
+    HandlerError, ProjectsHandler,
+};
+use entorhinal_core::{
+    move_record::MoveParticipant,
+    move_store::{AgentMove, MoveKind},
+    session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
+    RegistryStore,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const METHOD: &str = "agent.archive_targets";
+
+/// Agent-wide data that has no session binding, as move admission adds it.
+const AGENT_KIND: &str = "agent";
+
+/// One module whose data an archive of the agent holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SourceModule {
+    module: String,
+    optional: bool,
+    /// The ref kinds the agent has data under in this module.
+    kinds: BTreeSet<String>,
+    /// The format the source writes each of those kinds in, for the kinds it
+    /// declares one for.
+    writes: BTreeMap<String, String>,
+}
+
+/// Why a computer may not be able to take the agent back. Serialized tagged
+/// by `kind`; `writes` and `reads` stay `null` rather than omitted, because
+/// the app tells "declares nothing" apart from "declares other formats".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Reason {
+    DifferentRunner {
+        module: String,
+    },
+    VersionPairUntested {
+        module: String,
+        ref_kind: String,
+        writes: Option<String>,
+        reads: Option<Vec<String>>,
+    },
+    Unknown,
+}
+
+impl Reason {
+    fn sort_key(&self) -> (&str, &str, &str) {
+        match self {
+            Self::DifferentRunner { module } => (module, "different_runner", ""),
+            Self::VersionPairUntested {
+                module, ref_kind, ..
+            } => (module, "version_pair_untested", ref_kind),
+            Self::Unknown => ("", "unknown", ""),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Target {
+    #[serde(rename = "box")]
+    box_id: String,
+    name: Option<String>,
+    can_take: bool,
+    reasons: Vec<Reason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record_written_at: Option<i64>,
+}
+
+/// A current fleet member and its cached participant record, if any.
+struct Member {
+    box_id: String,
+    name: Option<String>,
+    node: Option<Node>,
+}
+
+/// The reasons `node`'s computer may not read what `source` wrote.
+///
+/// For each source module the target must run the same module; then, for
+/// each ref kind the agent has there, the pair of formats must be one the
+/// target declares it reads. A side that declares no formats at all can't be
+/// counted as reading or writing a known format, so the pair is untested
+/// unless neither side declares any formats for the module.
+fn reasons(source: &[SourceModule], node: &Node) -> Vec<Reason> {
+    let mut reasons = Vec::new();
+    for module in source {
+        let Some(target) = node.participants.iter().find(|p| p.module == module.module) else {
+            reasons.push(Reason::DifferentRunner {
+                module: module.module.clone(),
+            });
+            continue;
+        };
+        for kind in &module.kinds {
+            let untested = match (module.writes.get(kind), &target.formats) {
+                (Some(written), Some(Formats { reads, .. })) => !reads.contains(written),
+                (Some(_), None) | (None, Some(_)) => true,
+                (None, None) => false,
+            };
+            if untested {
+                reasons.push(Reason::VersionPairUntested {
+                    module: module.module.clone(),
+                    ref_kind: kind.clone(),
+                    writes: module.writes.get(kind).cloned(),
+                    reads: target.formats.as_ref().map(|f| f.reads.clone()),
+                });
+            }
+        }
+    }
+    reasons.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    reasons
+}
+
+/// A computer can take the agent back unless something about it is unknown,
+/// any format pair is untested, or it lacks a module the agent can't do
+/// without. A missing optional module still shows as a reason, since that
+/// module's data stays behind in the file.
+fn can_take(source: &[SourceModule], reasons: &[Reason]) -> bool {
+    reasons.iter().all(|reason| match reason {
+        Reason::Unknown | Reason::VersionPairUntested { .. } => false,
+        Reason::DifferentRunner { module } => source
+            .iter()
+            .any(|source| &source.module == module && source.optional),
+    })
+}
+
+/// One target per member, sorted by box. `source` is `None` when what the
+/// archive holds is unknown, which makes every target unknown.
+fn targets(source: Option<&[SourceModule]>, mut members: Vec<Member>) -> Vec<Target> {
+    members.sort_by(|a, b| a.box_id.cmp(&b.box_id));
+    members
+        .into_iter()
+        .map(|member| match (source, member.node) {
+            (Some(source), Some(node)) => {
+                let reasons = reasons(source, &node);
+                Target {
+                    box_id: member.box_id,
+                    name: member.name,
+                    can_take: can_take(source, &reasons),
+                    reasons,
+                    record_written_at: Some(node.written_at),
+                }
+            }
+            _ => Target {
+                box_id: member.box_id,
+                name: member.name,
+                can_take: false,
+                reasons: vec![Reason::Unknown],
+                record_written_at: None,
+            },
+        })
+        .collect()
+}
+
+/// What a live agent held here would put in an archive: each module in this
+/// computer's own record that carries a ref kind the agent has.
+fn live_source(own: &Node, agent_kinds: &BTreeSet<String>) -> Vec<SourceModule> {
+    own.participants
+        .iter()
+        .filter_map(|participant| {
+            let kinds: BTreeSet<String> = participant
+                .ref_kinds
+                .iter()
+                .filter(|kind| agent_kinds.contains(*kind))
+                .cloned()
+                .collect();
+            if kinds.is_empty() {
+                return None;
+            }
+            let writes = participant
+                .formats
+                .iter()
+                .flat_map(|formats| &formats.writes)
+                .filter(|(kind, _)| kinds.contains(*kind))
+                .map(|(kind, format)| (kind.clone(), format.clone()))
+                .collect();
+            Some(SourceModule {
+                module: participant.module.clone(),
+                optional: participant.optional,
+                kinds,
+                writes,
+            })
+        })
+        .collect()
+}
+
+/// The members of an archive checkpoint's plan this read needs: the frozen
+/// participants and, by module then ref kind, the formats they wrote. These
+/// are what entorhinal seals into the file as its restore plan.
+#[derive(Deserialize)]
+struct ArchivePlan {
+    participants: Vec<MoveParticipant>,
+    #[serde(default)]
+    formats: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// What an archive this computer wrote holds, read from its checkpoint.
+/// `None` when the plan doesn't decode, so every target reads unknown.
+fn archived_source(row: &AgentMove) -> Option<Vec<SourceModule>> {
+    let plan: ArchivePlan = serde_json::from_value(row.plan.clone()).ok()?;
+    Some(
+        plan.participants
+            .into_iter()
+            .map(|participant| {
+                let kinds: BTreeSet<String> = participant
+                    .refs
+                    .iter()
+                    .map(|r| r.ref_kind.clone())
+                    .collect();
+                let writes = plan
+                    .formats
+                    .get(&participant.module_id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(kind, _)| kinds.contains(*kind))
+                    .map(|(kind, format)| (kind.clone(), format.clone()))
+                    .collect();
+                SourceModule {
+                    module: participant.module_id,
+                    optional: participant.optional,
+                    kinds,
+                    writes,
+                }
+            })
+            .collect(),
+    )
+}
+
+fn claim_unavailable() -> HandlerError {
+    HandlerError::new("claim_unavailable", "the agent's claim is not current")
+}
+
+impl ProjectsHandler {
+    pub(super) fn archive_targets(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            agent_id: String,
+        }
+        let request: Request = serde_json::from_value(params)
+            .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
+        let agent_id = request.agent_id;
+        if !entorhinal_core::agent::valid_agent_id(&agent_id) {
+            return Err(HandlerError::new("invalid_request", "invalid agent_id"));
+        }
+        let Some(residence) = self.residence() else {
+            // With no residence watch there is no claim to judge; an unknown
+            // or gone agent still answers as `agent.where` does.
+            self.with_agent_store(|store| store.agent_where(&agent_id))?;
+            return Err(claim_unavailable());
+        };
+        // The refusals come in the order the residence check for a new
+        // session applies them, so the app sees the same reason everywhere.
+        let location = self.with_agent_store(|store| {
+            residence.with_context(|context| store.hub_agent_where(&agent_id, context))
+        })?;
+        if location.stale || location.epoch == 0 {
+            return Err(claim_unavailable());
+        }
+        let store = self.with_store(|s| Ok(s.clone()))?;
+        let archived = match &location.archive_id {
+            Some(archive_id) => Some(
+                store
+                    .archive_checkpoint(archive_id)?
+                    .filter(|row| row.agent_id == agent_id && row.kind == Some(MoveKind::Archive))
+                    .ok_or_else(|| {
+                        HandlerError::new(
+                            "archive_label_unavailable",
+                            "this computer did not write the agent's current archive",
+                        )
+                    })?,
+            ),
+            None if location.status != "held_here" => {
+                return Err(HandlerError {
+                    code: "held_elsewhere".into(),
+                    message: "the agent is held by another computer".into(),
+                    detail: Some(json!({
+                        "holder":location.holder,"holder_name":location.holder_name,
+                        "epoch":location.epoch
+                    })),
+                })
+            }
+            None => None,
+        };
+        let members = residence
+            .cached_members(&store)
+            .ok_or_else(claim_unavailable)?;
+        let boxes: Vec<String> = members.iter().map(|(box_id, _)| box_id.clone()).collect();
+        let names = store.member_names(&boxes)?;
+        let own_box = residence.move_box();
+        let mut own = None;
+        let members: Vec<Member> = members
+            .into_iter()
+            .zip(names)
+            .map(|((box_id, episode), name)| {
+                let node = residence.cached_node(&store, &box_id, episode);
+                if box_id == own_box {
+                    own.clone_from(&node);
+                }
+                Member { box_id, name, node }
+            })
+            .collect();
+        let source = match archived {
+            Some(row) => archived_source(&row),
+            None => match own {
+                Some(own) => Some(live_source(&own, &agent_kinds(&store, &agent_id)?)),
+                None => None,
+            },
+        };
+        encode_result(json!({
+            "agent_id":agent_id,
+            "targets":targets(source.as_deref(), members),
+        }))
+    }
+}
+
+/// The ref kinds a live agent has data under, as move admission builds its
+/// refs: its bound sessions, its pins and bindings when it has any, and
+/// agent-wide data.
+fn agent_kinds(store: &RegistryStore, agent_id: &str) -> Result<BTreeSet<String>, HandlerError> {
+    let mut kinds: BTreeSet<String> = store
+        .agent_bound_refs(agent_id)?
+        .into_iter()
+        .map(|r| r.ref_kind)
+        .collect();
+    if !store.catalog_pins(agent_id)?.is_empty() {
+        kinds.insert(PACKAGE_CLOSURE_KIND.into());
+    }
+    if store.agent_has_bindings(agent_id)? {
+        kinds.insert(SESSION_BINDINGS_KIND.into());
+    }
+    kinds.insert(AGENT_KIND.into());
+    Ok(kinds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        hub_moves::Participant,
+        hub_residence::{install_observed_archive, install_observed_claim, install_observed_node},
+        session_move::archive_tests::row,
+        tests::{reserved, scratch_descriptor},
+        RouteAdmission, RouteKey,
+    };
+    use entorhinal_core::{
+        move_store::{MoveSide, MoveStep},
+        shared_entry::MemberName,
+    };
+    use std::sync::{atomic::Ordering, Arc};
+    use subc_client_rs::HandlerOutcome;
+
+    /// The local computer of the residence the hub fixtures install, and a
+    /// second current member.
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    /// The archive `install_observed_archive` names.
+    fn archive_id() -> String {
+        "de".repeat(16)
+    }
+    const HOST: RouteKey = (61, 1);
+    const READER: RouteKey = (62, 1);
+
+    fn module(name: &str, optional: bool, kinds: &[&str], writes: &[(&str, &str)]) -> SourceModule {
+        SourceModule {
+            module: name.into(),
+            optional,
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            writes: writes
+                .iter()
+                .map(|(k, f)| ((*k).to_owned(), (*f).to_owned()))
+                .collect(),
+        }
+    }
+
+    /// A participant's declared `(writes, reads)` formats.
+    type Declared<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+
+    fn participant(name: &str, kinds: &[&str], formats: Option<Declared<'_>>) -> Participant {
+        Participant {
+            module: name.into(),
+            ref_kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            optional: false,
+            formats: formats.map(|(writes, reads)| Formats {
+                writes: writes
+                    .iter()
+                    .map(|(k, f)| ((*k).to_owned(), (*f).to_owned()))
+                    .collect(),
+                reads: reads.iter().map(|f| (*f).to_owned()).collect(),
+            }),
+        }
+    }
+
+    fn node(box_id: &str, participants: Vec<Participant>) -> Node {
+        Node {
+            v: 1,
+            box_id: box_id.into(),
+            participants,
+            engram_hub_cuts: true,
+            written_at: 77,
+        }
+    }
+
+    fn member(box_id: &str, node: Option<Node>) -> Member {
+        Member {
+            box_id: box_id.into(),
+            name: None,
+            node,
+        }
+    }
+
+    #[test]
+    fn archive_targets_sorts_reasons_by_module_kind_and_ref_kind() {
+        let source = [
+            module(
+                "runner",
+                false,
+                &["agent", "session"],
+                &[("session", "s/2")],
+            ),
+            module("mc", true, &["agent"], &[]),
+            module("prefrontal", false, &["agent"], &[("agent", "pf/2")]),
+        ];
+        let target = node(
+            B,
+            vec![
+                // Declares reads without what the source writes for `session`,
+                // and declares formats while the source writes none for `agent`.
+                participant("runner", &["agent", "session"], Some((&[], &["s/1"]))),
+                // Declares no formats while the source writes one.
+                participant("prefrontal", &["agent"], None),
+            ],
+        );
+        let reasons = reasons(&source, &target);
+        assert_eq!(
+            serde_json::to_value(&reasons).unwrap(),
+            json!([
+                {"kind":"different_runner","module":"mc"},
+                {"kind":"version_pair_untested","module":"prefrontal","ref_kind":"agent",
+                    "writes":"pf/2","reads":null},
+                {"kind":"version_pair_untested","module":"runner","ref_kind":"agent",
+                    "writes":null,"reads":["s/1"]},
+                {"kind":"version_pair_untested","module":"runner","ref_kind":"session",
+                    "writes":"s/2","reads":["s/1"]},
+            ])
+        );
+        assert!(!can_take(&source, &reasons));
+    }
+
+    #[test]
+    fn archive_targets_can_take_without_an_optional_module_but_not_a_required_one() {
+        let source = [
+            module("mc", true, &["agent"], &[("agent", "mc/1")]),
+            module("prefrontal", false, &["agent"], &[("agent", "pf/1")]),
+            // Neither side declares formats for this module: it reads its own data.
+            module("runner", false, &["session"], &[]),
+        ];
+        let able = node(
+            A,
+            vec![
+                participant("prefrontal", &["agent"], Some((&[], &["pf/0", "pf/1"]))),
+                participant("runner", &["session"], None),
+            ],
+        );
+        let reasons_able = reasons(&source, &able);
+        assert_eq!(
+            reasons_able,
+            [Reason::DifferentRunner {
+                module: "mc".into()
+            }]
+        );
+        assert!(can_take(&source, &reasons_able));
+
+        let without_required = node(
+            A,
+            vec![participant("mc", &["agent"], Some((&[], &["mc/1"])))],
+        );
+        let reasons_missing = reasons(&source, &without_required);
+        assert_eq!(
+            reasons_missing,
+            [
+                Reason::DifferentRunner {
+                    module: "prefrontal".into()
+                },
+                Reason::DifferentRunner {
+                    module: "runner".into()
+                },
+            ]
+        );
+        assert!(!can_take(&source, &reasons_missing));
+    }
+
+    #[test]
+    fn archive_targets_reports_unknown_for_a_missing_record_or_source() {
+        let source = [module("runner", false, &["agent"], &[])];
+        let members = || {
+            vec![
+                member(B, None),
+                member(
+                    A,
+                    Some(node(A, vec![participant("runner", &["agent"], None)])),
+                ),
+            ]
+        };
+        let known = serde_json::to_value(targets(Some(&source), members())).unwrap();
+        assert_eq!(
+            known,
+            json!([
+                {"box":A,"name":null,"can_take":true,"reasons":[],"record_written_at":77},
+                {"box":B,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
+            ])
+        );
+        let unknown = serde_json::to_value(targets(None, members())).unwrap();
+        assert_eq!(
+            unknown,
+            json!([
+                {"box":A,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
+                {"box":B,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
+            ])
+        );
+    }
+
+    struct Fixture {
+        handler: Arc<ProjectsHandler>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let (dir, descriptor) = scratch_descriptor(name);
+            let handler = ProjectsHandler::with_runtime("0123456789abcdef".into(), || 700);
+            let store = RegistryStore::open(&descriptor).unwrap();
+            store
+                .apply_entry("agent.cutover", "{}", "fixture", None, |_| Ok(()))
+                .unwrap();
+            *handler.store.lock().unwrap() = Some(store);
+            handler.health.store_ready.store(true, Ordering::Relaxed);
+            for (key, module) in [(HOST, "prefrontal"), (READER, "other")] {
+                handler
+                    .route_admissions()
+                    .insert(key, RouteAdmission::from_bind(Some(reserved(module)), None));
+            }
+            Self {
+                handler: Arc::new(handler),
+                dir,
+            }
+        }
+
+        fn store(&self) -> RegistryStore {
+            self.handler.with_store(|s| Ok(s.clone())).unwrap()
+        }
+
+        async fn create(&self) -> String {
+            let body = json!({"method":"agent.create","params":{"name":"Archived Agent",
+                "role":"assistant","tag":"test","request_key":"create-1"}});
+            match self
+                .handler
+                .handle_served_request(&serde_json::to_vec(&body).unwrap(), HOST)
+                .await
+            {
+                HandlerOutcome::Response(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap()
+                    ["result"]["agent"]["agent_id"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+                other => panic!("agent.create: {other:?}"),
+            }
+        }
+
+        fn targets(&self, agent: &str) -> Result<Value, (String, Option<Value>)> {
+            let body = json!({"method":METHOD,"params":{"agent_id":agent}});
+            match self
+                .handler
+                .handle_request(&serde_json::to_vec(&body).unwrap(), READER)
+            {
+                HandlerOutcome::Response(bytes) => {
+                    Ok(serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone())
+                }
+                HandlerOutcome::Error { code, .. } => Err((code, None)),
+                HandlerOutcome::ErrorWithDetail { code, detail, .. } => Err((code, Some(detail))),
+                other => panic!("{METHOD}: {other:?}"),
+            }
+        }
+
+        fn refusal(&self, agent: &str) -> String {
+            self.targets(agent).unwrap_err().0
+        }
+
+        fn archive_row(&self, agent: &str, cut: &str, kind: MoveKind, archive: &str, plan: Value) {
+            let side = match kind {
+                MoveKind::Archive => MoveSide::Source,
+                MoveKind::Restore => MoveSide::Receiver,
+            };
+            let mut row = row(cut, side, Some(kind), plan);
+            row.agent_id = agent.into();
+            row.archive_id = Some(archive.into());
+            if kind == MoveKind::Restore {
+                // A failed restore leaves its row behind, ended.
+                row.step = MoveStep::Aborted;
+            }
+            self.store().insert_agent_move(&row).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_targets_judges_a_live_agent_from_its_own_record() {
+        let f = Fixture::new("archive-targets-live");
+        let agent = f.create().await;
+        install_observed_claim(&f.handler, &agent, A);
+        f.store()
+            .set_member_name(
+                MemberName {
+                    author: A.into(),
+                    display_name: "Studio".into(),
+                },
+                "test",
+            )
+            .unwrap();
+        // This computer has no record yet: nothing about the targets is known.
+        assert_eq!(
+            f.targets(&agent).unwrap(),
+            json!({"agent_id":agent,"targets":[
+                {"box":A,"name":"Studio","can_take":false,"reasons":[{"kind":"unknown"}]},
+                {"box":B,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
+            ]})
+        );
+        install_observed_node(
+            &f.handler,
+            A,
+            json!({"v":1,"box":A,"engram_hub_cuts":true,"written_at":11,"participants":[
+                {"module":"mc","optional":true,"ref_kinds":["agent"],
+                    "formats":{"writes":{"agent":"mc/1"},"reads":["mc/1"]}},
+                {"module":"prefrontal","optional":false,"ref_kinds":["agent"],
+                    "formats":{"writes":{"agent":"pf/2"},"reads":["pf/2"]}},
+                {"module":"runner","optional":false,"ref_kinds":["agent"]},
+                // The agent has no session refs, so this module holds none of
+                // its data and takes no part in the judgement.
+                {"module":"sessions","optional":false,"ref_kinds":["session"]},
+            ]}),
+        )
+        .await;
+        install_observed_node(
+            &f.handler,
+            B,
+            json!({"v":1,"box":B,"engram_hub_cuts":true,"written_at":22,"participants":[
+                {"module":"prefrontal","optional":false,"ref_kinds":["agent"],
+                    "formats":{"writes":{"agent":"pf/1"},"reads":["pf/1"]}},
+                {"module":"runner","optional":false,"ref_kinds":["agent"],
+                    "formats":{"writes":{},"reads":["r/1"]}},
+            ]}),
+        )
+        .await;
+        assert_eq!(
+            f.targets(&agent).unwrap(),
+            json!({"agent_id":agent,"targets":[
+                {"box":A,"name":"Studio","can_take":true,"reasons":[],"record_written_at":11},
+                {"box":B,"name":null,"can_take":false,"record_written_at":22,"reasons":[
+                    {"kind":"different_runner","module":"mc"},
+                    {"kind":"version_pair_untested","module":"prefrontal","ref_kind":"agent",
+                        "writes":"pf/2","reads":["pf/1"]},
+                    {"kind":"version_pair_untested","module":"runner","ref_kind":"agent",
+                        "writes":null,"reads":["r/1"]},
+                ]},
+            ]})
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_targets_judges_an_archived_agent_from_its_archive_checkpoint() {
+        let f = Fixture::new("archive-targets-archived");
+        let agent = f.create().await;
+        install_observed_archive(&f.handler, &agent);
+        let plan = json!({
+            "agent_id":agent,"from":A,"to":A,"claim_version":1,
+            "participants":[
+                {"module_id":"entorhinal","refs":[{"ref_kind":"session-bindings","ref":agent}],
+                    "external":[]},
+                {"module_id":"prefrontal","refs":[{"ref_kind":"agent","ref":agent}],
+                    "external":[],"optional":true},
+            ],
+            // A format for a ref kind the participant has no refs under is
+            // not part of what the archive holds.
+            "formats":{"entorhinal":{"session-bindings":"sb/1","package-closure":"pc/1"}},
+        });
+        f.archive_row(
+            &agent,
+            &"11".repeat(16),
+            MoveKind::Archive,
+            &archive_id(),
+            plan,
+        );
+        install_observed_node(
+            &f.handler,
+            A,
+            json!({"v":1,"box":A,"engram_hub_cuts":true,"written_at":11,"participants":[
+                {"module":"entorhinal","optional":false,"ref_kinds":["package-closure","session-bindings"],
+                    "formats":{"writes":{"session-bindings":"sb/1"},"reads":["sb/1"]}},
+                {"module":"prefrontal","optional":true,"ref_kinds":["agent"]},
+            ]}),
+        )
+        .await;
+        install_observed_node(
+            &f.handler,
+            B,
+            json!({"v":1,"box":B,"engram_hub_cuts":true,"written_at":22,"participants":[
+                {"module":"entorhinal","optional":false,"ref_kinds":["package-closure","session-bindings"]},
+            ]}),
+        )
+        .await;
+        assert_eq!(
+            f.targets(&agent).unwrap(),
+            json!({"agent_id":agent,"targets":[
+                {"box":A,"name":null,"can_take":true,"reasons":[],"record_written_at":11},
+                {"box":B,"name":null,"can_take":false,"record_written_at":22,"reasons":[
+                    {"kind":"version_pair_untested","module":"entorhinal",
+                        "ref_kind":"session-bindings","writes":"sb/1","reads":null},
+                    {"kind":"different_runner","module":"prefrontal"},
+                ]},
+            ]})
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_targets_refuses_an_archive_this_computer_did_not_write() {
+        let f = Fixture::new("archive-targets-label");
+        let agent = f.create().await;
+        install_observed_archive(&f.handler, &agent);
+        // A failed restore of the current archive, and an earlier archive
+        // this computer wrote, say nothing about what the current file holds.
+        f.archive_row(
+            &agent,
+            &"21".repeat(16),
+            MoveKind::Restore,
+            &archive_id(),
+            json!({}),
+        );
+        f.archive_row(
+            &agent,
+            &"22".repeat(16),
+            MoveKind::Archive,
+            &"ef".repeat(16),
+            json!({"participants":[]}),
+        );
+        assert_eq!(f.refusal(&agent), "archive_label_unavailable");
+    }
+
+    #[tokio::test]
+    async fn archive_targets_refuses_in_residence_check_order() {
+        let f = Fixture::new("archive-targets-refusals");
+        assert_eq!(
+            f.refusal("agent_ffffffffffffffff"),
+            "unknown_agent",
+            "an unknown agent, before any hub state"
+        );
+        let agent = f.create().await;
+        assert_eq!(f.refusal(&agent), "claim_unavailable", "no residence watch");
+        install_observed_claim(&f.handler, &agent, B);
+        assert_eq!(
+            f.targets(&agent).unwrap_err(),
+            (
+                "held_elsewhere".into(),
+                Some(json!({"holder":B,"holder_name":null,"epoch":1}))
+            )
+        );
+        assert_eq!(f.refusal("agent_ffffffffffffffff"), "unknown_agent");
+        let store = f.store();
+        let key = format!("residence.{agent}");
+        // A newer cached revision the watch hasn't confirmed is stale.
+        let body = json!({"v":1,"holder":A,"holder_ep":0,"gen":2,"writer":A,"forced":false});
+        assert!(store
+            .record_hub_kv(&key, 2, Some((b"observed claim", Some(&body))), 800)
+            .unwrap());
+        assert_eq!(f.refusal(&agent), "claim_unavailable");
+        // A refused revision marks the claim, which outranks staleness.
+        assert!(store.record_hub_kv(&key, 3, None, 900).unwrap());
+        assert_eq!(f.refusal(&agent), "claim_integrity_failed");
+        assert_eq!(
+            f.refusal("not-an-agent"),
+            "invalid_request",
+            "an invalid agent id"
+        );
+    }
+}
