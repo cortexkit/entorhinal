@@ -32,6 +32,8 @@ pub struct AgentWhere {
     pub holder_box: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_id: Option<String>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    archive_writer: Option<ArchiveWriter>,
     pub epoch: i64,
     pub cut_id: Option<String>,
     pub read_at_ms: Option<i64>,
@@ -44,6 +46,12 @@ pub struct AgentWhere {
     pub move_warnings: Vec<Value>,
     #[serde(rename = "moveDiagnostics", skip_serializing_if = "Vec::is_empty")]
     pub move_diagnostics: Vec<Value>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct ArchiveWriter {
+    archived_on: String,
+    archived_on_name: Option<String>,
 }
 
 pub(crate) fn self_author(conn: &Connection) -> rusqlite::Result<Option<String>> {
@@ -193,6 +201,7 @@ pub(crate) struct ClaimView {
     pub own: Option<String>,
     pub read_at_ms: Option<i64>,
     pub archive_id: Option<String>,
+    archive_writer: Option<String>,
     holder_box: Option<String>,
     hub: bool,
 }
@@ -217,6 +226,14 @@ pub(crate) fn hub_claim_view(
         .filter(|holder| holder["kind"].as_str() == Some("archive"))
         .and_then(|holder| holder["archive_id"].as_str())
         .map(str::to_owned);
+    // Hub residence admission checks the cached body's writer against the signed
+    // header. The archive ID names the archive, not the computer that wrote it.
+    let archive_writer = archive_id
+        .as_ref()
+        .and(body)
+        .and_then(|body| body["writer"].as_str())
+        .filter(|writer| crate::member_box::valid_id(writer))
+        .map(str::to_owned);
     if context.local_box.is_empty() && holder.is_some() {
         return Ok(ClaimView {
             known: false,
@@ -224,6 +241,7 @@ pub(crate) fn hub_claim_view(
             own: None,
             read_at_ms: None,
             archive_id: None,
+            archive_writer: None,
             holder_box: None,
             hub: true,
         });
@@ -268,6 +286,7 @@ pub(crate) fn hub_claim_view(
         claim,
         read_at_ms: cached.and_then(|row| row.read_at_ms),
         archive_id,
+        archive_writer,
         holder_box,
         hub: true,
     })
@@ -313,6 +332,7 @@ pub(crate) fn load_claim_view(conn: &Connection, foreign: bool) -> rusqlite::Res
         own: None,
         read_at_ms: None,
         archive_id: None,
+        archive_writer: None,
         holder_box: None,
         hub: false,
     })
@@ -341,6 +361,14 @@ fn agent_where_with(
     }
     let status = view.status();
     let holder_name = view.holder_name(conn)?;
+    let archive_writer = if let Some(writer) = view.archive_writer {
+        Some(ArchiveWriter {
+            archived_on_name: self::holder_name(conn, Some(&writer))?,
+            archived_on: writer,
+        })
+    } else {
+        None
+    };
     let claim = view.claim;
     let (moving, move_errors, move_warnings, move_diagnostics) =
         crate::move_store::where_moves(conn, id)?;
@@ -349,6 +377,7 @@ fn agent_where_with(
         status,
         holder_name,
         archive_id: view.archive_id,
+        archive_writer,
         holder_box: if view.hub {
             view.holder_box
         } else {
@@ -495,6 +524,37 @@ mod tests {
             serde_json::json!({"known":true,"status":"held_elsewhere","holder":OTHER,"holder_name":null,
                 "epoch":1,"cut_id":"cut","read_at_ms":9,"stale":true})
         );
+    }
+
+    #[test]
+    fn hub_where_archived_omits_writer_fields_without_a_box_id() {
+        use serde_json::json;
+
+        let f = Fixture::new();
+        let key = format!("residence.{ID}");
+        for (index, writer) in [
+            None,
+            Some(json!(7)),
+            Some(json!("legacy")),
+            Some(json!("A".repeat(32))),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut body =
+                json!({"holder":{"kind":"archive","archive_id":"ab".repeat(16)},"gen":2});
+            if let Some(writer) = writer {
+                body["writer"] = writer;
+            }
+            f.store
+                .record_hub_kv(&key, index as u64 + 1, Some((b"value", Some(&body))), 9)
+                .unwrap();
+            let row = serde_json::to_value(f.store.hub_agent_where(ID, &ready_context()).unwrap())
+                .unwrap();
+            assert_eq!(row["status"], "archived");
+            assert!(row.get("archived_on").is_none());
+            assert!(row.get("archived_on_name").is_none());
+        }
     }
 
     /// Hub records name the holder by box id; its display name is recorded under

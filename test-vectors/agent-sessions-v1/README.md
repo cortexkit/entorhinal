@@ -175,19 +175,17 @@ a backfill makes the data local.
 - **`where-archived.json`**: a signed hub claim at generation 2 names an
   archive rather than a computer. The real handler returns `status: "archived"`,
   `agent_id`, `known: true`, `epoch`, `stale` and `archive_id`, but does not
-  send `holder`, `holder_box` or `holder_name`.
+  send `holder`, `holder_box` or `holder_name`. `archived_on` is the box ID of
+  the signed writer, and `archived_on_name` is null because it has no known
+  member name.
 - **`where-many-archived.json`**: the same archived location, followed by
   confirmed `held_here` and `held_elsewhere` rows in request order.
 - **`session-residence-archived.json`**: the archived agent's previously bound
   session returns the existing read-only `unknown` state with its agent ID,
   claim epoch and read time. It has no `held_on` or computer holder fields.
-  These archive replies are read-only support; the production archive flow
-  that will write the claim is not built yet.
-- **`where-archived-cut.json`**: the same archived location whose signed
-  claim also sets the optional `cut_id`, as an archive record will: the cut
-  that sealed the archive. Engram names an archive after its sealing cut, so
-  `cut_id` equals `archive_id`. The real handler copies `cut_id` into the
-  reply; the shape is otherwise identical to `where-archived.json`.
+- **`where-archived-cut.json`**: the archive is sealed by `cut_id`, which equals
+  `archive_id`. The reader is not the writer. It resolves the writer's box ID
+  in `archived_on` to `Workshop machine` in `archived_on_name`.
 - **`where-many-hub-startup.json`**: two reads while membership loading is
   parked after restart. Before residence is installed, the local agent is
   `unclaimed` with `known: false`. Once residence knows its own box ID, the
@@ -356,10 +354,10 @@ not position.
 | `sessions-delegated.json` | `b210b3e6b3e0530cf0cb0cf8be597a2ea76ef72dea342a7de3d294abb2511c16` |
 | `register-session-unknown-role.json` | `f238eded045694910731007b61e3af2842b244be9fc3b166e26725b9092f00ee` |
 | `where-moving-hold-message.json` | `3fa915d8449a8314526d7961b11a9fd01920f8b911be64bc9d57d7435de08a8f` |
-| `where-archived.json` | `ed0ab8ad6dc28592e02f4be5f3717afdd3da605e070c9e91396385568c77078f` |
-| `where-many-archived.json` | `c8d188a832571f851a882dafd9c82b548e2f33ffe26d2a8ea82277bf737595dd` |
+| `where-archived.json` | `d2597648a3618289a8aa819f338117827ae261213657677dc355f843b08cf160` |
+| `where-many-archived.json` | `f9a481e446dd06aa1e377b47a2191fe6099e69cd4e82ab2eca1970f7ee59ad53` |
 | `session-residence-archived.json` | `609e68cfc2ee4ab81680028cd40751b36190f95c351aeecad4ef85a0373119b0` |
-| `where-archived-cut.json` | `5041050998080aae2779346b81f86ff37aa8ded408adaee4feb0120b7e9cccbc` |
+| `where-archived-cut.json` | `22ceacf52c5057a742bf8f090fa98d6f7040cd78db20838547117a9c76937544` |
 
 ## Reproduce and verify
 
@@ -398,7 +396,13 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked hub_re
 Without the write flag, these live tests compare the captured bytes with the
 published files.
 
-To regenerate only the three archive samples, use the narrower filter:
+`where-archived.json`, `where-many-archived.json`, and `where-archived-cut.json`
+were re-recorded to include the writer fields on archived locations. Neither
+field is sent if the verified record lacks a writer box ID. The held rows in
+the batch and the session-residence sample are unchanged.
+
+To regenerate the two archive location samples without a cut and the
+session-residence sample, use the narrower filter:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_archived_reads_match_served_vectors
@@ -410,8 +414,9 @@ The archived location with a cut has its own test:
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_archived_with_cut_reads_match_served_vector
 ```
 
-`agent.where_watch` keeps its existing `resync` notice when a location becomes
-archived; reread `agent.where_many` for the archived row. No watch sample changes.
+`agent.where_watch` keeps its cursor-only `resync` notice when a location becomes
+archived; reread `agent.where_many` for the archived row. See the
+[archive watch recording](../fleet-watch-v1/where-watch-archived.json).
 
 Refresh their hashes from the repository root with:
 

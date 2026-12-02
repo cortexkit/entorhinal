@@ -385,6 +385,8 @@
       "result": {
         "agent_id": "agent_0000000000000042",
         "archive_id": "11111111111111111111111111111111",
+        "archived_on": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "archived_on_name": "Computer A",
         "cut_id": "11111111111111111111111111111111",
         "epoch": 2,
         "known": true,

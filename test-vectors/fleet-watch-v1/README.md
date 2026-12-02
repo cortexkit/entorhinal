@@ -22,10 +22,15 @@ sends `{"method":op,"params":request}` in one ordinary SUBC Request.
   answering computer's read from `held_elsewhere` to `held_here`. The same
   subscription sends a second `resync` with an advanced cursor. Both frame
   bodies are captured byte for byte, without substitutions.
+- `where-watch-archived.json`: a signed archive record replaces a held
+  residence, advancing the cursor and producing a second `resync`. Neither
+  notice carries rows. The recorder follows the invalidation by reading
+  `agent.where_many`; the archive writer fields are in the
+  [batch reply sample](../agent-sessions-v1/where-many-archived.json).
 - `watch-capacity.json`: the seventeenth watch, with eight identity watches and
   eight whereabouts watches already open, refuses with error code
   `watch_capacity` before starting.
-- `SHA256SUMS`: hashes of the six JSON files, relative to this directory.
+- `SHA256SUMS`: hashes of the JSON files, relative to this directory.
 
 The in-process fixture fixes the incarnation to `0123456789abcdef`; the live
 hub fixture uses a fixed value for the answering computer. Identity tokens,
@@ -52,6 +57,7 @@ From the repository root:
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_fleet_watch_v1_records_match_published_files -- --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked hub_residence_where_watch_resyncs_on_hub_claim_sample -- --nocapture
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_archived_watch_resyncs_then_where_many_reads_writer
 ```
 
 Without `ENTO_WRITE_SERVED_VECTORS`, the tests byte-compare the served records

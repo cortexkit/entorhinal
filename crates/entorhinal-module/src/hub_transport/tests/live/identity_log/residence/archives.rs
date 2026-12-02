@@ -59,7 +59,8 @@ async fn hub_residence_archived_reads_match_served_vectors() {
     let handler = &rig.b.handler;
     bind(handler, crate::tests::reserved("phone"));
     let single = cutover_sample(handler, "agent.where", json!({"agent_id":ARCHIVED})).await;
-    let row = json!({"agent_id":ARCHIVED,"archive_id":ARCHIVE_ID,"cut_id":null,
+    let row = json!({"agent_id":ARCHIVED,"archive_id":ARCHIVE_ID,
+        "archived_on":B,"archived_on_name":null,"cut_id":null,
         "epoch":2,"known":true,"read_at_ms":700,"stale":false,"status":"archived"});
     let parse = |s: &str| serde_json::from_str::<Value>(s).unwrap();
     assert_eq!(parse(&single)["reply"]["result"], row);
@@ -95,20 +96,56 @@ async fn hub_residence_archived_reads_match_served_vectors() {
     }
 }
 
-// An archive record sets the residence's optional `cut_id` to the cut that
-// sealed the archive. Engram names an archive after its sealing cut, so the
-// record's `cut_id` and `archive_id` carry the same id. `agent.where` copies
-// the cut to readers, who see it before any archive flow writes one.
+#[tokio::test]
+async fn hub_residence_archived_leaves_held_sample_byte_identical() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    record_display_name(&rig.b, &"a5".repeat(16), A, "Workshop machine");
+    start(
+        &rig,
+        &[
+            (ARCHIVED, "Archived agent", B),
+            (MIGRATED, "Local agent", B),
+            (OTHER, "Remote agent", A),
+        ],
+    );
+    let before = seed(&rig, ARCHIVED, B).await;
+    archive(&rig, ARCHIVED, before, B).await;
+    seed(&rig, MIGRATED, B).await;
+    seed(&rig, OTHER, A).await;
+
+    let handler = &rig.b.handler;
+    bind(handler, subc_protocol::Principal::Direct);
+    let batch = cutover_sample(
+        handler,
+        "agent.where_many",
+        json!({"agentIds":[MIGRATED,OTHER,"agent_ffffffffffffffff"]}),
+    )
+    .await;
+    assert_eq!(
+        format!("[\n{batch}\n]\n"),
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-vectors/agent-sessions-v1/where-many-hub-mixed.json"
+        ))
+    );
+}
+
+// Engram names an archive after its sealing cut, so the same ID serves as
+// both `cut_id` and `archive_id`. Neither field identifies the writer.
 #[tokio::test]
 async fn hub_residence_archived_with_cut_reads_match_served_vector() {
     let Some(rig) = IdentityRig::new().await else {
         return;
     };
-    start(&rig, &[(ARCHIVED, "Archived agent", B)]);
-    let before = seed(&rig, ARCHIVED, B).await;
-    let mut body = archive_record(B);
+    // The writer is not the answering computer, and its name is keyed by its log author.
+    record_display_name(&rig.b, &"a5".repeat(16), A, "Workshop machine");
+    start(&rig, &[(ARCHIVED, "Archived agent", A)]);
+    let before = seed(&rig, ARCHIVED, A).await;
+    let mut body = archive_record(A);
     body["cut_id"] = json!(ARCHIVE_ID);
-    let revision = put(&rig, ARCHIVED, before, B, body.clone()).await;
+    let revision = put(&rig, ARCHIVED, before, A, body.clone()).await;
     let row = applied(&rig.b, ARCHIVED, revision).await;
     assert!(!row.integrity_failed, "signed archive record was refused");
     assert_eq!(row.body, Some(body));
@@ -119,7 +156,8 @@ async fn hub_residence_archived_with_cut_reads_match_served_vector() {
     let single = cutover_sample(handler, "agent.where", json!({"agent_id":ARCHIVED})).await;
     assert_eq!(
         serde_json::from_str::<Value>(&single).unwrap()["reply"]["result"],
-        json!({"agent_id":ARCHIVED,"archive_id":ARCHIVE_ID,"cut_id":ARCHIVE_ID,
+        json!({"agent_id":ARCHIVED,"archive_id":ARCHIVE_ID,
+            "archived_on":A,"archived_on_name":"Workshop machine","cut_id":ARCHIVE_ID,
             "epoch":2,"known":true,"read_at_ms":700,"stale":false,"status":"archived"})
     );
     published_file("agent-sessions-v1", "where-archived-cut.json", vec![single]);
@@ -167,7 +205,7 @@ async fn hub_residence_archived_refuses_registration_move_and_take() {
 }
 
 #[tokio::test]
-async fn hub_residence_archived_watch_resyncs_without_adding_row_fields() {
+async fn hub_residence_archived_watch_resyncs_then_where_many_reads_writer() {
     let Some(rig) = IdentityRig::new().await else {
         return;
     };
@@ -190,24 +228,44 @@ async fn hub_residence_archived_watch_resyncs_without_adding_row_fields() {
     .unwrap()
     .into_bytes();
     let mut watch = WhereWatch::open(rig.b.handler).await;
-    let opening: Value = serde_json::from_slice(&watch.resync().await.body).unwrap();
+    let opening = watch.resync().await;
     assert_eq!(
         result(where_(&watch.handler, ARCHIVED))["status"],
         "held_here"
     );
     rig.kv.update(key, bytes.into(), before).await.unwrap();
-    let changed: Value = serde_json::from_slice(&watch.resync().await.body).unwrap();
-    let seq = opening["cursor"]["seq"].as_u64().unwrap();
+    let changed = watch.resync().await;
+    let cursor = serde_json::from_slice::<Value>(&opening.body).unwrap()["cursor"].clone();
+    let seq = cursor["seq"].as_u64().unwrap();
     assert_eq!(
-        changed,
+        serde_json::from_slice::<Value>(&changed.body).unwrap(),
         json!({"kind":"resync","cursor": {
-            "incarnation": opening["cursor"]["incarnation"], "seq": seq + 1,
+            "incarnation": cursor["incarnation"], "seq": seq + 1,
         }})
     );
-    let row = result(where_(&watch.handler, ARCHIVED));
-    assert_eq!(row["status"], "archived");
-    assert_eq!(row["archive_id"], ARCHIVE_ID);
+    bind(&watch.handler, crate::tests::reserved("phone"));
+    let batch = cutover_sample(
+        &watch.handler,
+        "agent.where_many",
+        json!({"agentIds":[ARCHIVED]}),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&batch).unwrap()["reply"]["result"]["agents"],
+        json!([{"agent_id":ARCHIVED,"archive_id":ARCHIVE_ID,
+            "archived_on":B,"archived_on_name":null,"cut_id":null,
+            "epoch":2,"known":true,"read_at_ms":700,"stale":false,"status":"archived"}])
+    );
     watch.module.shutdown().await;
+    published_file(
+        "fleet-watch-v1",
+        "where-watch-archived.json",
+        vec![crate::served_vectors::published_watch_record(
+            crate::watches::WHERE,
+            json!({}),
+            &[opening, changed],
+        )],
+    );
 }
 
 #[tokio::test]

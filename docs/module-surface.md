@@ -677,11 +677,11 @@ stay on the computer that launched them and do not block a move.
 | `agent.for_session` | query | any | The agent and reference bound to a host session. |
 | `agent.session_for_ref` | query | any | The agent, host session and project root bound to a reference, with `runner` (the bare module id of the llm-runner hosting the session) only when the binding has one recorded; a binding without one omits the key rather than sending `null`. Re-registration must name a runner, including when the existing binding has none recorded. |
 | `agent.session_liveness` | query | any | `active`, `gone` or `unknown` for up to 256 references, in order, from the trusted `prefrontal.session-liveness` bus mirror; `unknown` while the watch is unavailable or unreconciled. See [session-liveness-contract.md](session-liveness-contract.md). |
-| `agent.where` | query | any | Which machine or archive holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. |
-| `agent.where_many` | query | any | Cached claim results for 1–64 agent ids in request order; unknown agents are omitted. |
+| `agent.where` | query | any | Which machine or archive holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. An archived result can include the signed writer's box ID (`archived_on`) and member name (`archived_on_name`, null if unknown). |
+| `agent.where_many` | query | any | The same location fields as `agent.where` for 1–64 agent ids in request order; unknown agents are omitted. |
 | `node.self {}` | query | any | This machine's identity-log identity: `{author: string or null, display_name: string or null, box_id?: string, sharing: "disabled" or "enabling" or "enabled"}` inside the usual `{result: ...}` envelope. Unknown params refuse `invalid_request`. |
 | `agent.fleet_identity_watch` | watch | any | Stream of changes to `agent.fleet_identity`. Opens with `{token?}` and sends `resync` or `changes` notices; on `resync`, read `agent.fleet_identity` once. |
-| `agent.where_watch` | watch | any | Stream of changes to whereabouts. Opens with `{agentIds?, cursor?}` and sends `resync` or `changes` notices carrying a cursor; on `resync`, read `agent.where_many` once. |
+| `agent.where_watch` | watch | any | Stream of whereabouts invalidations. Opens with `{agentIds?, cursor?}` and sends cursor-only `resync` notices; on `resync`, read `agent.where_many` once for the location rows. |
 | `catalog.status_watch` | watch | any | Pinned package status invalidations. Opens with `{token?}`; `changes` lists `{name, version}` identities whose state, blocking judgement or stale marker changed. `resync` requires rereading generation or context status. Tokens bind the process incarnation and local status generation. Shares the 16-watch cap and 192 KiB notice limit. |
 | `agent.refresh_claims` | mutate | Direct | Compatibility operation. Refuses `identity_log_disabled` when sharing is not enabled and `hub_claims_watched` when the hub backend is selected. While enabled but waiting for selection, returns empty refresh counts. |
 | `role.read` | query | any | Which machine holds a role, from the cached claim. |
@@ -715,10 +715,13 @@ archived `agent.where` result and each archived `agent.where_many` row include
 `agent_id`, `known: true`, `status: "archived"`, `archive_id` (32 lowercase hex),
 `epoch` (the claim generation), and `stale`. The existing `cut_id` and
 `read_at_ms` fields remain; `holder`, `holder_box`, and `holder_name` are
-absent, not null. `agent.where_watch` signals this change with its existing
-`{kind: "resync", cursor}` notice; clients read `agent.where_many` for the row.
-This is read-only support for the hub's `archive` holder kind, to be written by
-the archive flow, which is not built yet.
+absent, not null. When the verified hub residence identifies its writer,
+`archived_on` is that computer's box ID (32 lowercase hex), not the archive ID
+or a label. `archived_on_name` is resolved the same way as `holder_name` and is
+null when no name is known. If the writer cannot be determined, both fields
+are omitted. Neither field appears on other locations. `agent.where_watch`
+signals the change with its existing `{kind: "resync", cursor}` notice;
+clients read `agent.where_many` for the row.
 
 For a confirmed archive, session registration, agent tools and `agent.take`
 refuse `agent_archived`; move admission refuses `not_holder`. Taking an agent
@@ -727,8 +730,9 @@ does not restore its archive.
 Hub examples: [single location](../test-vectors/agent-sessions-v1/where-hub.json),
 [batch locations](../test-vectors/agent-sessions-v1/where-many-hub.json), and
 [fleet identity](../test-vectors/agent-identity-reads-v1/fleet-identity-hub.json).
-See also [one archived location](../test-vectors/agent-sessions-v1/where-archived.json)
-and [a batch with an archive](../test-vectors/agent-sessions-v1/where-many-archived.json).
+See also [an archive with a named writer](../test-vectors/agent-sessions-v1/where-archived-cut.json),
+[a batch with an archive](../test-vectors/agent-sessions-v1/where-many-archived.json),
+and [the archive watch resync](../test-vectors/fleet-watch-v1/where-watch-archived.json).
 Fleet identity identifies agents, not holders; join it to the locations by
 agent id. Plexus and Magic Context can pin the hub
 [role read](../test-vectors/role-claims-v1/read-hub.json),

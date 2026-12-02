@@ -123,8 +123,8 @@ impl ProjectsHandler {
             let archived = location.archive_id.is_some();
             let mut value = serde_json::to_value(location).map_err(crate::invalid_params)?;
             if archived {
-                // Computer replies keep their existing nullable fields. An
-                // archive has no computer holder or display name.
+                // Archives have no computer holder. The writer is listed
+                // separately so clients don't treat it as the current holder.
                 let row = value.as_object_mut().expect("AgentWhere is an object");
                 row.remove("holder");
                 row.remove("holder_name");
