@@ -271,6 +271,22 @@ async fn an_unnamed_fleet_is_named_again_once_before_giving_up() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+#[ignore = "review: HJ-05"]
+async fn hub_join_stops_when_the_vault_still_refuses_an_unnamed_fleet() {
+    let script = Script::new(vec![
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", refusal("fleet_unnamed", "permanent")),
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":false}))),
+        ("fleet.adopt", refusal("fleet_unnamed", "permanent")),
+    ]);
+    let keys = VaultJoinKeys::new(script);
+    keys.name_current(B).await.unwrap();
+    let error = keys.adopt(A).await.unwrap_err();
+    assert_eq!(error.code, "fleet_unnamed");
+    assert!(hub_join::stops_join(&error));
+}
+
 #[tokio::test]
 async fn a_conflicting_name_blocks_a_new_join_review_until_naming_succeeds() {
     let script = Script::new(vec![
