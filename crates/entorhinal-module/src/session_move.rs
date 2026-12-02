@@ -37,7 +37,7 @@ use crate::{
     HandlerError, HealthGauges, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
-    describe::{DescribeReply, Store},
+    describe::{DescribeReply, Formats, Store},
     refs::Ref,
     release::ReleaseRequest,
     request::CutRequest,
@@ -46,7 +46,7 @@ use cortexkit_role_agent_data::{
 use entorhinal_catalog::{hex, sha256_hex};
 use entorhinal_core::{
     move_record::MoveRef,
-    move_store::{AgentMove, MoveSide},
+    move_store::{AgentMove, MoveKind, MoveSide},
     session_carry::{CarriedBinding, PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
@@ -151,11 +151,26 @@ pub(crate) async fn execute_participant(
             DescribeReply::new(
                 vec![PACKAGE_CLOSURE_KIND.into(), KIND.into()],
                 vec![
-                    Store::new("package-closure/v1", "agent"),
+                    Store::new(crate::catalog_move::FORMAT, "agent"),
                     Store::new(FORMAT, "agent"),
                 ],
                 false,
             )
+            .with_formats(Formats::new(
+                [
+                    (
+                        PACKAGE_CLOSURE_KIND.into(),
+                        crate::catalog_move::FORMAT.into(),
+                    ),
+                    (KIND.into(), FINISHED_FORMAT.into()),
+                ]
+                .into(),
+                vec![
+                    crate::catalog_move::FORMAT.into(),
+                    FORMAT.into(),
+                    FINISHED_FORMAT.into(),
+                ],
+            ))
             .with_archive(true),
         )
         .expect("a describe reply always serializes"));
@@ -438,7 +453,9 @@ impl SessionMove {
             "agent_data.prepare" => {
                 Self::side(row, MoveSide::Source)?;
                 if saved.is_none() {
-                    let state = self.write_stream(id, agent).await?;
+                    let state = self
+                        .write_stream(id, agent, row.kind == Some(MoveKind::Archive))
+                        .await?;
                     saved = Some(state);
                 }
                 let state = saved.as_mut().expect("prepared above");
@@ -574,7 +591,12 @@ impl SessionMove {
 
     /// Read the agent's bindings and write this cut's stream once. Later
     /// prepares for the same cut reuse it, so the item never changes.
-    async fn write_stream(&self, id: &str, agent: &str) -> Result<Checkpoint, HandlerError> {
+    async fn write_stream(
+        &self,
+        id: &str,
+        agent: &str,
+        archive: bool,
+    ) -> Result<Checkpoint, HandlerError> {
         let store = self.store()?;
         let dir = self.directory(id)?;
         let (cut, owner) = (id.to_owned(), agent.to_owned());
@@ -586,7 +608,9 @@ impl SessionMove {
                 .export_session_bindings(&cut, &owner)
                 .map_err(HandlerError::from)?;
             #[allow(unused_mut)]
-            let mut magic = if rows.iter().any(|b| b.held_on.is_some()) {
+            // An archive's sealed plan promises one write format per kind.
+            // Ordinary moves retain the legacy bytes when they can.
+            let mut magic = if archive || rows.iter().any(|b| b.held_on.is_some()) {
                 stream::FINISHED_MAGIC
             } else {
                 stream::MAGIC

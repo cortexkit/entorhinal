@@ -3,14 +3,41 @@ use crate::{
     fake_door::Effect, fake_participant::Effect as ParticipantEffect, log_client::TransportError,
 };
 
+async fn claim_ready(machine: &ArchiveMachine, expected: &str) {
+    // On the paused clock, wait for the fixture's reader to verify the claim
+    // without waiting for an agent.where_watch notification or for Tokio time
+    // to advance.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let HandlerOutcome::Response(bytes) = machine
+            .call(DIRECT, "agent.where", json!({"agent_id":AGENT}))
+            .await
+        {
+            let reply: Value = serde_json::from_slice(&bytes).unwrap();
+            let claim = &reply["result"];
+            if claim["status"] == expected
+                && claim["stale"] == false
+                && claim["epoch"].as_i64().is_some_and(|epoch| epoch > 0)
+            {
+                return;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected a current {expected} claim"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
-#[ignore = "review: AR-02"]
 async fn archive_review_seals_format_even_without_a_published_node() {
     drive(Box::pin(async {
         let world = World::new().await;
         let a = world.machine(A, SOURCE);
         let b = world.machine(B, TARGET);
         let mut records = Records::default();
+        claim_ready(&a, "held_here").await;
         assert!(a.watched_node(A).await.is_none());
 
         let archive = admit(
@@ -23,7 +50,7 @@ async fn archive_review_seals_format_even_without_a_published_node() {
         )
         .await;
         a.drive_to(&archive, MoveStep::Done).await;
-        current_claim(&b, "archived").await;
+        claim_ready(&b, "archived").await;
         let cut = admit(
             &mut records,
             &b,
@@ -36,26 +63,68 @@ async fn archive_review_seals_format_even_without_a_published_node() {
 
         // Both runners advertise and use test/v1. A lagging hub advertisement
         // must not make their otherwise compatible file unreadable.
-        for _ in 0..4 {
-            b.tick(&cut).await;
-        }
-        let result = b.row(&cut);
-        assert!(
-            result.reason.is_none() && result.abort_requested.is_none(),
-            "same-format restore refused: {:?} {:?}",
-            result.reason,
-            result.abort_requested
-        );
+        b.drive_to(&cut, MoveStep::Done).await;
     }))
     .await;
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review: AR-03"]
+async fn archive_review_refuses_unconfirmed_prepared_formats_before_seal() {
+    drive(Box::pin(async {
+        for module in ["runner", "undeclared"] {
+            let world = World::new().await;
+            let a = world.machine(A, &["entorhinal", module]);
+            claim_ready(&a, "held_here").await;
+            if module == "runner" {
+                a.participants[module].set_prepare(
+                    serde_json::from_value(json!({
+                        "items":[{"ref_kind":"agent","ref":AGENT,"sessionRef":"11".repeat(16),
+                        "stream":"reserved:runner","endOffset":42,"digest":"a".repeat(64),
+                        "format":"different/v2","frozen":true}],"external":[]
+                    }))
+                    .unwrap(),
+                );
+            }
+            let cut = admit(
+                &mut Records::default(),
+                &a,
+                RELAY,
+                ARCHIVE,
+                archive_request("unconfirmed-format"),
+                "11111111111111111111111111111111",
+            )
+            .await;
+            a.drive_to(&cut, MoveStep::Aborted).await;
+            let row = a.row(&cut);
+            assert_eq!(row.reason.as_deref(), Some("archive_format_unconfirmed"));
+            assert_eq!(
+                row.detail,
+                Some(json!({"module_id":module,"ref_kind":"agent"}))
+            );
+            assert!(row.claim_take_body.is_none());
+            assert!(a.participants[module].frozen().is_empty());
+            assert!(a.door.archive(&cut).is_none());
+        }
+    }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn archive_review_does_not_store_a_ticket_echoed_in_a_seal_refusal() {
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let log = trace.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || Trace(log.clone()))
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    let message = format!("echoed ticket: {TICKET}");
     drive(Box::pin(async {
         let world = World::new().await;
         let a = world.machine(A, SOURCE);
+        claim_ready(&a, "held_here").await;
         let cut = admit(
             &mut Records::default(),
             &a,
@@ -68,29 +137,123 @@ async fn archive_review_does_not_store_a_ticket_echoed_in_a_seal_refusal() {
         a.drive_to(&cut, MoveStep::Exported).await;
         a.door.script(
             "cut.seal",
-            Effect::ArchiveRefuse(
-                "archive_ticket_unknown".into(),
-                Some(json!({"input": TICKET})),
-            ),
+            Effect::FailBefore(TransportError::Refusal {
+                code: "archive_ticket_unknown".into(),
+                detail: Some(json!({"input": TICKET})),
+                message: Some(message.clone()),
+            }),
         );
         a.tick(&cut).await;
-        let checkpoint = a.row(&cut);
-        assert!(checkpoint.protection_ticket.is_none());
-        assert!(checkpoint.abort_requested.is_some());
-        assert!(
-            !serde_json::to_string(&checkpoint).unwrap().contains(TICKET),
-            "the refused seal copied the ticket into the stored diagnostic"
+        assert_no_ticket(&a, &cut);
+        assert_eq!(
+            a.row(&cut).abort_requested.unwrap()["reason"],
+            "archive_ticket_unknown"
         );
+        a.drive_to(&cut, MoveStep::Aborted).await;
+        let reply = call(
+            &mut Records::default(),
+            &a,
+            DIRECT,
+            ARCHIVE_STATUS,
+            json!({"cut_id":cut}),
+        )
+        .await;
+        assert_eq!(reply["result"]["state"]["code"], "archive_ticket_unknown");
+        assert!(!reply.to_string().contains(TICKET));
+        assert_no_ticket(&a, &cut);
     }))
     .await;
+    let log = trace.lock().unwrap();
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("archive_ticket_unknown"));
+    assert!(!log.contains(TICKET), "refused seal logged the file ticket");
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review: AR-04"]
+async fn archive_review_redacts_takeover_refusal_but_keeps_known_reason() {
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let log = trace.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || Trace(log.clone()))
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    tracing::info!("archive restore refusal capture started");
+    drive(Box::pin(async {
+        let world = World::new().await;
+        let a = world.machine(A, SOURCE);
+        let b = world.machine(B, TARGET);
+        let mut records = Records::default();
+        claim_ready(&a, "held_here").await;
+        let archive = admit(
+            &mut records,
+            &a,
+            RELAY,
+            ARCHIVE,
+            archive_request("before-takeover-refusal"),
+            "11111111111111111111111111111111",
+        )
+        .await;
+        a.drive_to(&archive, MoveStep::Done).await;
+        claim_ready(&b, "archived").await;
+        let cut = admit(
+            &mut records,
+            &b,
+            DIRECT,
+            RESTORE,
+            restore_request(&archive, "refused-takeover"),
+            "22222222222222222222222222222222",
+        )
+        .await;
+        b.door.script(
+            "cut.takeover",
+            Effect::FailBefore(TransportError::Refusal {
+                code: "archive_unreadable".into(),
+                detail: Some(json!({"reason":"damaged", "input":TICKET})),
+                message: Some(format!("echoed ticket: {TICKET}")),
+            }),
+        );
+        b.tick(&cut).await;
+        assert_no_ticket(&b, &cut);
+        assert_eq!(
+            b.row(&cut).abort_requested.unwrap()["detail"],
+            json!({"reason":"damaged"})
+        );
+        b.drive_to(&cut, MoveStep::Aborted).await;
+        let reply = call(
+            &mut records,
+            &b,
+            DIRECT,
+            RESTORE_STATUS,
+            json!({"cut_id":cut}),
+        )
+        .await;
+        assert_eq!(reply["result"]["state"]["code"], "archive_unreadable");
+        assert_eq!(
+            reply["result"]["state"]["detail"],
+            json!({"reason":"damaged"})
+        );
+        assert!(!reply.to_string().contains(TICKET));
+        assert_no_ticket(&b, &cut);
+    }))
+    .await;
+    let log = trace.lock().unwrap();
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("archive restore refusal capture started"));
+    assert!(
+        !log.contains(TICKET),
+        "refused takeover logged the file ticket"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn archive_review_retries_unavailable_status_after_seal() {
     drive(Box::pin(async {
         let world = World::new().await;
         let a = world.machine(A, SOURCE);
+        claim_ready(&a, "held_here").await;
         let cut = admit(
             &mut Records::default(),
             &a,
@@ -102,31 +265,123 @@ async fn archive_review_retries_unavailable_status_after_seal() {
         .await;
         a.drive_to(&cut, MoveStep::Sealed).await;
         assert!(a.row(&cut).protection_ticket.is_none());
-        a.door.script(
-            "cut.status",
-            Effect::ArchiveRefuse("unavailable".into(), None),
-        );
-        a.tick(&cut).await;
-        let checkpoint = a.row(&cut);
-        assert_eq!(checkpoint.step, MoveStep::Sealed);
-        assert!(
-            checkpoint.abort_requested.is_none(),
-            "transient cut.status refusal requested abort: {:?}",
-            checkpoint.abort_requested
-        );
+        for code in [
+            "unavailable",
+            "handoff_not_covered",
+            "cut_store_full",
+            "hub_unavailable",
+        ] {
+            a.door
+                .script("cut.status", Effect::ArchiveRefuse(code.into(), None));
+            a.tick(&cut).await;
+            let checkpoint = a.row(&cut);
+            assert_eq!(checkpoint.step, MoveStep::Sealed);
+            assert!(
+                checkpoint.abort_requested.is_none(),
+                "transient cut.status refusal requested abort: {:?}",
+                checkpoint.abort_requested
+            );
+            assert_eq!(
+                checkpoint.hold,
+                Some(json!({"op":"cut.status","code":code}))
+            );
+        }
         a.drive_to(&cut, MoveStep::Done).await;
     }))
     .await;
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review: AR-01"]
+async fn archive_review_malformed_status_holds_and_cancel_cleans_up() {
+    drive(Box::pin(async {
+        let world = World::new().await;
+        let a = world.machine(A, SOURCE);
+        let mut records = Records::default();
+        claim_ready(&a, "held_here").await;
+        let cut = admit(
+            &mut records,
+            &a,
+            RELAY,
+            ARCHIVE,
+            archive_request("malformed-status"),
+            "11111111111111111111111111111111",
+        )
+        .await;
+        a.drive_to(&cut, MoveStep::Sealed).await;
+        a.door
+            .script("cut.status", Effect::Reply(json!({"state":"unexpected"})));
+        a.tick(&cut).await;
+        assert!(a.row(&cut).abort_requested.is_none());
+        let writing = status(&mut records, &a, ARCHIVE_STATUS, &cut, "writing").await;
+        assert_eq!(
+            writing["hold"],
+            json!({"op":"cut.status","code":"door_protocol"})
+        );
+
+        let reply = call(
+            &mut records,
+            &a,
+            DIRECT,
+            ARCHIVE_CANCEL,
+            json!({"cut_id":cut,"request_key":"cancel-malformed"}),
+        )
+        .await;
+        assert_eq!(reply["result"]["state"]["kind"], "cancelling");
+        a.drive_to(&cut, MoveStep::Aborted).await;
+        assert_eq!(a.row(&cut).reason.as_deref(), Some("cancelled"));
+        assert!(a.participants["runner"].frozen().is_empty());
+        assert_eq!(
+            a.door.archive(&cut).unwrap().outcome,
+            Some(crate::door_client::ReleaseOutcome::Aborted)
+        );
+    }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn archive_review_definitive_status_results_abort_the_save() {
+    use crate::door_client::{ArchiveProgress, ArchiveWriteState};
+    drive(Box::pin(async {
+        for (code, effect) in [
+            (
+                "unavailable",
+                Effect::ArchiveWrite(ArchiveProgress {
+                    state: ArchiveWriteState::Failed,
+                    code: Some("unavailable".into()),
+                    detail: None,
+                }),
+            ),
+            ("not_found", Effect::ArchiveRefuse("not_found".into(), None)),
+        ] {
+            let world = World::new().await;
+            let a = world.machine(A, SOURCE);
+            claim_ready(&a, "held_here").await;
+            let cut = admit(
+                &mut Records::default(),
+                &a,
+                RELAY,
+                ARCHIVE,
+                archive_request("definitive-status"),
+                "11111111111111111111111111111111",
+            )
+            .await;
+            a.drive_to(&cut, MoveStep::Sealed).await;
+            a.door.script("cut.status", effect);
+            a.drive_to(&cut, MoveStep::Aborted).await;
+            assert_eq!(a.row(&cut).reason.as_deref(), Some(code));
+        }
+    }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn archive_review_cleans_up_after_a_pending_import_is_refused() {
     drive(Box::pin(async {
         let world = World::new().await;
         let a = world.machine(A, SOURCE);
         let b = world.machine(B, TARGET);
         let mut records = Records::default();
+        claim_ready(&a, "held_here").await;
         a.publish_node().await;
         let archive = admit(
             &mut records,
@@ -138,6 +393,7 @@ async fn archive_review_cleans_up_after_a_pending_import_is_refused() {
         )
         .await;
         a.drive_to(&archive, MoveStep::Done).await;
+        claim_ready(&b, "archived").await;
         let cut = admit(
             &mut records,
             &b,
@@ -197,20 +453,23 @@ async fn archive_review_cleans_up_after_a_pending_import_is_refused() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review: AR-06"]
 async fn archive_review_targets_require_the_archived_ref_kind() {
     drive(Box::pin(async {
         let world = World::new().await;
         let a = world.machine(A, SOURCE);
         let b = world.machine(B, TARGET);
         let mut records = Records::default();
+        claim_ready(&a, "held_here").await;
         a.publish_node().await;
         b.advertise_node(vec![
             Participant {
                 module: "entorhinal".into(),
                 ref_kinds: vec!["session-bindings".into()],
                 optional: false,
-                formats: None,
+                formats: Some(crate::hub_moves::Formats {
+                    reads: vec!["session-bindings/v2".into()],
+                    writes: [("session-bindings".into(), "session-bindings/v2".into())].into(),
+                }),
             },
             Participant {
                 module: "runner".into(),
@@ -233,6 +492,7 @@ async fn archive_review_targets_require_the_archived_ref_kind() {
         )
         .await;
         a.drive_to(&cut, MoveStep::Done).await;
+        claim_ready(&a, "archived").await;
         let reply = call(&mut records, &a, DIRECT, TARGETS, json!({"agent_id":AGENT})).await;
         let target = reply["result"]["targets"]
             .as_array()
@@ -244,6 +504,13 @@ async fn archive_review_targets_require_the_archived_ref_kind() {
             target["can_take"].as_bool(),
             Some(false),
             "the target runner doesn't declare the archived agent ref kind: {target}"
+        );
+        assert_eq!(
+            target["reasons"],
+            json!([
+                {"kind":"different_runner","module":"optional"},
+                {"kind":"missing_ref_kind","module":"runner","ref_kind":"agent"}
+            ])
         );
     }))
     .await;

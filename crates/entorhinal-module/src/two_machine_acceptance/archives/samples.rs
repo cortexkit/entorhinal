@@ -394,7 +394,7 @@ async fn archive_to_disk(records: &mut Records, a: &ArchiveMachine) -> String {
     assert_eq!(
         label,
         json!({"agentId":AGENT,"name":"Archive me","computerName":"Computer A","participants":[
-            {"module":"entorhinal","format":"entorhinal"},{"module":"optional","format":"optional"},{"module":"runner","format":"test/v1"}
+            {"module":"entorhinal","format":"session-bindings/v2"},{"module":"optional","format":"test/v1"},{"module":"runner","format":"test/v1"}
         ]})
     );
     records.push(
@@ -427,8 +427,8 @@ async fn archive_to_disk(records: &mut Records, a: &ArchiveMachine) -> String {
     assert_eq!(
         plan,
         json!({"v":1,"agentId":AGENT,"participants":[
-            {"module":"entorhinal","optional":false,"refs":[{"refKind":"session-bindings","ref":AGENT}]},
-            {"module":"optional","optional":true,"refs":[{"refKind":"agent","ref":AGENT}]},
+            {"module":"entorhinal","optional":false,"refs":[{"refKind":"session-bindings","ref":AGENT}],"formats":{"session-bindings":"session-bindings/v2"}},
+            {"module":"optional","optional":true,"refs":[{"refKind":"agent","ref":AGENT}],"formats":{"agent":"test/v1"}},
             {"module":"runner","optional":false,"refs":[{"refKind":"agent","ref":AGENT}],"formats":{"agent":"test/v1"}}
         ]})
     );
@@ -537,7 +537,7 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     b.tick(&cut).await;
     assert_eq!(
         b.row(&cut).plan["formats"],
-        json!({"runner":{"agent":"test/v1"}})
+        json!({"entorhinal":{"session-bindings":"session-bindings/v2"},"optional":{"agent":"test/v1"},"runner":{"agent":"test/v1"}})
     );
     assert_eq!(
         b.row(&cut).plan["participants"],

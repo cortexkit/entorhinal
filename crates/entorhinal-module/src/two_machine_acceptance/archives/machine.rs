@@ -435,7 +435,7 @@ impl ArchiveMachine {
             module: "entorhinal".into(),
             ref_kinds: vec!["package-closure".into(), "session-bindings".into()],
             optional: false,
-            formats: None,
+            formats: formats("entorhinal"),
         })
         .chain(self.participants.keys().map(|&name| Participant {
             module: name.into(),
@@ -523,13 +523,31 @@ impl ArchiveMachine {
 }
 
 fn formats(module: &str) -> Option<Formats> {
-    (module == "runner").then(|| Formats {
-        writes: [
-            ("agent".into(), "test/v1".into()),
-            ("session".into(), "test/v1".into()),
-        ]
-        .into(),
-        reads: vec!["test/v1".into()],
+    let (writes, reads): (&[(&str, &str)], &[&str]) = match module {
+        "runner" => (
+            &[("agent", "test/v1"), ("session", "test/v1")],
+            &["test/v1"],
+        ),
+        "optional" => (&[("agent", "test/v1")], &["test/v1"]),
+        "entorhinal" => (
+            &[
+                ("package-closure", "package-closure/v1"),
+                ("session-bindings", "session-bindings/v2"),
+            ],
+            &[
+                "package-closure/v1",
+                "session-bindings/v1",
+                "session-bindings/v2",
+            ],
+        ),
+        _ => return None,
+    };
+    Some(Formats {
+        writes: writes
+            .iter()
+            .map(|(kind, format)| ((*kind).into(), (*format).into()))
+            .collect(),
+        reads: reads.iter().map(|format| (*format).into()).collect(),
     })
 }
 

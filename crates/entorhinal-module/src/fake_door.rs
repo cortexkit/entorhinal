@@ -20,6 +20,7 @@ pub(crate) enum Effect {
     RefuseWithMessage(String, String),
     FailBefore(TransportError),
     LoseReply(TransportError),
+    Reply(Value),
     Seal(SealState, Option<Value>),
     UploadFailed(String, Option<Value>),
     Handoff(HandoffReply),
@@ -261,6 +262,9 @@ impl FakeDoor {
                 return Err(archive_refusal(code, detail.clone()))
             }
             Some(Effect::FailBefore(error)) => return Err(error.clone()),
+            Some(Effect::Reply(raw)) => {
+                return Ok(serde_json::to_vec(&json!({"result":raw})).unwrap());
+            }
             _ => {}
         }
         let reply = execute(&mut state, &self.author, &request, effect.as_ref())?;

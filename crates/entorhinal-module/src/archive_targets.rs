@@ -50,6 +50,10 @@ enum Reason {
     DifferentRunner {
         module: String,
     },
+    MissingRefKind {
+        module: String,
+        ref_kind: String,
+    },
     VersionPairUntested {
         module: String,
         ref_kind: String,
@@ -63,6 +67,7 @@ impl Reason {
     fn sort_key(&self) -> (&str, &str, &str) {
         match self {
             Self::DifferentRunner { module } => (module, "different_runner", ""),
+            Self::MissingRefKind { module, ref_kind } => (module, "missing_ref_kind", ref_kind),
             Self::VersionPairUntested {
                 module, ref_kind, ..
             } => (module, "version_pair_untested", ref_kind),
@@ -92,10 +97,8 @@ struct Member {
 /// The reasons `node`'s computer may not read what `source` wrote.
 ///
 /// For each source module the target must run the same module; then, for
-/// each ref kind the agent has there, the pair of formats must be one the
-/// target declares it reads. A side that declares no formats at all can't be
-/// counted as reading or writing a known format, so the pair is untested
-/// unless neither side declares any formats for the module.
+/// each ref kind the agent has there, the target must support that kind and
+/// declare that it reads the written format. Missing declarations are untested.
 fn reasons(source: &[SourceModule], node: &Node) -> Vec<Reason> {
     let mut reasons = Vec::new();
     for module in source {
@@ -106,12 +109,15 @@ fn reasons(source: &[SourceModule], node: &Node) -> Vec<Reason> {
             continue;
         };
         for kind in &module.kinds {
-            let untested = match (module.writes.get(kind), &target.formats) {
-                (Some(written), Some(Formats { reads, .. })) => !reads.contains(written),
-                (Some(_), None) | (None, Some(_)) => true,
-                (None, None) => false,
-            };
-            if untested {
+            if !target.ref_kinds.contains(kind) {
+                reasons.push(Reason::MissingRefKind {
+                    module: module.module.clone(),
+                    ref_kind: kind.clone(),
+                });
+                continue;
+            }
+            let written = module.writes.get(kind).map(String::as_str);
+            if !Formats::can_read(target.formats.as_ref(), written) {
                 reasons.push(Reason::VersionPairUntested {
                     module: module.module.clone(),
                     ref_kind: kind.clone(),
@@ -132,7 +138,7 @@ fn reasons(source: &[SourceModule], node: &Node) -> Vec<Reason> {
 fn can_take(source: &[SourceModule], reasons: &[Reason]) -> bool {
     reasons.iter().all(|reason| match reason {
         Reason::Unknown | Reason::VersionPairUntested { .. } => false,
-        Reason::DifferentRunner { module } => source
+        Reason::DifferentRunner { module } | Reason::MissingRefKind { module, .. } => source
             .iter()
             .any(|source| &source.module == module && source.optional),
     })
@@ -442,14 +448,13 @@ mod tests {
         let source = [
             module("mc", true, &["agent"], &[("agent", "mc/1")]),
             module("prefrontal", false, &["agent"], &[("agent", "pf/1")]),
-            // Neither side declares formats for this module: it reads its own data.
-            module("runner", false, &["session"], &[]),
+            module("runner", false, &["session"], &[("session", "r/1")]),
         ];
         let able = node(
             A,
             vec![
                 participant("prefrontal", &["agent"], Some((&[], &["pf/0", "pf/1"]))),
-                participant("runner", &["session"], None),
+                participant("runner", &["session"], Some((&[], &["r/1"]))),
             ],
         );
         let reasons_able = reasons(&source, &able);
@@ -481,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_targets_reports_unknown_for_a_missing_record_or_source() {
+    fn archive_targets_distinguishes_undeclared_formats_from_unknown_records() {
         let source = [module("runner", false, &["agent"], &[])];
         let members = || {
             vec![
@@ -496,7 +501,10 @@ mod tests {
         assert_eq!(
             known,
             json!([
-                {"box":A,"name":null,"can_take":true,"reasons":[],"record_written_at":77},
+                {"box":A,"name":null,"can_take":false,"record_written_at":77,"reasons":[
+                    {"kind":"version_pair_untested","module":"runner","ref_kind":"agent",
+                        "writes":null,"reads":null}
+                ]},
                 {"box":B,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
             ])
         );
@@ -628,7 +636,8 @@ mod tests {
                     "formats":{"writes":{"agent":"mc/1"},"reads":["mc/1"]}},
                 {"module":"prefrontal","optional":false,"ref_kinds":["agent"],
                     "formats":{"writes":{"agent":"pf/2"},"reads":["pf/2"]}},
-                {"module":"runner","optional":false,"ref_kinds":["agent"]},
+                {"module":"runner","optional":false,"ref_kinds":["agent"],
+                    "formats":{"writes":{"agent":"r/2"},"reads":["r/2"]}},
                 // The agent has no session refs, so this module holds none of
                 // its data and takes no part in the judgement.
                 {"module":"sessions","optional":false,"ref_kinds":["session"]},
@@ -655,7 +664,7 @@ mod tests {
                     {"kind":"version_pair_untested","module":"prefrontal","ref_kind":"agent",
                         "writes":"pf/2","reads":["pf/1"]},
                     {"kind":"version_pair_untested","module":"runner","ref_kind":"agent",
-                        "writes":null,"reads":["r/1"]},
+                        "writes":"r/2","reads":["r/1"]},
                 ]},
             ]})
         );
@@ -676,7 +685,8 @@ mod tests {
             ],
             // A format for a ref kind the participant has no refs under is
             // not part of what the archive holds.
-            "formats":{"entorhinal":{"session-bindings":"sb/1","package-closure":"pc/1"}},
+            "formats":{"entorhinal":{"session-bindings":"sb/1","package-closure":"pc/1"},
+                "prefrontal":{"agent":"pf/1"}},
         });
         f.archive_row(
             &agent,
@@ -691,7 +701,8 @@ mod tests {
             json!({"v":1,"box":A,"engram_hub_cuts":true,"written_at":11,"participants":[
                 {"module":"entorhinal","optional":false,"ref_kinds":["package-closure","session-bindings"],
                     "formats":{"writes":{"session-bindings":"sb/1"},"reads":["sb/1"]}},
-                {"module":"prefrontal","optional":true,"ref_kinds":["agent"]},
+                {"module":"prefrontal","optional":true,"ref_kinds":["agent"],
+                    "formats":{"writes":{"agent":"pf/1"},"reads":["pf/1"]}},
             ]}),
         )
         .await;

@@ -57,6 +57,7 @@ struct TestBackend {
     advertised_node: std::sync::Mutex<Option<Value>>,
     archive_write: std::sync::Mutex<Option<ArchiveWrite>>,
     restore_write: std::sync::Mutex<Option<ArchiveWrite>>,
+    fenced_residence: std::sync::Mutex<Option<hub_write::KvEntry>>,
     /// A computer whose membership join entry this backend has not applied
     /// yet: it is neither a current nor a known member.
     joining: std::sync::Mutex<Option<&'static str>>,
@@ -122,10 +123,19 @@ impl Backend for TestBackend {
     }
     async fn kv_fence_entry(
         &self,
-        _: &str,
+        residence_key: &str,
         _: Instant,
     ) -> Result<Option<hub_write::KvEntry>, HandlerError> {
-        unreachable!()
+        assert_eq!(residence_key, key(AGENT));
+        Ok(self
+            .fenced_residence
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|entry| hub_write::KvEntry {
+                revision: entry.revision,
+                value: entry.value.clone(),
+            }))
     }
     async fn verify(
         &self,
@@ -253,6 +263,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             advertised_node: Default::default(),
             archive_write: Default::default(),
             restore_write: Default::default(),
+            fenced_residence: Default::default(),
             joining: Default::default(),
         }),
         snapshot: Arc::new(Image),
@@ -356,6 +367,7 @@ impl Fixture {
             advertised_node: Default::default(),
             archive_write: Default::default(),
             restore_write: Default::default(),
+            fenced_residence: Default::default(),
             joining: Default::default(),
         });
         let clock = Arc::new(AtomicU64::new(1_000));
@@ -470,6 +482,13 @@ impl Fixture {
             .hub_kv_cached(&key(AGENT))
             .unwrap()
             .unwrap()
+    }
+
+    fn fence_residence(&self, entry: &Entry) {
+        *self.backend.fenced_residence.lock().unwrap() = Some(hub_write::KvEntry {
+            revision: entry.revision,
+            value: Some(entry.value.to_vec()),
+        });
     }
 
     fn archive_predecessor(&self, holder: &str, holder_ep: u64) {
@@ -592,6 +611,7 @@ mod restore_driver {
     const ARCHIVE: &str = "10101010101010101010101010101010";
     const TICKET: &str = "restore-checkpoint-secret";
     const DIRECT: RouteKey = (82, 1);
+    thread_local! { static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(1_000) }; }
 
     struct Discovery(FakeDaemon, Arc<FakeParticipant>);
 
@@ -683,8 +703,12 @@ mod restore_driver {
             }).unwrap();
             let source = FakeDoor::new([0xbb; 16]);
             let door = source.for_author([0xaa; 16]);
-            let mut participants = vec![json!({"module":"runner","optional":false,
-                "refs":[{"refKind":"agent","ref":AGENT}]})];
+            let mut runner = json!({"module":"runner","optional":false,
+                "refs":[{"refKind":"agent","ref":AGENT}]});
+            if fault != "unconfirmed_format" {
+                runner["formats"] = json!({"agent":"runner/v1"});
+            }
+            let mut participants = vec![runner];
             if !extra.is_null() {
                 participants.push(extra);
             }
@@ -719,6 +743,12 @@ mod restore_driver {
                 .await
                 .unwrap();
             let participant = Arc::new(FakeParticipant::new(&["agent"], Vec::new()));
+            if fault != "unconfirmed_format" {
+                participant.set_formats(cortexkit_role_agent_data::describe::Formats::new(
+                    [("agent".into(), "runner/v1".into())].into(),
+                    vec!["runner/v1".into()],
+                ));
+            }
             let daemon = FakeDaemon::new(DaemonSnapshot::new(
                 1,
                 vec![
@@ -729,7 +759,8 @@ mod restore_driver {
                     "capabilities":{"provides":["agent-data/v1"],"requires":[]}}),
                 ],
             ));
-            let mut handler = ProjectsHandler::with_runtime("restore-driver".into(), || 1000);
+            NOW.set(1_000);
+            let mut handler = ProjectsHandler::with_runtime("restore-driver".into(), || NOW.get());
             *handler.store.lock().unwrap() = Some(store);
             handler.health.store_ready.store(true, Ordering::Relaxed);
             handler.health.hub_membership.store(1, Ordering::Relaxed);
@@ -959,7 +990,6 @@ mod restore_driver {
     }
 
     #[tokio::test(start_paused = true)]
-    #[ignore = "review: AR-05"]
     async fn archive_review_rejoined_receiver_can_settle_an_unsent_claim() {
         crate::two_machine_acceptance::drive(async {
             let f = RestoreFixture::new(
@@ -983,23 +1013,61 @@ mod restore_driver {
             // membership changed before it could send its prepared write.
             f.hub.backend.applied.store(4, Ordering::Relaxed);
             f.hub.backend.writer_episode.store(4, Ordering::Relaxed);
-            let (_, replacement) = f
-                .hub
-                .residence
-                .plan_restore(AGENT, 5, &cut, ARCHIVE)
-                .await
-                .unwrap();
-            assert_eq!(replacement["holder_ep"], 4);
+            // A stale watch alone is not proof that the old intent was unsent.
+            f.tick(&cut).await;
+            assert_eq!(f.row(&cut).claim_take_body, Some(body));
+            assert!(f.row(&cut).abort_requested.is_none());
+            assert!(f.hub.backend.restore_write.lock().unwrap().is_none());
+
+            let cached = f.hub.cached_residence();
+            f.hub
+                .fence_residence(&f.hub.residence_entry(B, 8, cached.body.unwrap()).await);
+            NOW.set(NOW.get() + 60_000);
             f.tick(&cut).await;
             let resumed = f.row(&cut);
-            assert!(
-                resumed.step != Step::Imported
-                    || resumed.abort_requested.is_some()
-                    || resumed.claim_take_body.as_ref() != Some(&body),
-                "the receiver kept its unsendable claim and still refuses cancellation"
+            assert_eq!(resumed.step, Step::Imported);
+            assert_eq!(resumed.claim_take_version, Some(8));
+            let replacement = resumed.claim_take_body.unwrap();
+            assert_eq!(replacement["holder_ep"], 4);
+            assert!(f.hub.backend.restore_write.lock().unwrap().is_none());
+
+            f.tick(&cut).await;
+            assert_eq!(f.row(&cut).step, Step::Claimed);
+            assert_eq!(
+                *f.hub.backend.restore_write.lock().unwrap(),
+                Some((4, key(AGENT), 8, replacement))
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn archive_review_restore_refuses_undeclared_format_pairs() {
+        let f = RestoreFixture::new(
+            "restore-unconfirmed-format",
+            "unexpected_write",
+            Value::Null,
+            "unconfirmed_format",
+        )
+        .await;
+        let cut = f.admit(ARCHIVE, "unconfirmed-format").await.unwrap();
+        for _ in 0..4 {
+            f.tick(&cut).await;
+        }
+        let row = f.row(&cut);
+        assert_eq!(row.step, Step::Aborted);
+        assert_eq!(row.reason.as_deref(), Some("restore_runner_missing"));
+        assert_eq!(
+            row.detail,
+            Some(
+                json!({"missing":[{"module":"runner","optional":false,"reason":"format_unreadable"}]})
+            )
+        );
+        assert!(f
+            .participant
+            .wire_calls()
+            .iter()
+            .all(|(op, _)| op != "agent_data.import"));
     }
 
     #[tokio::test]
@@ -1176,7 +1244,7 @@ mod archive_driver {
                 "participants":[{"module_id":"entorhinal","refs":[{"ref_kind":SESSION_BINDINGS_KIND,"ref":AGENT}],"external":[]}],
                 "label":{"agentId":AGENT,"name":"Agent","computerName":"Computer",
                     "participants":[{"module":"entorhinal","format":"entorhinal"}]},
-                "formats":{"entorhinal":{"session-bindings":"bindings/1"}},
+                "formats":{"entorhinal":{"session-bindings":"session-bindings/v2"}},
             }),
         );
         archive.agent_id = AGENT.into();
@@ -1266,7 +1334,7 @@ mod archive_driver {
             .any(|item| item.session_ref == plan_session_ref(AGENT, CUT)));
         assert_eq!(
             sealed.plan["formats"]["entorhinal"]["session-bindings"],
-            "bindings/1"
+            "session-bindings/v2"
         );
 
         drive().tick().await.unwrap();
@@ -1327,6 +1395,82 @@ mod archive_driver {
             .iter()
             .all(|call| !matches!(call.request, DoorRequest::Handoff(_))));
         assert_eq!(writes(), 1, "no hub move record was written");
+    }
+
+    #[tokio::test]
+    async fn archive_review_rejoined_source_aborts_only_when_the_leader_proves_no_swap() {
+        NOW.set(1_000);
+        let f = Fixture::new("archive-source-rejoined", "archive_write_ok");
+        f.archive_predecessor(A, 0);
+        let door = FakeDoor::new([0xaa; 16]);
+        let (worker, participant) = archive_worker(&f, &door);
+        let drive = || Source::new(worker.clone(), CUT.into());
+        for _ in 0..4 {
+            drive().tick().await.unwrap();
+        }
+        let store = f.residence.sql.test_store();
+        let read = || store.agent_move(CUT).unwrap().unwrap();
+        let intent = read().claim_take_body.unwrap();
+        f.backend.applied.store(4, Ordering::Relaxed);
+        f.backend.writer_episode.store(4, Ordering::Relaxed);
+
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::Written);
+        assert_eq!(read().claim_take_body, Some(intent));
+        assert!(read().abort_requested.is_none());
+        assert!(f.backend.archive_write.lock().unwrap().is_none());
+        assert!(!door
+            .calls()
+            .iter()
+            .any(|call| matches!(call.request, DoorRequest::Abort(_))));
+
+        let previous = f
+            .residence_entry(A, 7, json!(Record::new(A, 0, 4, false)))
+            .await;
+        f.fence_residence(&previous);
+        NOW.set(61_000);
+        drive().tick().await.unwrap();
+        assert_eq!(
+            read().abort_requested.unwrap()["reason"],
+            "membership_changed"
+        );
+        assert_eq!(drive().tick().await.unwrap(), None);
+        assert_eq!(read().step, Step::Aborted);
+        assert_eq!(read().reason.as_deref(), Some("membership_changed"));
+        assert!(f.backend.archive_write.lock().unwrap().is_none());
+        assert!(matches!(
+            door.calls().last().unwrap().request,
+            DoorRequest::Abort(_)
+        ));
+        assert_eq!(
+            participant.calls.lock().unwrap().last().unwrap().0,
+            "agent_data.abort"
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_review_rejoined_source_recovers_a_landed_swap_from_the_leader() {
+        NOW.set(1_000);
+        let f = Fixture::new("archive-source-rejoined-landed", "archive_write_ok");
+        f.archive_predecessor(A, 0);
+        let door = FakeDoor::new([0xaa; 16]);
+        let (worker, _) = archive_worker(&f, &door);
+        let drive = || Source::new(worker.clone(), CUT.into());
+        for _ in 0..4 {
+            drive().tick().await.unwrap();
+        }
+        let store = f.residence.sql.test_store();
+        let read = || store.agent_move(CUT).unwrap().unwrap();
+        let intent = read().claim_take_body.unwrap();
+        f.backend.applied.store(4, Ordering::Relaxed);
+        f.backend.writer_episode.store(4, Ordering::Relaxed);
+        f.fence_residence(&f.residence_entry(A, 8, intent).await);
+
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::LocationMoved);
+        assert_eq!(read().claim_landed_version, Some(8));
+        assert!(read().abort_requested.is_none());
+        assert!(f.backend.archive_write.lock().unwrap().is_none());
     }
 
     #[tokio::test]

@@ -436,13 +436,7 @@ impl Receiver {
                         let kind = &reference.ref_kind;
                         let written = row.plan["formats"][module][kind].as_str();
                         !description.ref_kinds.contains(kind)
-                            || match (written, &formats) {
-                                (Some(written), Some(formats)) => {
-                                    !formats.reads.iter().any(|format| format == written)
-                                }
-                                (Some(_), None) | (None, Some(_)) => true,
-                                (None, None) => false,
-                            }
+                            || !crate::hub_moves::Formats::can_read(formats.as_ref(), written)
                     });
                     unreadable.then_some(MissingReason::FormatUnreadable)
                 };
@@ -491,11 +485,19 @@ impl Receiver {
                 .and_then(|v| u64::try_from(v).ok())
                 .ok_or_else(|| Failure::hold("plan_malformed", Value::Null))?;
             let landed = hub
-                .transfer_restore(&row.agent_id, &self.cut, expected, body)
+                .transfer_restore(&row.agent_id, &self.cut, expected, body, source_cut(row)?)
                 .await
                 .map_err(claim_failure)?;
-            row.claim_landed_version = Some(checked_version(landed)?);
-            Self::step(row, progress, Step::Claimed);
+            match landed {
+                crate::hub_residence::RestoreTransfer::Landed(revision) => {
+                    row.claim_landed_version = Some(checked_version(revision)?);
+                    Self::step(row, progress, Step::Claimed);
+                }
+                crate::hub_residence::RestoreTransfer::Replan(body) => {
+                    // Send the replacement only after its episode is durable.
+                    row.claim_take_body = Some(body);
+                }
+            }
         } else {
             let generation = row
                 .claim_version
