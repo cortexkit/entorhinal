@@ -680,8 +680,10 @@ impl Residence {
             None => self.backend.writer_episode(Instant::now() + BUDGET).await?,
         };
         let request_key = if step.name == "archive.restore" {
-            // A fenced replan keeps the predecessor revision but must not
-            // replay the lower-level attempt belonging to the closed episode.
+            // After this computer rejoins, a restore plans its claim again
+            // against the same predecessor revision. The writer episode in the
+            // key keeps the hub writer from replaying the attempt saved under
+            // the closed membership episode.
             format!("{}:{id}:{}:{writer_ep}", step.name, step.expected)
         } else {
             format!("{}:{id}:{}", step.name, step.expected)

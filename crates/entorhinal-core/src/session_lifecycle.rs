@@ -64,7 +64,8 @@ WHERE role = 'head' AND EXISTS (
 
 /// One retention batch: delete up to `?2` delegated bindings that ended before
 /// `?1`, keeping every binding of an agent with an open move. The partial
-/// index finds candidates without reading open bindings or permanent heads.
+/// index covers only ended delegated bindings, so open bindings and head
+/// bindings (which are kept forever) cost nothing to skip.
 pub(crate) const PRUNE_ENDED_SQL: &str = "DELETE FROM session_binding WHERE rowid IN (
      SELECT rowid FROM session_binding INDEXED BY session_binding_ended_delegated
      WHERE ended_at_ms IS NOT NULL AND ended_at_ms < ?1
