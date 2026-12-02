@@ -684,6 +684,14 @@ impl Binding {
 
     #[cfg(test)]
     async fn residence_watch(self) -> Result<Subscription<KvDelivery>, Failure> {
+        self.residence_watch_filter(|_| true).await
+    }
+
+    #[cfg(test)]
+    async fn residence_watch_filter(
+        self,
+        keep: impl Fn(&KvDelivery) -> bool + Send + 'static,
+    ) -> Result<Subscription<KvDelivery>, Failure> {
         let kv = self.session.kv().await?;
         let watch = kv
             .watch_with_history(">")
@@ -694,7 +702,12 @@ impl Binding {
         let values = check_bucket_config(&kv).await?;
         Ok(Subscription::new(
             self.changes,
-            test_snapshot(watch, values == 0),
+            test_snapshot(watch, values == 0).filter(move |delivery| {
+                std::future::ready(match delivery {
+                    Ok((_, item)) => keep(item),
+                    Err(_) => true,
+                })
+            }),
         ))
     }
 

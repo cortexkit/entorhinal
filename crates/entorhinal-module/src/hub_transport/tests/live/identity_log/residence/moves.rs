@@ -97,6 +97,13 @@ impl Moving {
     }
 
     async fn new_with_kinds(kinds: &[&str]) -> Option<Self> {
+        Self::new_with_receiver_filter(kinds, |_| true).await
+    }
+
+    async fn new_with_receiver_filter(
+        kinds: &[&str],
+        keep: impl Fn(&KvDelivery) -> bool + Clone + Send + Sync + 'static,
+    ) -> Option<Self> {
         let rig = IdentityRig::new().await?;
         for node in [&rig.a, &rig.b] {
             migrate_identity(node, MIGRATED, "move agent");
@@ -106,7 +113,7 @@ impl Moving {
             (Some(A.into()), 1),
         )])));
         residence(&rig.a, image.clone());
-        residence(&rig.b, image);
+        residence_with_filter(&rig.b, image, keep);
         let a = rig.a.handler.residence().unwrap();
         let b = rig.b.handler.residence().unwrap();
         put(
@@ -227,6 +234,24 @@ impl Moving {
         })
         .await;
     }
+    async fn watched_position(
+        hub: &hub_residence::Residence,
+        state: State,
+        position: MovePosition,
+    ) -> bool {
+        let Ok(Some(record)) = hub.watched_move(CUT).await else {
+            return false;
+        };
+        record.body.state == state && hub.move_position(&record.body).await.ok() == Some(position)
+    }
+    async fn watch_position(hub: &hub_residence::Residence, state: State, position: MovePosition) {
+        // The move record and its residence claim are separate KV keys.
+        until_async(|| Self::watched_position(hub, state, position)).await;
+    }
+    async fn watch_receiver(&self, state: State) {
+        self.watch(state).await;
+        Self::watch_position(&self.b, state, MovePosition::Receiver).await;
+    }
     async fn publish(&self) {
         for step in [MoveStep::Exported, MoveStep::Sealed, MoveStep::Published] {
             self.source_tick().await;
@@ -262,6 +287,22 @@ impl Moving {
             Some((operation.into(), Gate::LoseAck(committed, blocked)));
         (landed, release)
     }
+}
+
+async fn crash_at_gate<T: std::fmt::Debug>(
+    mut task: tokio::task::JoinHandle<T>,
+    ready: oneshot::Receiver<()>,
+    operation: &str,
+) {
+    within(async {
+        tokio::select! {
+            result = ready => result.unwrap_or_else(|_| panic!("{operation} gate closed before the write reached it")),
+            result = &mut task => panic!("{operation} tick completed before reaching its gate: {result:?}"),
+        }
+    })
+    .await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]
@@ -380,7 +421,7 @@ async fn hub_move_restarts_through_the_full_handoff() {
     };
     f.stage().await;
     f.source_tick().await;
-    f.watch(State::Handed).await;
+    f.watch_receiver(State::Handed).await;
     f.receiver_tick().await;
     assert_eq!(f.receiver.row(CUT).await.unwrap().step, MoveStep::Claimed);
     f.receiver_tick().await;
@@ -436,26 +477,80 @@ async fn hub_move_restarts_through_the_full_handoff() {
 
 #[tokio::test]
 async fn hub_move_handed_abort_returns_residence_even_with_a_lost_reply() {
-    let Some(f) = Moving::new().await else {
+    let residence_key = format!("residence.{MIGRATED}");
+    let hold_claim = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let keep = {
+        let hold_claim = hold_claim.clone();
+        let residence_key = residence_key.clone();
+        move |delivery: &KvDelivery| {
+            !matches!(delivery, KvDelivery::Entry(entry)
+                if entry.key == residence_key && hold_claim.load(Ordering::Acquire))
+        }
+    };
+    let Some(mut f) = Moving::new_with_receiver_filter(&["agent"], keep).await else {
         return;
     };
+    f.receiver.clock = controlled_clock;
+    set_controlled_now(0);
     f.stage().await;
     f.source_tick().await;
-    f.watch(State::Handed).await;
+    f.watch_receiver(State::Handed).await;
+    let handed = f.b.watched_move(CUT).await.unwrap().unwrap();
     f.abort();
+    hold_claim.store(true, Ordering::Release);
     let (landed, _release) = Moving::arm_ack_loss(&f.rig.b, "move.return:");
     let mut receiver = f.fresh_receiver();
-    let crashed = tokio::spawn(async move { receiver.tick().await });
-    within(async { landed.await.unwrap() }).await;
-    crashed.abort();
-    assert!(crashed.await.unwrap_err().is_cancelled());
+    crash_at_gate(
+        tokio::spawn(async move { receiver.tick().await }),
+        landed,
+        "move.return",
+    )
+    .await;
     assert_eq!(
         f.receiver.row(CUT).await.unwrap().plan["_receiver"]["hub_decision"],
         "abort"
     );
+
+    // The returned claim can commit in SQLite before the receiver publishes
+    // the watched revision. Install the same verified row while delivery to
+    // the receiver's watch is still held, so the first restart hits that gap.
+    let claim = f.rig.kv.entry(&residence_key).await.unwrap().unwrap();
+    let accepted = applied(&f.rig.a, MIGRATED, claim.revision).await;
+    assert_eq!(accepted.accepted_revision, Some(claim.revision));
+    assert_eq!(accepted.value.as_deref(), Some(claim.value.as_ref()));
+    assert!(store_of(&f.rig.b.handler)
+        .record_hub_kv(
+            &residence_key,
+            claim.revision,
+            Some((&claim.value, Some(accepted.body.as_ref().unwrap()))),
+            controlled_clock(),
+        )
+        .unwrap());
+
     f.receiver_tick().await;
+    let restarted = f.receiver.row(CUT).await.unwrap();
+    assert_eq!(restarted.hold.unwrap()["code"], "hub_not_ready");
+    let live_move = f.rig.kv.entry(move_key(CUT)).await.unwrap().unwrap();
+    assert_eq!(live_move.revision, handed.revision);
+    assert!(!Moving::watched_position(&f.b, State::Handed, MovePosition::Returned).await);
+
+    hold_claim.store(false, Ordering::Release);
+    f.b.observe(&claim, Instant::now() + Duration::from_secs(5))
+        .await
+        .unwrap();
+    Moving::watch_position(&f.b, State::Handed, MovePosition::Returned).await;
+    let retry_at = restarted.plan["_receiver"]["retry_at_ms"].as_i64().unwrap();
+    assert!(retry_at > controlled_clock());
+    set_controlled_now(retry_at);
+    f.receiver_tick().await;
+    let live_move = f.rig.kv.entry(move_key(CUT)).await.unwrap().unwrap();
+    assert!(
+        live_move.revision > handed.revision,
+        "retry did not publish the abort after the returned claim caught up"
+    );
     f.watch(State::Aborted).await;
     f.receiver_tick().await;
+    Moving::watch_position(&f.a, State::Aborted, MovePosition::Returned).await;
     f.source_tick().await;
     assert_eq!(f.source.row(CUT).await.unwrap().step, MoveStep::Aborted);
     assert_eq!(f.receiver.row(CUT).await.unwrap().step, MoveStep::Aborted);
@@ -471,19 +566,13 @@ async fn hub_move_receiver_completes_while_source_is_dead_after_transfer() {
     f.stage().await;
     let (landed, _release) = Moving::arm_ack_loss(&f.rig.a, "move.transfer:");
     let mut source = f.fresh_source();
-    let crashed = tokio::spawn(async move { source.tick().await });
-    within(async { landed.await.unwrap() }).await;
-    crashed.abort();
-    assert!(crashed.await.unwrap_err().is_cancelled());
-    f.watch(State::Handing).await;
-    until_async(|| async {
-        let seen = f.b.watched_move(CUT).await.unwrap().unwrap();
-        matches!(
-            f.b.move_position(&seen.body).await,
-            Ok(MovePosition::Receiver)
-        )
-    })
+    crash_at_gate(
+        tokio::spawn(async move { source.tick().await }),
+        landed,
+        "move.transfer",
+    )
     .await;
+    f.watch_receiver(State::Handing).await;
     f.receiver_tick().await;
     f.receiver_tick().await;
     f.watch(State::Activated).await;
@@ -510,10 +599,12 @@ async fn hub_move_receiver_abort_fences_a_held_handing_cas_after_source_restart(
         },
     ));
     let mut source = f.fresh_source();
-    let crashed = tokio::spawn(async move { source.tick().await });
-    within(async { ready.await.unwrap() }).await;
-    crashed.abort();
-    assert!(crashed.await.unwrap_err().is_cancelled());
+    crash_at_gate(
+        tokio::spawn(async move { source.tick().await }),
+        ready,
+        "move.handing",
+    )
+    .await;
     assert!(f.source.row(CUT).await.unwrap().plan["_source"]["handing"].is_array());
     f.abort();
     f.receiver_tick().await;
@@ -626,7 +717,7 @@ async fn hub_move_stop_after_claim_holds_the_fork_without_activating() {
     };
     f.stage().await;
     f.source_tick().await;
-    f.watch(State::Handed).await;
+    f.watch_receiver(State::Handed).await;
     let door = f.door.for_author(std::array::from_fn(|i| {
         u8::from_str_radix(&B[2 * i..2 * i + 2], 16).unwrap()
     }));
@@ -958,7 +1049,7 @@ async fn assert_disk_full_takeover_retry(mut f: Moving, status_failure: bool) {
     f.receiver_tick().await;
     f.watch(State::Staged).await;
     f.source_tick().await;
-    f.watch(State::Handed).await;
+    f.watch_receiver(State::Handed).await;
     f.receiver_tick().await;
     f.receiver_tick().await;
     f.watch(State::Activated).await;
@@ -1086,7 +1177,7 @@ async fn hub_move_basal_import_drops_reach_move_status() {
 
     f.stage().await;
     f.source_tick().await;
-    f.watch(State::Handed).await;
+    f.watch_receiver(State::Handed).await;
     f.receiver_tick().await;
     f.receiver_tick().await;
     f.watch(State::Activated).await;
@@ -1425,7 +1516,7 @@ async fn hub_move_activation_failures_hold_the_fork_across_restart() {
         };
         f.stage().await;
         f.source_tick().await;
-        f.watch(State::Handed).await;
+        f.watch_receiver(State::Handed).await;
         f.receiver_tick().await;
         f.to.script(
             "agent_data.activate",
@@ -1759,7 +1850,7 @@ async fn hub_move_activation_boundary_retries_without_abort() {
         f.receiver.clock = controlled_clock;
         f.stage().await;
         f.source_tick().await;
-        f.watch(State::Handed).await;
+        f.watch_receiver(State::Handed).await;
         f.receiver_tick().await;
         f.to.script(
             "agent_data.activate",
