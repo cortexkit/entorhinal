@@ -1,23 +1,8 @@
 use super::*;
-use crate::fake_registry::{FakeRegistry, Reply};
+use crate::fake_registry::{hold_paused_clock, FakeRegistry, Reply};
+use base64::Engine;
 use serde_json::Value;
 use std::future::Future;
-struct FixedClock(tokio::task::JoinHandle<()>);
-impl Drop for FixedClock {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-fn hold_paused_clock() -> FixedClock {
-    // OS socket readiness is not a timer. Prevent Tokio from auto-advancing a
-    // paused clock while loopback I/O is pending; deadline tests advance it explicitly.
-    FixedClock(tokio::spawn(async {
-        loop {
-            tokio::task::yield_now().await;
-        }
-    }))
-}
-use base64::Engine;
 fn client(registry: &FakeRegistry) -> RegistryClient {
     RegistryClient::loopback(
         &registry.url,

@@ -146,12 +146,23 @@ impl Fixture {
     }
 
     async fn outcome(&self, route: RouteKey, op: &str, request: Value) -> HandlerOutcome {
-        self.handler
+        use crate::project_pack::{CLEAR, PREVIEW, PREVIEW_SEED, SEED, SET, SET_DEFAULT};
+        let outcome = self
+            .handler
             .handle_served_request(
                 &serde_json::to_vec(&json!({"method":op,"params":request})).unwrap(),
                 route,
             )
-            .await
+            .await;
+        if matches!(
+            op,
+            PREVIEW | PREVIEW_SEED | SEED | SET | SET_DEFAULT | CLEAR
+        ) {
+            // A pack deadline can return while blocking catalog work still owns
+            // scratch files. Drain it before assertions can unwind the fixture.
+            self.handler.catalog_sql.wait().await;
+        }
+        outcome
     }
 
     async fn success(&self, route: RouteKey, op: &str, request: Value) -> Value {

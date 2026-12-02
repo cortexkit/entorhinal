@@ -186,21 +186,30 @@ async fn open_trust(
             .map_err(|_| HandlerError::new("name_invalid", "invalid package name"))?
             .scope
     );
-    let sources = sources.clone();
-    let weak = store.clone();
-    let mut trust = catalog_sql::run(sql.tracked(move || {
-        let db = weak
+    let mut trust = catalog_sql::run(open_trust_job(store, sources.clone(), sql, scope)).await?;
+    trust.sql = sql.clone();
+    trust.clock = clock;
+    Ok(trust)
+}
+
+pub(super) fn open_trust_job(
+    store: Weak<Mutex<Option<RegistryStore>>>,
+    sources: Arc<catalog_agent::TrustFactory>,
+    sql: &Arc<super::move_driver::SqlOperations>,
+    scope: String,
+) -> impl FnOnce() -> Result<CatalogTrust, HandlerError> + Send + 'static {
+    sql.tracked(move || {
+        let db = store
             .upgrade()
             .and_then(|s| s.lock().unwrap().clone())
             .filter(|s| !s.is_foreign())
             .ok_or_else(super::hub_write::store_unavailable)?;
-        sources(db, &scope).map_err(HandlerError::from)
-    }))
-    .await?;
-    trust.use_weak_store(store);
-    trust.sql = sql.clone();
-    trust.clock = clock;
-    Ok(trust)
+        let mut trust = sources(db, &scope)?;
+        // A timed-out caller may drop the join handle. The job result must not
+        // keep SQLite open after the tracker reports idle.
+        trust.use_weak_store(store);
+        Ok(trust)
+    })
 }
 
 async fn fetch(

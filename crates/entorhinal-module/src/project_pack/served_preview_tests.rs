@@ -1,6 +1,7 @@
 use super::*;
+use crate::fake_registry::hold_paused_clock;
 use crate::log_client::{service_call_error, TransportError};
-use crate::project_pack::{PreviewTransport, PREVIEW};
+use crate::project_pack::{open_trust_job, PreviewTransport, PREVIEW};
 use crate::sessions::{ProviderResolution, ProviderResolver};
 use async_trait::async_trait;
 use std::sync::Mutex;
@@ -133,8 +134,9 @@ async fn signed_chain(f: &mut Fixture) -> ((FakeRegistry, FakeRegistry), Value, 
     ((registry, cortexkit), pack, parent, base)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_pack_preview_served_samples() {
+    let _clock = hold_paused_clock();
     let mut f = Fixture::new("pack-change-preview-samples").await;
     let (_registry, target_pack, parent, base) = signed_chain(&mut f).await;
     attach(&mut f, false, ReplyKind::Affected, None);
@@ -261,7 +263,7 @@ async fn project_pack_preview_served_samples() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
     let bundled =
         include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-bundled-default.json");
@@ -372,8 +374,9 @@ fn reopen_store_probe(f: &Fixture) -> impl Fn() + Send + Sync + 'static {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_pack_preview_count_reaches_confirmation_without_a_store_handle() {
+    let _clock = hold_paused_clock();
     let confirmer = Arc::new(Approve {
         summaries: Mutex::default(),
     });
@@ -401,26 +404,45 @@ async fn project_pack_preview_count_reaches_confirmation_without_a_store_handle(
     assert!(summaries[0].chars().count() <= entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_pack_preview_optional_count_never_blocks_confirmation() {
     for (provider, response, calls) in [
         (false, ReplyKind::Affected, 0),
         (true, ReplyKind::Refusal("invalid_params"), 1),
         (true, ReplyKind::NoReply, 1),
     ] {
+        let clock = hold_paused_clock();
         let confirmer = Arc::new(Approve {
             summaries: Mutex::default(),
         });
         let mut f =
             Fixture::with_confirmer("pack-change-preview-unavailable", confirmer.clone()).await;
         let (_registry, target, _, _) = signed_chain(&mut f).await;
-        let mc = attach(&mut f, provider, response, None);
-        let result = tokio::time::timeout(
+        let entered = Arc::new(Notify::new());
+        let entered_probe = entered.clone();
+        let mc = attach(
+            &mut f,
+            provider,
+            response,
+            Some(Box::new(move || entered_probe.notify_one())),
+        );
+        let request = tokio::time::timeout(
             Duration::from_secs(8),
             f.success(DIRECT, SET, set("preview-set-unavailable", Some("1.0.0"))),
-        )
-        .await
-        .expect("the Magic Context deadline must not consume the approval budget");
+        );
+        tokio::pin!(request);
+        if matches!(response, ReplyKind::NoReply) {
+            tokio::select! {
+                _ = entered.notified() => {},
+                _ = &mut request => panic!("the preview returned before Magic Context was called"),
+            }
+            // Catalog work is done. Let the paused clock advance through the
+            // preview deadline, but keep the outer timeout as a test guard.
+            drop(clock);
+        }
+        let result = request
+            .await
+            .expect("the Magic Context deadline must not consume the approval budget");
         assert_eq!(result["pack"], target);
         assert_eq!(mc.calls.lock().unwrap().len(), calls);
         let summaries = confirmer.summaries.lock().unwrap();
@@ -429,8 +451,9 @@ async fn project_pack_preview_optional_count_never_blocks_confirmation() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn project_pack_preview_unreadable_manifest_refuses_before_prompt() {
+    let _clock = hold_paused_clock();
     let confirmer = Arc::new(Approve {
         summaries: Mutex::default(),
     });
@@ -461,4 +484,75 @@ async fn project_pack_preview_unreadable_manifest_refuses_before_prompt() {
             .await["state"],
         "unset"
     );
+}
+
+#[tokio::test]
+async fn project_pack_preview_catalog_job_does_not_return_a_store_handle() {
+    let mut f = Fixture::new("pack-preview-trust-result").await;
+    let (registry, _) = registry().await;
+    connect(&mut f.handler, &registry);
+
+    let trust = crate::catalog_sql::run(open_trust_job(
+        Arc::downgrade(&f.handler.store),
+        f.handler.catalog_agent.sources.clone(),
+        &f.handler.catalog_sql,
+        "@example".into(),
+    ))
+    .await
+    .unwrap();
+    f.handler.catalog_sql.wait().await;
+
+    // Keep the job's result alive as it could be when the async request has
+    // timed out. Once the tracker is idle it must not hold the writer lease.
+    drop(f.handler.store.lock().unwrap().take());
+    drop(RegistryStore::open(&f.descriptor).expect("idle catalog job result retained the store"));
+    drop(trust);
+}
+
+#[tokio::test(start_paused = true)]
+async fn project_pack_preview_fixture_drains_sql_after_count_timeout() {
+    let _clock = hold_paused_clock();
+    let mut f = Fixture::new("pack-preview-drain").await;
+    let (_registry, _, _, _) = signed_chain(&mut f).await;
+    let mc = attach(&mut f, true, ReplyKind::Affected, None);
+
+    let (entered, running) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let blocked = Mutex::new(Some((entered, gate)));
+    let sources = f.handler.catalog_agent.sources.clone();
+    f.handler.catalog_agent.sources = Arc::new(move |store, scope| {
+        // The parent is first opened inside the optional count, after the
+        // target resolves. Hold its SQLite handle past the count deadline.
+        if scope == "@cortexkit" {
+            let block = blocked.lock().unwrap().take();
+            if let Some((entered, gate)) = block {
+                entered.send(()).unwrap();
+                let _ = gate.recv();
+            }
+        }
+        sources(store, scope)
+    });
+
+    let preview = f.outcome(READER, PREVIEW, target());
+    tokio::pin!(preview);
+    tokio::select! {
+        result = running => result.unwrap(),
+        reply = &mut preview => panic!("preview finished before parent catalog SQL: {reply:?}"),
+    }
+    let past_count_deadline = tokio::time::sleep(Duration::from_secs(6));
+    tokio::time::advance(Duration::from_secs(7)).await;
+    // Let the timer driver observe the advanced clock before polling the reply.
+    past_count_deadline.await;
+    let early = crate::catalog_sql::tests::poll(preview.as_mut());
+    release.send(()).unwrap();
+    if early.is_ready() {
+        f.handler.catalog_sql.wait().await;
+        panic!("fixture returned before the timed-out catalog job released the store");
+    }
+    let HandlerOutcome::Response(reply) = preview.await else {
+        panic!("a count timeout must leave the target preview available");
+    };
+    let decoded: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(decoded["result"]["count_unavailable"]["reason"], "timeout");
+    assert!(mc.calls.lock().unwrap().is_empty());
 }

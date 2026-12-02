@@ -3,6 +3,24 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+pub(crate) struct FixedClock(tokio::task::JoinHandle<()>);
+
+impl Drop for FixedClock {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) fn hold_paused_clock() -> FixedClock {
+    // OS socket readiness is not a timer. Prevent Tokio from auto-advancing a
+    // paused clock while loopback I/O is pending.
+    FixedClock(tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    }))
+}
+
 #[derive(Clone)]
 pub struct Reply {
     pub status: u16,
