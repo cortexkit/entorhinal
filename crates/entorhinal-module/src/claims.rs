@@ -108,7 +108,9 @@ impl ProjectsHandler {
                     agent["agent_id"] = Value::String(id);
                     agents.push(agent);
                 }
-                Err(error) if error.code == "unknown_agent" => {}
+                // One retired ID must not refuse the whole batch. Callers can
+                // learn that an agent was retired from `agent.resolve`.
+                Err(error) if matches!(error.code.as_str(), "unknown_agent" | "gone") => {}
                 Err(error) => return Err(error),
             }
         }

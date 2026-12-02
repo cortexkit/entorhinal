@@ -121,8 +121,9 @@ objects deny unknown fields; a field outside the listed schema is an
   (`unknown` with no history), and `network_history`, every
   `{network, since_ms}` oldest first (empty with no history).
 - `agent.where_many`: exactly `{agentIds}`, with 1–64 unique valid agent IDs.
-  Results preserve request order and omit unknown agents. The hub files below
-  cover confirmed and startup replies.
+  Results preserve request order and omit unknown and retired agents. Use
+  `agent.resolve` to discover retirement. A single `agent.where` still
+  refuses `gone` for a retired agent in hub mode.
 
 Moved finished sessions retain metadata on the receiving machine while their data
 stays on the source (or its recorded earlier holder). The three session reads
@@ -180,6 +181,9 @@ a backfill makes the data local.
   member name.
 - **`where-many-archived.json`**: the same archived location, followed by
   confirmed `held_here` and `held_elsewhere` rows in request order.
+- **`where-many-retired.json`**: after a hub retirement and a watch `resync`,
+  a batch requests the retired agent first and a live agent second. Only the
+  live agent's confirmed `held_here` row appears in the reply.
 - **`session-residence-archived.json`**: the archived agent's previously bound
   session returns the existing read-only `unknown` state with its agent ID,
   claim epoch and read time. It has no `held_on` or computer holder fields.
@@ -356,6 +360,7 @@ not position.
 | `where-moving-hold-message.json` | `3fa915d8449a8314526d7961b11a9fd01920f8b911be64bc9d57d7435de08a8f` |
 | `where-archived.json` | `d2597648a3618289a8aa819f338117827ae261213657677dc355f843b08cf160` |
 | `where-many-archived.json` | `f9a481e446dd06aa1e377b47a2191fe6099e69cd4e82ab2eca1970f7ee59ad53` |
+| `where-many-retired.json` | `5dcd90991b978c0d4ff8133adf67016a0c4529ba1dc774e288785eea306458f0` |
 | `session-residence-archived.json` | `609e68cfc2ee4ab81680028cd40751b36190f95c351aeecad4ef85a0373119b0` |
 | `where-archived-cut.json` | `22ceacf52c5057a742bf8f090fa98d6f7040cd78db20838547117a9c76937544` |
 
@@ -417,6 +422,12 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub
 `agent.where_watch` keeps its cursor-only `resync` notice when a location becomes
 archived; reread `agent.where_many` for the archived row. See the
 [archive watch recording](../fleet-watch-v1/where-watch-archived.json).
+
+To regenerate the batch sample that omits a retired agent:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_where_many_omits_retired_agent_after_watch_resync
+```
 
 Refresh their hashes from the repository root with:
 

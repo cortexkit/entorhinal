@@ -269,6 +269,75 @@ impl WhereWatch {
 }
 
 #[tokio::test]
+async fn hub_residence_where_many_omits_retired_agent_after_watch_resync() {
+    let Some(mut rig) = IdentityRig::new().await else {
+        return;
+    };
+    let node = &mut rig.a;
+    node.handler.operator_confirmer = Arc::new(crate::served_vectors::Approve {
+        summaries: StdMutex::default(),
+    });
+    *node.handler.hub_shared_log.lock().unwrap() = Some(node.log.clone());
+    bind(&node.handler, subc_protocol::Principal::Direct);
+    let retired = AgentOperation::create(1, "Retiring agent".into());
+    let live = AgentOperation::create(2, "Live agent".into());
+    for (sequence, create) in [(1, &retired), (2, &live)] {
+        create.plan(node).append().await.unwrap();
+        within(through(&node.handler, sequence)).await;
+    }
+    let retired = retired.new_id.unwrap();
+    let live = live.new_id.unwrap();
+    let node = &rig.a;
+    residence(
+        node,
+        Arc::new(Image(HashMap::from([(live.clone(), (Some(A.into()), 1))]))),
+    );
+    let mut seeded = record(A, A, 1, false);
+    seeded["seeded"] = json!(true);
+    let revision = put(&rig, &live, 0, A, seeded).await;
+    assert!(!applied(node, &live, revision).await.integrity_failed);
+    until(|| ready_for(node, &live)).await;
+
+    let mut watch = WhereWatch::open(rig.a.handler).await;
+    let opening = watch.resync().await;
+    let params = json!({"agentIds":[retired, live]});
+    let before = cutover_sample(&watch.handler, "agent.where_many", params.clone()).await;
+    let before: Value = serde_json::from_str(&before).unwrap();
+    let rows = before["reply"]["result"]["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["agent_id"], retired);
+    assert_eq!(rows[1]["agent_id"], live);
+    assert_eq!(rows[1]["status"], "held_here");
+    assert_eq!(rows[1]["stale"], false);
+
+    let retirement = watch
+        .handler
+        .handle_served_request(
+            &body(
+                "agent.dispose_many",
+                json!({"agent_ids":[retired],"request_key":"where-many-retire","actor":"ck-agents"}),
+            ),
+            ROUTE,
+        )
+        .await;
+    assert_eq!(result(retirement)["agents"][0]["status"], "retired");
+    let changed = watch.resync().await;
+    let cursor = |frame: Frame| {
+        serde_json::from_slice::<Value>(&frame.body).unwrap()["cursor"]["seq"]
+            .as_u64()
+            .unwrap()
+    };
+    assert!(cursor(changed) > cursor(opening));
+    assert_eq!(error(where_(&watch.handler, &retired)), "gone");
+
+    let sample = cutover_sample(&watch.handler, "agent.where_many", params).await;
+    let parsed: Value = serde_json::from_str(&sample).unwrap();
+    assert_eq!(parsed["reply"], json!({"result":{"agents":[rows[1]]}}));
+    watch.module.shutdown().await;
+    published_file("agent-sessions-v1", "where-many-retired.json", vec![sample]);
+}
+
+#[tokio::test]
 async fn hub_residence_where_watch_resyncs_on_hub_claim_sample() {
     let Some(rig) = IdentityRig::new().await else {
         return;
