@@ -430,14 +430,54 @@ impl ArchiveMachine {
         });
     }
 
+    pub(super) async fn read_watched<T, F: Future<Output = Result<T, HandlerError>>>(
+        &self,
+        subject: impl std::fmt::Debug,
+        mut read: impl FnMut() -> F,
+    ) -> Result<T, HandlerError> {
+        let handler = &self.machine.handler;
+        if handler.residence().is_none() {
+            return read().await;
+        }
+        let mut changes = handler.move_wake.subscribe();
+        let mut progress = self.progress.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                // Arm the waits before probing so updates during the read are not lost.
+                changes.handled();
+                let _ = progress.borrow_and_update();
+                let committed = handler.commits.notified();
+                tokio::pin!(committed);
+                committed.as_mut().enable();
+
+                self.residence_caught_up().await;
+                // Broker delivery can be caught up before the residence watch confirms a key.
+                match read().await {
+                    Err(error) if error.code == "hub_not_ready" => {}
+                    result => return result,
+                }
+                self.gates.pause("move.catch_up").await;
+                tokio::select! {
+                    () = changes.notified() => {},
+                    result = progress.changed() => result.expect("residence feed closed"),
+                    () = &mut committed => {},
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{} watch did not catch up: {subject:?}", self.box_id))
+    }
+
     pub(super) async fn watched_node(&self, id: &str) -> Option<Node> {
-        self.residence_caught_up().await;
-        self.hub.watched_node(id).await.unwrap()
+        self.read_watched(id, || self.hub.watched_node(id))
+            .await
+            .unwrap()
     }
 
     pub(super) async fn move_member(&self, id: &str) -> Option<u64> {
-        self.residence_caught_up().await;
-        self.hub.move_member(id).await.unwrap()
+        self.read_watched(id, || self.hub.move_member(id))
+            .await
+            .unwrap()
     }
 
     pub(super) async fn advertise_node(&self, participants: Vec<Participant>) {
@@ -524,37 +564,25 @@ impl ArchiveMachine {
     }
 
     async fn move_caught_up(&self, row: &AgentMove) {
-        let handler = &self.machine.handler;
-        if handler.residence().is_none() {
+        if self.machine.handler.residence().is_none() {
             return;
         }
-        let mut changes = handler.move_wake.subscribe();
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                changes.handled();
-                self.residence_caught_up().await;
-                // Broker delivery can be caught up before the residence watch confirms a key.
-                let move_pending = row.kind.is_none()
-                    && self
-                        .hub
+        // Only hub_not_ready delays the next tick; the driver handles other outcomes.
+        let _ = self
+            .read_watched(row, || async {
+                let move_pending = if row.kind.is_none() {
+                    self.hub
                         .watched_move(&row.cut_id)
                         .await
-                        .is_err_and(|error| error.code == "hub_not_ready");
-                // A settled residence need not belong to this machine.
-                let residence_pending = self
-                    .hub
-                    .move_origin(&row.agent_id)
-                    .await
-                    .is_err_and(|error| error.code == "hub_not_ready");
-                if !move_pending && !residence_pending {
-                    return;
-                }
-                self.gates.pause("move.catch_up").await;
-                changes.notified().await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{} move watch did not catch up: {row:?}", self.box_id));
+                        .err()
+                        .filter(|error| error.code == "hub_not_ready")
+                } else {
+                    None
+                };
+                let origin = self.hub.move_origin(&row.agent_id).await;
+                move_pending.map_or(origin.map(|_| ()), Err)
+            })
+            .await;
     }
 
     pub(super) async fn drive_to(&self, cut: &str, step: MoveStep) {

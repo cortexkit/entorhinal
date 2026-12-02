@@ -2,7 +2,7 @@ use super::{broker::*, machine::*, vectors::*, *};
 use crate::{
     door_client::Request as DoorRequest,
     hub_membership::tests::{anchor, ChangingRoster},
-    hub_moves::Participant,
+    hub_moves::{self, Participant},
     session_move::restore_plan::plan_session_ref,
     watches::WatchTransport,
 };
@@ -633,6 +633,41 @@ async fn recorder_waits_for_hub_residence_catch_up() {
     tokio::pin!(lookup);
     assert!(futures_util::poll!(&mut lookup).is_pending());
     resume.send(()).unwrap();
+    assert_eq!(lookup.await.unwrap().box_id, B);
+}
+
+#[tokio::test]
+async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
+    let world = World::new().await;
+    let b = world.machine(B, TARGET);
+    b.publish_node().await;
+    let a = world.machine(A, SOURCE);
+    a.residence_caught_up().await;
+
+    let key = hub_moves::node_key(B);
+    let store = a.machine.store();
+    let cached = store.hub_kv_cached(&key).unwrap().unwrap();
+    let bytes = cached.value.unwrap();
+    let revision = world.broker.head() as u64 + 1;
+    // Let SQLite see the next revision of B's node before its watch does.
+    assert!(store
+        .record_hub_kv(&key, revision, Some((&bytes, cached.body.as_ref())), 700)
+        .unwrap());
+    assert!(a.hub.ready());
+
+    let (waiting, resume) = a.gates.hold("move.catch_up");
+    let lookup = a.watched_node(B);
+    tokio::pin!(lookup);
+    tokio::select! {
+        _ = &mut lookup => panic!("node lookup returned before its watch caught up"),
+        result = waiting => result.unwrap(),
+    }
+
+    resume.send(()).unwrap();
+    assert_eq!(
+        world.broker.write(&key, cached.revision, bytes).unwrap(),
+        revision
+    );
     assert_eq!(lookup.await.unwrap().box_id, B);
 }
 

@@ -39,8 +39,11 @@ impl ReapedMove {
     async fn new() -> Self {
         let (world, source, receiver) = Self::pick_up().await;
         receiver.drive_to(CUT, MoveStep::Staged).await;
-        receiver.residence_caught_up().await;
-        let staged = receiver.hub.watched_move(CUT).await.unwrap().unwrap();
+        let staged = receiver
+            .read_watched(CUT, || receiver.hub.watched_move(CUT))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(staged.body.state, hub_moves::State::Staged);
 
         receiver.machine.handler.stop_hub_residence().await;
@@ -50,8 +53,11 @@ impl ReapedMove {
             .request_agent_move_abort(CUT, 700)
             .unwrap();
         source.drive_to(CUT, MoveStep::Aborted).await;
-        source.residence_caught_up().await;
-        let aborted = source.hub.watched_move(CUT).await.unwrap().unwrap();
+        let aborted = source
+            .read_watched(CUT, || source.hub.watched_move(CUT))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(aborted.body.state, hub_moves::State::Aborted);
         source
             .hub
@@ -208,7 +214,10 @@ async fn move_record_gone_holds_when_this_computer_is_the_verified_holder() {
         .await;
     f.reconnect().await;
     assert_eq!(
-        f.receiver.hub.move_origin(AGENT).await.unwrap(),
+        f.receiver
+            .read_watched(AGENT, || f.receiver.hub.move_origin(AGENT))
+            .await
+            .unwrap(),
         (2, B.into())
     );
     f.tick().await;
