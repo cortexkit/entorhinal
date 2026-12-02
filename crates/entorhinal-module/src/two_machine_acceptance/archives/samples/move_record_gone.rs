@@ -15,7 +15,7 @@ struct ReapedMove {
 }
 
 impl ReapedMove {
-    async fn new() -> Self {
+    async fn pick_up() -> (World, ArchiveMachine, ArchiveMachine) {
         let world = World::new().await;
         let source = world.machine(A, &["runner"]);
         let receiver = world.machine(B, &["runner"]);
@@ -33,6 +33,11 @@ impl ReapedMove {
         source.drive_to(CUT, MoveStep::Published).await;
         receiver.residence_caught_up().await;
         poll_hub(&receiver.worker(), &receiver.hub).await.unwrap();
+        (world, source, receiver)
+    }
+
+    async fn new() -> Self {
+        let (world, source, receiver) = Self::pick_up().await;
         receiver.drive_to(CUT, MoveStep::Staged).await;
         receiver.residence_caught_up().await;
         let staged = receiver.hub.watched_move(CUT).await.unwrap().unwrap();
@@ -107,6 +112,40 @@ impl ReapedMove {
             .iter()
             .any(|(op, _)| op == "agent_data.abort"));
     }
+}
+
+#[tokio::test]
+async fn move_record_gone_setup_waits_for_the_move_watch_after_a_hold() {
+    let (world, _source, receiver) = ReapedMove::pick_up().await;
+    let key = hub_moves::move_key(CUT);
+    let store = receiver.machine.store();
+    let cached = store.hub_kv_cached(&key).unwrap().unwrap();
+    let bytes = cached.value.unwrap();
+    let revision = world.broker.head() as u64 + 1;
+    // Let SQLite see the next revision of the published move before its watch does.
+    assert!(store
+        .record_hub_kv(&key, revision, Some((&bytes, cached.body.as_ref())), 700)
+        .unwrap());
+    assert!(receiver.hub.ready());
+
+    let (waiting, resume) = receiver.gates.hold("move.catch_up");
+    let drive = receiver.drive_to(CUT, MoveStep::Staged);
+    tokio::pin!(drive);
+    tokio::select! {
+        () = &mut drive => panic!("receiver staged before its move watch caught up"),
+        result = waiting => result.unwrap(),
+    }
+    let held = receiver.row(CUT);
+    assert_eq!(held.step, MoveStep::PickedUp);
+    assert_eq!(held.hold.unwrap()["code"], "hub_not_ready");
+
+    resume.send(()).unwrap();
+    assert_eq!(
+        world.broker.write(&key, cached.revision, bytes).unwrap(),
+        revision
+    );
+    drive.await;
+    assert_eq!(receiver.row(CUT).step, MoveStep::Staged);
 }
 
 #[tokio::test]

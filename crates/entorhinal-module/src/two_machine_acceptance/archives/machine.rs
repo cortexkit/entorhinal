@@ -523,6 +523,40 @@ impl ArchiveMachine {
         }
     }
 
+    async fn move_caught_up(&self, row: &AgentMove) {
+        let handler = &self.machine.handler;
+        if handler.residence().is_none() {
+            return;
+        }
+        let mut changes = handler.move_wake.subscribe();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                changes.handled();
+                self.residence_caught_up().await;
+                // Broker delivery can be caught up before the residence watch confirms a key.
+                let move_pending = row.kind.is_none()
+                    && self
+                        .hub
+                        .watched_move(&row.cut_id)
+                        .await
+                        .is_err_and(|error| error.code == "hub_not_ready");
+                // A settled residence need not belong to this machine.
+                let residence_pending = self
+                    .hub
+                    .move_origin(&row.agent_id)
+                    .await
+                    .is_err_and(|error| error.code == "hub_not_ready");
+                if !move_pending && !residence_pending {
+                    return;
+                }
+                self.gates.pause("move.catch_up").await;
+                changes.notified().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{} move watch did not catch up: {row:?}", self.box_id));
+    }
+
     pub(super) async fn drive_to(&self, cut: &str, step: MoveStep) {
         for _ in 0..12 {
             let row = self.row(cut);
@@ -530,6 +564,9 @@ impl ArchiveMachine {
                 return;
             }
             assert!(!row.step.is_terminal(), "expected {step:?}, got {row:?}");
+            if row.hold.as_ref().and_then(|hold| hold["code"].as_str()) == Some("hub_not_ready") {
+                self.move_caught_up(&row).await;
+            }
             self.tick(cut).await;
         }
         panic!("expected {step:?}, got {:?}", self.row(cut));
