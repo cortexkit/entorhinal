@@ -22,7 +22,7 @@ use crate::participant_client_thalamus_samples_tests::{
     check_digest, replay, request_for_session, RETURN_CUT,
 };
 
-const SUMS_SHA256: &str = "75a6c8ce5445432da74736fca42ce1b9f823f6ecab18b45bea5a8880d4e3647b";
+const SUMS_SHA256: &str = "63288e99ab7ce868c7290f315b3048865699fcef89b20514858c32e22cb770dd";
 const SOURCE_CUT: &str = "3ca04221932c46e1bddce3c22c15ad97";
 
 struct Host {
@@ -72,6 +72,12 @@ const RESTORE_REQUESTS: [(&str, Op); 3] = [
     ("return-exact-abort", Op::Abort),
 ];
 const HELD_WRITES: [&str; 2] = ["held-write-archive", "held-write-holder"];
+const OTHER_SOURCE: &str = "return-exact-import-other-source";
+const INCOMPATIBLE_FORMAT: &str = "import-incompatible-format";
+
+fn import_refusal_steps(host: &Host) -> impl Iterator<Item = &'static str> {
+    std::iter::once(OTHER_SOURCE).chain((host.dir == OPENCODE.dir).then_some(INCOMPATIBLE_FORMAT))
+}
 
 fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agent-data-moves-v3")
@@ -79,6 +85,10 @@ fn samples_dir() -> PathBuf {
 
 fn sample_name(host: &Host, step: &str) -> String {
     format!("{}/{step}.json", host.dir)
+}
+
+fn request_name(host: &Host, step: &str) -> String {
+    sample_name(host, &format!("{step}-request"))
 }
 
 fn read_bytes(name: &str) -> Vec<u8> {
@@ -115,8 +125,10 @@ fn thalamus_v3_agent_data_samples_match_their_published_checksums() {
                 .chain(HELD_WRITES)
                 .chain(["prepare-running", "runner-state-frame"])
                 .map(|step| sample_name(host, step))
+                .chain(RESTORE_REQUESTS.map(|(step, _)| request_name(host, step)))
                 .chain(
-                    RESTORE_REQUESTS.map(|(step, _)| sample_name(host, &format!("{step}-request"))),
+                    import_refusal_steps(host)
+                        .flat_map(|step| [sample_name(host, step), request_name(host, step)]),
                 )
         })
         .chain(["README.md".to_owned()])
@@ -128,18 +140,23 @@ fn decode<T: serde::de::DeserializeOwned>(at: &str, value: &Value) -> T {
     serde_json::from_value(value.clone()).unwrap_or_else(|error| panic!("{at}: {error}"))
 }
 
+fn recorded_request(at: &str, op: Op) -> Request {
+    let wire = read_json(at);
+    assert_eq!(wire["method"], op.method(), "{at}: method");
+    let request = Request::decode(op.method(), &wire["params"])
+        .unwrap_or_else(|error| panic!("{at}: request rejected: {error:?}"));
+    assert_eq!(
+        json!({"method": request.op().method(), "params": request.params()}),
+        wire,
+        "{at}: request changed on decode"
+    );
+    request
+}
+
 fn restore_requests(host: &Host, session: &AgentRef) -> BTreeMap<&'static str, Request> {
     let requests = BTreeMap::from(RESTORE_REQUESTS.map(|(step, op)| {
-        let at = sample_name(host, &format!("{step}-request"));
-        let wire = read_json(&at);
-        assert_eq!(wire["method"], op.method(), "{at}: method");
-        let request = Request::decode(op.method(), &wire["params"])
-            .unwrap_or_else(|error| panic!("{at}: request rejected: {error:?}"));
-        assert_eq!(
-            json!({"method": request.op().method(), "params": request.params()}),
-            wire,
-            "{at}: request changed on decode"
-        );
+        let at = request_name(host, step);
+        let request = recorded_request(&at, op);
         let (Request::Import(cut) | Request::Activate(cut) | Request::Abort(cut)) = &request else {
             panic!("{at}: not a restore request: {request:?}");
         };
@@ -192,11 +209,38 @@ fn refusal(at: &str, wire: &Value) -> (TransportError, Refusal) {
     (answer, expected)
 }
 
+async fn replay_refusal(
+    at: &str,
+    request: &Request,
+    wire: &Value,
+    expected_code: &str,
+    action: DriverAction,
+) {
+    let (answer, expected) = refusal(at, wire);
+    assert_eq!(expected.code, expected_code, "{at}: refusal code");
+    let decoded = replay(at, request, Err(answer)).await;
+    let Err(ClientError::Refused(received)) = decoded else {
+        panic!("{at}: expected an allowed refusal, got {decoded:?}");
+    };
+    assert_eq!(received, expected, "{at}: client refusal");
+    let code = RefusalCode::from_code(&received.code);
+    let op = request.op();
+    assert!(allowed_refusals(op).contains(&code), "{at}: allowed");
+    assert_eq!(
+        driver_action_for(op, &code),
+        action,
+        "{at}: contract action"
+    );
+    assert_eq!(
+        participant_action(op.method(), &received.code),
+        Some(action),
+        "{at}: driver action"
+    );
+}
+
 async fn check_refusals(host: &Host, session: &AgentRef) {
     let at = sample_name(host, "prepare-running");
     let wire = read_json(&at);
-    let (answer, expected) = refusal(&at, &wire);
-    assert_eq!(expected.code, codes::BUSY, "{at}: prepare refusal code");
     let contract: ErrorBody = decode(&at, &wire);
     assert!(
         contract
@@ -216,27 +260,8 @@ async fn check_refusals(host: &Host, session: &AgentRef) {
     );
 
     let request = request_for_session(session, SOURCE_CUT, "prepare");
-    let decoded = replay(&at, &request, Err(answer)).await;
-    let Err(ClientError::Refused(received)) = decoded else {
-        panic!("{at}: expected an allowed refusal, got {decoded:?}");
-    };
-    assert_eq!(received, expected, "{at}: client refusal");
-    let code = RefusalCode::from_code(&received.code);
-    assert!(
-        allowed_refusals(Op::Prepare).contains(&code),
-        "{at}: allowed"
-    );
     // A running turn is temporary, so the move waits and tries again later.
-    assert_eq!(
-        driver_action_for(Op::Prepare, &code),
-        DriverAction::RetryLater,
-        "{at}"
-    );
-    assert_eq!(
-        participant_action(Op::Prepare.method(), &received.code),
-        Some(DriverAction::RetryLater),
-        "{at}"
-    );
+    replay_refusal(&at, &request, &wire, codes::BUSY, DriverAction::RetryLater).await;
 
     for step in HELD_WRITES {
         let at = sample_name(host, step);
@@ -279,6 +304,65 @@ async fn check_refusals(host: &Host, session: &AgentRef) {
                 "{at}"
             );
         }
+    }
+}
+
+async fn check_import_refusals(host: &Host, original: &Request) {
+    let Request::Import(original) = original else {
+        unreachable!("the exact-return request is an import");
+    };
+    for step in import_refusal_steps(host) {
+        let request_at = request_name(host, step);
+        let request = recorded_request(&request_at, Op::Import);
+        let Request::Import(cut) = &request else {
+            panic!("{request_at}: not an import request: {request:?}");
+        };
+        let at = sample_name(host, step);
+        let wire = read_json(&at);
+        let code = if step == OTHER_SOURCE {
+            // The restore cut keys the import. Changing the source archive
+            // makes it a different request even with the same cut and refs.
+            assert_eq!(
+                cut.cut_id, original.cut_id,
+                "{request_at}: same restore cut"
+            );
+            assert_eq!(
+                cut.refs.as_slice(),
+                original.refs.as_slice(),
+                "{request_at}: same refs"
+            );
+            assert!(cut.source_cut_id.is_some(), "{request_at}: sourceCutId");
+            assert_ne!(
+                cut.source_cut_id, original.source_cut_id,
+                "{request_at}: different archive cut"
+            );
+            assert!(wire.get("detail").is_none(), "{at}: no detail");
+            codes::ID_REUSED
+        } else {
+            assert!(
+                cut.source_cut_id.is_none(),
+                "{request_at}: move, not restore"
+            );
+            let [session] = cut.refs.as_slice() else {
+                panic!("{request_at}: expected one OpenCode session");
+            };
+            assert_eq!(session.ref_kind, host.ref_kind, "{request_at}: ref kind");
+            assert_eq!(
+                wire["detail"],
+                json!({"found": "opencode2/2.4.2/1", "required": host.format}),
+                "{at}: found and required formats"
+            );
+            let contract: ErrorBody = decode(&at, &wire);
+            assert!(
+                contract
+                    .typed_detail()
+                    .unwrap_or_else(|error| panic!("{at}: {error}"))
+                    .is_some(),
+                "{at}: incompatible_version carries typed detail"
+            );
+            codes::INCOMPATIBLE_VERSION
+        };
+        replay_refusal(&at, &request, &wire, code, DriverAction::Abort).await;
     }
 }
 
@@ -396,6 +480,9 @@ fn check_advertisement(host: &Host, reply: &Value, prepare: &PrepareReply) {
     let description: DescribeReply = decode(&at, reply);
     assert!(description.archive, "{at}: supports archives");
     assert!(!description.external, "{at}: no external copies");
+    // The receiver advertises only the harness it hosts, so admission can
+    // reject any other ref kind before the source freezes the session.
+    assert_eq!(description.ref_kinds, [host.ref_kind], "{at}: ref_kinds");
 
     // Capture only this call's warnings without changing logging for other
     // tests. An invalid declaration would warn and drop the formats.
@@ -418,14 +505,12 @@ fn check_advertisement(host: &Host, reply: &Value, prepare: &PrepareReply) {
     );
     assert!(invalid.is_empty(), "{at}: no invalid format declarations");
 
-    // The hub entry keeps all reference kinds, even if a particular host does
-    // not advertise a format it can write for OpenCode sessions.
     let record = serde_json::to_value(&advertised).unwrap();
     assert_eq!(
         record,
         json!({
             "module": "thalamus",
-            "ref_kinds": HOSTS.map(|host| host.ref_kind),
+            "ref_kinds": [host.ref_kind],
             "optional": false,
             "formats": reply["formats"],
         }),
@@ -436,12 +521,14 @@ fn check_advertisement(host: &Host, reply: &Value, prepare: &PrepareReply) {
     // This exercises the hub token rule with the slash and dot in the actual
     // OpenCode format, not a simplified token without version punctuation.
     assert!(formats.valid(), "{at}: hub format tokens are valid");
-    let expected_writes: BTreeMap<_, _> = HOSTS
-        .iter()
-        .filter(|kind| host.dir == OPENCODE.dir || kind.dir != OPENCODE.dir)
-        .map(|kind| (kind.ref_kind.to_owned(), kind.format.to_owned()))
-        .collect();
-    assert_eq!(formats.writes, expected_writes, "{at}: writes per kind");
+    assert!(
+        formats.writes.keys().eq(read_back.ref_kinds.iter()),
+        "{at}: formats.writes and ref_kinds name the same ref kind"
+    );
+    assert_eq!(
+        formats.writes[host.ref_kind], host.format,
+        "{at}: write format"
+    );
     assert_eq!(
         formats.reads.iter().collect::<BTreeSet<_>>(),
         formats.writes.values().collect::<BTreeSet<_>>(),
@@ -500,6 +587,7 @@ async fn check_host(host: &Host) {
     check_advertisement(host, &replies["describe"], &prepare);
     check_move_sequence(host, &replies, &prepare);
     check_refusals(host, &session).await;
+    check_import_refusals(host, &restores["return-exact-import"]).await;
 }
 
 #[tokio::test]

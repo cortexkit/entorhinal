@@ -1,5 +1,5 @@
-Byte-for-byte copy of Thalamus's real-host agent-data move samples. README.md
+Byte-for-byte copy of Thalamus's recorded agent-data move samples. README.md
 names the tests that recorded them. The original handoff directory was:
 /Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-ento-readers/agent-data-moves-v3/
-SHA256SUMS has SHA-256 75a6c8ce5445432da74736fca42ce1b9f823f6ecab18b45bea5a8880d4e3647b
+SHA256SUMS has SHA-256 63288e99ab7ce868c7290f315b3048865699fcef89b20514858c32e22cb770dd
 and covers the README and every JSON sample. This provenance note is the only addition.

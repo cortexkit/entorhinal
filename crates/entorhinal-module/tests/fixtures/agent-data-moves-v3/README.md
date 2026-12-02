@@ -18,8 +18,12 @@ Tests that recorded them (all passed):
 - `pi_hosted::tests::real::on_demand::real_pi_rebuilds_after_return_and_renders_the_same_next_request`
 - `runner::tests_claude_code_real::agent_streams::real_claude_code_move_preserves_next_request_except_device_id`
 - `runner::tests_claude_code_real::agent_streams::real_claude_code_rebuilds_after_return_preserving_request_except_device_id`
+- `agent_data::receive::tests::version_refusal_does_not_leave_staging`, only for
+  `opencode2/import-incompatible-format*.json`: a stand-in OpenCode 2 server, with the
+  request answered by the daemon's own agent-data handler as in every other sample.
 
-Each harness folder (`opencode2/`, `pi/`, `claude-code/`) holds the same file names.
+Each harness folder (`opencode2/`, `pi/`, `claude-code/`) holds the same file names,
+except that `import-incompatible-format*.json` exists only in `opencode2/`.
 
 ## Changes from v2
 
@@ -28,13 +32,16 @@ Each harness folder (`opencode2/`, `pi/`, `claude-code/`) holds the same file na
   each ref kind to the format of the harness version this computer launches, and
   `reads` lists exactly the `writes` values: moves between different harness versions
   are refused until that pair passes a real test.
-  - `opencode2/describe.json` is now recorded on the receiving computer once its move
-    receiver runs, because the OpenCode 2 format names the version of the server that
-    computer runs (or, with no server running, what its configured executable
-    reports). It lists all three ref kinds.
-  - `pi/describe.json` and `claude-code/describe.json` are still recorded on the source
-    before its receiver exists. With no OpenCode 2 host configured there, they list only
-    `pi-session` and `claude-code-session`.
+- One rule for every ref kind: `describe` declares a ref kind, in `ref_kinds` and in
+  `formats.writes`, only when that harness's host is enabled and installed on the
+  computer answering. A computer that can't host a chat of that harness then refuses the
+  move at Entorhinal's ref-kind check, before the source freezes, instead of at
+  `import`. An enabled OpenCode 2 host whose version can't be read yet still answers
+  `describe` with `unavailable`.
+  - Each `describe.json` is now recorded on the receiving computer once its move
+    receiver runs, so it lists only the harness that receiver hosts: `opencode2-session`,
+    `pi-session` or `claude-code-session`. In v2 every `describe.json` listed all three
+    ref kinds.
 - `prepare.json`: each item's `format` is now the conversation's
   format, such as `pi/1.7.0/1`, built from the harness version recorded in the runner
   state. In v2 it was `thalamus-agent-stream/v1` for every harness.
@@ -49,6 +56,14 @@ Each harness folder (`opencode2/`, `pi/`, `claude-code/`) holds the same file na
 - New `return-exact-abort.json` (`{}`) and its request: before the restore that
   completes, one restore attempt under another `cutId` is imported and then aborted,
   and leaves the closed copy for the restore that follows.
+- New `return-exact-import-other-source.json` and its request: right after the restore's
+  `import`, the same `import` naming another `sourceCutId` (`0f0f…0f`) is refused
+  `id_reused`. The restore's `cutId` keys the step, and a different `sourceCutId` is a
+  different request.
+- New `opencode2/import-incompatible-format.json` and its request: an `import` of a cut
+  written by OpenCode 2.4.2 on a computer running 2.4.3 is refused
+  `incompatible_version`, with `found` `opencode2/2.4.2/1` (the item's format) and
+  `required` `opencode2/2.4.3/1` (this computer's only read format for that ref kind).
 - The advanced return (`return-advanced-*`) is still a move back from another
   computer, without `sourceCutId`.
 

@@ -7,7 +7,7 @@
     "session": {
       "harness": "pi",
       "history_version": 0,
-      "lineage": "lin_38caed7921b92b9d3aafde31",
+      "lineage": "lin_26ea0127cd3cd20340e128fb",
       "lineage_no": 1,
       "render_seq": 2,
       "session": "send-started-pi"
@@ -43,7 +43,7 @@
             "<text: 28 bytes>",
             1,
             "<text: 8 bytes>",
-            1796183993343,
+            1796188529057,
             "<text: 6 bytes>",
             null,
             "<text: 4 bytes>",
@@ -154,8 +154,8 @@
         "rows": [
           [
             "<text: 8 bytes>",
-            2,
-            1796183993344
+            1,
+            1796188529057
           ]
         ]
       },
@@ -217,13 +217,13 @@
             "<text: 28 bytes>",
             "<text: 28 bytes>",
             "<text: 0 bytes>",
-            4,
-            5,
-            5,
+            2,
+            3,
+            3,
             "<text: 4 bytes>",
             1,
             "<text: 321 bytes>",
-            5
+            3
           ]
         ]
       },
@@ -254,7 +254,7 @@
         "row_count": 1,
         "rows": [
           [
-            25,
+            24,
             "<text: 709 bytes>"
           ]
         ]
@@ -269,7 +269,7 @@
         "rows": [
           [
             "<text: 28 bytes>",
-            2,
+            4,
             "<text: 29 bytes>"
           ]
         ]
