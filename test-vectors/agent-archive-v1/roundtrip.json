@@ -1,0 +1,814 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "11111111111111111111111111111111"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "freezing"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "saving",
+          "module": "entorhinal"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "sealing"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "writing"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "written"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": null,
+        "epoch": 1,
+        "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_name": "Computer A",
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_here"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "moving_location"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "cancel_too_late",
+      "message": "the residence swap has already started"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111",
+      "request_key": "late"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "releasing",
+          "waiting_on": [
+            "entorhinal",
+            "optional",
+            "runner",
+            "engram"
+          ]
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "releasing",
+          "waiting_on": [
+            "engram"
+          ]
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "done"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "frames": [
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "11111111111111111111111111111111",
+          "state": {
+            "kind": "freezing"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "11111111111111111111111111111111",
+          "state": {
+            "kind": "done"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "type": "StreamEnd"
+      }
+    ],
+    "op": "agent.archive_watch",
+    "principal": {
+      "kind": "direct"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "file_label": {
+      "agentId": "agent_0000000000000042",
+      "computerName": "Computer A",
+      "name": "Archive me",
+      "participants": [
+        {
+          "format": "entorhinal",
+          "module": "entorhinal"
+        },
+        {
+          "format": "optional",
+          "module": "optional"
+        },
+        {
+          "format": "test/v1",
+          "module": "runner"
+        }
+      ]
+    },
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    },
+    "sealed_plan": {
+      "agentId": "agent_0000000000000042",
+      "participants": [
+        {
+          "module": "entorhinal",
+          "optional": false,
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "refKind": "session-bindings"
+            }
+          ]
+        },
+        {
+          "module": "optional",
+          "optional": true,
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "refKind": "agent"
+            }
+          ]
+        },
+        {
+          "formats": {
+            "agent": "test/v1"
+          },
+          "module": "runner",
+          "optional": false,
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "refKind": "agent"
+            }
+          ]
+        }
+      ],
+      "v": 1
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    },
+    "restore_display_label": {
+      "agentId": "agent_0000000000000042",
+      "computerName": "Different computer",
+      "name": "Different display name",
+      "participants": [
+        {
+          "format": "display/v9",
+          "module": "display-only"
+        }
+      ]
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "archive_id": "11111111111111111111111111111111",
+        "cut_id": "11111111111111111111111111111111",
+        "epoch": 2,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "archived"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "agent_archived",
+      "message": "the agent is archived"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "already-archived"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": true,
+            "name": "Computer A",
+            "reasons": [],
+            "record_written_at": 700
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": true,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "different_runner",
+                "module": "optional"
+              }
+            ],
+            "record_written_at": 700
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "different_runner",
+                "module": "entorhinal"
+              },
+              {
+                "kind": "different_runner",
+                "module": "optional"
+              },
+              {
+                "kind": "version_pair_untested",
+                "module": "runner",
+                "reads": null,
+                "ref_kind": "agent",
+                "writes": "test/v1"
+              }
+            ],
+            "record_written_at": 700
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "restore"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "checking",
+          "missing": []
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "checking",
+          "missing": [
+            {
+              "module": "optional",
+              "optional": true,
+              "reason": "absent"
+            }
+          ]
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "importing",
+          "module": "entorhinal"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "claiming"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_cancel",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "cancel_too_late",
+      "message": "the residence swap has already started"
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222",
+      "request_key": "late"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "activating",
+          "module": "entorhinal"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "releasing",
+          "waiting_on": [
+            "engram"
+          ]
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "done"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "B",
+    "frames": [
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "22222222222222222222222222222222",
+          "state": {
+            "kind": "taking_over"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "22222222222222222222222222222222",
+          "state": {
+            "kind": "done"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "type": "StreamEnd"
+      }
+    ],
+    "op": "agent.restore_watch",
+    "principal": {
+      "kind": "direct"
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "epoch": 3,
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_name": null,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_elsewhere"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "epoch": 3,
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_name": null,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_elsewhere"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "E",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "epoch": 3,
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_name": null,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_elsewhere"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "archive_superseded",
+      "detail": {
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "status": "held_elsewhere"
+      },
+      "message": "the requested archive is not the agent's current residence"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "second-restore"
+    }
+  }
+]

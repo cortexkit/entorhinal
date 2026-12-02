@@ -1,0 +1,619 @@
+use super::{broker::*, machine::*, vectors::*, *};
+use crate::{
+    door_client::Request as DoorRequest,
+    hub_membership::tests::{anchor, ChangingRoster},
+    hub_moves::Participant,
+    session_move::restore_plan::plan_session_ref,
+    watches::WatchTransport,
+};
+use async_trait::async_trait;
+use entorhinal_core::move_store::MoveStep;
+use tokio::sync::{mpsc, oneshot};
+
+mod failures;
+mod race;
+
+fn archive_request(key: &str) -> Value {
+    json!({"agent_id":AGENT,"request_key":key,"protection":{"ticket":TICKET}})
+}
+
+fn restore_request(archive: &str, key: &str) -> Value {
+    json!({"agent_id":AGENT,"archive_id":archive,"request_key":key,"protection":{"ticket":TICKET}})
+}
+
+const ARCHIVE: &str = "agent.archive";
+const ARCHIVE_STATUS: &str = "agent.archive_status";
+const ARCHIVE_WATCH: &str = "agent.archive_watch";
+const ARCHIVE_CANCEL: &str = "agent.archive_cancel";
+const TARGETS: &str = "agent.archive_targets";
+const RESTORE: &str = "agent.restore";
+const RESTORE_STATUS: &str = "agent.restore_status";
+const RESTORE_WATCH: &str = "agent.restore_watch";
+const RESTORE_CANCEL: &str = "agent.restore_cancel";
+const SOURCE: &[&str] = &["entorhinal", "runner", "optional"];
+const TARGET: &[&str] = &["entorhinal", "runner"];
+
+struct World {
+    broker: Arc<Broker>,
+    keys: Arc<TestKeys>,
+    door: FakeDoor,
+    peers: Arc<ChangingRoster>,
+}
+
+impl World {
+    async fn new() -> Self {
+        let broker = Arc::new(Broker::default());
+        let keys = Arc::new(TestKeys::new());
+        broker.seed(&keys).await;
+        let members = [A, B, C, D].map(|id| anchor(id, &keys)).to_vec();
+        let peers = Arc::new(ChangingRoster(tokio::sync::watch::Sender::new(members)));
+        Self {
+            broker,
+            keys,
+            door: FakeDoor::new(author(A)),
+            peers,
+        }
+    }
+
+    fn machine(&self, id: &'static str, modules: &[&'static str]) -> ArchiveMachine {
+        ArchiveMachine::new(
+            id,
+            &self.broker,
+            &self.keys,
+            &self.door,
+            self.peers.clone(),
+            modules,
+        )
+    }
+}
+
+async fn call(
+    records: &mut Records,
+    machine: &ArchiveMachine,
+    route: RouteKey,
+    op: &str,
+    request: Value,
+) -> Value {
+    let response = machine.call(route, op, request.clone()).await;
+    records.call(machine, route, op, request, response)
+}
+
+async fn status(
+    records: &mut Records,
+    machine: &ArchiveMachine,
+    op: &str,
+    cut: &str,
+    kind: &str,
+) -> Value {
+    let reply = call(records, machine, DIRECT, op, json!({"cut_id":cut})).await;
+    assert_eq!(
+        reply["result"]["state"]["kind"],
+        kind,
+        "{reply}, checkpoint: {:?}",
+        machine.row(cut)
+    );
+    reply["result"]["state"].clone()
+}
+
+async fn refuse(
+    records: &mut Records,
+    machine: &ArchiveMachine,
+    route: RouteKey,
+    op: &str,
+    request: Value,
+    code: &str,
+) -> Value {
+    let reply = call(records, machine, route, op, request).await;
+    assert_eq!(reply["code"], code, "{op}: {reply}");
+    reply
+}
+
+async fn admit(
+    records: &mut Records,
+    machine: &ArchiveMachine,
+    route: RouteKey,
+    op: &str,
+    request: Value,
+    alias: &str,
+) -> String {
+    let reply = call(records, machine, route, op, request).await;
+    let cut = reply["result"]["cut_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{op}: {reply}"))
+        .to_owned();
+    records.alias(&cut, alias);
+    cut
+}
+
+async fn gate(
+    machine: &ArchiveMachine,
+    cut: &str,
+    method: &str,
+    inspect: impl Future<Output = ()>,
+) {
+    let (entered, resume) = machine.gates.hold(method);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(machine.tick(cut), async {
+            entered.await.unwrap();
+            inspect.await;
+            resume.send(()).unwrap();
+        });
+    })
+    .await
+    .unwrap_or_else(|_| panic!("driver did not reach {method}: {:?}", machine.row(cut)));
+}
+
+struct Wire(
+    mpsc::UnboundedSender<Value>,
+    Mutex<Option<oneshot::Receiver<()>>>,
+);
+
+#[async_trait]
+impl WatchTransport for Wire {
+    async fn emit(&self, body: Vec<u8>) -> Result<(), HandlerError> {
+        self.0.send(serde_json::from_slice(&body).unwrap()).unwrap();
+        let waiting = self.1.lock().unwrap().take();
+        if let Some(waiting) = waiting {
+            waiting.await.unwrap();
+        }
+        Ok(())
+    }
+
+    async fn ended(&self) {
+        std::future::pending().await
+    }
+}
+
+struct Watch<'a> {
+    sent: mpsc::UnboundedReceiver<Value>,
+    resume: oneshot::Sender<()>,
+    task: std::pin::Pin<Box<dyn Future<Output = HandlerOutcome> + 'a>>,
+    initial: Value,
+}
+
+impl<'a> Watch<'a> {
+    async fn start(machine: &'a ArchiveMachine, op: &str, cut: &str, kind: &str) -> Self {
+        let (send, mut sent) = mpsc::unbounded_channel();
+        let (resume, wait) = oneshot::channel();
+        let handler = &machine.machine.handler;
+        let body = body(op, json!({"cut_id":cut}));
+        let mut task = Box::pin(async move {
+            handler
+                .serve_watch(&Wire(send, Mutex::new(Some(wait))), &body, DIRECT)
+                .await
+        });
+        let initial = tokio::select! {
+            frame = tokio::time::timeout(std::time::Duration::from_secs(5), sent.recv()) => frame.unwrap().unwrap(),
+            outcome = &mut task => panic!("watch {op} refused: {outcome:?}"),
+        };
+        assert_eq!(initial["state"]["kind"], kind);
+        Self {
+            sent,
+            resume,
+            task,
+            initial,
+        }
+    }
+
+    async fn finish(
+        self,
+        records: &mut Records,
+        machine: &ArchiveMachine,
+        op: &str,
+        cut: &str,
+        kind: &str,
+    ) {
+        let Self {
+            mut sent,
+            resume,
+            task,
+            initial,
+        } = self;
+        // Release the first frame's backpressure only once the driver is
+        // terminal. Coalescing between these observations is deliberate.
+        resume.send(()).unwrap();
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .unwrap();
+        assert!(matches!(outcome, HandlerOutcome::Streamed));
+        let final_frame = sent.recv().await.unwrap();
+        assert_eq!(final_frame["state"]["kind"], kind);
+        assert!(sent.recv().await.is_none());
+        records.push(machine, DIRECT, op, json!({"cut_id":cut}), "frames", json!([
+            {"type":"StreamData","body":initial}, {"type":"StreamData","body":final_frame}, {"type":"StreamEnd"}
+        ]));
+    }
+}
+
+fn assert_no_ticket(machine: &ArchiveMachine, cut: &str) {
+    let row = machine.row(cut);
+    assert!(row.protection_ticket.is_none());
+    assert!(row
+        .request_body
+        .as_ref()
+        .unwrap()
+        .get("protection")
+        .is_none());
+    for table in ["agent_move", "registry_journal"] {
+        for cells in machine.machine.rows(table) {
+            for (column, cell) in cells.iter().enumerate() {
+                let bytes = match cell {
+                    Cell::Text(text) => text.as_bytes(),
+                    Cell::Blob(blob) => blob,
+                    _ => continue,
+                };
+                assert!(
+                    !bytes
+                        .windows(TICKET.len())
+                        .any(|window| window == TICKET.as_bytes()),
+                    "ticket in {table} column {column} of row {:?}, checking {:?} {} at {:?}",
+                    cells[0],
+                    row.kind,
+                    row.request_key.as_deref().unwrap_or("no key"),
+                    row.step
+                );
+            }
+        }
+    }
+}
+
+async fn where_(records: &mut Records, machine: &ArchiveMachine, expected: &str) -> Value {
+    machine.ready(expected).await;
+    let reply = call(
+        records,
+        machine,
+        DIRECT,
+        "agent.where",
+        json!({"agent_id":AGENT}),
+    )
+    .await;
+    assert_eq!(reply["result"]["status"], expected);
+    reply["result"].clone()
+}
+
+async fn archive_to_disk(records: &mut Records, a: &ArchiveMachine) -> String {
+    let cut = admit(
+        records,
+        a,
+        RELAY,
+        ARCHIVE,
+        archive_request("archive"),
+        "11111111111111111111111111111111",
+    )
+    .await;
+    let watch = Watch::start(a, ARCHIVE_WATCH, &cut, "freezing").await;
+    status(records, a, ARCHIVE_STATUS, &cut, "freezing").await;
+    gate(a, &cut, "agent_data.export", async {
+        status(records, a, ARCHIVE_STATUS, &cut, "saving").await;
+    })
+    .await;
+    a.drive_to(&cut, MoveStep::Exported).await;
+    status(records, a, ARCHIVE_STATUS, &cut, "sealing").await;
+    a.tick(&cut).await;
+    status(records, a, ARCHIVE_STATUS, &cut, "writing").await;
+    assert_no_ticket(a, &cut);
+    a.tick(&cut).await;
+    status(records, a, ARCHIVE_STATUS, &cut, "written").await;
+    assert_eq!(where_(records, a, "held_here").await["epoch"], 1);
+    a.tick(&cut).await;
+    status(records, a, ARCHIVE_STATUS, &cut, "moving_location").await;
+    refuse(
+        records,
+        a,
+        DIRECT,
+        ARCHIVE_CANCEL,
+        json!({"cut_id":cut,"request_key":"late"}),
+        "cancel_too_late",
+    )
+    .await;
+    a.tick(&cut).await;
+    status(records, a, ARCHIVE_STATUS, &cut, "releasing").await;
+    a.tick(&cut).await;
+    gate(a, &cut, "cut.release", async {
+        assert_eq!(
+            status(records, a, ARCHIVE_STATUS, &cut, "releasing").await["waiting_on"],
+            json!(["engram"])
+        );
+    })
+    .await;
+    status(records, a, ARCHIVE_STATUS, &cut, "done").await;
+    watch.finish(records, a, ARCHIVE_WATCH, &cut, "done").await;
+    assert_no_ticket(a, &cut);
+    assert_eq!(a.row(&cut).archive_id.as_deref(), Some(cut.as_str()));
+    let releases = a.releases.lock().unwrap();
+    assert_eq!(
+        releases
+            .iter()
+            .map(|(module, _)| module.as_str())
+            .collect::<std::collections::BTreeSet<_>>(),
+        ["optional", "runner"].into()
+    );
+    for (module, request) in releases.iter() {
+        assert_eq!(request["archive"], cut.as_str(), "{module}");
+        assert_eq!(request["cutId"], cut.as_str(), "{module}");
+    }
+    let seal = a
+        .door
+        .calls()
+        .into_iter()
+        .find_map(|call| match call.request {
+            DoorRequest::Seal(seal) if seal.cut_id == cut => Some(seal),
+            _ => None,
+        })
+        .unwrap();
+    let archive = seal.archive.unwrap();
+    assert_eq!(archive.ticket.unwrap().0, TICKET);
+    let label = a.edits.emitted_label.lock().unwrap().take().unwrap();
+    assert_eq!(
+        label,
+        json!({"agentId":AGENT,"name":"Archive me","computerName":"Computer A","participants":[
+            {"module":"entorhinal","format":"entorhinal"},{"module":"optional","format":"optional"},{"module":"runner","format":"test/v1"}
+        ]})
+    );
+    records.push(
+        a,
+        RELAY,
+        ARCHIVE,
+        json!({"cut_id":cut}),
+        "file_label",
+        label,
+    );
+    let plan_ref = plan_session_ref(AGENT, &cut);
+    let item = seal
+        .items
+        .iter()
+        .find(|item| item.session_ref == plan_ref)
+        .unwrap();
+    assert_eq!(item.stream, "reserved:entorhinal");
+    let door_calls = a.door.session_calls();
+    let (_, admitted) = door_calls
+        .iter()
+        .find(|(method, params)| method == "session.admit" && params["sessionRef"] == plan_ref)
+        .unwrap();
+    let hex = admitted["bytes"].as_str().unwrap();
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    assert_eq!(item.digest, entorhinal_catalog::sha256_hex(&bytes));
+    let plan: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        plan,
+        json!({"v":1,"agentId":AGENT,"participants":[
+            {"module":"entorhinal","optional":false,"refs":[{"refKind":"session-bindings","ref":AGENT}]},
+            {"module":"optional","optional":true,"refs":[{"refKind":"agent","ref":AGENT}]},
+            {"module":"runner","optional":false,"refs":[{"refKind":"agent","ref":AGENT}],"formats":{"agent":"test/v1"}}
+        ]})
+    );
+    records.push(
+        a,
+        RELAY,
+        ARCHIVE,
+        json!({"cut_id":cut}),
+        "sealed_plan",
+        plan,
+    );
+    cut
+}
+
+async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
+    let world = World::new().await;
+    let a = world.machine(A, SOURCE);
+    let b = world.machine(B, TARGET);
+    let c = world.machine(C, &[]);
+    a.ready("held_here").await;
+    b.ready("held_elsewhere").await;
+    c.ready("held_elsewhere").await;
+    a.publish_node().await;
+    b.publish_node().await;
+    c.hub
+        .advertise_node(
+            vec![Participant {
+                module: "runner".into(),
+                ref_kinds: vec!["agent".into()],
+                optional: false,
+                formats: None,
+            }],
+            true,
+        )
+        .await
+        .unwrap();
+    until(|| async {
+        for id in [A, B, C] {
+            if a.hub.watched_node(id).await.unwrap().is_none() {
+                return false;
+            }
+        }
+        true
+    })
+    .await;
+    let mut records = Records::default();
+    let display = json!({"agentId":AGENT,"name":"Different display name","computerName":"Different computer","participants":[{"module":"display-only","format":"display/v9"}]});
+    *a.edits.display_label.lock().unwrap() = Some(display.clone());
+    let archive = archive_to_disk(&mut records, &a).await;
+    assert_eq!(
+        json!(a.door.archive(&archive).unwrap().archive.label),
+        display
+    );
+    records.push(
+        &a,
+        RELAY,
+        ARCHIVE,
+        json!({"cut_id":archive}),
+        "restore_display_label",
+        display,
+    );
+    let archived = where_(&mut records, &b, "archived").await;
+    assert_eq!(archived["archive_id"], archive.as_str());
+    assert_eq!(archived["cut_id"], archive.as_str());
+    assert_eq!(archived["epoch"], 2);
+    refuse(
+        &mut records,
+        &a,
+        DIRECT,
+        ARCHIVE,
+        archive_request("already-archived"),
+        "agent_archived",
+    )
+    .await;
+    let targets = call(&mut records, &a, DIRECT, TARGETS, json!({"agent_id":AGENT})).await;
+    let targets = targets["result"]["targets"].as_array().unwrap();
+    let target = |id| targets.iter().find(|target| target["box"] == id).unwrap();
+    assert_eq!(target(B)["can_take"], true);
+    assert!(target(B)["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"kind":"different_runner","module":"optional"})));
+    assert_eq!(target(C)["can_take"], false);
+    assert!(target(C)["reasons"].as_array().unwrap().contains(&json!({"kind":"version_pair_untested","module":"runner","ref_kind":"agent","writes":"test/v1","reads":null})));
+    assert_eq!(target(D)["reasons"], json!([{"kind":"unknown"}]));
+    c.ready("archived").await;
+    assert!(a.hub.move_member(E).await.unwrap().is_none());
+    world
+        .peers
+        .0
+        .send_modify(|members| members.push(anchor(E, &world.keys)));
+    let late = world.machine(E, &[]);
+    late.ready("archived").await;
+    until(|| async { a.hub.move_member(E).await.unwrap().is_some() }).await;
+    // Use a separate target store for negative checks so its failed row
+    // cannot satisfy the archive-target label lookup.
+    let missing = world.machine(C, &["entorhinal"]);
+    missing.ready("archived").await;
+    let failing = world.machine(B, TARGET);
+    failing.ready("archived").await;
+    let restore_failures = Box::pin(failures::restore(&archive, &failing, &missing)).await;
+
+    let cut = admit(
+        &mut records,
+        &b,
+        DIRECT,
+        RESTORE,
+        restore_request(&archive, "restore"),
+        "22222222222222222222222222222222",
+    )
+    .await;
+    let watch = Watch::start(&b, RESTORE_WATCH, &cut, "taking_over").await;
+    status(&mut records, &b, RESTORE_STATUS, &cut, "taking_over").await;
+    b.tick(&cut).await;
+    assert_no_ticket(&b, &cut);
+    b.tick(&cut).await;
+    assert_eq!(
+        b.row(&cut).plan["formats"],
+        json!({"runner":{"agent":"test/v1"}})
+    );
+    assert_eq!(
+        b.row(&cut).plan["participants"],
+        a.row(&archive).plan["participants"]
+    );
+    status(&mut records, &b, RESTORE_STATUS, &cut, "checking").await;
+    let (checked, resume_check) = b.gates.hold("agent_data.diverged");
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(b.tick(&cut), async {
+            checked.await.unwrap();
+            let checking = status(&mut records, &b, RESTORE_STATUS, &cut, "checking").await;
+            assert_eq!(
+                checking["missing"],
+                json!([{"module":"optional","optional":true,"reason":"absent"}])
+            );
+            let (importing, resume_import) = b.gates.hold("agent_data.import");
+            resume_check.send(()).unwrap();
+            importing.await.unwrap();
+            status(&mut records, &b, RESTORE_STATUS, &cut, "importing").await;
+            resume_import.send(()).unwrap();
+        });
+    })
+    .await
+    .expect("restore did not reach checking or importing");
+    status(&mut records, &b, RESTORE_STATUS, &cut, "claiming").await;
+    b.tick(&cut).await;
+    refuse(
+        &mut records,
+        &b,
+        DIRECT,
+        RESTORE_CANCEL,
+        json!({"cut_id":cut,"request_key":"late"}),
+        "cancel_too_late",
+    )
+    .await;
+    b.tick(&cut).await;
+    assert_eq!(b.row(&cut).step, MoveStep::Claimed);
+    status(&mut records, &b, RESTORE_STATUS, &cut, "activating").await;
+    b.tick(&cut).await;
+    b.tick(&cut).await;
+    status(&mut records, &b, RESTORE_STATUS, &cut, "releasing").await;
+    b.tick(&cut).await;
+    status(&mut records, &b, RESTORE_STATUS, &cut, "done").await;
+    watch
+        .finish(&mut records, &b, RESTORE_WATCH, &cut, "done")
+        .await;
+    for (method, source) in [
+        ("agent_data.diverged", Value::Null),
+        ("agent_data.import", json!(archive)),
+        ("agent_data.activate", json!(archive)),
+    ] {
+        let calls = b.participants["runner"].wire_calls();
+        let (_, params) = calls.iter().find(|(op, _)| op == method).unwrap();
+        assert_eq!(params["cutId"], cut.as_str());
+        assert_eq!(params["sourceCutId"], source, "{method}");
+    }
+    assert_no_ticket(&b, &cut);
+    for validator in [&a, &c, &late] {
+        let observed = where_(&mut records, validator, "held_elsewhere").await;
+        assert_eq!(observed["holder"], B);
+        assert_eq!(observed["epoch"], 3);
+        assert_eq!(observed["cut_id"], cut.as_str());
+    }
+    refuse(
+        &mut records,
+        &a,
+        DIRECT,
+        RESTORE,
+        restore_request(&archive, "second-restore"),
+        "archive_superseded",
+    )
+    .await;
+    (records.bytes(), restore_failures)
+}
+
+#[tokio::test]
+async fn served_agent_archive_v1_records_match_published_files() {
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let log = trace.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || Trace(log.clone()))
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    tracing::info!("archive recorder started");
+    let (roundtrip, restore_failures) = Box::pin(roundtrip()).await;
+    verify(BTreeMap::from([
+        ("roundtrip.json", roundtrip),
+        ("admission.json", Box::pin(failures::admission()).await),
+        ("source-failures.json", Box::pin(failures::source()).await),
+        ("restore-failures.json", restore_failures),
+        ("race.json", Box::pin(race::run()).await),
+    ]));
+    let log = trace.lock().unwrap();
+    let log = String::from_utf8_lossy(&log);
+    assert!(log.contains("archive recorder started"));
+    assert!(
+        !log.contains(TICKET),
+        "archive ticket reached tracing output"
+    );
+}
+
+struct Trace(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Trace {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

@@ -1,0 +1,232 @@
+[
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "competing-restore"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "33333333333333333333333333333333"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "competing-restore"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "claiming"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "kind": "claiming"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "code": "restore_lost",
+          "detail": {
+            "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "kind": "failed",
+          "step": "claiming"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "C",
+    "frames": [
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "33333333333333333333333333333333",
+          "state": {
+            "kind": "cancelling"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "33333333333333333333333333333333",
+          "state": {
+            "code": "restore_lost",
+            "detail": {
+              "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "kind": "failed",
+            "step": "claiming"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "type": "StreamEnd"
+      }
+    ],
+    "op": "agent.restore_watch",
+    "principal": {
+      "kind": "direct"
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "22222222222222222222222222222222",
+        "state": {
+          "kind": "done"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "epoch": 3,
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_name": null,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_elsewhere"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "epoch": 3,
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_name": null,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_here"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "epoch": 3,
+        "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "holder_name": null,
+        "known": true,
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_elsewhere"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  }
+]

@@ -66,6 +66,21 @@ where
     })
     .with_durable_cursor()
 }
+
+#[cfg(test)]
+pub(super) fn test_kv_feed<S>(
+    health: Arc<HealthGauges>,
+    mut open: impl FnMut() -> S + Send + 'static,
+) -> Feed<KvDelivery>
+where
+    S: futures_util::Stream<Item = (u64, KvDelivery)> + Send + 'static,
+{
+    Feed::kv(health, move |_| {
+        let stream = open();
+        async move { Ok(Subscription::new(None, stream.map(Ok))) }
+    })
+    .with_durable_cursor()
+}
 use crate::{log_client::SubcConnector, HandlerError, HealthGauges};
 
 const DOMAIN: &str = "hub";

@@ -1,0 +1,553 @@
+[
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "66666666666666666666666666666666"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_ticket_unknown"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "66666666666666666666666666666666",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "66666666666666666666666666666666"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "66666666666666666666666666666666",
+        "state": {
+          "code": "archive_ticket_unknown",
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "66666666666666666666666666666666"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "77777777777777777777777777777777"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_not_found"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "77777777777777777777777777777777",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "77777777777777777777777777777777"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "77777777777777777777777777777777",
+        "state": {
+          "code": "archive_not_found",
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "77777777777777777777777777777777"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "88888888888888888888888888888888"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_protection_unavailable"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "88888888888888888888888888888888",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "88888888888888888888888888888888"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "88888888888888888888888888888888",
+        "state": {
+          "code": "archive_protection_unavailable",
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "88888888888888888888888888888888"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "99999999999999999999999999999999"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_unreadable"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "99999999999999999999999999999999",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "99999999999999999999999999999999"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "99999999999999999999999999999999",
+        "state": {
+          "code": "archive_unreadable",
+          "detail": {
+            "reason": "damaged"
+          },
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "99999999999999999999999999999999"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "16161616161616161616161616161616"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_agent_mismatch"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "16161616161616161616161616161616",
+        "state": {
+          "code": "archive_agent_mismatch",
+          "detail": {
+            "agent_id": "agent_0000000000000043"
+          },
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "16161616161616161616161616161616"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "17171717171717171717171717171717"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "cut_author_mismatch"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "17171717171717171717171717171717",
+        "state": {
+          "code": "cut_author_mismatch",
+          "detail": {
+            "author": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "expected_author": "00000000000000000000000000000000"
+          },
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "17171717171717171717171717171717"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "18181818181818181818181818181818"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_plan_unreadable"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "18181818181818181818181818181818",
+        "state": {
+          "code": "archive_plan_unreadable",
+          "detail": {
+            "reason": "missing"
+          },
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "18181818181818181818181818181818"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "12121212121212121212121212121212"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "restore_runner_missing"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "12121212121212121212121212121212",
+        "state": {
+          "code": "restore_runner_missing",
+          "detail": {
+            "missing": [
+              {
+                "module": "optional",
+                "optional": true,
+                "reason": "absent"
+              },
+              {
+                "module": "runner",
+                "optional": false,
+                "reason": "absent"
+              }
+            ]
+          },
+          "kind": "failed",
+          "step": "checking"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "12121212121212121212121212121212"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "13131313131313131313131313131313"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "diverged"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "13131313131313131313131313131313",
+        "state": {
+          "code": "diverged",
+          "detail": {
+            "module_id": "runner",
+            "ref": "agent_0000000000000042",
+            "state": "advanced"
+          },
+          "kind": "failed",
+          "step": "checking"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "13131313131313131313131313131313"
+    }
+  },
+  {
+    "computer": "C",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "archive_label_unavailable",
+      "message": "this computer did not write the agent's current archive"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "14141414141414141414141414141414"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "11111111111111111111111111111111",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "cancel-restore"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_cancel",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "14141414141414141414141414141414",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "14141414141414141414141414141414",
+      "request_key": "cancel"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "14141414141414141414141414141414",
+        "state": {
+          "code": "cancelled",
+          "kind": "failed",
+          "step": "taking_over"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "14141414141414141414141414141414"
+    }
+  }
+]

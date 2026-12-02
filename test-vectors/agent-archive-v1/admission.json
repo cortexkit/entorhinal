@@ -1,0 +1,769 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "engram"
+    },
+    "reply": {
+      "code": "caller_forbidden",
+      "message": "caller cannot archive agents"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "wrong-principal"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "agent_0000000000000042"
+    },
+    "reply": {
+      "code": "caller_forbidden",
+      "message": "caller cannot archive agents"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "wrong-principal"
+    }
+  },
+  {
+    "computer": "A",
+    "flow_id": "flow_archive",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "flow_scope_not_admitted",
+      "message": "'agent.archive' changes the registry and is not accepted on a route opened under flow 'flow_archive'"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "flow"
+    }
+  },
+  {
+    "computer": "A",
+    "flow_id": "flow_archive",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "flow_scope_not_admitted",
+      "message": "'agent.restore' changes the registry and is not accepted on a route opened under flow 'flow_archive'"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "archive_id": "00000000000000000000000000000000",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "flow"
+    }
+  },
+  {
+    "computer": "A",
+    "flow_id": "flow_archive",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "flow_scope_not_admitted",
+      "message": "'agent.archive_cancel' changes the registry and is not accepted on a route opened under flow 'flow_archive'"
+    },
+    "request": {
+      "cut_id": "00000000000000000000000000000000",
+      "request_key": "flow"
+    }
+  },
+  {
+    "computer": "A",
+    "flow_id": "flow_archive",
+    "op": "agent.restore_cancel",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "flow_scope_not_admitted",
+      "message": "'agent.restore_cancel' changes the registry and is not accepted on a route opened under flow 'flow_archive'"
+    },
+    "request": {
+      "cut_id": "00000000000000000000000000000000",
+      "request_key": "flow"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "invalid_request",
+      "message": "invalid archive request"
+    },
+    "request": {
+      "request_key": "missing-agent"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "unknown_agent",
+      "message": "unknown agent"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000043",
+      "request_key": "unknown"
+    }
+  },
+  {
+    "computer": "B",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "held_elsewhere",
+      "detail": {
+        "epoch": 1,
+        "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_name": "Computer A"
+      },
+      "message": "the agent is held by another computer"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "not-holder"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "unknown_cut",
+      "message": "no local cut of this kind has that cut_id"
+    },
+    "request": {
+      "cut_id": "00000000000000000000000000000000"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "unknown_cut",
+      "message": "no local cut of this kind has that cut_id"
+    },
+    "request": {
+      "cut_id": "00000000000000000000000000000000"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "unknown_cut",
+      "message": "no local cut of this kind has that cut_id"
+    },
+    "request": {
+      "cut_id": "00000000000000000000000000000000",
+      "request_key": "unknown"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.restore_cancel",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "unknown_cut",
+      "message": "no local cut of this kind has that cut_id"
+    },
+    "request": {
+      "cut_id": "00000000000000000000000000000000",
+      "request_key": "unknown"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "operator_declined"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "message": "operator confirmation is unavailable on this machine"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "operator_presence_unavailable"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "operator_approval_stale",
+      "message": "the archive changed during approval"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "stale"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "archive_runner_unready",
+      "detail": {
+        "module": "runner"
+      },
+      "message": "a participant does not support archives"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "runner-unready"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "delegated_work_open",
+      "detail": {
+        "refs": [
+          {
+            "participant": "agent.session_liveness",
+            "reason": null,
+            "reason_code": "session_active",
+            "ref": "session-1",
+            "ref_kind": "session"
+          },
+          {
+            "participant": "runner",
+            "reason": null,
+            "reason_code": "delegated_work_open",
+            "ref": "session-1",
+            "ref_kind": "session"
+          }
+        ]
+      },
+      "message": "agent is not idle"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "delegated-work"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "agent_busy",
+      "detail": {
+        "refs": [
+          {
+            "participant": "agent.session_liveness",
+            "reason": null,
+            "reason_code": "session_active",
+            "ref": "session-1",
+            "ref_kind": "session"
+          }
+        ]
+      },
+      "message": "agent is not idle"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "busy-session"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "33333333333333333333333333333333"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "wait"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "harness": "host",
+          "kind": "waiting_for_turn",
+          "module": "runner",
+          "run_id": "run-one",
+          "session": "session-1"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "33333333333333333333333333333333"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "wait"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "move_in_progress",
+      "detail": {
+        "cut_id": "33333333333333333333333333333333",
+        "step": "waiting_for_turn"
+      },
+      "message": "agent has an open move"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "already-open"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "request_key_reused",
+      "message": "request key belongs to a different move request"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000043",
+      "request_key": "wait"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.move_status",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "unknown_move",
+      "message": "no local move has that cut_id"
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.move_abort",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "unknown_move",
+      "message": "no local move has that cut_id"
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333",
+      "request_key": "isolation"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.move_refs",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "code": "unknown_move",
+      "message": "no local move has that cut_id"
+    },
+    "request": {
+      "cutId": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.restore_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "unknown_cut",
+      "message": "no local cut of this kind has that cut_id"
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333",
+      "request_key": "cancel-wait"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "code": "cancelled",
+          "kind": "failed",
+          "step": "waiting_for_turn"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "frames": [
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "33333333333333333333333333333333",
+          "state": {
+            "harness": "host",
+            "kind": "waiting_for_turn",
+            "module": "runner",
+            "run_id": "run-one",
+            "session": "session-1"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "body": {
+          "agent_id": "agent_0000000000000042",
+          "cut_id": "33333333333333333333333333333333",
+          "state": {
+            "code": "cancelled",
+            "kind": "failed",
+            "step": "waiting_for_turn"
+          }
+        },
+        "type": "StreamData"
+      },
+      {
+        "type": "StreamEnd"
+      }
+    ],
+    "op": "agent.archive_watch",
+    "principal": {
+      "kind": "direct"
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "33333333333333333333333333333333",
+        "state": {
+          "code": "cancelled",
+          "kind": "failed",
+          "step": "waiting_for_turn"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "33333333333333333333333333333333",
+      "request_key": "cancel-wait"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "participant_unavailable",
+      "detail": {
+        "ref_kind": "session-bindings"
+      },
+      "message": "participant cannot cover move refs"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "participant-discovery"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "hub_moving",
+      "message": "hub is moving"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "hub-held"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "move_cap",
+      "message": "four moves are already open"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "full"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "claim_integrity_failed",
+      "message": "claim_integrity_failed"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "bad-residence"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "claim_unavailable",
+      "message": "the agent's claim is not current"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "offline"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "gone",
+      "detail": {
+        "at": 700,
+        "reason": "deleted"
+      },
+      "message": "agent is gone"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "retired"
+    }
+  }
+]

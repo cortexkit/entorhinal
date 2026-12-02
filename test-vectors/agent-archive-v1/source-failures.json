@@ -1,0 +1,185 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "44444444444444444444444444444444"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_ticket_unknown"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "44444444444444444444444444444444",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "44444444444444444444444444444444"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "44444444444444444444444444444444",
+        "state": {
+          "code": "archive_ticket_unknown",
+          "kind": "failed",
+          "step": "sealing"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "44444444444444444444444444444444"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "55555555555555555555555555555555"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "archive_protection_unavailable"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "55555555555555555555555555555555",
+        "state": {
+          "kind": "cancelling"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "55555555555555555555555555555555"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "55555555555555555555555555555555",
+        "state": {
+          "code": "archive_protection_unavailable",
+          "kind": "failed",
+          "step": "sealing"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "55555555555555555555555555555555"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "prefrontal"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "15151515151515151515151515151515"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "location-moved"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "15151515151515151515151515151515",
+        "state": {
+          "kind": "moving_location"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "15151515151515151515151515151515"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "15151515151515151515151515151515",
+        "state": {
+          "code": "location_moved",
+          "detail": {
+            "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "kind": "failed",
+          "step": "moving_location"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "15151515151515151515151515151515"
+    }
+  }
+]

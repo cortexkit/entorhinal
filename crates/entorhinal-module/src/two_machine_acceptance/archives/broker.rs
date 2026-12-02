@@ -1,0 +1,218 @@
+use super::*;
+use crate::{
+    fleet_record::{self, Header, LOG_KEY},
+    hub_identity_log::LogTransport,
+    hub_transport::{test_kv_feed, test_tail_feed, Feed, KvDelivery, LogDelivery, WatchedEntry},
+    hub_write::{KvEntry, Transport},
+};
+use entorhinal_core::hub_store::HubAttemptWrite;
+use futures_util::stream;
+use tokio::sync::{watch, Barrier, Notify};
+
+/// Store signed envelopes, not decoded claims. The machines perform the same
+/// verification and revision checks that they use with a real broker.
+#[derive(Default)]
+pub(super) struct Broker {
+    bucket: Mutex<Vec<(String, Vec<u8>)>>,
+    changed: watch::Sender<usize>,
+    race: Mutex<Option<Arc<Race>>>,
+}
+
+struct Race {
+    revision: u64,
+    arrivals: Barrier,
+    committed: Notify,
+}
+
+impl Broker {
+    pub(super) fn race(&self, revision: u64) {
+        assert!(self
+            .race
+            .lock()
+            .unwrap()
+            .replace(Arc::new(Race {
+                revision,
+                arrivals: Barrier::new(2),
+                committed: Notify::new(),
+            }))
+            .is_none());
+    }
+
+    fn write(&self, key: &str, expected: u64, bytes: Vec<u8>) -> Result<u64, HandlerError> {
+        let mut bucket = self.bucket.lock().unwrap();
+        let current = bucket.iter().rposition(|(existing, _)| existing == key);
+        if current.map_or(0, |index| index as u64 + 1) != expected {
+            return Err(HandlerError::new("revision_moved", "KV revision moved"));
+        }
+        bucket.push((key.into(), bytes));
+        self.changed.send_replace(bucket.len());
+        Ok(bucket.len() as u64)
+    }
+
+    pub(super) async fn seed(&self, keys: &Arc<TestKeys>) {
+        self.put_residence(
+            keys,
+            0,
+            json!({"v":1,"writer":A,"holder":A,"gen":1,"forced":false,"seeded":true}),
+        )
+        .await;
+    }
+
+    pub(super) async fn put_residence(&self, keys: &Arc<TestKeys>, expected: u64, body: Value) {
+        let key = format!("residence.{AGENT}");
+        let signed = fleet_record::prepare(
+            &signer(keys),
+            keys.as_ref(),
+            &Header {
+                kind: "residence".into(),
+                key: key.clone(),
+                writer: A.into(),
+                writer_ep: 0,
+                entry_id: format!("{:032x}", expected + 1),
+            },
+            &body,
+        )
+        .await
+        .unwrap();
+        self.write(&key, expected, signed.into_bytes()).unwrap();
+    }
+
+    pub(super) fn corrupt_residence(&self, revision: u64) {
+        let mut envelope: Value =
+            serde_json::from_slice(&self.bucket.lock().unwrap()[revision as usize - 1].1).unwrap();
+        envelope["sig"] = json!("0".repeat(128));
+        self.write(
+            &format!("residence.{AGENT}"),
+            revision,
+            entorhinal_catalog::jcs::to_string(&envelope)
+                .unwrap()
+                .into_bytes(),
+        )
+        .unwrap();
+    }
+
+    pub(super) fn watch(self: &Arc<Self>, health: Arc<HealthGauges>) -> Feed<KvDelivery> {
+        let broker = self.clone();
+        test_kv_feed(health, move || {
+            let broker = broker.clone();
+            let changed = broker.changed.subscribe();
+            let initial = *changed.borrow();
+            stream::unfold(
+                (broker, changed, 0, false),
+                move |(broker, mut changed, index, caught_up)| async move {
+                    if index == initial && !caught_up {
+                        return Some((
+                            (index as u64, KvDelivery::CaughtUp),
+                            (broker, changed, index, true),
+                        ));
+                    }
+                    let _ = changed.wait_for(|count| *count > index).await.unwrap();
+                    let (key, value) = broker.bucket.lock().unwrap()[index].clone();
+                    let revision = index as u64 + 1;
+                    let entry = WatchedEntry {
+                        key,
+                        revision,
+                        value,
+                        operation: async_nats::jetstream::kv::Operation::Put,
+                    };
+                    Some((
+                        (revision, KvDelivery::Entry(entry)),
+                        (broker, changed, index + 1, caught_up),
+                    ))
+                },
+            )
+        })
+    }
+}
+
+pub(super) struct LinkTransport(pub Arc<Broker>, pub Arc<HealthGauges>, pub &'static str);
+
+impl Transport for LinkTransport {
+    async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
+        Ok(0)
+    }
+
+    async fn log_entry(&self, _: u64, _: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+        Ok(None)
+    }
+
+    async fn kv_entry(&self, key: &str, _: Instant) -> Result<Option<KvEntry>, HandlerError> {
+        Ok(self
+            .0
+            .bucket
+            .lock()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, (stored, value))| {
+                (stored == key).then(|| KvEntry {
+                    revision: index as u64 + 1,
+                    value: Some(value.clone()),
+                })
+            }))
+    }
+
+    async fn kv_fence_entry(
+        &self,
+        key: &str,
+        deadline: Instant,
+    ) -> Result<Option<KvEntry>, HandlerError> {
+        self.kv_entry(key, deadline).await
+    }
+
+    async fn send(
+        &self,
+        write: &HubAttemptWrite,
+        _: &str,
+        _: Instant,
+    ) -> Result<Option<u64>, HandlerError> {
+        assert_ne!(
+            write.key, LOG_KEY,
+            "the acceptance fixture installs its identity snapshot"
+        );
+        let race = self.0.race.lock().unwrap().clone().filter(|race| {
+            race.revision == write.expected && write.key == format!("residence.{AGENT}")
+        });
+        if let Some(race) = race {
+            // Both signed writes wait at the same compare-and-swap. Ordering
+            // the broker acknowledgments makes the recording reproducible.
+            race.arrivals.wait().await;
+            if self.2 == B {
+                let revision = self
+                    .0
+                    .write(&write.key, write.expected, write.value.clone())
+                    .unwrap();
+                race.committed.notify_one();
+                return Ok(Some(revision));
+            }
+            assert_eq!(self.2, C);
+            race.committed.notified().await;
+            self.0.race.lock().unwrap().take();
+            let error = self
+                .0
+                .write(&write.key, write.expected, write.value.clone())
+                .unwrap_err();
+            assert_eq!(error.code, "revision_moved");
+            return Err(error);
+        }
+        self.0
+            .write(&write.key, write.expected, write.value.clone())
+            .map(Some)
+    }
+}
+
+impl LogTransport for LinkTransport {
+    fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
+        test_tail_feed(self.1.clone(), applied, |_| stream::pending())
+    }
+
+    async fn kv_published_at(
+        &self,
+        _: &str,
+        _: u64,
+        _: Instant,
+    ) -> Result<Option<i64>, HandlerError> {
+        Ok(Some(700))
+    }
+}

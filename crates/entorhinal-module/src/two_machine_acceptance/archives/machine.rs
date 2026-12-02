@@ -1,0 +1,495 @@
+use super::{broker::*, *};
+use crate::{
+    catalog_move::CatalogMove,
+    door_client::CutItem,
+    fake_daemon::{DaemonSnapshot, FakeDaemon},
+    fake_participant::FakeParticipant,
+    hub_identity_log::Link,
+    hub_membership::tests::ChangingRoster,
+    hub_moves::{Formats, Participant},
+    hub_residence::{Residence, SnapshotClaims},
+    log_client::{LogConnector, LogTransport, TransportError},
+    move_driver::{SqlOperations, Worker},
+    move_receiver::Receiver,
+    move_source::Source,
+    participant_client::{AgentRef, ReleaseTarget, Request},
+    participant_discovery::{provider_role, ParticipantDiscovery},
+    session_move::{execute_participant, SessionMove},
+    sessions::{FakeResolver, ProviderResolution, ORCHESTRATOR_CAPABILITY},
+    tests::{flow_stamp, reserved},
+};
+use async_trait::async_trait;
+use entorhinal_core::move_store::{AgentMove, MoveKind, MoveStep};
+use tokio::sync::oneshot;
+
+pub(super) const RELAY: RouteKey = (93, 1);
+pub(super) const ENGRAM: RouteKey = (94, 1);
+pub(super) const AGENT_ROUTE: RouteKey = (95, 1);
+pub(super) const SCOPED: RouteKey = (96, 1);
+
+fn clock() -> i64 {
+    700
+}
+
+thread_local! { static DRIVER_NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(700) }; }
+
+fn driver_clock() -> i64 {
+    DRIVER_NOW.get()
+}
+
+struct Image;
+
+impl SnapshotClaims for Image {
+    fn claim(&self, agent: &str) -> Option<(Option<String>, i64)> {
+        (agent == AGENT).then(|| (Some(A.into()), 1))
+    }
+
+    fn hub_ready(&self) -> bool {
+        true
+    }
+}
+
+type Gate = (String, oneshot::Sender<()>, oneshot::Receiver<()>);
+
+#[derive(Default)]
+pub(super) struct Gates(Mutex<Option<Gate>>);
+
+impl Gates {
+    pub(super) fn hold(&self, method: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, observed) = oneshot::channel();
+        let (resume, wait) = oneshot::channel();
+        assert!(self
+            .0
+            .lock()
+            .unwrap()
+            .replace((method.into(), entered, wait))
+            .is_none());
+        (observed, resume)
+    }
+
+    async fn pause(&self, method: &str) {
+        let gate = {
+            let mut slot = self.0.lock().unwrap();
+            if slot.as_ref().is_some_and(|(op, _, _)| op == method) {
+                slot.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, entered, resume)) = gate {
+            entered.send(()).unwrap();
+            resume.await.unwrap();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RecordingDoor(FakeDoor, Arc<Gates>, Arc<DoorEdits>);
+
+#[derive(Default)]
+pub(super) struct DoorEdits {
+    pub emitted_label: Mutex<Option<Value>>,
+    pub display_label: Mutex<Option<Value>>,
+    pub read_fault: Mutex<Option<ReadFault>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReadFault {
+    WrongAgent,
+    HubAuthor,
+    MissingPlan,
+}
+
+#[async_trait]
+impl LogConnector for RecordingDoor {
+    async fn connect(&self) -> Result<Arc<dyn LogTransport>, TransportError> {
+        Ok(Arc::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl LogTransport for RecordingDoor {
+    async fn call(&self, method: &str, mut params: Value) -> Result<Vec<u8>, TransportError> {
+        self.1.pause(method).await;
+        if method == "cut.seal" {
+            let label = &mut params["archive"]["label"];
+            self.2.emitted_label.lock().unwrap().replace(label.clone());
+            if let Some(display) = self.2.display_label.lock().unwrap().as_ref() {
+                label.clone_from(display);
+            }
+        }
+        let bytes = self.0.call(method, params).await?;
+        let fault = *self.2.read_fault.lock().unwrap();
+        let edit = match (fault, method) {
+            (Some(ReadFault::WrongAgent), "cut.takeover")
+            | (Some(ReadFault::HubAuthor | ReadFault::MissingPlan), "cut.read") => fault,
+            _ => None,
+        };
+        let Some(edit) = edit else {
+            return Ok(bytes);
+        };
+        let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+        match edit {
+            ReadFault::WrongAgent => reply["result"]["agentId"] = json!("agent_0000000000000043"),
+            ReadFault::HubAuthor => reply["result"]["author"] = json!(A),
+            ReadFault::MissingPlan => reply["result"]["items"] = json!([]),
+        }
+        Ok(serde_json::to_vec(&reply).unwrap())
+    }
+}
+
+struct OwnParticipant(CatalogMove, SessionMove, Arc<Gates>);
+
+#[async_trait]
+impl LogTransport for OwnParticipant {
+    async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+        self.2.pause(method).await;
+        let reply = execute_participant(&self.0, &self.1, method, params)
+            .await
+            .map_err(|error| TransportError::Refusal {
+                code: error.code,
+                detail: error.detail,
+                message: Some(error.message),
+            })?;
+        Ok(serde_json::to_vec(&json!({"result":reply})).unwrap())
+    }
+}
+
+type Releases = Arc<Mutex<Vec<(String, Value)>>>;
+
+struct PeerParticipant(
+    &'static str,
+    Arc<FakeParticipant>,
+    Option<Formats>,
+    Arc<Gates>,
+    Releases,
+);
+
+#[async_trait]
+impl LogTransport for PeerParticipant {
+    async fn call(&self, method: &str, mut params: Value) -> Result<Vec<u8>, TransportError> {
+        self.3.pause(method).await;
+        if method == "agent_data.release" {
+            let Request::Release(request) = Request::decode(method, &params).unwrap() else {
+                unreachable!()
+            };
+            let ReleaseTarget::Archive { archive } = request.target else {
+                panic!("archive sent a holder release")
+            };
+            self.4.lock().unwrap().push((self.0.into(), params.clone()));
+            // The shared move fake only knows holder tombstones. Project the
+            // validated archive target into its tombstone slot for the test.
+            let params = params.as_object_mut().unwrap();
+            params.remove("archive");
+            params.insert("holder".into(), json!(archive));
+        }
+        let bytes = self.1.call(method, params).await?;
+        if let ("agent_data.describe", Some(formats)) = (method, &self.2) {
+            let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+            reply["result"]["formats"] = json!(formats);
+            return Ok(serde_json::to_vec(&reply).unwrap());
+        }
+        Ok(bytes)
+    }
+}
+
+struct Discovery(FakeDaemon, BTreeMap<String, Arc<dyn LogTransport>>);
+
+#[async_trait]
+impl ParticipantDiscovery for Discovery {
+    async fn supervisor_list(
+        &self,
+    ) -> Result<subc_client_rs::SupervisorListResponse, TransportError> {
+        self.0.supervisor_list().await
+    }
+
+    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+        self.0.catalog_list().await
+    }
+
+    async fn open_participant(
+        &self,
+        module: &str,
+    ) -> Result<Arc<dyn LogTransport>, TransportError> {
+        self.0.open_participant(module).await?;
+        Ok(self.1[module].clone())
+    }
+}
+
+pub(super) struct ArchiveMachine {
+    pub machine: Machine,
+    pub hub: Arc<Residence>,
+    pub participants: BTreeMap<&'static str, Arc<FakeParticipant>>,
+    pub door: FakeDoor,
+    pub gates: Arc<Gates>,
+    pub releases: Releases,
+    pub edits: Arc<DoorEdits>,
+    pub box_id: &'static str,
+}
+
+impl ArchiveMachine {
+    pub(super) fn new(
+        box_id: &'static str,
+        broker: &Arc<Broker>,
+        keys: &Arc<TestKeys>,
+        door: &FakeDoor,
+        peers: Arc<ChangingRoster>,
+        modules: &[&'static str],
+    ) -> Self {
+        let mut machine = Machine::new(&format!("archive-{}", &box_id[..1]));
+        machine.store().apply_entry("agent.cutover", "{}", "fixture", None, |tx| {
+            tx.execute("INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms) VALUES(?1,'Archive me','test','assistant',1,1)", [AGENT])?;
+            tx.execute("INSERT INTO member_name(author,display_name) VALUES(?1,'Computer A')", [A])?;
+            tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=0,last_applied_position=0,last_seen_head=0 WHERE id=1", [])?;
+            Ok(())
+        }).unwrap();
+        let handler = &mut machine.handler;
+        handler.clock = clock;
+        let door = door.for_author(author(box_id));
+        let gates = Arc::new(Gates::default());
+        let releases = Releases::default();
+        let edits = Arc::new(DoorEdits::default());
+        handler.door_client = crate::door_client::DoorClient::new(Arc::new(RecordingDoor(
+            door.clone(),
+            gates.clone(),
+            edits.clone(),
+        )));
+        let resolver = FakeResolver::new();
+        resolver.set(
+            ORCHESTRATOR_CAPABILITY,
+            ProviderResolution::Provider("prefrontal".into()),
+        );
+        handler.provider_resolver = resolver;
+        for (route, principal) in [
+            (RELAY, reserved("prefrontal")),
+            (ENGRAM, reserved("engram")),
+            (AGENT_ROUTE, reserved(AGENT)),
+            (SCOPED, reserved("prefrontal")),
+        ] {
+            let stamp = flow_stamp(Some("flow_archive"));
+            handler.route_admissions().insert(
+                route,
+                RouteAdmission::from_bind(Some(principal), (route == SCOPED).then_some(&stamp)),
+            );
+        }
+
+        let daemon = FakeDaemon::new(DaemonSnapshot::new(
+            1,
+            modules.iter().map(|module| json!({"module_id":module,"state":"running","enabled":true,"live":true,"health":"ok"})).collect(),
+            modules.iter().map(|module| json!({"module_id":module,"ready":true,"roles":[provider_role()],"control_ops":[],"capabilities":{"provides":["agent-data/v1"],"requires":[]}})).collect(),
+        ));
+        let mut participants = BTreeMap::new();
+        let mut routes: BTreeMap<String, Arc<dyn LogTransport>> = BTreeMap::new();
+        for (index, &module) in modules.iter().enumerate() {
+            if module == "entorhinal" {
+                routes.insert(
+                    module.into(),
+                    Arc::new(OwnParticipant(
+                        handler.catalog_move_context(),
+                        handler.session_move_context(),
+                        gates.clone(),
+                    )),
+                );
+            } else {
+                let kind = if module == "runner" {
+                    &["agent", "session"][..]
+                } else {
+                    &["agent"][..]
+                };
+                let held = if box_id == A {
+                    vec![AgentRef::new("agent", AGENT)]
+                } else {
+                    vec![]
+                };
+                let peer = Arc::new(FakeParticipant::new(kind, held));
+                peer.set_archive(true);
+                if module == "optional" {
+                    peer.set_optional();
+                }
+                if box_id == A {
+                    let item = CutItem {
+                        session_ref: format!("{:032x}", index + 16),
+                        stream: format!("reserved:{module}"),
+                        end_offset: 42,
+                        digest: "a".repeat(64),
+                    };
+                    door.set_stream(item.clone());
+                    peer.set_prepare(serde_json::from_value(json!({"items":[{"ref_kind":"agent","ref":AGENT,"sessionRef":item.session_ref,"stream":item.stream,"endOffset":42,"digest":item.digest,"format":"test/v1","frozen":true}],"external":[]})).unwrap());
+                }
+                routes.insert(
+                    module.into(),
+                    Arc::new(PeerParticipant(
+                        module,
+                        peer.clone(),
+                        formats(module),
+                        gates.clone(),
+                        releases.clone(),
+                    )),
+                );
+                participants.insert(module, peer);
+            }
+        }
+        handler.participant_discovery = Arc::new(Discovery(daemon, routes));
+
+        // The real admission handler starts a driver if none is registered.
+        // Register it with neither a store nor a hub, then drive the actual
+        // checkpoints one tick at a time through the restored store slot.
+        let store = std::mem::take(&mut handler.store);
+        handler.start_move_driver();
+        handler.store = store;
+        handler.move_wake = Arc::default();
+
+        let log = Arc::new(
+            handler
+                .activate_hub_identity_log(
+                    box_id.parse().unwrap(),
+                    Link {
+                        transport: Arc::new(LinkTransport(
+                            broker.clone(),
+                            handler.health.clone(),
+                            box_id,
+                        )),
+                        trust: keys.clone(),
+                        signer: Arc::new(signer(keys)),
+                        vault: keys.clone(),
+                        peers,
+                    },
+                )
+                .unwrap(),
+        );
+        let hub = handler
+            .activate_hub_residence(log, broker.watch(handler.health.clone()), Arc::new(Image))
+            .unwrap();
+        Self {
+            machine,
+            hub,
+            participants,
+            door,
+            gates,
+            releases,
+            edits,
+            box_id,
+        }
+    }
+
+    pub(super) async fn ready(&self, expected: &str) {
+        until(|| async {
+            self.hub.ready() && matches!(self.call(DIRECT, "agent.where", json!({"agent_id":AGENT})).await,
+                HandlerOutcome::Response(bytes) if serde_json::from_slice::<Value>(&bytes).unwrap()["result"]["status"] == expected)
+        }).await;
+    }
+
+    pub(super) async fn publish_node(&self) {
+        let participants = std::iter::once(Participant {
+            module: "entorhinal".into(),
+            ref_kinds: vec!["package-closure".into(), "session-bindings".into()],
+            optional: false,
+            formats: None,
+        })
+        .chain(self.participants.keys().map(|&name| Participant {
+            module: name.into(),
+            ref_kinds: if name == "runner" {
+                vec!["agent".into(), "session".into()]
+            } else {
+                vec!["agent".into()]
+            },
+            optional: name == "optional",
+            formats: formats(name),
+        }))
+        .collect();
+        self.hub.advertise_node(participants, true).await.unwrap();
+    }
+
+    pub(super) async fn call(
+        &self,
+        route: RouteKey,
+        method: &str,
+        params: Value,
+    ) -> HandlerOutcome {
+        Box::pin(
+            self.machine
+                .handler
+                .handle_served_request(&body(method, params), route),
+        )
+        .await
+    }
+
+    pub(super) fn row(&self, cut: &str) -> AgentMove {
+        self.machine.store().agent_move(cut).unwrap().unwrap()
+    }
+
+    fn worker(&self) -> Worker {
+        let handler = &self.machine.handler;
+        Worker {
+            store: Arc::downgrade(&handler.store),
+            sql_operations: Arc::new(SqlOperations::default()),
+            door: handler.door_client.clone(),
+            discovery: handler.participant_discovery.clone(),
+            catalog: None,
+            health: handler.health.clone(),
+            clock: driver_clock,
+            wake: handler.move_wake.clone(),
+        }
+    }
+
+    pub(super) async fn tick(&self, cut: &str) {
+        DRIVER_NOW.set(DRIVER_NOW.get() + 60_000);
+        let worker = self.worker();
+        let handler = &self.machine.handler;
+        let row = self.row(cut);
+        match row.kind {
+            Some(MoveKind::Archive) => {
+                if row.step == MoveStep::WaitingForTurn {
+                    crate::archive_ops::run_wait(worker.clone(), cut, handler.liveness.clone())
+                        .await;
+                }
+                Box::pin(Source::new(worker, cut.into()).tick())
+                    .await
+                    .unwrap();
+            }
+            Some(MoveKind::Restore) => {
+                Box::pin(Receiver::new(worker, cut.into(), handler.liveness.clone()).tick())
+                    .await
+                    .unwrap();
+            }
+            _ => panic!("expected an archive or restore row"),
+        }
+    }
+
+    pub(super) async fn drive_to(&self, cut: &str, step: MoveStep) {
+        for _ in 0..12 {
+            let row = self.row(cut);
+            if row.step == step {
+                return;
+            }
+            assert!(!row.step.is_terminal(), "expected {step:?}, got {row:?}");
+            self.tick(cut).await;
+        }
+        panic!("expected {step:?}, got {:?}", self.row(cut));
+    }
+}
+
+fn formats(module: &str) -> Option<Formats> {
+    (module == "runner").then(|| Formats {
+        writes: [
+            ("agent".into(), "test/v1".into()),
+            ("session".into(), "test/v1".into()),
+        ]
+        .into(),
+        reads: vec!["test/v1".into()],
+    })
+}
+
+pub(super) async fn until<F, Fut>(mut condition: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !condition().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("condition not reached");
+}
