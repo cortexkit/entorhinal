@@ -61,7 +61,7 @@ pub struct FolderPlan {
 
 #[derive(Clone)]
 enum CheckedFolders {
-    Single(SinglePlan),
+    Single(Box<SinglePlan>),
     Batch(Vec<ProjectSnapshot>),
 }
 
@@ -608,13 +608,13 @@ impl FolderWrite {
         })?;
         Ok(FolderPrecheck::Ready(Box::new(FolderPlan {
             summary: Some(summary),
-            checked: CheckedFolders::Single(SinglePlan {
+            checked: CheckedFolders::Single(Box::new(SinglePlan {
                 target,
                 project_before,
                 roots,
                 parent_files,
                 placement,
-            }),
+            })),
         })))
     }
 
