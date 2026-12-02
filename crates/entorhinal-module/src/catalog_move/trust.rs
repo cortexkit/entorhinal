@@ -1,6 +1,7 @@
 //! Check the receiving machine's permissions and refresh registry status for every
 //! package pinned to the moving agent.
 use super::*;
+use crate::{catalog_blob::CatalogError, catalog_trust::CatalogTrust};
 use entorhinal_core::catalog_grants::{coverage, Coverage, CoveragePackage, Operation};
 use std::collections::BTreeSet;
 
@@ -24,6 +25,24 @@ fn network(error: crate::catalog_network::NetworkError) -> HandlerError {
     HandlerError::new("trust_unavailable", format!("{error:?}"))
 }
 impl CatalogMove {
+    fn open_trust_job(
+        &self,
+        store: RegistryStore,
+        scope: String,
+    ) -> impl FnOnce() -> Result<CatalogTrust, CatalogError> + Send + 'static {
+        let sources = self.sources.clone();
+        let slot = self.store.clone();
+        let sql = self.sql.clone();
+        self.sql.tracked(move || {
+            let mut trust = sources(store, &scope)?;
+            // Cancelling preflight can leave the result unclaimed after the
+            // tracker reports idle. Release the store before that handoff.
+            trust.use_weak_store(slot);
+            trust.sql = sql;
+            Ok(trust)
+        })
+    }
+
     pub(super) async fn current_trust(
         &self,
         pins: Vec<CatalogPin>,
@@ -52,12 +71,9 @@ impl CatalogMove {
                 .collect();
             let (registry, rows, keys) = if let Some(registry) = &registry {
                 let store = self.store()?;
-                let sources = self.sources.clone();
-                let local_scope = scope.clone();
-                let mut trust = crate::catalog_sql::run(move || sources(store, &local_scope))
+                let mut trust = crate::catalog_sql::run(self.open_trust_job(store, scope.clone()))
                     .await
                     .map_err(unavailable)?;
-                trust.use_weak_store(self.store.clone());
                 let applied = trust.apply_scope_feed().await.map_err(network)?;
                 if let Some(error) = applied.refusal {
                     return Err(unavailable(error));
@@ -199,5 +215,42 @@ impl CatalogMove {
                 Err(HandlerError { code:"trust_missing".into(), message:"target publisher grants do not cover the moved closure".into(), detail:Some(json!({"publishers":missing})) })
             }
         }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn catalog_move_trust_job_does_not_return_a_store_handle() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("move-trust-result");
+        let handler = ProjectsHandler::with_runtime("move-trust-result".into(), || 0);
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let builtin = crate::catalog_trust::CORTEXKIT_REGISTRY;
+        assert!(store
+            .catalog_registry_bootstrap(
+                builtin.url,
+                builtin.scope,
+                builtin.key_id,
+                builtin.public_key,
+                0
+            )
+            .unwrap());
+        *handler.store.lock().unwrap() = Some(store);
+
+        let context = handler.catalog_move_context();
+        let job = context.open_trust_job(context.store().unwrap(), builtin.scope.into());
+        let trust = crate::catalog_sql::run(job).await.unwrap();
+        handler.catalog_sql.wait().await;
+        drop(handler.store.lock().unwrap().take());
+
+        // A cancelled caller can leave the result alive after the job is idle.
+        let reopened = RegistryStore::open(&descriptor).map(drop);
+        let tracks_trust_sql = Arc::ptr_eq(&handler.catalog_sql, &trust.sql);
+        drop(trust);
+        fs::remove_dir_all(dir).unwrap();
+        reopened.expect("idle catalog move job result retained the store");
+        assert!(tracks_trust_sql, "trust SQL must use the context's tracker");
     }
 }

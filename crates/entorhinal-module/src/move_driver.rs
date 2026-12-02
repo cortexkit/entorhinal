@@ -473,7 +473,7 @@ impl ProjectsHandler {
             sql_operations: sql.clone(),
             door: self.door_client.clone(),
             discovery: self.participant_discovery.clone(),
-            catalog: Some(Arc::new(self.catalog_move_context())),
+            catalog: Some(Arc::new(self.catalog_move_context_with_sql(sql.clone()))),
             health: self.health.clone(),
             clock: self.clock,
             wake: self.move_wake.clone(),
