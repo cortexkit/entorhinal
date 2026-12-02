@@ -79,6 +79,61 @@ pub(crate) struct SealRequest {
     pub(crate) items: Vec<CutItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) receiver: Option<String>,
+    /// Seals the cut into a local `.ckagent` file instead of uploading it for
+    /// a receiver. Engram refuses a seal that carries both `receiver` and
+    /// `archive`. The archive's id is this seal's `cutId`: engram names the
+    /// file after the sealing cut, and no reply carries a separate id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archive: Option<SealArchive>,
+}
+
+/// Engram's one-use archive ticket, a bearer secret that stands in for the
+/// person's archive password. `Debug` never prints it, so a request logged
+/// with `{:?}` cannot leak it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct ArchiveTicket(pub(crate) String);
+
+impl std::fmt::Debug for ArchiveTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ArchiveTicket(<redacted>)")
+    }
+}
+
+/// The `archive` member of an archive `cut.seal`. A computer with cloud backup
+/// omits `ticket` and engram writes the file under the account's keys; a
+/// computer without backup must send a password ticket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SealArchive {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ticket: Option<ArchiveTicket>,
+    pub(crate) label: ArchiveLabel,
+}
+
+/// The label engram seals into the archive's encrypted manifest and shows the
+/// app in `archive.list` and restore tickets. Engram decodes it strictly, with
+/// exactly these members, and refuses anything else as `invalid_request`
+/// naming `archive.label`. So the label holds display data only: anything
+/// entorhinal needs back on restore has to travel in a sealed cut item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ArchiveLabel {
+    pub(crate) agent_id: String,
+    pub(crate) name: String,
+    /// Required by engram, unlike the optional avatar fingerprint.
+    pub(crate) computer_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) avatar_fingerprint: Option<String>,
+    pub(crate) participants: Vec<ArchiveParticipant>,
+}
+
+/// One participant in an archive label: a module and a single format string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ArchiveParticipant {
+    pub(crate) module: String,
+    pub(crate) format: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +153,21 @@ pub(crate) struct TakeoverRequest {
     pub(crate) manifest_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) sealed_key: Option<String>,
+    /// Restores from a local archive file instead of a hub cut. `cutId` is a
+    /// fresh restore cut, never the archive id, and the hub members above
+    /// stay absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archive: Option<TakeoverArchive>,
+}
+
+/// The `archive` member of a restore `cut.takeover`. Account-key archives take
+/// no ticket; password archives need a restore ticket for that file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TakeoverArchive {
+    pub(crate) archive_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ticket: Option<ArchiveTicket>,
 }
 
 impl From<CutRequest> for TakeoverRequest {
@@ -107,6 +177,7 @@ impl From<CutRequest> for TakeoverRequest {
             author: None,
             manifest_sha256: None,
             sealed_key: None,
+            archive: None,
         }
     }
 }
@@ -168,6 +239,8 @@ pub(crate) enum SealState {
     Sealed,
     Failed,
     Aborted,
+    /// An archive cut after `cut.release`.
+    Released,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +252,9 @@ pub(crate) enum HandoffState {
     TakenOver,
     Aborted,
     Failed,
+    /// Terminal: the recorded local lease is gone and the cloud lease will
+    /// expire on its own. A released archive cut reports it.
+    Expiring,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +264,31 @@ pub(crate) enum TakeoverState {
     InProgress,
     Taken,
     Failed,
+    /// A receiver cut after `cut.abort`, as engram's status reports it.
+    Aborted,
+}
+
+/// The nested `archive.state` of an archive cut's seal and status replies.
+/// `written` means the file passed read-back and is visible to archive
+/// operations; only then does `cut.release` succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ArchiveWriteState {
+    Writing,
+    Written,
+    Failed,
+}
+
+/// Engram's archive write progress. On `failed`, `code` is `disk_full`,
+/// `verify_failed` or `interrupted`, and `detail`, when present, names the
+/// failing stage (a string such as `"fsync"` or `"account"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ArchiveProgress {
+    pub(crate) state: ArchiveWriteState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<Value>,
 }
 
 // The serving handler returns the full local status from cut.seal.
@@ -206,6 +307,9 @@ pub(crate) struct StatusReply {
     pub(crate) takeover: Option<TakeoverProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) failure: Option<Value>,
+    /// Present only on an archive cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) archive: Option<ArchiveProgress>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -275,6 +379,30 @@ pub(crate) struct TakeoverReply {
     #[serde(rename = "sessionRef")]
     pub(crate) session_ref: Option<String>,
     pub(crate) code: Option<String>,
+    /// A restore takeover copies the archive label's `agentId` here.
+    #[serde(rename = "agentId", default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent_id: Option<String>,
+    /// A restore takeover copies the archive label's participants here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) participants: Option<Vec<TakeoverParticipant>>,
+}
+
+/// A label participant as a restore takeover reply returns it. Unlike
+/// `ArchiveParticipant`, which entorhinal writes, this ignores members engram
+/// may add later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct TakeoverParticipant {
+    pub(crate) module: String,
+    pub(crate) format: String,
+}
+
+/// The member of a cut-bound `session.read` reply that only a restore cut
+/// carries: `sourceCutId`, the archive id from the verified file's header,
+/// which is the cut that sealed the archive. Hub cuts omit it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct CutReadSource {
+    #[serde(rename = "sourceCutId", default)]
+    pub(crate) source_cut_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,10 +599,34 @@ impl DoorClient {
             author: Some(author.into()),
             manifest_sha256: Some(cut.manifest_sha256.clone()),
             sealed_key: Some(cut.sealed_key.clone()),
+            archive: None,
+        }))
+        .await
+    }
+    /// Starts or replays a restore from a local archive file under the fresh
+    /// restore cut `cut_id`. A replay must resend the same archive id and
+    /// ticket: engram refuses a changed one as `id_reused`.
+    pub(crate) async fn takeover_archive(
+        &self,
+        cut_id: &str,
+        archive: &TakeoverArchive,
+    ) -> Result<TakeoverReply, DoorError> {
+        self.call(Request::Takeover(TakeoverRequest {
+            cut_id: cut_id.into(),
+            author: None,
+            manifest_sha256: None,
+            sealed_key: None,
+            archive: Some(archive.clone()),
         }))
         .await
     }
     pub(crate) async fn abort(&self, cut: &CutRequest) -> Result<AbortReply, DoorError> {
+        self.call(Request::Abort(cut.clone())).await
+    }
+    /// Aborts an archive or restore cut. Engram answers these with the
+    /// release shape `{outcome, reservationDropped}`, not a move cut's
+    /// `{handoff, state}`.
+    pub(crate) async fn abort_archive(&self, cut: &CutRequest) -> Result<ReleaseReply, DoorError> {
         self.call(Request::Abort(cut.clone())).await
     }
     pub(crate) async fn accept(&self, cut: &CutRequest) -> Result<AcceptReply, DoorError> {
@@ -529,6 +681,7 @@ mod tests {
     fn seal() -> SealRequest {
         SealRequest {
             receiver: None,
+            archive: None,
             cut_id: ID.into(),
             items: vec![CutItem {
                 session_ref: REF.into(),
@@ -873,6 +1026,421 @@ mod tests {
                 stub.client().seal(&seal()).await,
                 Err(DoorError::InvalidReply(_))
             ));
+        }
+    }
+
+    mod engram_archive_samples {
+        //! Engram's archive v1 reply samples, copied byte for byte from engram
+        //! 3f82c098 into `tests/fixtures/engram-archive-v1/` (see SOURCE.txt
+        //! there). Each sample's `reply.result` goes through the client method
+        //! the archive and restore steps call, so a member this client drops,
+        //! renames or cannot decode fails here with the sample's name.
+
+        use super::*;
+        use sha2::{Digest, Sha256};
+        use std::path::{Path, PathBuf};
+
+        const SUMS_SHA256: &str =
+            "e6af7e403d8aed5e7e7f47391eb210794fccd8019a0baf1c3cfc58cd87ecdaec";
+        const TICKET: &str = "abababababababababababababababababababababababababababababababab";
+
+        fn samples_dir() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engram-archive-v1")
+        }
+
+        fn read_bytes(name: &str) -> Vec<u8> {
+            std::fs::read(samples_dir().join(name))
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+        }
+
+        fn sample(name: &str) -> Value {
+            serde_json::from_slice(&read_bytes(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+        }
+
+        /// The wire bytes engram answered with, for a sample whose reply is a
+        /// result envelope, checked against the method the sample names.
+        fn result_bytes(name: &str, method: &str) -> Result<Vec<u8>, TransportError> {
+            let sample = sample(name);
+            assert_eq!(sample["method"], method, "{name}: method");
+            assert!(
+                sample["reply"].get("result").is_some(),
+                "{name}: not a result"
+            );
+            Ok(serde_json::to_vec(&sample["reply"]).unwrap())
+        }
+
+        fn label() -> ArchiveLabel {
+            serde_json::from_value(
+                sample("ticket-restore.json")["reply"]["result"]["label"].clone(),
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn engram_archive_samples_match_their_checksums() {
+            let sums = read_bytes("SHA256SUMS");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&sums)),
+                SUMS_SHA256,
+                "SHA256SUMS differs from the pinned copy"
+            );
+            let mut listed = BTreeSet::new();
+            for line in std::str::from_utf8(&sums).unwrap().lines() {
+                let (sum, name) = line.split_once("  ").expect("a SHA256SUMS line");
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(read_bytes(name))),
+                    sum,
+                    "{name} differs from engram's published bytes"
+                );
+                listed.insert(name.to_owned());
+            }
+            let present: BTreeSet<_> = std::fs::read_dir(samples_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name != "SHA256SUMS" && name != "SOURCE.txt")
+                .collect();
+            assert_eq!(listed, present, "a sample is missing from SHA256SUMS");
+            assert_eq!(listed.len(), 89);
+        }
+
+        #[test]
+        fn label_is_engrams_exact_shape_and_refuses_anything_else() {
+            // The label engram hands back holds exactly these members, and
+            // entorhinal's type writes them back unchanged.
+            for (name, label) in [
+                (
+                    "ticket-restore.json",
+                    sample("ticket-restore.json")["reply"]["result"]["label"].clone(),
+                ),
+                (
+                    "list-account-archives.json",
+                    sample("list-account-archives.json")["reply"]["result"]["archives"][0]["label"]
+                        .clone(),
+                ),
+            ] {
+                let decoded: ArchiveLabel =
+                    serde_json::from_value(label.clone()).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(serde_json::to_value(&decoded).unwrap(), label, "{name}");
+            }
+            let label = label();
+            assert_eq!(label.computer_name, "Desk");
+            assert_eq!(label.avatar_fingerprint.as_deref(), Some("fixture-avatar"));
+            let mut without_avatar = label.clone();
+            without_avatar.avatar_fingerprint = None;
+            assert!(serde_json::to_value(&without_avatar)
+                .unwrap()
+                .get("avatarFingerprint")
+                .is_none());
+            // Engram refuses any other member, so these never decode either:
+            // the label cannot carry the extra members entorhinal's archive
+            // plan has (pin digest, optional flags, refs, per-ref formats).
+            let base = serde_json::to_value(&label).unwrap();
+            let mut refused = Vec::new();
+            for (path, value) in [
+                ("/pinDigest", json!("digest")),
+                ("/participants/0/optional", json!(false)),
+                ("/participants/0/refs", json!([])),
+                ("/participants/0/formats", json!({})),
+            ] {
+                let mut extra = base.clone();
+                let (parent, member) = path.rsplit_once('/').unwrap();
+                extra.pointer_mut(parent).unwrap()[member] = value;
+                refused.push(extra);
+            }
+            let mut nameless = base.clone();
+            nameless.as_object_mut().unwrap().remove("computerName");
+            refused.push(nameless);
+            for value in refused {
+                assert!(
+                    serde_json::from_value::<ArchiveLabel>(value.clone()).is_err(),
+                    "{value}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn archive_seal_and_takeover_send_engrams_archive_member() {
+            let stub = Stub::new(vec![
+                result_bytes("seal-writing-replay.json", "cut.seal"),
+                result_bytes("takeover-restore.json", "cut.takeover"),
+            ]);
+            let client = stub.client();
+            let mut request = seal();
+            request.archive = Some(SealArchive {
+                ticket: Some(ArchiveTicket(TICKET.into())),
+                label: label(),
+            });
+            client.seal(&request).await.unwrap();
+            let archive = TakeoverArchive {
+                archive_id: ID.into(),
+                ticket: Some(ArchiveTicket(TICKET.into())),
+            };
+            let restore_cut = "ffeeddccbbaa99887766554433221100";
+            client
+                .takeover_archive(restore_cut, &archive)
+                .await
+                .unwrap();
+            let calls = stub.calls.lock().unwrap();
+            assert_eq!(
+                calls[0],
+                (
+                    "cut.seal".into(),
+                    json!({"cutId":ID,"items":[{"sessionRef":REF,"stream":"reserved:broca",
+                        "endOffset":42,"digest":DIGEST}],
+                        "archive":{"ticket":TICKET,"label":sample("ticket-restore.json")["reply"]["result"]["label"]}})
+                )
+            );
+            assert_eq!(
+                calls[1],
+                (
+                    "cut.takeover".into(),
+                    json!({"cutId":restore_cut,"archive":{"archiveId":ID,"ticket":TICKET}})
+                )
+            );
+            // An account-key archive sends no ticket member at all.
+            let account = SealArchive {
+                ticket: None,
+                label: label(),
+            };
+            assert_eq!(
+                serde_json::to_value(&account).unwrap(),
+                json!({"label":serde_json::to_value(label()).unwrap()})
+            );
+            // The ticket is a bearer secret: a logged request never shows it.
+            let logged = format!("{:?}", Request::Seal(request));
+            assert!(!logged.contains(TICKET), "{logged}");
+            assert!(!format!("{archive:?}").contains(TICKET));
+            // A move's requests stay byte-identical: no archive member.
+            assert!(serde_json::to_value(seal())
+                .unwrap()
+                .get("archive")
+                .is_none());
+            let hub: TakeoverRequest = cut().into();
+            assert_eq!(serde_json::to_value(hub).unwrap(), json!({"cutId":ID}));
+        }
+
+        #[tokio::test]
+        async fn seal_and_status_samples_decode_the_archive_write_state() {
+            use ArchiveWriteState::*;
+            let cases: [(&str, &str, SealState, ArchiveWriteState, HandoffState); 8] = [
+                (
+                    "seal-writing-replay.json",
+                    "cut.seal",
+                    SealState::Pending,
+                    Writing,
+                    HandoffState::NotStarted,
+                ),
+                (
+                    "seal-released-replay.json",
+                    "cut.seal",
+                    SealState::Released,
+                    Written,
+                    HandoffState::Expiring,
+                ),
+                (
+                    "status-writing.json",
+                    "cut.status",
+                    SealState::Pending,
+                    Writing,
+                    HandoffState::NotStarted,
+                ),
+                (
+                    "status-written.json",
+                    "cut.status",
+                    SealState::Sealed,
+                    Written,
+                    HandoffState::NotStarted,
+                ),
+                (
+                    "status-released.json",
+                    "cut.status",
+                    SealState::Released,
+                    Written,
+                    HandoffState::Expiring,
+                ),
+                (
+                    "status-aborted-archive.json",
+                    "cut.status",
+                    SealState::Aborted,
+                    Written,
+                    HandoffState::NotStarted,
+                ),
+                (
+                    "status-write-disk-full.json",
+                    "cut.status",
+                    SealState::Pending,
+                    Failed,
+                    HandoffState::NotStarted,
+                ),
+                (
+                    "status-write-fsync-failed.json",
+                    "cut.status",
+                    SealState::Pending,
+                    Failed,
+                    HandoffState::NotStarted,
+                ),
+            ];
+            for (name, method, state, write, handoff) in cases {
+                let stub = Stub::new(vec![result_bytes(name, method)]);
+                let reply = if method == "cut.seal" {
+                    stub.client().seal(&seal()).await
+                } else {
+                    stub.client().status(&cut()).await
+                }
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(reply.state, state, "{name}");
+                assert_eq!(reply.handoff.unwrap().state, handoff, "{name}");
+                assert_eq!(reply.archive.unwrap().state, write, "{name}");
+            }
+            for (name, code, detail) in [
+                ("status-write-disk-full.json", "disk_full", None),
+                (
+                    "status-write-fsync-failed.json",
+                    "verify_failed",
+                    Some(json!("fsync")),
+                ),
+                ("status-write-interrupted.json", "interrupted", None),
+                (
+                    "status-write-account-changed.json",
+                    "interrupted",
+                    Some(json!("account")),
+                ),
+            ] {
+                let stub = Stub::new(vec![result_bytes(name, "cut.status")]);
+                let archive = stub.client().status(&cut()).await.unwrap().archive.unwrap();
+                assert_eq!(archive.state, Failed, "{name}");
+                assert_eq!(archive.code.as_deref(), Some(code), "{name}");
+                assert_eq!(archive.detail, detail, "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn restore_samples_decode_label_progress_and_source_cut() {
+            // cut.takeover copies the label's agentId and participants.
+            for (name, state) in [
+                ("takeover-restore.json", TakeoverState::InProgress),
+                ("takeover-released-replay.json", TakeoverState::Taken),
+            ] {
+                let stub = Stub::new(vec![result_bytes(name, "cut.takeover")]);
+                let archive = TakeoverArchive {
+                    archive_id: ID.into(),
+                    ticket: None,
+                };
+                let reply = stub.client().takeover_archive(ID, &archive).await.unwrap();
+                assert_eq!(reply.takeover, state, "{name}");
+                assert_eq!(reply.agent_id.as_deref(), Some("casey"), "{name}");
+                assert_eq!(
+                    reply.participants,
+                    Some(vec![TakeoverParticipant {
+                        module: "entorhinal".into(),
+                        format: "agent/1".into(),
+                    }]),
+                    "{name}"
+                );
+                assert_eq!(reply.code, None, "{name}");
+            }
+            // A move's takeover reply still decodes without the label members.
+            let hub: TakeoverReply =
+                serde_json::from_value(json!({"takeover":"taken","sessionRef":null,"code":null}))
+                    .unwrap();
+            assert_eq!((hub.agent_id, hub.participants), (None, None));
+
+            for (name, state, takeover) in [
+                (
+                    "status-restore-taken.json",
+                    SealState::Sealed,
+                    TakeoverState::Taken,
+                ),
+                (
+                    "status-restore-verify-failed.json",
+                    SealState::Sealed,
+                    TakeoverState::Failed,
+                ),
+                (
+                    "status-restore-ticket-lost.json",
+                    SealState::Pending,
+                    TakeoverState::Failed,
+                ),
+            ] {
+                let stub = Stub::new(vec![result_bytes(name, "cut.status")]);
+                let reply = stub.client().status(&cut()).await.unwrap();
+                assert_eq!(reply.state, state, "{name}");
+                assert_eq!(reply.takeover.unwrap().state, takeover, "{name}");
+            }
+            let stub = Stub::new(vec![result_bytes(
+                "status-restore-ticket-lost.json",
+                "cut.status",
+            )]);
+            let lost = stub.client().status_hub(&cut()).await.unwrap();
+            assert_eq!(
+                lost.takeover.unwrap().code.as_deref(),
+                Some("archive_ticket_unknown")
+            );
+
+            // A restore's cut.read names no hub author and carries no source cut.
+            let stub = Stub::new(vec![result_bytes("cut-read-restore.json", "cut.read")]);
+            let read = stub.client().read(&cut()).await.unwrap();
+            assert_eq!(read.author, "0".repeat(32));
+            assert_eq!(read.items.len(), 1);
+            assert!(sample("cut-read-restore.json")["reply"]["result"]
+                .get("sourceCutId")
+                .is_none());
+
+            // A restore's cut-bound session.read carries the file's sourceCutId,
+            // the id of the archive it restores, which is the archiving cut.
+            let stub = Stub::new(vec![result_bytes(
+                "session-read-restore.json",
+                "session.read",
+            )]);
+            let page = stub
+                .client()
+                .session("session.read", json!({"cutId":ID}))
+                .await
+                .unwrap();
+            let source: CutReadSource = serde_json::from_value(page).unwrap();
+            assert_eq!(source.source_cut_id.as_deref(), Some("<id-10>"));
+            let restored = &sample("list-account-archives.json")["reply"]["result"]["archives"][1];
+            assert_eq!(restored["archiveId"], "<id-10>");
+            assert_eq!(
+                restored["spent"], true,
+                "the restored archive is the spent one"
+            );
+            let hub: CutReadSource = serde_json::from_value(json!({"bytes":""})).unwrap();
+            assert_eq!(hub.source_cut_id, None);
+        }
+
+        #[tokio::test]
+        async fn release_and_abort_samples_decode() {
+            for name in ["release-archive.json", "release-restore.json"] {
+                let stub = Stub::new(vec![result_bytes(name, "cut.release")]);
+                assert_eq!(
+                    stub.client().release(&cut()).await.unwrap(),
+                    ReleaseReply {
+                        outcome: ReleaseOutcome::Published,
+                        reservation_dropped: true
+                    },
+                    "{name}"
+                );
+            }
+            for name in ["abort-restore.json", "abort-written-archive.json"] {
+                let stub = Stub::new(vec![result_bytes(name, "cut.abort")]);
+                assert_eq!(
+                    stub.client().abort_archive(&cut()).await.unwrap(),
+                    ReleaseReply {
+                        outcome: ReleaseOutcome::Aborted,
+                        reservation_dropped: true
+                    },
+                    "{name}"
+                );
+            }
+            let stub = Stub::new(vec![result_bytes("accept-restore.json", "cut.accept")]);
+            assert!(stub
+                .client()
+                .accept(&cut())
+                .await
+                .unwrap()
+                .lifted
+                .is_empty());
         }
     }
 }

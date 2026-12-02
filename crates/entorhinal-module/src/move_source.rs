@@ -963,6 +963,7 @@ impl Source {
             cut_id: self.cut.clone(),
             items: plan.source.items.clone(),
             receiver: Some(plan.to.clone()),
+            archive: None,
         }
     }
 
@@ -1632,6 +1633,7 @@ mod tests {
                 cut_id: row.cut_id.clone(),
                 items: vec![item],
                 receiver: Some("02".repeat(16)),
+                archive: None,
             })
             .await
             .unwrap();

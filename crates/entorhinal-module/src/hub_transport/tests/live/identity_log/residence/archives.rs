@@ -95,6 +95,36 @@ async fn hub_residence_archived_reads_match_served_vectors() {
     }
 }
 
+// An archive record sets the residence's optional `cut_id` to the cut that
+// sealed the archive. Engram names an archive after its sealing cut, so the
+// record's `cut_id` and `archive_id` carry the same id. `agent.where` copies
+// the cut to readers, who see it before any archive flow writes one.
+#[tokio::test]
+async fn hub_residence_archived_with_cut_reads_match_served_vector() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    start(&rig, &[(ARCHIVED, "Archived agent", B)]);
+    let before = seed(&rig, ARCHIVED, B).await;
+    let mut body = archive_record(B);
+    body["cut_id"] = json!(ARCHIVE_ID);
+    let revision = put(&rig, ARCHIVED, before, B, body.clone()).await;
+    let row = applied(&rig.b, ARCHIVED, revision).await;
+    assert!(!row.integrity_failed, "signed archive record was refused");
+    assert_eq!(row.body, Some(body));
+    until(|| ready_for(&rig.b, ARCHIVED)).await;
+
+    let handler = &rig.b.handler;
+    bind(handler, crate::tests::reserved("phone"));
+    let single = cutover_sample(handler, "agent.where", json!({"agent_id":ARCHIVED})).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&single).unwrap()["reply"]["result"],
+        json!({"agent_id":ARCHIVED,"archive_id":ARCHIVE_ID,"cut_id":ARCHIVE_ID,
+            "epoch":2,"known":true,"read_at_ms":700,"stale":false,"status":"archived"})
+    );
+    published_file("agent-sessions-v1", "where-archived-cut.json", vec![single]);
+}
+
 #[tokio::test]
 async fn hub_residence_archived_refuses_registration_move_and_take() {
     let Some(rig) = IdentityRig::new().await else {

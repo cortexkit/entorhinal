@@ -183,6 +183,11 @@ a backfill makes the data local.
   claim epoch and read time. It has no `held_on` or computer holder fields.
   These archive replies are read-only support; the production archive flow
   that will write the claim is not built yet.
+- **`where-archived-cut.json`**: the same archived location whose signed
+  claim also sets the optional `cut_id`, as an archive record will: the cut
+  that sealed the archive. Engram names an archive after its sealing cut, so
+  `cut_id` equals `archive_id`. The real handler copies `cut_id` into the
+  reply; the shape is otherwise identical to `where-archived.json`.
 - **`where-many-hub-startup.json`**: two reads while membership loading is
   parked after restart. Before residence is installed, the local agent is
   `unclaimed` with `known: false`. Once residence knows its own box ID, the
@@ -354,6 +359,7 @@ not position.
 | `where-archived.json` | `ed0ab8ad6dc28592e02f4be5f3717afdd3da605e070c9e91396385568c77078f` |
 | `where-many-archived.json` | `c8d188a832571f851a882dafd9c82b548e2f33ffe26d2a8ea82277bf737595dd` |
 | `session-residence-archived.json` | `609e68cfc2ee4ab81680028cd40751b36190f95c351aeecad4ef85a0373119b0` |
+| `where-archived-cut.json` | `5041050998080aae2779346b81f86ff37aa8ded408adaee4feb0120b7e9cccbc` |
 
 ## Reproduce and verify
 
@@ -396,6 +402,12 @@ To regenerate only the three archive samples, use the narrower filter:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_archived_reads_match_served_vectors
+```
+
+The archived location with a cut has its own test:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_archived_with_cut_reads_match_served_vector
 ```
 
 `agent.where_watch` keeps its existing `resync` notice when a location becomes
