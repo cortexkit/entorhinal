@@ -47,10 +47,11 @@ struct Reconciled {
 
 #[derive(Default)]
 pub(super) struct Mirror {
-    sessions: BTreeMap<SessionKey, Entry>,
+    sessions: BTreeMap<SessionKey, BTreeMap<u64, Entry>>,
     // Deletes have no value. Remember the identity decoded from each PUT, not
     // a split of the opaque KV key (harness and session ids may contain dots).
-    keys: BTreeMap<String, SessionKey>,
+    keys: BTreeMap<String, (SessionKey, u64)>,
+    put_order: u64,
     reconciled: bool,
     watch_live: bool,
     initial_replay_finished: bool,
@@ -69,7 +70,7 @@ impl LivenessState {
     /// watch's initial replay boundary have both arrived.
     pub(super) fn read(&self, key: &SessionKey) -> Read<'_> {
         if self.bus.authoritative() {
-            return match self.bus.sessions.get(key).map(|entry| &entry.state) {
+            return match self.bus.entry(key).map(|entry| &entry.state) {
                 Some(State::Active) => Read::Active,
                 Some(State::Idle) => Read::Idle,
                 None => Read::Gone,
@@ -86,12 +87,10 @@ impl LivenessState {
         if self.bus.authoritative() {
             self.bus
                 .sessions
-                .iter()
-                .filter(|(key, entry)| {
-                    matches!(self.read(key), Read::Active | Read::Idle)
-                        && entry.project_id.as_deref() == Some(project_id)
-                })
-                .map(|(_, entry)| entry.last_activity_ms)
+                .values()
+                .filter_map(|entries| entries.last_key_value().map(|(_, entry)| entry))
+                .filter(|entry| entry.project_id.as_deref() == Some(project_id))
+                .map(|entry| entry.last_activity_ms)
                 .max()
         } else {
             None
@@ -114,6 +113,24 @@ impl Mirror {
         *self = Self::default();
     }
 
+    fn entry(&self, key: &SessionKey) -> Option<&Entry> {
+        self.sessions
+            .get(key)?
+            .last_key_value()
+            .map(|(_, entry)| entry)
+    }
+
+    fn remove_key(&mut self, key: &str) -> Option<SessionKey> {
+        let (identity, order) = self.keys.remove(key)?;
+        let entries = self.sessions.get_mut(&identity)?;
+        entries.remove(&order);
+        if entries.is_empty() {
+            self.sessions.remove(&identity);
+            return Some(identity);
+        }
+        None
+    }
+
     pub(super) fn apply(&mut self, update: Update) -> Result<Option<SessionKey>, Failure> {
         match update {
             Update::Put(key, value) if key == MARKER => {
@@ -124,25 +141,18 @@ impl Mirror {
             Update::Put(key, value) if !key.starts_with('_') => {
                 let entry: Entry = serde_json::from_slice(&value).map_err(Failure::decode)?;
                 let identity = SessionKey::new(&entry.harness, &entry.session_id);
-                if let Some(previous) = self.keys.insert(key, identity.clone()) {
-                    self.sessions.remove(&previous);
-                }
-                self.sessions.insert(identity, entry);
+                self.remove_key(&key);
+                self.put_order += 1;
+                self.keys.insert(key, (identity.clone(), self.put_order));
+                self.sessions
+                    .entry(identity)
+                    .or_default()
+                    .insert(self.put_order, entry);
             }
             Update::Delete(key) => {
-                if let Some(identity) = self.keys.remove(&key) {
-                    // The writer once keyed sessions differently. If a rewrite
-                    // under the new key lands before the old key's delete, the
-                    // session is still live under the new key and must not
-                    // read `gone`.
-                    if self.keys.values().any(|other| *other == identity) {
-                        return Ok(None);
-                    }
-                    self.sessions.remove(&identity);
-                    return Ok(Some(identity));
-                }
                 // An initial tombstone has no identity to decode. Do not infer
                 // an end from absence: this bucket does not cover every host.
+                return Ok(self.remove_key(&key));
             }
             Update::Put(_, _) => {}
         }
@@ -322,6 +332,12 @@ impl Worker {
 
     fn apply(&self, delivery: Delivery) -> Result<bool, Failure> {
         let mut state = self.liveness.lock().unwrap_or_else(|e| e.into_inner());
+        let was_authoritative = state.bus.authoritative();
+        let put_key = match &delivery {
+            Delivery::Update(Update::Put(key, _)) => Some(key.clone()),
+            _ => None,
+        };
+        let revision = entorhinal_core::RegistryStore::session_registration_revision();
         let deleted = match delivery {
             Delivery::Update(update) => state.bus.apply(update)?,
             Delivery::CaughtUp => {
@@ -334,15 +350,23 @@ impl Worker {
                 None
             }
         };
-        if let Some(key) =
-            deleted.filter(|key| state.bus.authoritative() && matches!(state.read(key), Read::Gone))
-        {
-            self.upkeep.push(vec![entorhinal_core::GoneSession {
-                harness: key.harness,
-                session_id: key.session_id,
-                runner: None,
-                ended_at_ms: (self.clock)(),
-            }]);
+        if state.bus.authoritative() {
+            if !was_authoritative {
+                self.upkeep
+                    .cancel_where(|key| state.bus.sessions.contains_key(key));
+            } else if let Some((key, _)) = put_key.as_ref().and_then(|key| state.bus.keys.get(key))
+            {
+                self.upkeep.cancel(key);
+            }
+            if let Some(key) = deleted {
+                self.upkeep.push(vec![entorhinal_core::GoneSession {
+                    harness: key.harness,
+                    session_id: key.session_id,
+                    runner: None,
+                    ended_at_ms: (self.clock)(),
+                    registration_revision: revision,
+                }]);
+            }
         }
         self.gauges(&state.bus);
         Ok(state.bus.authoritative())

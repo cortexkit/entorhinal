@@ -20,6 +20,7 @@ mod store;
 mod validate;
 
 pub use avatars::AvatarManifestPlan;
+pub use carry::PlacementPlan;
 pub(crate) use carry::{placement_mismatches, plan_carry};
 pub(crate) use claims::load_claims;
 pub use claims::AgentNameClaim;

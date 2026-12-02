@@ -128,7 +128,7 @@ impl RegistryStore {
     /// One page of the chats on this computer whose agent is retired, or
     /// merged into a chain that ends at a retired agent, in
     /// `(retired_agent_id, ref_kind, ref)` order after `after`. Bindings with
-    /// no host session (carried in by a move, never opened here) are listed
+    /// no local host registration (carried in by a move) are listed
     /// too, because data for the chat may still be stored on this computer.
     /// The page, the other holders of each session id and whether a hub log
     /// is installed come from one read snapshot on the read-only connection.
@@ -156,7 +156,7 @@ impl RegistryStore {
             let mut statement = conn.prepare(
                 "WITH ends(agent_id, retired_agent_id) AS (SELECT key, value FROM json_each(?1))
                  SELECT ends.retired_agent_id, b.agent_id, b.harness, b.session_id,
-                        b.ref_kind, b.ref, b.role
+                        b.ref_kind, b.ref, b.role, b.registered_here
                  FROM session_binding AS b JOIN ends ON ends.agent_id = b.agent_id
                  WHERE ?2 IS NULL OR ends.retired_agent_id > ?2
                        OR (ends.retired_agent_id = ?2
@@ -176,12 +176,14 @@ impl RegistryStore {
                     ],
                     |row| {
                         let session: Option<String> = row.get(3)?;
+                        let registered_here: bool = row.get(7)?;
+                        let opened_here = registered_here && session.is_some();
                         Ok(RetiredChat {
                             retired_agent_id: row.get(0)?,
                             agent_id: row.get(1)?,
-                            opened_here: session.is_some(),
-                            harness: row.get(2)?,
-                            session,
+                            opened_here,
+                            harness: if opened_here { row.get(2)? } else { None },
+                            session: session.filter(|_| opened_here),
                             ref_kind: row.get(4)?,
                             session_ref: row.get(5)?,
                             role: row.get(6)?,

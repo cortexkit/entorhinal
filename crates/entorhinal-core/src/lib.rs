@@ -79,7 +79,7 @@ pub use session_lifecycle::{
 pub use session_network::{
     NetworkChange, NetworkEntry, NetworkStamp, NETWORK_ABSENT, NETWORK_HISTORY_MAX,
 };
-pub use session_notify::SessionChangeKey;
+pub use session_notify::{SessionChangeKey, SessionChanges};
 
 // The schema-migration namespace, NOT the module id, and deliberately left as
 // "projects" while the module id moved to "entorhinal".
@@ -249,7 +249,35 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-const MIGRATIONS: [Migration; 36] = [
+const V37_REGISTRY_SESSION_REVIEW: &str = r#"
+ALTER TABLE session_binding ADD COLUMN registered_here INTEGER NOT NULL DEFAULT 1
+    CHECK(registered_here IN (0,1));
+UPDATE session_binding SET registered_here=0 WHERE registered_by='move' OR held_on IS NOT NULL;
+ALTER TABLE session_binding ADD COLUMN registration_revision INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE session_registration_clock (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    revision INTEGER NOT NULL
+);
+INSERT INTO session_registration_clock(id,revision) VALUES(1,0);
+CREATE INDEX session_binding_ended_delegated ON session_binding(ended_at_ms)
+    WHERE ended_at_ms IS NOT NULL AND role='delegated';
+CREATE TABLE pack_seed_attempt (
+    request_key TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    PRIMARY KEY (request_key, plan_digest)
+);
+CREATE TABLE pack_seed_progress (
+    request_key TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    row_index INTEGER NOT NULL,
+    generation INTEGER,
+    PRIMARY KEY (request_key, plan_digest, row_index),
+    FOREIGN KEY (request_key, plan_digest) REFERENCES pack_seed_attempt(request_key, plan_digest)
+);
+"#;
+
+const MIGRATIONS: [Migration; 37] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -394,6 +422,10 @@ const MIGRATIONS: [Migration; 36] = [
         version: 36,
         statements: move_store::V36_AGENT_MOVE_KIND,
     },
+    Migration {
+        version: 37,
+        statements: V37_REGISTRY_SESSION_REVIEW,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -441,7 +473,7 @@ pub struct JournalWriter<'a> {
     /// Set only while the placement precheck runs a write on a throwaway copy
     /// of the store: the write records the operator summary of what it would
     /// carry here instead of checking `confirmation`.
-    probe: Option<&'a std::cell::RefCell<Option<String>>>,
+    probe: Option<&'a std::cell::RefCell<Option<agent::PlacementPlan>>>,
     consent: Option<agent::consent::ConsentCommit>,
     create_avatar: Option<agent::StoredAgentAvatar>,
 }
@@ -528,6 +560,10 @@ impl RegistryStore {
                  run a binary at or above the store's version",
                 outcome.recorded, outcome.chain_max
             )));
+        }
+        if chain_max >= 37 {
+            db.with_conn(session_lifecycle::observe_registration_clock)
+                .map_err(RegistryError::Store)?;
         }
         let store_folder = std::path::Path::new(path)
             .parent()
@@ -1509,14 +1545,16 @@ impl RegistryStore {
             });
             // A registration means the session is live, so it clears any end
             // time an earlier run of the same reference left behind.
+            let revision = session_lifecycle::next_registration_revision(tx)?;
             tx.execute(
-                "INSERT INTO session_binding(agent_id,ref_kind,ref,harness,session_id,project_root,registered_by,registered_at_ms,runner,ended_at_ms,role)
-             VALUES(?1,?2,?3,?4,?5,COALESCE(?6,''),?7,?8,?9,NULL,?10)
-             ON CONFLICT(ref_kind,ref) DO UPDATE SET harness=excluded.harness,
+                "INSERT INTO session_binding(agent_id,ref_kind,ref,harness,session_id,project_root,registered_by,registered_at_ms,runner,ended_at_ms,role,registration_revision)
+             VALUES(?1,?2,?3,?4,?5,COALESCE(?6,''),?7,?8,?9,NULL,?10,?11)
+             ON CONFLICT(ref_kind,ref) DO UPDATE SET harness=excluded.harness, registered_here=1,
                   session_id=excluded.session_id,
                   project_root=COALESCE(?6, session_binding.project_root),
                  registered_by=excluded.registered_by, registered_at_ms=excluded.registered_at_ms,
-                 runner=excluded.runner, ended_at_ms=NULL, role=excluded.role",
+                  runner=excluded.runner, ended_at_ms=NULL, role=excluded.role,
+                  registration_revision=excluded.registration_revision",
                 params![
                     request.agent_id,
                     request.ref_kind,
@@ -1527,7 +1565,8 @@ impl RegistryStore {
                     registered_by,
                     request.now_ms,
                     runner,
-                    role
+                     role,
+                     revision,
                 ],
             )?;
             // After the binding exists, because each history row references it.
@@ -1881,48 +1920,6 @@ impl ResolvePath {
 }
 
 fn canonical_query_path(path: &Path) -> Result<(String, bool), RegistryError> {
-    let lexical = lexical_absolute(path)?;
-    if lexical
-        .try_exists()
-        .map_err(|error| RegistryError::Path(error.to_string()))?
-    {
-        let canonical = ProjectRootId::from_path(&lexical)
-            .map_err(|error| RegistryError::Path(error.to_string()))?;
-        return Ok((unicode_path(&canonical.into_path_buf())?, true));
-    }
-
-    let mut probe = lexical.clone();
-    let mut missing_components = Vec::new();
-    while !probe
-        .try_exists()
-        .map_err(|error| RegistryError::Path(error.to_string()))?
-    {
-        let Some(component) = probe.file_name().map(|value| value.to_os_string()) else {
-            break;
-        };
-        missing_components.push(component);
-        if !probe.pop() {
-            break;
-        }
-    }
-
-    if probe
-        .try_exists()
-        .map_err(|error| RegistryError::Path(error.to_string()))?
-    {
-        let existing = ProjectRootId::from_path(&probe)
-            .map_err(|error| RegistryError::Path(error.to_string()))?;
-        let mut canonical = existing.into_path_buf();
-        for component in missing_components.iter().rev() {
-            canonical.push(component);
-        }
-        Ok((unicode_path(&canonical)?, false))
-    } else {
-        Ok((unicode_path(&lexical)?, false))
-    }
-}
-
-fn lexical_absolute(path: &Path) -> Result<PathBuf, RegistryError> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -1930,19 +1927,64 @@ fn lexical_absolute(path: &Path) -> Result<PathBuf, RegistryError> {
             .map_err(|error| RegistryError::Path(error.to_string()))?
             .join(path)
     };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(Path::new(std::path::MAIN_SEPARATOR_STR)),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = normalized.pop();
+    #[cfg(windows)]
+    let absolute = if matches!(absolute.components().next(), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim())
+    {
+        // Verbatim Windows paths bypass the system's lexical normalization.
+        // Keep accepting them with the same spelling rules as drive paths.
+        lexical_path(&absolute)
+    } else {
+        absolute
+    };
+
+    // Let the filesystem traverse existing parent components: `link/..`
+    // names the parent of the link target, not the parent of the link.
+    let mut prefix = absolute.components();
+    let mut suffix = Vec::new();
+    loop {
+        if prefix
+            .as_path()
+            .try_exists()
+            .map_err(|error| RegistryError::Path(error.to_string()))?
+        {
+            let mut canonical = ProjectRootId::from_path(prefix.as_path())
+                .map_err(|error| RegistryError::Path(error.to_string()))?
+                .into_path_buf();
+            for component in suffix.iter().rev().copied() {
+                push_lexical_component(&mut canonical, component);
             }
-            Component::Normal(value) => normalized.push(value),
+            return Ok((unicode_path(&canonical)?, suffix.is_empty()));
+        }
+        match prefix.next_back() {
+            Some(component @ (Component::Normal(_) | Component::ParentDir | Component::CurDir)) => {
+                suffix.push(component);
+            }
+            _ => break,
         }
     }
-    Ok(normalized)
+
+    // A drive or share may itself be missing; keep its lexical spelling.
+    Ok((unicode_path(&lexical_path(&absolute))?, false))
+}
+
+fn lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        push_lexical_component(&mut normalized, component);
+    }
+    normalized
+}
+
+fn push_lexical_component(path: &mut PathBuf, component: Component<'_>) {
+    match component {
+        Component::Prefix(prefix) => path.push(prefix.as_os_str()),
+        Component::RootDir => path.push(Path::new(std::path::MAIN_SEPARATOR_STR)),
+        Component::CurDir => {}
+        Component::ParentDir => {
+            let _ = path.pop();
+        }
+        Component::Normal(value) => path.push(value),
+    }
 }
 
 fn unicode_path(path: &Path) -> Result<String, RegistryError> {
@@ -2282,6 +2324,8 @@ mod tests {
                     "ended_at_ms",
                     "held_on",
                     "role",
+                    "registered_here",
+                    "registration_revision",
                 ],
             ),
             (
@@ -2695,7 +2739,6 @@ mod path_identity_tests {
 
     #[cfg(unix)]
     #[test]
-    #[ignore = "review: REG-01"]
     fn registry_review_resolve_follows_symlink_before_parent_component() {
         let f = Fixture::new("query-symlink-parent");
         let left = f.dir("left");
@@ -2705,6 +2748,9 @@ mod path_identity_tests {
         let link = Path::new(&left).join("link");
         std::os::unix::fs::symlink(child, &link).unwrap();
         for (id, root) in [("left", &left), ("right", &right)] {
+            let git = Path::new(root).join(".git");
+            std::fs::create_dir(&git).unwrap();
+            std::fs::write(git.join("config"), "[core]\n").unwrap();
             f.store
                 .register(RegisterRequest {
                     project_id: Some(id.into()),
@@ -2713,11 +2759,25 @@ mod path_identity_tests {
                     ..Default::default()
                 })
                 .unwrap();
+            f.store.bind_root(root, "test").unwrap();
         }
         let query = link.join("..");
         assert_eq!(std::fs::canonicalize(&query).unwrap(), Path::new(&right));
         let resolved = f.store.resolve(query.to_str().unwrap()).unwrap();
         assert_eq!(resolved.project_id, "right");
+        let approval: serde_json::Value = serde_json::from_slice(
+            &f.store
+                .approve_root(query.to_str().unwrap(), "test")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(approval["result"]["canonicalRoot"], right);
+
+        for missing in [query.join("Missing"), link.join("missing/../../Missing")] {
+            let (path, exists) = RegistryStore::canonical_query_path(&missing).unwrap();
+            assert!(!exists);
+            assert_eq!(Path::new(&path), Path::new(&right).join("Missing"));
+        }
     }
 
     #[cfg(windows)]
@@ -2727,6 +2787,15 @@ mod path_identity_tests {
         let canonical = f.dir("root");
         let verbatim = std::fs::canonicalize(&canonical).unwrap();
         assert_ne!(verbatim.to_str().unwrap(), canonical);
+        for path in [Path::new(&canonical), &verbatim] {
+            let (query, exists) = RegistryStore::canonical_query_path(path).unwrap();
+            assert!(exists);
+            assert_eq!(query, canonical);
+            let missing = path.join("MiSsInG");
+            let (query, exists) = RegistryStore::canonical_query_path(&missing).unwrap();
+            assert!(!exists);
+            assert_eq!(Path::new(&query), Path::new(&canonical).join("MiSsInG"));
+        }
         let error = f
             .store
             .register(RegisterRequest {

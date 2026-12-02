@@ -1093,6 +1093,7 @@ impl super::JournalWriter<'_> {
                 // repeated calls and make every rebuild replay work that changes
                 // no state.
                 if current.as_deref() == Some(req.workspace_id.as_str()) {
+                    self.admit_carry(tx, &[])?;
                     return Ok(Action {
                         changed: false,
                         seq: None,
@@ -1618,7 +1619,7 @@ impl RegistryStore {
     /// any operator prompt, in this order: the reply already committed for
     /// this request key; the write's own refusals (`not_found`,
     /// `name_conflict` and the rest); `NoPrompt` when the write would carry no
-    /// live head or hiree; otherwise `Ready` with the carry summary the write
+    /// live head or hiree; otherwise `Placement` with the plan the write
     /// re-checks under the writer lock. The write runs on a throwaway copy of
     /// the committed store, so nothing is written.
     pub(crate) fn precheck_placement(
@@ -1658,7 +1659,7 @@ impl RegistryStore {
             _ => return Err(AgentMutationError::new("unknown_method", op)),
         }
         Ok(match summary.into_inner() {
-            Some(summary) => AgentPrecheck::Ready(summary),
+            Some(plan) => AgentPrecheck::Placement(plan),
             None => AgentPrecheck::NoPrompt,
         })
     }
@@ -2056,6 +2057,11 @@ fn replay(
     now: i64,
     enabled: bool,
 ) -> rusqlite::Result<()> {
+    if matches!(op, "register" | "add_root" | "attach_root") && v["folder_approval_only"] == true {
+        // The compound operation only cached a reply; its individual
+        // approvals are replayed from their own rows.
+        return Ok(());
+    }
     if op == "workspace.set_document" {
         let doc = serde_json::from_value(v).map_err(super::shared_entry::decode_error)?;
         return crate::memory::restore_document(tx, &doc);

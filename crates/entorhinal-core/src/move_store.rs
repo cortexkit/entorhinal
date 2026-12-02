@@ -1132,7 +1132,7 @@ impl RegistryStore {
                         )));
                     }
                 }
-                let installed = crate::session_carry::install_moved_bindings(
+                let (installed, resync) = crate::session_carry::install_moved_bindings(
                     tx,
                     &row.agent_id,
                     row.activated_at_ms,
@@ -1147,13 +1147,13 @@ impl RegistryStore {
                 next.plan["_cut_release"] =
                     serde_json::json!({"state":"pending","attempts":0,"retry_at_ms":0});
                 next.write(tx, false)?;
-                Ok(Ok((next, installed)))
+                Ok(Ok((next, installed, resync)))
             })
             .map_err(|e| crate::session_refusal("storage_error", e.to_string(), None))?;
-        if result.is_ok() {
-            self.notify_session_changes(keys);
-        }
-        result
+        result.map(|(next, installed, resync)| {
+            self.notify_session_batch(keys, resync.then(|| next.agent_id.clone()));
+            (next, installed)
+        })
     }
 
     pub fn set_move_cut_accept(

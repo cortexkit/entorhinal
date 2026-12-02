@@ -282,7 +282,23 @@ pub(crate) struct Checkouts {
 
 struct Checkout {
     identity: DiskIdentity,
+    common: Option<CommonDirectory>,
     remotes: Result<Vec<GitRemote>, String>,
+}
+
+struct CommonDirectory {
+    path: PathBuf,
+    file_id: Option<String>,
+}
+
+impl CommonDirectory {
+    fn same_as(&self, other: &Self) -> bool {
+        self.path == other.path
+            && match (&self.file_id, &other.file_id) {
+                (Some(left), Some(right)) => left == right,
+                _ => true,
+            }
+    }
 }
 
 /// Shown only when a root's checkout still hasn't been read after the final
@@ -301,12 +317,21 @@ impl Checkouts {
     /// Read one checkout's token and GitHub remotes from disk.
     pub(crate) fn probe(&mut self, root: &str) {
         let path = Path::new(root);
-        self.read
-            .entry(root.to_string())
-            .or_insert_with(|| Checkout {
-                identity: disk_identity(path),
+        self.read.entry(root.to_string()).or_insert_with(|| {
+            let (identity, common) = match git_common_dir(path) {
+                Ok(path) => {
+                    let identity = read_token(&path);
+                    let file_id = super::file_id(&path);
+                    (identity, Some(CommonDirectory { path, file_id }))
+                }
+                Err(reason) => (DiskIdentity::Unverifiable(reason), None),
+            };
+            Checkout {
+                identity,
+                common,
                 remotes: github_remotes(path),
-            });
+            }
+        });
     }
 
     fn identity(&self, root: &str) -> DiskIdentity {
@@ -335,6 +360,22 @@ impl Checkouts {
             DiskIdentity::Token(token) => Some(token),
             _ => None,
         }
+    }
+
+    fn shares_common_directory(&self, checkout: &str, registered: &str, token: &str) -> bool {
+        // Looking up the registered token also queues an unprobed source for
+        // the next read pass, outside the database snapshot.
+        if self.token(registered).as_deref() != Some(token) {
+            return false;
+        }
+        let common = |root| {
+            self.read
+                .get(root)
+                .and_then(|checkout| checkout.common.as_ref())
+        };
+        common(checkout)
+            .zip(common(registered))
+            .is_some_and(|(left, right)| left.same_as(right))
     }
 
     fn take_missing(&mut self) -> std::collections::BTreeSet<String> {
@@ -1140,9 +1181,9 @@ impl super::JournalWriter<'_> {
 }
 
 impl RegistryStore {
-    /// Share project identity, but not root approval, with a checkout whose token
-    /// is held by a current registered binding. The token is read from disk for
-    /// each request, before its snapshot, never cached across requests:
+    /// Share project identity, but not root approval, with a checkout that
+    /// shares a Git common directory with a current registered binding. The
+    /// directory and token are read from disk for each request:
     /// rebinding a main checkout must immediately stop identifying old worktrees.
     pub(crate) fn reply_for_worktree(
         &self,
@@ -1155,28 +1196,31 @@ impl RegistryStore {
         let Some(checkout) = path.nearest_checkout() else {
             return Ok(None);
         };
-        let Some(token) = checkouts.token(&checkout.to_string_lossy()) else {
+        let checkout = checkout.to_string_lossy();
+        let Some(token) = checkouts.token(&checkout) else {
             return Ok(None);
         };
-        let matched = conn
-            .query_row(
-                "SELECT r.canonical_root, r.project_id
+        let mut candidates = conn.prepare(
+            "SELECT r.canonical_root, r.project_id
                  FROM root_binding AS b
                  JOIN project_root AS r ON r.canonical_root = b.canonical_root
                      AND r.project_id = b.project_id
                  WHERE b.incarnation = ?1 AND r.canonical_root <> ?2
-                 ORDER BY r.canonical_root LIMIT 1",
-                params![token, checkout.to_string_lossy()],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?;
-        let Some((root, project_id)) = matched else {
-            return Ok(None);
-        };
-        let mut reply = self.reply_for_project(conn, &project_id, "worktree", gone, generation)?;
-        reply.canonical_root = Some(path.canonical_path.clone());
-        reply.worktree_of = Some(root);
-        Ok(Some(reply))
+                 ORDER BY r.canonical_root",
+        )?;
+        let mut rows = candidates.query(params![token, checkout])?;
+        while let Some(row) = rows.next()? {
+            let root: String = row.get(0)?;
+            if checkouts.shares_common_directory(&checkout, &root, &token) {
+                let project_id: String = row.get(1)?;
+                let mut reply =
+                    self.reply_for_project(conn, &project_id, "worktree", gone, generation)?;
+                reply.canonical_root = Some(path.canonical_path.clone());
+                reply.worktree_of = Some(root);
+                return Ok(Some(reply));
+            }
+        }
+        Ok(None)
     }
 
     /// Resolve with ancestor walking and root records. Used when root records
@@ -2094,7 +2138,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "review: REG-03"]
     fn registry_review_copied_checkout_is_not_a_linked_worktree() {
         let mut f = store("copied-checkout");
         let source = repo(&f, "source", None);
@@ -2426,6 +2469,16 @@ mod tests {
         bind(&f, &root);
         assert!(common.join(INCARNATION_FILE).is_file());
         assert_eq!(first_record(&f, &root).identity, "bound");
+
+        let linked = f.dir("linked");
+        fs::write(
+            Path::new(&linked).join(".git"),
+            format!("gitdir: {}\n", common.display()),
+        )
+        .unwrap();
+        let resolved = f.store.resolve(&linked).unwrap();
+        assert_eq!(resolved.via, "worktree");
+        assert_eq!(resolved.worktree_of.as_deref(), Some(root.as_str()));
     }
 
     #[test]

@@ -70,7 +70,6 @@ async fn sessions_watch_other_agents_and_noop_writes_emit_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-#[ignore = "review: SES-04"]
 async fn registry_review_sessions_watch_reports_placeholder_move_import() {
     use entorhinal_core::{
         move_record::MoveRef,
@@ -158,11 +157,12 @@ async fn sessions_watch_rekeys_rebinds_reopens_and_prunes() {
     debounce(watch.as_mut()).await;
     assert!(notice(&mut receiver)["sessions"][0]["ended_at_ms"].is_null());
     store(&f)
-        .stamp_gone_sessions(&[entorhinal_core::GoneSession {
+        .stamp_gone_sessions([entorhinal_core::GoneSession {
             harness: "opencode2".into(),
             session_id: "new".into(),
             runner: None,
             ended_at_ms: 702,
+            registration_revision: RegistryStore::session_registration_revision(),
         }])
         .unwrap();
     debounce(watch.as_mut()).await;

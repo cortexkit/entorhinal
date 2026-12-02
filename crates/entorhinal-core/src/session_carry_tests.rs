@@ -260,7 +260,7 @@ fn activating(f: &Fixture, refs: &[MoveRef]) -> AgentMove {
 }
 
 #[test]
-fn sessions_activation_notifies_committed_host_keys_only() {
+fn sessions_activation_notifies_committed_host_keys_and_placeholder_resync() {
     let f = Fixture::new();
     let live = binding("live", Some("broca"), vec![entry("yes", 100)]);
     let bare = binding("placeholder", None, vec![]);
@@ -285,8 +285,10 @@ fn sessions_activation_notifies_committed_host_keys_only() {
     f.store
         .activate_agent_move_carrying(&next, &refs, &[live])
         .unwrap();
+    let changes = receiver.try_recv().unwrap();
+    assert_eq!(changes.resync_agent.as_deref(), Some(AGENT));
     assert_eq!(
-        receiver.try_recv().unwrap(),
+        changes.keys,
         vec![crate::SessionChangeKey {
             agent_id: AGENT.into(),
             harness: "broca".into(),

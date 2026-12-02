@@ -221,7 +221,6 @@ fn sessions(result: &Value) -> Vec<(&str, &str, Option<&str>)> {
 }
 
 #[tokio::test]
-#[ignore = "review: SES-05"]
 async fn registry_review_retired_chat_carried_with_host_metadata_was_not_opened_here() {
     let f = ChatFixture::new("retired-chats-carried-host").await;
     f.create(CARRIED, "Carried");

@@ -554,12 +554,14 @@ pub const OPERATOR_SUMMARY_LIMIT: usize = 200;
 pub struct OperatorApproval {
     summary: String,
     avatar_generation: Option<i64>,
+    placement_fingerprint: Option<String>,
 }
 impl OperatorApproval {
     pub fn new(summary: String) -> Self {
         Self {
             summary,
             avatar_generation: None,
+            placement_fingerprint: None,
         }
     }
 
@@ -567,7 +569,24 @@ impl OperatorApproval {
         Self {
             summary,
             avatar_generation: Some(agent_generation),
+            placement_fingerprint: None,
         }
+    }
+
+    pub fn for_placement(plan: super::PlacementPlan) -> Self {
+        Self {
+            summary: plan.summary,
+            avatar_generation: None,
+            placement_fingerprint: Some(plan.fingerprint),
+        }
+    }
+
+    pub(super) fn placement_fingerprint(&self) -> Option<&str> {
+        self.placement_fingerprint.as_deref()
+    }
+
+    pub fn summary(&self) -> &str {
+        &self.summary
     }
 
     pub(crate) fn approves(&self, summary: &str) -> bool {
@@ -584,7 +603,7 @@ pub enum PlacementConfirmation {
     /// `Direct`, and in-process store calls.
     #[default]
     NotRequired,
-    /// `Direct`, after the operator approved this exact summary.
+    /// `Direct`, after the operator approved the checked plan.
     Approved(OperatorApproval),
     /// `Direct` without a prompt: the precheck found nothing to carry, or the
     /// request came through a path that cannot prompt. Carrying anything is
@@ -595,6 +614,7 @@ pub enum PlacementConfirmation {
 pub enum AgentPrecheck {
     Cached(Vec<u8>),
     Ready(String),
+    Placement(super::PlacementPlan),
     /// An avatar prompt describes the new creature type, not the current avatar.
     /// Pin the target generation separately so the write cannot overwrite an intervening edit.
     Avatar {

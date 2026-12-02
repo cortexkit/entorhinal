@@ -71,7 +71,7 @@ struct SinglePlan {
     project_before: Option<Value>,
     roots: Vec<RootSnapshot>,
     parent_files: Vec<Option<String>>,
-    placement: Option<String>,
+    placement: Option<crate::agent::PlacementPlan>,
 }
 
 impl FolderPlan {
@@ -593,7 +593,7 @@ impl FolderWrite {
         let prefix = format!("{action} project {:?}", target.name);
         let suffix = placement
             .as_ref()
-            .map_or_else(String::new, |text| format!("; {text}"));
+            .map_or_else(String::new, |plan| format!("; {}", plan.summary));
         let summary = prompt::fit_with_home(
             &prefix,
             &suffix,
@@ -657,6 +657,7 @@ impl FolderWrite {
                 return Err(stale());
             }
             if !matches!(request, Self::Approve { .. }) {
+                let operation_changed = action.changed;
                 approve_registered(
                     writer,
                     tx,
@@ -665,6 +666,23 @@ impl FolderWrite {
                     request.actor(),
                     now,
                 )?;
+                if !operation_changed && action.changed {
+                    if let Some(key) = request.request_key() {
+                        // The approvals have their own replay rows. This row
+                        // caches the compound reply without replaying a project edit.
+                        let payload = json!({"folder_approval_only":true});
+                        action.seq = Some(crate::mutations::append(
+                            tx,
+                            op,
+                            &payload,
+                            request.actor(),
+                            Some(key),
+                            now,
+                            writer.principal,
+                        )?);
+                        action.payload = payload;
+                    }
+                }
             }
             Ok(action)
         })?;

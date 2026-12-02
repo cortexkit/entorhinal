@@ -523,6 +523,7 @@ async fn a_failed_stamp_is_counted_without_blocking_the_producer() {
             session_id: "s1".into(),
             runner: None,
             ended_at_ms: NOW,
+            registration_revision: entorhinal_core::RegistryStore::session_registration_revision(),
         }]);
     until(&f, false, || failures() == 1).await;
     f.handler.stop_session_upkeep().await;

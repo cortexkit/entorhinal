@@ -12,15 +12,18 @@
 //! taking its store out closes the database. It never runs on a store from
 //! another machine, which the central write gate keeps read-only.
 
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, Weak,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, Weak,
+    },
 };
 
 use entorhinal_core::{GoneSession, RegistryStore};
 use tokio::time::{Duration, Instant};
 
-use super::{move_driver::SqlOperations, ProjectsHandler};
+use super::{move_driver::SqlOperations, ProjectsHandler, SessionKey};
 
 /// The first retention pass waits this long after the task starts, so it
 /// never competes with startup work.
@@ -62,7 +65,7 @@ impl Failure {
 /// without a lock.
 #[derive(Default)]
 pub(super) struct SessionUpkeep {
-    pending: Mutex<Vec<GoneSession>>,
+    pending: Mutex<BTreeMap<SessionKey, Arc<GoneSession>>>,
     wake: tokio::sync::Notify,
     pub(super) stamped: AtomicU64,
     pub(super) stamp_failures: AtomicU64,
@@ -82,16 +85,18 @@ impl SessionUpkeep {
             return;
         }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let room = PENDING_CAP.saturating_sub(pending.len());
-        let dropped = stamps.len().saturating_sub(room);
-        pending.extend(stamps.into_iter().take(room));
+        let mut dropped = 0;
+        for stamp in stamps {
+            let key = SessionKey::new(&stamp.harness, &stamp.session_id);
+            if pending.len() == PENDING_CAP && !pending.contains_key(&key) {
+                dropped += 1;
+            } else {
+                pending.insert(key, Arc::new(stamp));
+            }
+        }
         drop(pending);
         if dropped > 0 {
-            self.fail(
-                Failure::QueueFull,
-                dropped as u64,
-                "the end-stamp queue is full",
-            );
+            self.fail(Failure::QueueFull, dropped, "the end-stamp queue is full");
         }
         // A wake sent while the writer is busy is kept as one permit, so the
         // writer drains this push on its next pass.
@@ -107,8 +112,40 @@ impl SessionUpkeep {
         metrics
     }
 
-    fn take(&self) -> Vec<GoneSession> {
-        std::mem::take(&mut *self.pending.lock().unwrap_or_else(|e| e.into_inner()))
+    pub(super) fn cancel(&self, key: &SessionKey) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+    }
+
+    pub(super) fn cancel_where(&self, mut came_back: impl FnMut(&SessionKey) -> bool) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !came_back(key));
+    }
+
+    fn snapshot(&self) -> Vec<(SessionKey, Arc<GoneSession>)> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(key, stamp)| (key.clone(), stamp.clone()))
+            .collect()
+    }
+
+    fn take_if_current(&self, key: &SessionKey, stamp: &Arc<GoneSession>) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, stamp))
+        {
+            pending.remove(key);
+            true
+        } else {
+            false
+        }
     }
 
     fn fail(&self, kind: Failure, stamps: u64, detail: &str) {
@@ -159,7 +196,7 @@ impl Worker {
 
     /// Write every stamp queued so far in one transaction.
     async fn write_stamps(&self) {
-        let stamps = self.upkeep.take();
+        let stamps = self.upkeep.snapshot();
         if !stamps.is_empty() {
             let count = stamps.len() as u64;
             match self.store() {
@@ -174,9 +211,13 @@ impl Worker {
                     "the store belongs to another machine",
                 ),
                 Some(store) => {
-                    let written = tokio::task::spawn_blocking(
-                        self.sql.tracked(move || store.stamp_gone_sessions(&stamps)),
-                    )
+                    let work = stamps.clone();
+                    let upkeep = self.upkeep.clone();
+                    let written = tokio::task::spawn_blocking(self.sql.tracked(move || {
+                        store.stamp_gone_sessions(work.iter().filter_map(|(key, stamp)| {
+                            upkeep.take_if_current(key, stamp).then_some(stamp.as_ref())
+                        }))
+                    }))
                     .await;
                     match written {
                         Ok(Ok(stamped)) => {
@@ -194,6 +235,11 @@ impl Worker {
                         }
                     }
                 }
+            }
+            // A batch that failed before consuming its stamps must not be
+            // retried blindly, but never discard a newer delete of the same key.
+            for (key, stamp) in stamps {
+                self.upkeep.take_if_current(&key, &stamp);
             }
         }
         #[cfg(test)]

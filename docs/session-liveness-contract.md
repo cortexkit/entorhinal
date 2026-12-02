@@ -60,8 +60,19 @@ The answer vocabulary of `agent.session_liveness` is closed: `active`, `gone`,
    reference belongs to another agent) and `session_bound_elsewhere` (the
    session key already binds another reference). A refused registration
    writes nothing.
-5. Registering the same reference again for the same agent moves it to the new
-   session key and records the new role and time.
+5. Registration requires `runner`, the llm-runner module hosting the session
+   (1–64 bytes, no control characters). The optional `role` is `head` or
+   `delegated` and defaults to `head`, including on re-registration. A runner
+   and session ID already bound to another reference refuses
+   `session_bound_elsewhere`. Re-registration, reference re-keying and changes
+   to the host kind preserve network history and update the binding in place.
+   Re-registration records the runner, role and registration time, and clears
+   the end time. An omitted `project_root` keeps the stored root, or leaves it
+   unknown for a new binding. An optional `network` value (`yes`, `no` or
+   `unknown`; null is absent) appends a commit-stamped history entry if it
+   differs from the current value; a full history refuses
+   `network_history_full` without registering. The reply never echoes `runner`
+   or `network` and includes `role` only for `delegated`.
 6. Bindings are machine-local. They are never journaled and never sent to the
    identity log.
 

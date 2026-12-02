@@ -177,15 +177,16 @@ fn move_session_regression_delayed_delete_keeps_new_registration_open() {
             .register_session(&registration("s", Some("broca"), now))
             .unwrap();
     };
-    register(700);
+    register(800);
     let queued_delete = GoneSession {
         harness: "broca".into(),
         session_id: "s".into(),
         runner: Some("broca".into()),
         ended_at_ms: 800,
+        registration_revision: RegistryStore::session_registration_revision(),
     };
-    register(900);
-    f.store.stamp_gone_sessions(&[queued_delete]).unwrap();
+    register(800);
+    f.store.stamp_gone_sessions([queued_delete]).unwrap();
     assert_eq!(
         f.lifecycle("s").unwrap().1,
         None,
@@ -854,10 +855,11 @@ fn gone_stamps_only_open_bindings_of_a_matching_or_unknown_runner() {
         session_id: session_id.into(),
         runner: runner.map(Into::into),
         ended_at_ms: 100,
+        registration_revision: RegistryStore::session_registration_revision(),
     };
     let stamped = f
         .store
-        .stamp_gone_sessions(&[
+        .stamp_gone_sessions([
             stamp("plain", Some("broca")),
             stamp("same", Some("broca")),
             stamp("other", Some("broca")),
@@ -874,9 +876,7 @@ fn gone_stamps_only_open_bindings_of_a_matching_or_unknown_runner() {
     );
     assert_eq!(f.lifecycle("ended"), Some((Some("broca".into()), Some(3))));
     // Without a runner on the feed entry, any open binding of the key stamps.
-    f.store
-        .stamp_gone_sessions(&[stamp("other", None)])
-        .unwrap();
+    f.store.stamp_gone_sessions([stamp("other", None)]).unwrap();
     assert_eq!(
         f.lifecycle("other"),
         Some((Some("thalamus-harness".into()), Some(100)))
@@ -1050,11 +1050,12 @@ fn lifecycle_writes_append_no_journal_entry() {
     request.now_ms = 30;
     f.store.register_session(&request).unwrap();
     f.store
-        .stamp_gone_sessions(&[GoneSession {
+        .stamp_gone_sessions([GoneSession {
             harness: "broca".into(),
             session_id: "s1".into(),
             runner: None,
             ended_at_ms: 40,
+            registration_revision: RegistryStore::session_registration_revision(),
         }])
         .unwrap();
     assert_eq!(
@@ -1311,12 +1312,11 @@ fn migration_17_preserves_local_rows_and_indexes_open_only_pages() {
     assert!(!plan.contains("TEMP B-TREE"), "{plan}");
 }
 
-/// Migration 27 adds the ended-binding index on a store that already
-/// holds bindings, and the retention prune reads it to find candidates
-/// instead of scanning every binding that never ended.
+/// Migrating existing rows adds a retention index that excludes all head
+/// bindings and still finds the previously recorded delegated rows.
 #[test]
 fn retention_prune_reads_the_ended_binding_index_after_migration() {
-    let f = Fixture::with_migrations(&MIGRATIONS[..26]);
+    let f = Fixture::with_migrations(&MIGRATIONS[..36]);
     f.bind(AGENT, "live", 20, Some("broca"), None);
     f.bind(AGENT, "ended", 30, Some("broca"), Some(40));
     f.mark_delegated("ended");
@@ -1332,14 +1332,16 @@ fn retention_prune_reads_the_ended_binding_index_after_migration() {
             })
             .unwrap()
     };
-    assert!(!plan(&f.store).contains("session_binding_ended"));
+    assert!(!f.store.read(|conn| conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='session_binding_ended_delegated')", [], |row| row.get::<_, bool>(0)
+    )).unwrap());
     drop(f.store);
     let store = RegistryStore::open(&f.descriptor).unwrap();
     let plan = plan(&store);
     assert!(
         plan.lines().any(|line| {
             line.starts_with("SEARCH session_binding ")
-                && line.contains("INDEX session_binding_ended (ended_at_ms")
+                && line.contains("INDEX session_binding_ended_delegated (ended_at_ms")
         }),
         "{plan}"
     );
@@ -1360,7 +1362,6 @@ fn retention_prune_reads_the_ended_binding_index_after_migration() {
 }
 
 #[test]
-#[ignore = "review: SES-03"]
 fn registry_review_retention_skips_ineligible_head_backlog() {
     let f = Fixture::new();
     let (deleted, steps) = f
