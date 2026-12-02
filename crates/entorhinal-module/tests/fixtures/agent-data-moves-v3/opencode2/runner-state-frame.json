@@ -1,0 +1,294 @@
+{
+  "endOffset": 10349,
+  "headerHex": "54415331090000000000000000001c17",
+  "kind": "runner_state",
+  "payloadBytes": 7191,
+  "payloadExcerpt": {
+    "session": {
+      "harness": "opencode2",
+      "history_version": 0,
+      "lineage": "lin_f17942fa2b0f69619967344b",
+      "lineage_no": 1,
+      "render_seq": 0,
+      "session": "ses_move_across_folders"
+    },
+    "session_ref": "50630cc9bb04f78992a8d98be6282438",
+    "source": {
+      "agent_id": "agent-1",
+      "harness": "opencode2",
+      "host_version": "2.4.3"
+    },
+    "tables": {
+      "harness_runner_call_dispatch": {
+        "columns": [
+          "call_key",
+          "module_id",
+          "schema_pin"
+        ],
+        "row_count": 1,
+        "rows": [
+          [
+            "<text: 40 bytes>",
+            "<text: 3 bytes>",
+            "<text: 75 bytes>"
+          ]
+        ]
+      },
+      "harness_runner_entry": {
+        "columns": [
+          "lineage",
+          "ordinal",
+          "mid",
+          "written_at",
+          "role",
+          "parent_mid",
+          "origin",
+          "host_semantic_digest",
+          "entry_digest",
+          "run_id",
+          "delivered_as",
+          "anchor_mid",
+          "tag_rendered",
+          "raw_bytes",
+          "raw"
+        ],
+        "row_count": 5,
+        "rows": [
+          [
+            "<text: 28 bytes>",
+            1,
+            "<text: 30 bytes>",
+            1796183996601,
+            "<text: 4 bytes>",
+            null,
+            "<text: 4 bytes>",
+            "<text: 64 bytes>",
+            "<text: 64 bytes>",
+            "<text: 28 bytes>",
+            "<text: 21 bytes>",
+            null,
+            0,
+            255,
+            null
+          ]
+        ]
+      },
+      "harness_runner_entry_media": {
+        "columns": [
+          "lineage",
+          "ordinal",
+          "digest",
+          "parts",
+          "payloads"
+        ],
+        "row_count": 5,
+        "rows": [
+          [
+            "<text: 28 bytes>",
+            1,
+            "<text: 64 bytes>",
+            "<text: 93 bytes>",
+            "<text: 2 bytes>"
+          ]
+        ]
+      },
+      "harness_runner_entry_part": {
+        "columns": [
+          "lineage",
+          "mid",
+          "wire_part",
+          "native_id",
+          "native_position",
+          "content_digest"
+        ],
+        "row_count": 3,
+        "rows": [
+          [
+            "<text: 28 bytes>",
+            "<text: 30 bytes>",
+            0,
+            "<text: 1 bytes>",
+            0,
+            "<text: 64 bytes>"
+          ]
+        ]
+      },
+      "harness_runner_imported_display": {
+        "columns": [
+          "kind",
+          "id",
+          "facts"
+        ],
+        "row_count": 2,
+        "rows": [
+          [
+            "<text: 7 bytes>",
+            "<text: 30 bytes>",
+            "<text: 220 bytes>"
+          ]
+        ]
+      },
+      "harness_runner_lineage": {
+        "columns": [
+          "lineage",
+          "entry_count",
+          "host_count",
+          "last_mid",
+          "last_assistant_ordinal",
+          "latest_attributed_run",
+          "source_epoch",
+          "source_revision",
+          "source_cursor",
+          "tagged_through",
+          "projection_through"
+        ],
+        "row_count": 1,
+        "rows": [
+          [
+            "<text: 28 bytes>",
+            6,
+            5,
+            "<text: 30 bytes>",
+            5,
+            "<text: 28 bytes>",
+            null,
+            null,
+            null,
+            null,
+            6
+          ]
+        ]
+      },
+      "harness_runner_message_index": {
+        "columns": [
+          "mid",
+          "ordinal",
+          "written_at"
+        ],
+        "row_count": 5,
+        "rows": [
+          [
+            "<text: 30 bytes>",
+            1,
+            1796183996601
+          ]
+        ]
+      },
+      "harness_runner_message_numbers": {
+        "columns": [
+          "ordinal",
+          "mid",
+          "low",
+          "high"
+        ],
+        "row_count": 5,
+        "rows": [
+          [
+            1,
+            "<text: 30 bytes>",
+            1,
+            1
+          ]
+        ]
+      },
+      "harness_runner_mid_owner": {
+        "columns": [
+          "mid",
+          "run_id",
+          "delivered_as"
+        ],
+        "row_count": 2,
+        "rows": [
+          [
+            "<text: 30 bytes>",
+            "<text: 28 bytes>",
+            null
+          ]
+        ]
+      },
+      "harness_runner_resealed_replies": {
+        "columns": [],
+        "row_count": 1,
+        "rows": [
+          []
+        ]
+      },
+      "harness_runner_run_summary": {
+        "columns": [
+          "lineage",
+          "run_id",
+          "state",
+          "start_ordinal",
+          "last_entry_ordinal",
+          "final_assistant_ordinal",
+          "final_finish",
+          "completed_steps",
+          "usage",
+          "projection_through"
+        ],
+        "row_count": 2,
+        "rows": [
+          [
+            "<text: 28 bytes>",
+            "<text: 28 bytes>",
+            "<text: 0 bytes>",
+            1,
+            2,
+            2,
+            "<text: 4 bytes>",
+            1,
+            "<text: 203 bytes>",
+            2
+          ]
+        ]
+      },
+      "harness_runner_window": {
+        "columns": [
+          "lineage",
+          "first_ordinal",
+          "seed_required",
+          "cut",
+          "row_count"
+        ],
+        "row_count": 1,
+        "rows": [
+          [
+            "<text: 28 bytes>",
+            1,
+            0,
+            null,
+            5
+          ]
+        ]
+      },
+      "harness_runner_window_transport": {
+        "columns": [
+          "seq",
+          "record"
+        ],
+        "row_count": 1,
+        "rows": [
+          [
+            7,
+            "<text: 62 bytes>"
+          ]
+        ]
+      },
+      "runner_retention": {
+        "columns": [
+          "generation",
+          "retired"
+        ],
+        "row_count": 1,
+        "rows": [
+          [
+            0,
+            0
+          ]
+        ]
+      }
+    },
+    "version": 1
+  },
+  "startOffset": 3142
+}

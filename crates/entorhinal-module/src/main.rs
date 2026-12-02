@@ -150,6 +150,8 @@ mod participant_client_prefrontal_busy_detail_samples_tests;
 mod participant_client_prefrontal_samples_tests;
 #[cfg(test)]
 mod participant_client_thalamus_samples_tests;
+#[cfg(test)]
+mod participant_client_thalamus_v3_samples_tests;
 // The move driver uses discovery on admission, not at module startup.
 #[allow(dead_code)]
 mod participant_discovery;
