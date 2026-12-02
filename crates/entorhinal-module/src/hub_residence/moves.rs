@@ -243,19 +243,65 @@ impl Residence {
     // The move and residence records can arrive in either order. A current
     // hub read distinguishes a lagging watch from records that disagree.
     pub(crate) async fn move_live_position(&self, body: &Move) -> Result<Position, HandlerError> {
-        let key = key_for_move(body);
-        let deadline = Instant::now() + BUDGET;
-        let bytes = self
+        let (r, _) = self
+            .move_live_residence(&body.agent_id, Instant::now() + BUDGET)
+            .await?;
+        position(body, &r)
+    }
+
+    async fn move_live_residence(
+        &self,
+        agent: &str,
+        deadline: Instant,
+    ) -> Result<(Record, u64), HandlerError> {
+        let key = key(agent);
+        let entry = self
             .backend
             .kv_fence_entry(&key, deadline)
             .await?
-            .and_then(|row| row.value)
             .ok_or_else(moves::conflict)?;
+        let bytes = entry.value.ok_or_else(moves::conflict)?;
         let r = self.backend.verify(&key, &bytes, deadline).await?;
-        position(
-            body,
-            &serde_json::from_value(r.body).map_err(crate::invalid_params)?,
-        )
+        Ok((
+            serde_json::from_value(r.body).map_err(crate::invalid_params)?,
+            entry.revision,
+        ))
+    }
+
+    pub(crate) async fn move_record_gone(
+        &self,
+        cut: &str,
+        agent: &str,
+    ) -> Result<bool, HandlerError> {
+        let incarnation = {
+            let watched = self.watched.read().unwrap();
+            if !self.ready_with(&watched) {
+                return Ok(false);
+            }
+            watched.incarnation
+        };
+        let deadline = Instant::now() + BUDGET;
+        // A replay can skip the terminal Put and refuse its tombstone if the
+        // cache still has a nonterminal move. Use the leader for both facts
+        // rather than treating a missing or refused watch entry as proof.
+        if self
+            .backend
+            .kv_fence_entry(&moves::move_key(cut), deadline)
+            .await?
+            .is_some_and(|entry| entry.value.is_some())
+        {
+            return Ok(false);
+        }
+        let (residence, revision) = self.move_live_residence(agent, deadline).await?;
+        // The watch checks the residence transition as well as the signature.
+        // Require it to have admitted the same revision the leader returned.
+        let residence_key = key(agent);
+        let watched = self.watched.read().unwrap();
+        Ok(watched.incarnation == incarnation
+            && self.ready_with(&watched)
+            && !watched.held.contains(&residence_key)
+            && watched.revisions.get(&residence_key) == Some(&revision)
+            && residence.holder.computer() != Some(self.box_id.as_str()))
     }
 
     pub(crate) async fn plan_transfer(

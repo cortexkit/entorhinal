@@ -4,7 +4,7 @@ use crate::{
     door_client::CutItem,
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     fake_participant::FakeParticipant,
-    hub_identity_log::Link,
+    hub_identity_log::{IdentityLog, Link},
     hub_membership::tests::ChangingRoster,
     hub_moves::{Formats, Node, Participant},
     hub_residence::{Residence, SnapshotClaims},
@@ -19,7 +19,7 @@ use crate::{
     tests::{flow_stamp, reserved},
 };
 use async_trait::async_trait;
-use entorhinal_core::move_store::{AgentMove, MoveKind, MoveStep};
+use entorhinal_core::move_store::{AgentMove, MoveKind, MoveSide, MoveStep};
 use tokio::sync::{oneshot, watch};
 
 pub(super) const RELAY: RouteKey = (93, 1);
@@ -111,8 +111,12 @@ impl LogConnector for RecordingDoor {
 impl LogTransport for RecordingDoor {
     async fn call(&self, method: &str, mut params: Value) -> Result<Vec<u8>, TransportError> {
         self.1.pause(method).await;
-        if method == "cut.seal" {
-            let label = &mut params["archive"]["label"];
+        if let ("cut.seal", Some(label)) = (
+            method,
+            params
+                .get_mut("archive")
+                .and_then(|archive| archive.get_mut("label")),
+        ) {
             self.2.emitted_label.lock().unwrap().replace(label.clone());
             if let Some(display) = self.2.display_label.lock().unwrap().as_ref() {
                 label.clone_from(display);
@@ -220,6 +224,7 @@ pub(super) struct ArchiveMachine {
     pub machine: Machine,
     pub hub: Arc<Residence>,
     broker: Arc<Broker>,
+    log: Arc<IdentityLog<LinkTransport, TestKeys>>,
     progress: watch::Receiver<Option<usize>>,
     pub participants: BTreeMap<&'static str, Arc<FakeParticipant>>,
     pub door: FakeDoor,
@@ -359,14 +364,15 @@ impl ArchiveMachine {
                 )
                 .unwrap(),
         );
-        let (feed, progress) = broker.watch(handler.health.clone(), box_id);
+        let (feed, progress) = broker.watch(handler.health.clone(), box_id, false);
         let hub = handler
-            .activate_hub_residence(log, feed, Arc::new(Image))
+            .activate_hub_residence(log.clone(), feed, Arc::new(Image))
             .unwrap();
         Self {
             machine,
             hub,
             broker: broker.clone(),
+            log,
             progress,
             participants,
             door,
@@ -375,6 +381,15 @@ impl ArchiveMachine {
             edits,
             box_id,
         }
+    }
+
+    pub(super) fn restart_residence_with_latest(&mut self) {
+        let handler = &self.machine.handler;
+        let (feed, progress) = self.broker.watch(handler.health.clone(), self.box_id, true);
+        self.hub = handler
+            .activate_hub_residence(self.log.clone(), feed, Arc::new(Image))
+            .unwrap();
+        self.progress = progress;
     }
 
     pub(super) async fn residence_caught_up(&self) {
@@ -470,7 +485,7 @@ impl ArchiveMachine {
         self.machine.store().agent_move(cut).unwrap().unwrap()
     }
 
-    fn worker(&self) -> Worker {
+    pub(super) fn worker(&self) -> Worker {
         let handler = &self.machine.handler;
         Worker {
             store: Arc::downgrade(&handler.store),
@@ -490,8 +505,8 @@ impl ArchiveMachine {
         let worker = self.worker();
         let handler = &self.machine.handler;
         let row = self.row(cut);
-        match row.kind {
-            Some(MoveKind::Archive) => {
+        match (row.kind, row.side) {
+            (Some(MoveKind::Archive), _) | (None, MoveSide::Source) => {
                 if row.step == MoveStep::WaitingForTurn {
                     crate::archive_ops::run_wait(worker.clone(), cut, handler.liveness.clone())
                         .await;
@@ -500,12 +515,11 @@ impl ArchiveMachine {
                     .await
                     .unwrap();
             }
-            Some(MoveKind::Restore) => {
+            (Some(MoveKind::Restore), _) | (None, MoveSide::Receiver) => {
                 Box::pin(Receiver::new(worker, cut.into(), handler.liveness.clone()).tick())
                     .await
                     .unwrap();
             }
-            _ => panic!("expected an archive or restore row"),
         }
     }
 
