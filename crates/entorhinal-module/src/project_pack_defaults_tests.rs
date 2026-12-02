@@ -462,3 +462,25 @@ async fn catalog_defaults_seed_previews_and_prompts_once_for_shared_writes() {
     assert!(summaries[0].contains("Served project"));
     assert!(store.verify().unwrap().ok);
 }
+
+#[tokio::test]
+#[ignore = "review: PACK-01"]
+async fn registry_review_seed_packs_replays_committed_batch() {
+    let fake = FakeRegistry::start().await;
+    let pack = serve_packs(&fake);
+    let confirmer = Arc::new(Approve {
+        summaries: Default::default(),
+    });
+    let mut f = Fixture::with_confirmer("defaults-seed-retry", confirmer.clone()).await;
+    let store = trust_fixture(&mut f, &fake);
+    vector_reply(&fake, "two_domains");
+    poll(&f, &store).await.unwrap();
+    domain(&f, "served-project", DOMAIN).await;
+    let preview = f.success(DIRECT, PREVIEW_SEED, json!({})).await;
+    let params = json!({"request_key":"seed-retry","plan_digest":preview["plan_digest"]});
+    let first = f.success(DIRECT, SEED, params.clone()).await;
+    assert_eq!(store.project_pack("served-project").unwrap()["pack"], pack);
+    let retry = f.success(DIRECT, SEED, params).await;
+    assert_eq!(retry, first);
+    assert_eq!(confirmer.summaries.lock().unwrap().len(), 1);
+}

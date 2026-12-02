@@ -2693,6 +2693,33 @@ mod path_identity_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "review: REG-01"]
+    fn registry_review_resolve_follows_symlink_before_parent_component() {
+        let f = Fixture::new("query-symlink-parent");
+        let left = f.dir("left");
+        let right = f.dir("right");
+        let child = Path::new(&right).join("child");
+        std::fs::create_dir(&child).unwrap();
+        let link = Path::new(&left).join("link");
+        std::os::unix::fs::symlink(child, &link).unwrap();
+        for (id, root) in [("left", &left), ("right", &right)] {
+            f.store
+                .register(RegisterRequest {
+                    project_id: Some(id.into()),
+                    name: id.into(),
+                    roots: vec![root.clone()],
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let query = link.join("..");
+        assert_eq!(std::fs::canonicalize(&query).unwrap(), Path::new(&right));
+        let resolved = f.store.resolve(query.to_str().unwrap()).unwrap();
+        assert_eq!(resolved.project_id, "right");
+    }
+
     #[cfg(windows)]
     #[test]
     fn verbatim_mutation_input_is_still_refused_as_not_canonical() {

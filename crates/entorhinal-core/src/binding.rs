@@ -2094,6 +2094,23 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "review: REG-03"]
+    fn registry_review_copied_checkout_is_not_a_linked_worktree() {
+        let mut f = store("copied-checkout");
+        let source = repo(&f, "source", None);
+        register(&f, "pj-source", source.clone());
+        bind(&f, &source);
+        let copy = repo(&f, "copy", None);
+        fs::copy(
+            Path::new(&source).join(".git").join(INCARNATION_FILE),
+            Path::new(&copy).join(".git").join(INCARNATION_FILE),
+        )
+        .unwrap();
+
+        resolve_modes(&mut f, &copy, |reply, _| assert_implicit(reply, &copy));
+    }
+
+    #[test]
     fn external_worktree_resolves_current_project_without_root_approval() {
         let mut f = store("external-worktree");
         let root = repo(&f, "main", None);

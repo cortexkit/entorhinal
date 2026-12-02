@@ -748,6 +748,56 @@ mod tests {
             assert_eq!(image(&f), before);
         }
 
+        #[tokio::test(start_paused = true)]
+        #[ignore = "review: REG-04"]
+        async fn registry_review_workspace_carry_rechecks_source_workspace() {
+            let mut f = Fixture::new("carry-source-changed");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            placed_head(&f).await;
+            let mut waiting = Box::pin(write(
+                &f,
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":"W3","requestKey":"to-w3"}),
+            ));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+            f.call(
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":"W2","requestKey":"to-w2"}),
+            )
+            .await
+            .unwrap();
+            let before = image(&f);
+            prompt.answer(0);
+            assert_eq!(waiting.await.unwrap_err().code, "operator_approval_stale");
+            assert_eq!(image(&f), before);
+        }
+
+        #[tokio::test(start_paused = true)]
+        #[ignore = "review: REG-05"]
+        async fn registry_review_folder_prompt_does_not_keep_store_lease() {
+            let mut f = Fixture::new("folder-prompt-lease");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            let mut waiting = Box::pin(write(
+                &f,
+                "register",
+                json!({"projectId":"P","name":"Project","roots":[]}),
+            ));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+            drop(f.handler.store.lock().unwrap().take());
+
+            let while_prompting = RegistryStore::open(&f.descriptor);
+            drop(waiting);
+            assert!(
+                !matches!(&while_prompting, Err(error) if error.is_lease_held()),
+                "the outstanding operator request kept the old store lease"
+            );
+            while_prompting.unwrap();
+        }
+
         #[tokio::test]
         async fn refusals_are_unpersisted_and_retries_prompt_again() {
             for error in [

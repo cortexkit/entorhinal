@@ -1358,3 +1358,33 @@ fn retention_prune_reads_the_ended_binding_index_after_migration() {
         1
     );
 }
+
+#[test]
+#[ignore = "review: SES-03"]
+fn registry_review_retention_skips_ineligible_head_backlog() {
+    let f = Fixture::new();
+    let (deleted, steps) = f
+        .store
+        .db
+        .with_conn_fenced(|tx| {
+            tx.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+             INSERT INTO session_binding(agent_id,ref_kind,ref,harness,session_id,project_root,
+                registered_by,registered_at_ms,ended_at_ms)
+             SELECT ?1,'pi',CAST(i AS TEXT),'broca',CAST(i AS TEXT),'','host',1,2 FROM n",
+                [AGENT],
+            )?;
+            let mut prune = tx.prepare(PRUNE_ENDED_SQL)?;
+            let deleted = prune
+                .query_map(params![3, PRUNE_BATCH], |_| Ok(()))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .len();
+            Ok((deleted, prune.get_status(rusqlite::StatementStatus::VmStep)))
+        })
+        .unwrap();
+    assert_eq!(deleted, 0);
+    assert!(
+        steps < 10_000,
+        "prune executed {steps} SQLite VM steps with no delegated rows"
+    );
+}
