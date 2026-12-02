@@ -11,7 +11,8 @@
 //! Every exchange is sent through the client with the recorded params and
 //! answered with the recorded reply, so a reply entorhinal would reject or
 //! read differently fails naming its file and index. The other tests check
-//! what the driver does with the parts this set added over the first one:
+//! what the driver does with the parts this set added over Occipital's
+//! earlier v1 and v2 sets:
 //! `describe`'s `archive` and `formats`, a release to an archive file, and a
 //! restore that names the archiving cut as `sourceCutId`.
 
