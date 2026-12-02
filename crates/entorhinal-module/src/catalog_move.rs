@@ -13,6 +13,7 @@ use crate::{
     catalog_consumer,
     door_client::{CutItem, CutRequest as DoorCut, DoorClient},
     hub_identity_log::SharedLog,
+    move_driver::SqlOperations,
     HandlerError, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
@@ -72,11 +73,16 @@ pub(crate) struct CatalogMove {
     lock: Arc<tokio::sync::Mutex<()>>,
     clock: fn() -> i64,
     sources: Arc<crate::catalog_agent::TrustFactory>,
+    sql: Arc<SqlOperations>,
     root: Option<String>,
     request_timeout: Duration,
 }
 impl ProjectsHandler {
     pub(crate) fn catalog_move_context(&self) -> CatalogMove {
+        self.catalog_move_context_with_sql(self.catalog_sql.clone())
+    }
+
+    pub(crate) fn catalog_move_context_with_sql(&self, sql: Arc<SqlOperations>) -> CatalogMove {
         CatalogMove {
             store: Arc::downgrade(&self.store),
             hub_log: self.hub_shared_log.clone(),
@@ -85,6 +91,7 @@ impl ProjectsHandler {
             lock: self.catalog_move_lock.clone(),
             clock: self.clock,
             sources: self.catalog_agent.sources.clone(),
+            sql,
             root: crate::catalog_trust::CORTEXKIT_ROOT.map(str::to_owned),
             request_timeout: Duration::from_secs(30),
         }

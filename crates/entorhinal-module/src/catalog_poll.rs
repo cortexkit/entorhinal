@@ -1,7 +1,7 @@
 //! Machine-local catalog status refresh and project pack availability.
 use crate::{
-    catalog_agent, catalog_trust::CatalogTrust, move_driver::SqlOperations, HealthGauges,
-    ProjectsHandler,
+    catalog_agent, catalog_blob::CatalogError, catalog_trust::CatalogTrust,
+    move_driver::SqlOperations, HealthGauges, ProjectsHandler,
 };
 use entorhinal_core::{project_pack::PackIdentity, RegistryStore};
 use std::collections::BTreeMap;
@@ -196,10 +196,13 @@ impl Worker {
         statuses.and(defaults)
     }
 
-    async fn defaults(&self) -> Result<(), &'static str> {
-        let store = self.store().ok_or("store_unavailable")?;
+    fn defaults_trust_job(
+        &self,
+        store: RegistryStore,
+    ) -> impl FnOnce() -> Result<Option<CatalogTrust>, CatalogError> + Send + 'static {
         let sources = self.sources.clone();
-        let trust = crate::catalog_sql::run(self.sql.tracked(move || {
+        let slot = self.store.clone();
+        self.sql.tracked(move || {
             use entorhinal_core::catalog_defaults::SCOPE;
             if store
                 .catalog_defaults()
@@ -210,12 +213,20 @@ impl Worker {
             {
                 return Ok(None);
             }
-            sources(store, SCOPE).map(Some)
-        }))
-        .await
-        .map_err(|error| error.code)?;
+            let mut trust = sources(store, SCOPE)?;
+            // Stopping the poller can leave its job result unclaimed. The
+            // result must not own SQLite when the tracker reports idle.
+            trust.use_weak_store(slot);
+            Ok(Some(trust))
+        })
+    }
+
+    async fn defaults(&self) -> Result<(), &'static str> {
+        let store = self.store().ok_or("store_unavailable")?;
+        let trust = crate::catalog_sql::run(self.defaults_trust_job(store))
+            .await
+            .map_err(|error| error.code)?;
         if let Some(mut trust) = trust {
-            trust.use_weak_store(self.store.clone());
             trust.sql = self.sql.clone();
             trust.clock = self.clock;
             trust.poll_defaults().await.map_err(|error| error.code())?;
@@ -267,22 +278,32 @@ impl Worker {
         .await
         .map_err(|e| e.code)
     }
+    fn scope_trust_job(
+        &self,
+        store: RegistryStore,
+        scope: String,
+    ) -> impl FnOnce() -> Result<CatalogTrust, CatalogError> + Send + 'static {
+        let sources = self.sources.clone();
+        let slot = self.store.clone();
+        self.sql.tracked(move || {
+            let mut trust = sources(store, &scope)?;
+            trust.use_weak_store(slot);
+            Ok(trust)
+        })
+    }
+
     async fn scopes(&self, scopes: Vec<String>) -> Result<(), &'static str> {
         let mut failure = None;
         for scope in scopes {
             self.health.catalog.scopes.fetch_add(1, Ordering::Relaxed);
             let trust = match self.store() {
-                Some(store) => {
-                    let sources = self.sources.clone();
-                    crate::catalog_sql::run(self.sql.tracked(move || sources(store, &scope)))
-                        .await
-                        .map_err(|e| e.code)
-                }
+                Some(store) => crate::catalog_sql::run(self.scope_trust_job(store, scope))
+                    .await
+                    .map_err(|e| e.code),
                 None => Err("store_unavailable"),
             };
             let result = match trust {
                 Ok(mut trust) => {
-                    trust.use_weak_store(self.store.clone());
                     trust.sql = self.sql.clone();
                     trust.clock = self.clock;
                     poll(&mut trust).await

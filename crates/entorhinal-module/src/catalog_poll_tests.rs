@@ -553,6 +553,44 @@ async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
         || r.contains("if-none-match: \"poll-1\"")));
 }
 #[tokio::test]
+async fn catalog_poll_defaults_trust_job_does_not_return_a_store_handle() {
+    let f = Fixture::new().await;
+    let worker = f.worker();
+    let store = worker.store().unwrap();
+    let builtin = crate::catalog_trust::CORTEXKIT_REGISTRY;
+    assert!(store
+        .catalog_registry_bootstrap(
+            builtin.url,
+            builtin.scope,
+            builtin.key_id,
+            builtin.public_key,
+            clock(),
+        )
+        .unwrap());
+
+    let trust = crate::catalog_sql::run(worker.defaults_trust_job(store))
+        .await
+        .unwrap()
+        .expect("the configured registry enables defaults polling");
+    worker.sql.wait().await;
+    drop(f.slot.lock().unwrap().take());
+    drop(RegistryStore::open(&f.descriptor).expect("idle defaults job result retained the store"));
+    drop(trust);
+}
+
+#[tokio::test]
+async fn catalog_poll_scope_trust_job_does_not_return_a_store_handle() {
+    let f = Fixture::new().await;
+    let worker = f.worker();
+    let job = worker.scope_trust_job(worker.store().unwrap(), "@example".into());
+    let trust = crate::catalog_sql::run(job).await.unwrap();
+    worker.sql.wait().await;
+    drop(f.slot.lock().unwrap().take());
+    drop(RegistryStore::open(&f.descriptor).expect("idle scope job result retained the store"));
+    drop(trust);
+}
+
+#[tokio::test]
 async fn gated_http_holds_neither_store_nor_handler_lease() {
     let f = Fixture::new().await;
     let gate = Arc::new(tokio::sync::Notify::new());
