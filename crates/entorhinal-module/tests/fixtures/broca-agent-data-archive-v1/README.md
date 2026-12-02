@@ -16,12 +16,17 @@ The scenario, all on one computer:
    `0123456789abcdef0123456789abcdef`. broca writes the archive tombstone.
 2. A restore under cut `abababababababababababababababab` imports with
    `sourceCutId = 0123456789abcdef0123456789abcdef`, then the driver aborts it.
-3. A restore under cut `fedcba9876543210fedcba9876543210` imports and activates with the same
-   `sourceCutId`. The tombstone is removed and the session takes reads and sends again.
+3. A restore under cut `fedcba9876543210fedcba9876543210` asks `diverged` (the test asserts
+   `at_cut`; the driver aborts a restore on anything else), then imports and activates with the
+   same `sourceCutId`. The tombstone is removed and the session takes reads and sends again.
 
 | File | What it is |
 | --- | --- |
 | `describe-reply.json` | `agent_data.describe` result, with `formats` |
+| `release-archive-request.json` | `agent_data.release` params of step 1, in the archive form |
+| `release-archive-reply.json` | broca's `release` result: `{"enforced": true}` |
+| `diverged-request.json` | `agent_data.diverged` params of step 3 (no `sourceCutId`: `diverged` refuses it) |
+| `diverged-reply.json` | broca's `diverged` result: the ref is `at_cut` |
 | `import-request.json` | `agent_data.import` params of step 3, with `sourceCutId` |
 | `import-reply.json` | broca's `import` result for it |
 | `activate-request.json` | `agent_data.activate` params of step 3, with `sourceCutId` |

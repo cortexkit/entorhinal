@@ -23,13 +23,13 @@
 //! - every request and reply decodes through the client unchanged;
 //! - `describe`'s `archive` is read as true and its `formats` reach this
 //!   computer's hub record without a warning;
-//! - `import`, `activate` and `abort` name the archiving cut as
+//! - the archive-form `release` names the archive file and answers
+//!   `enforced: true`;
+//! - the restore's `diverged` answers `at_cut`, so the receiver goes on to
+//!   import, and `import`, `activate` and `abort` name the archiving cut as
 //!   `sourceCutId`, each under its own restore's cut.
 //!
-//! Broca recorded no `release` and no `diverged` exchange, so this set cannot
-//! show the archive-form release's `enforced` value or the state `diverged`
-//! answers for a restore; the README lists only the seven files pinned here.
-//! Broca recorded no refusals either, so no refusal reaches the driver's
+//! Broca recorded no refusals, so no refusal reaches the driver's
 //! retry-or-abort decision from this set.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use cortexkit_role_agent_data::ops::{ABORT, ACTIVATE, DESCRIBE, IMPORT};
+use cortexkit_role_agent_data::ops::{ABORT, ACTIVATE, DESCRIBE, DIVERGED, IMPORT, RELEASE};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -46,7 +46,8 @@ use sha2::{Digest, Sha256};
 use crate::log_client::{LogTransport, TransportError};
 use crate::move_driver::{advertised_participant, InvalidFormats};
 use crate::participant_client::{
-    describe_participants, ClientError, ImportReply, ParticipantClient, Request,
+    describe_participants, ClientError, DivergedReply, DivergedState, ImportReply,
+    ParticipantClient, ReleaseReply, ReleaseTarget, Request,
 };
 use crate::participant_discovery::Participant;
 
@@ -59,20 +60,28 @@ const ACTIVATE_REQUEST: &str = "activate-request.json";
 const ACTIVATE_REPLY: &str = "activate-reply.json";
 const ABORT_REQUEST: &str = "abort-request.json";
 const ABORT_REPLY: &str = "abort-reply.json";
+const DIVERGED_REQUEST: &str = "diverged-request.json";
+const DIVERGED_REPLY: &str = "diverged-reply.json";
+const RELEASE_REQUEST: &str = "release-archive-request.json";
+const RELEASE_REPLY: &str = "release-archive-reply.json";
 /// Every sample file, in the order `SHA256SUMS` lists them.
-const FILES: [&str; 7] = [
+const FILES: [&str; 11] = [
     ABORT_REPLY,
     ABORT_REQUEST,
     ACTIVATE_REPLY,
     ACTIVATE_REQUEST,
     DESCRIBE_REPLY,
+    DIVERGED_REPLY,
+    DIVERGED_REQUEST,
     IMPORT_REPLY,
     IMPORT_REQUEST,
+    RELEASE_REPLY,
+    RELEASE_REQUEST,
 ];
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "93434aa963397bb3fa72196cb3ac4c84432a52fbf63ed09e4076706aac9080f6";
+const SUMS_SHA256: &str = "69284763411566916f290116c142c5d4af3acb1f6520d9a6ea12cec96bfa5297";
 // The published checksum list does not cover its README.
-const README_SHA256: &str = "e43aa908ff31afd6235d523074dcf8a7dde43241d966fd5ed5a4fbfa1b4fd0f8";
+const README_SHA256: &str = "8b4a2abdfad641edfa80eead1deeaa719cd028dc35039910eedfc7ca33646a3e";
 
 /// One recorded call: the op, the file holding its `params` and the file
 /// holding its `result`. Broca recorded no `describe` params, because the
@@ -83,11 +92,21 @@ struct Exchange {
     reply: &'static str,
 }
 
-const EXCHANGES: [Exchange; 4] = [
+const EXCHANGES: [Exchange; 6] = [
     Exchange {
         op: DESCRIBE,
         request: None,
         reply: DESCRIBE_REPLY,
+    },
+    Exchange {
+        op: RELEASE,
+        request: Some(RELEASE_REQUEST),
+        reply: RELEASE_REPLY,
+    },
+    Exchange {
+        op: DIVERGED,
+        request: Some(DIVERGED_REQUEST),
+        reply: DIVERGED_REPLY,
     },
     Exchange {
         op: IMPORT,
@@ -110,6 +129,8 @@ const EXCHANGES: [Exchange; 4] = [
 /// `ARCHIVE_CUT`, the aborted restore ran under `ABORTED_RESTORE_CUT` and the
 /// completed one under `RESTORE_CUT`.
 const ARCHIVE_CUT: &str = "0123456789abcdef0123456789abcdef";
+/// The archive file the session was released to, as Broca's README gives it.
+const ARCHIVE: &str = "11112222333344445555666677778888";
 const ABORTED_RESTORE_CUT: &str = "abababababababababababababababab";
 const RESTORE_CUT: &str = "fedcba9876543210fedcba9876543210";
 const SESSION_REF: &str = "f2919beabc5b5545ab022373171709a6";
@@ -380,6 +401,68 @@ async fn broca_archive_samples_describe_archive_and_formats_reach_the_hub_record
     let read_back: crate::hub_moves::Participant = serde_json::from_value(record).unwrap();
     assert_eq!(read_back, advertised, "the entry reads back unchanged");
     assert!(read_back.formats.as_ref().is_some_and(|f| f.valid()));
+}
+
+// An archive saves the agent to a file held by no computer. Broca answers
+// the archive-form release `enforced: true`: the tombstone is written and
+// later local writes are refused.
+#[test]
+fn broca_archive_samples_archive_release_names_the_archive_and_is_enforced() {
+    let samples = load_samples();
+    let Request::Release(release) = request(&samples, RELEASE, RELEASE_REQUEST) else {
+        panic!("{RELEASE_REQUEST}: not a release");
+    };
+    assert_eq!(
+        release.cut_id.as_str(),
+        ARCHIVE_CUT,
+        "{RELEASE_REQUEST}: cutId"
+    );
+    let ReleaseTarget::Archive { archive } = &release.target else {
+        panic!("{RELEASE_REQUEST}: release names no archive: {release:?}");
+    };
+    assert_eq!(archive.as_str(), ARCHIVE, "{RELEASE_REQUEST}: archive");
+    let reply: ReleaseReply = typed(&samples, RELEASE_REPLY);
+    assert!(reply.enforced, "{RELEASE_REPLY}: enforced");
+}
+
+// A restore asks `diverged` before importing: `diverged` carries no
+// `sourceCutId`, since the contract refuses it there. Broca answers `at_cut`
+// on the computer that wrote the archive, which lets the receiver import
+// instead of aborting as diverged.
+#[tokio::test(start_paused = true)]
+async fn broca_archive_samples_restore_diverged_is_at_cut() {
+    let samples = load_samples();
+    let Request::Release(archived) = request(&samples, RELEASE, RELEASE_REQUEST) else {
+        panic!("{RELEASE_REQUEST}: not a release");
+    };
+
+    let Request::Diverged(cut) = request(&samples, DIVERGED, DIVERGED_REQUEST) else {
+        panic!("{DIVERGED_REQUEST}: not a diverged");
+    };
+    assert_ne!(cut.cut_id, archived.cut_id, "the restore has its own cut");
+    assert_eq!(
+        cut.refs, archived.refs,
+        "{DIVERGED_REQUEST}: the archived refs"
+    );
+    assert_eq!(cut.source_cut_id, None, "{DIVERGED_REQUEST}: sourceCutId");
+    let diverged = EXCHANGES
+        .iter()
+        .find(|exchange| exchange.op == DIVERGED)
+        .expect("a diverged exchange");
+    let (participant, _) = sample_participant(&samples, diverged);
+    let reply: DivergedReply = ParticipantClient::new(&participant)
+        .diverged(&cut)
+        .await
+        .unwrap_or_else(|e| panic!("{DIVERGED_REQUEST}: {e:?}"));
+    assert_eq!(reply.refs.len(), 1, "{DIVERGED_REQUEST}: one entry");
+    // `at_cut` is the one state the receiver treats as "no data past the
+    // cut here", so it proceeds to import instead of aborting as diverged.
+    assert_eq!(
+        reply.refs[0].state,
+        DivergedState::AtCut,
+        "{DIVERGED_REQUEST}: state"
+    );
+    assert!(reply.refs[0].reason.is_none(), "{DIVERGED_REQUEST}: reason");
 }
 
 // A restore brings the archived agent back under the restore's own cut.

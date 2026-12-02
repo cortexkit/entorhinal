@@ -1,0 +1,10 @@
+{
+  "archive": "11112222333344445555666677778888",
+  "cutId": "0123456789abcdef0123456789abcdef",
+  "refs": [
+    {
+      "ref": "f2919beabc5b5545ab022373171709a6",
+      "ref_kind": "broca-session"
+    }
+  ]
+}
