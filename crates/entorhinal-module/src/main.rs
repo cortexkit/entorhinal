@@ -1844,13 +1844,8 @@ impl ProjectsHandler {
             request.method.as_str(),
             archive_ops::ARCHIVE_CANCEL | archive_ops::RESTORE_CANCEL
         ) {
-            let admission = self.admission_for(key);
-            refuse_flow_write(&request.method, admission.flow_id.as_deref()).and_then(|_| {
-                Err(HandlerError::new(
-                    "unknown_method",
-                    "archive operation is not served",
-                ))
-            })
+            self.cancel_archive(&request.method, request.params, key, received)
+                .await
         } else if hub_move::WRITES.contains(&request.method.as_str()) {
             self.hub_move_write(&request.method, request.params, key, received)
                 .await
@@ -2133,6 +2128,14 @@ impl ProjectsHandler {
                 "move writes require the asynchronous served path",
             )),
             move_ops::STATUS => self.move_status(request.params),
+            archive_ops::ARCHIVE_STATUS => self.archive_status(
+                request.params,
+                entorhinal_core::move_store::MoveKind::Archive,
+            ),
+            archive_ops::RESTORE_STATUS => self.archive_status(
+                request.params,
+                entorhinal_core::move_store::MoveKind::Restore,
+            ),
             archive_targets::METHOD => self.archive_targets(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
@@ -2918,6 +2921,8 @@ fn manifest() -> ModuleManifest {
             })).chain([
                 (watches::IDENTITY, "Watch process-local fleet identity changes until cancelled or drained."),
                 (watches::WHERE, "Watch process-local agent whereabouts changes until cancelled or drained."),
+                (watches::ARCHIVE, "Watch the current archive state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
+                (watches::RESTORE, "Watch the current restore state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
                 (watches::CATALOG, "Watch pinned catalog status and freshness changes until cancelled or drained."),
                 (watches::SESSIONS, "Watch an agent's session binding changes, including runner moves, until cancelled or drained."),
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
@@ -2941,9 +2946,9 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, "Take a role from Direct with operator confirmation and an idempotent request id.")
             })).chain(std::iter::once(hub_residence::TAKE).map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, "Take an agent held on a removed computer, with Direct operator confirmation.")
-            })).chain([move_admission::MOVE, archive_ops::ARCHIVE, archive_ops::RESTORE].into_iter().map(|method| {
+            })).chain([move_admission::MOVE, archive_ops::ARCHIVE, archive_ops::RESTORE, archive_ops::ARCHIVE_CANCEL, archive_ops::RESTORE_CANCEL].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
-            })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD]).map(|method| {
+            })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD, &archive_ops::ARCHIVE_STATUS, &archive_ops::RESTORE_STATUS]).map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(move_ops::WRITES.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
@@ -3004,6 +3009,8 @@ fn manifest() -> ModuleManifest {
     .operation_delivery(BTreeMap::from([
         (watches::IDENTITY.to_owned(), OperationDelivery::WATCH),
         (watches::WHERE.to_owned(), OperationDelivery::WATCH),
+        (watches::ARCHIVE.to_owned(), OperationDelivery::WATCH),
+        (watches::RESTORE.to_owned(), OperationDelivery::WATCH),
         (watches::CATALOG.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
@@ -3098,6 +3105,10 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.move" => "Admit an idle agent move to a named member, with Direct confirmation, an orchestrator relay or enabled lid-close moves.",
         archive_ops::ARCHIVE => "Admit an archive with Direct confirmation or an orchestrator relay, waiting for a running turn to end.",
         archive_ops::RESTORE => "Restore an archived agent with Direct confirmation or an orchestrator relay.",
+        archive_ops::ARCHIVE_STATUS => "Read the current state of a local archive cut.",
+        archive_ops::RESTORE_STATUS => "Read the current state of a local restore cut.",
+        archive_ops::ARCHIVE_CANCEL => "Cancel a local archive before its residence swap starts, with no confirmation prompt.",
+        archive_ops::RESTORE_CANCEL => "Cancel a local restore before its residence swap starts, with no confirmation prompt.",
         "agent.move_status" => "Read a local move checkpoint, holds, warnings and diagnostics without calling a participant or engram.",
         "agent.move_refs" => "Read the frozen session references carried by a local move, excluding synthetic participant references.",
         "agent.moves" => "Read open local moves followed by the last 32 finished moves, including warnings and diagnostics.",

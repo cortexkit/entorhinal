@@ -11,16 +11,18 @@ use std::{
 };
 
 use async_trait::async_trait;
-use entorhinal_core::SessionChangeKey;
+use entorhinal_core::{move_store::MoveKind, SessionChangeKey};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_client_rs::{HandlerOutcome, RequestCtx};
 use tokio::sync::{broadcast, Notify, Semaphore};
 
-use crate::{HandlerError, ProjectsHandler, RouteKey, WireRequest};
+use crate::{archive_ops, HandlerError, ProjectsHandler, RouteKey, WireRequest};
 
 pub(crate) const IDENTITY: &str = "agent.fleet_identity_watch";
 pub(crate) const WHERE: &str = "agent.where_watch";
+pub(crate) const ARCHIVE: &str = "agent.archive_watch";
+pub(crate) const RESTORE: &str = "agent.restore_watch";
 pub(crate) const CATALOG: &str = "catalog.status_watch";
 pub(crate) const SESSIONS: &str = "agent.sessions_watch";
 const NOTICE_LIMIT: usize = 192 * 1024;
@@ -224,7 +226,7 @@ impl Drop for RouteSlot<'_> {
 pub(super) fn is_watch(method: &str) -> bool {
     matches!(
         method,
-        IDENTITY | WHERE | CATALOG | SESSIONS | crate::role_leases::WATCH
+        IDENTITY | WHERE | ARCHIVE | RESTORE | CATALOG | SESSIONS | crate::role_leases::WATCH
     )
 }
 
@@ -289,6 +291,17 @@ impl ProjectsHandler {
             } else {
                 None
             };
+            let cut = match request.method.as_str() {
+                ARCHIVE | RESTORE => Some((
+                    decode::<archive_ops::StatusRequest>(request.params.clone())?,
+                    if request.method == ARCHIVE {
+                        MoveKind::Archive
+                    } else {
+                        MoveKind::Restore
+                    },
+                )),
+                _ => None,
+            };
             let sessions = if request.method == SESSIONS {
                 Some(decode::<SessionsRequest>(request.params)?)
             } else {
@@ -330,10 +343,10 @@ impl ProjectsHandler {
                 }
                 None => None,
             };
-            if whereabouts.is_some() {
-                let watches = std::sync::Arc::downgrade(&self.watches);
+            if whereabouts.is_some() || cut.is_some() {
+                let watches = Arc::downgrade(&self.watches);
                 self.with_agent_store(|store| {
-                    store.set_where_change_listener(std::sync::Arc::new(move || {
+                    store.set_where_change_listener(Arc::new(move || {
                         if let Some(watches) = watches.upgrade() {
                             watches.resync_all();
                         }
@@ -354,6 +367,8 @@ impl ProjectsHandler {
                         self.where_watch(transport, request).await
                     } else if let Some((request, receiver, initial)) = sessions {
                         self.sessions_watch(transport, request, receiver, initial).await
+                    } else if let Some((request, kind)) = cut {
+                        self.archive_watch(transport, request, kind).await
                     } else {
                         Err(HandlerError::new("unknown_method", "not a watch operation"))
                     }
@@ -364,6 +379,45 @@ impl ProjectsHandler {
         match result {
             Ok(()) => HandlerOutcome::Streamed,
             Err(error) => error.into_outcome(),
+        }
+    }
+
+    /// Stream changed snapshots, not a history. A fast transition such as
+    /// `cancelling` can be coalesced, but a committed terminal state persists
+    /// and is sent even to a watcher that opens after the cut has finished.
+    async fn archive_watch(
+        &self,
+        transport: &impl WatchTransport,
+        request: archive_ops::StatusRequest,
+        kind: MoveKind,
+    ) -> Result<(), HandlerError> {
+        let method = match kind {
+            MoveKind::Archive => ARCHIVE,
+            MoveKind::Restore => RESTORE,
+        };
+        let mut previous = None;
+        loop {
+            // Register before reading, so a commit is either in the snapshot
+            // or prompts the next read, even while the transport is blocked.
+            let changed = self.watches.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let cut = request.cut_id.clone();
+            let status = self
+                .read_blocking(method, move |store| {
+                    archive_ops::read_status(store, kind, &cut)
+                })
+                .await?;
+            if previous.as_ref() != Some(&status) {
+                let body = serde_json::to_vec(&status).map_err(crate::invalid_params)?;
+                transport.emit(body).await?;
+                self.health.watch_notices.fetch_add(1, Ordering::Relaxed);
+                if matches!(status["state"]["kind"].as_str(), Some("done" | "failed")) {
+                    return Ok(());
+                }
+                previous = Some(status);
+            }
+            changed.await;
         }
     }
 

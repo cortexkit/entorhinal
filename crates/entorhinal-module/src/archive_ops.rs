@@ -1,4 +1,4 @@
-//! Admit archive cuts and wait for an existing turn without freezing its runner.
+//! Admit archive and restore cuts, and expose their committed progress.
 
 use super::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
@@ -35,12 +35,27 @@ use tokio::time::{timeout_at, Instant};
 
 pub(super) const ARCHIVE: &str = "agent.archive";
 pub(super) const RESTORE: &str = "agent.restore";
+pub(super) const ARCHIVE_STATUS: &str = "agent.archive_status";
+pub(super) const RESTORE_STATUS: &str = "agent.restore_status";
 pub(super) const ARCHIVE_CANCEL: &str = "agent.archive_cancel";
 pub(super) const RESTORE_CANCEL: &str = "agent.restore_cancel";
 
 const WAIT: &str = "_archive_wait";
 const LIVENESS: &str = "agent.session_liveness";
 type Formats = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StatusRequest {
+    pub(super) cut_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CancelRequest {
+    cut_id: String,
+    request_key: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,7 +175,173 @@ fn restore_location(location: &AgentWhere, archive: &str) -> Result<(), HandlerE
     })
 }
 
+pub(super) fn read_status(
+    store: &RegistryStore,
+    kind: MoveKind,
+    cut_id: &str,
+) -> Result<Value, HandlerError> {
+    let row = store
+        .agent_move(cut_id)?
+        .filter(|row| row.kind == Some(kind))
+        .ok_or_else(|| {
+            HandlerError::new("unknown_cut", "no local cut of this kind has that cut_id")
+        })?;
+    Ok(json!({"cut_id":row.cut_id,"agent_id":row.agent_id,"state":cut_state(&row, kind)}))
+}
+
+fn modules(row: &AgentMove) -> impl Iterator<Item = &str> {
+    row.plan["participants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|participant| participant["module_id"].as_str())
+}
+
+fn cut_state(row: &AgentMove, kind: MoveKind) -> Value {
+    use MoveStep::*;
+
+    let source = &row.plan["_source"];
+    let receiver = &row.plan["_receiver"];
+    let restore = &receiver["restore"];
+    if row.step == Aborted {
+        let step = match kind {
+            MoveKind::Archive => source["failed_step"]
+                .as_str()
+                .or_else(|| row.plan[WAIT]["failed_step"].as_str())
+                .unwrap_or("freezing"),
+            MoveKind::Restore => restore["failed_step"].as_str().unwrap_or("taking_over"),
+        };
+        let code = row.reason.as_deref().unwrap_or("invalid_state");
+        let mut state = json!({"kind":"failed","step":step,"code":code});
+        if let Some(detail) = row.detail.as_ref().filter(|detail| !detail.is_null()) {
+            state["detail"] = detail.clone();
+        }
+        return state;
+    }
+    if row.step.is_terminal() {
+        return json!({"kind":"done"});
+    }
+    if row.abort_requested.is_some() {
+        return json!({"kind":"cancelling"});
+    }
+    match (kind, row.step) {
+        (MoveKind::Archive, WaitingForTurn) => {
+            let mut state = json!({"kind":"waiting_for_turn"});
+            let turn = &row.plan[WAIT]["turn"];
+            for key in ["module", "run_id", "harness", "session"] {
+                if let Some(value) = turn[key].as_str() {
+                    state[key] = json!(value);
+                }
+            }
+            state
+        }
+        (MoveKind::Archive, Preparing) if source["prepared"] == true => {
+            let module = source["pending"]["module_id"]
+                .as_str()
+                .or_else(|| modules(row).next())
+                .unwrap_or("entorhinal");
+            json!({"kind":"saving","module":module})
+        }
+        (MoveKind::Archive, Exported) => json!({"kind":"sealing"}),
+        (MoveKind::Archive, Sealed) => json!({"kind":"writing"}),
+        (MoveKind::Archive, Written) if row.claim_take_body.is_none() => json!({"kind":"written"}),
+        (MoveKind::Archive, Written) => json!({"kind":"moving_location"}),
+        (MoveKind::Archive, LocationMoved | Releasing) => {
+            let waiting_on = modules(row)
+                .filter(|module| source["enforced"].get(*module).is_none())
+                .chain(["engram"])
+                .collect::<Vec<_>>();
+            json!({"kind":"releasing","waiting_on":waiting_on})
+        }
+        (MoveKind::Archive, _) => json!({"kind":"freezing"}),
+        (MoveKind::Restore, PickedUp) if !row.plan["participants"].is_array() => {
+            json!({"kind":"taking_over"})
+        }
+        (MoveKind::Restore, PickedUp) if restore["importing"] != true => {
+            let missing = restore["missing"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            json!({"kind":"checking","missing":missing})
+        }
+        (MoveKind::Restore, PickedUp) => {
+            restore_participant_state(row, "importing", "hub_imported")
+        }
+        (MoveKind::Restore, Imported | Staged) => json!({"kind":"claiming"}),
+        (MoveKind::Restore, Claimed | Activating) => {
+            restore_participant_state(row, "activating", "hub_activated")
+        }
+        (MoveKind::Restore, Activated) => json!({"kind":"releasing","waiting_on":["engram"]}),
+        (MoveKind::Restore, _) => json!({"kind":"taking_over"}),
+    }
+}
+
+fn restore_participant_state(row: &AgentMove, kind: &str, completed: &str) -> Value {
+    let progress = &row.plan["_receiver"];
+    let listed = |list: &Value, module: &str| {
+        list.as_array()
+            .is_some_and(|modules| modules.iter().any(|m| m == module))
+    };
+    let next = modules(row).find(|module| {
+        !listed(&progress["skipped_absent"], module) && !listed(&progress[completed], module)
+    });
+    // After the last participant, entorhinal validates or installs bindings
+    // before checkpointing the next state.
+    let module = progress["pending"]["module"]
+        .as_str()
+        .or(next)
+        .unwrap_or("entorhinal");
+    json!({"kind":kind,"module":module})
+}
+
 impl ProjectsHandler {
+    pub(super) fn archive_status(
+        &self,
+        params: Value,
+        kind: MoveKind,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let request: StatusRequest =
+            serde_json::from_value(params).map_err(super::invalid_params)?;
+        let store = self.with_agent_store(|store| Ok(store.clone()))?;
+        encode_result(read_status(&store, kind, &request.cut_id)?)
+    }
+
+    pub(super) async fn cancel_archive(
+        &self,
+        method: &str,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.archive_admission(method, key).await?;
+        let request: CancelRequest =
+            serde_json::from_value(params).map_err(super::invalid_params)?;
+        if request.request_key.is_empty() {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "request_key must be nonempty",
+            ));
+        }
+        let kind = if method == RESTORE_CANCEL {
+            MoveKind::Restore
+        } else {
+            MoveKind::Archive
+        };
+        let row = self
+            .move_sql(received, move |handler| {
+                handler.with_agent_store(|store| {
+                    store.request_archive_cancel(&request.cut_id, kind, (handler.clock)())
+                })
+            })
+            .await?;
+        if !row.step.is_terminal() {
+            self.start_move_driver();
+            self.move_wake.notify_one();
+            self.move_wake.notify_waiters();
+        }
+        encode_result(json!({"cut_id":row.cut_id,"state":cut_state(&row, kind)}))
+    }
+
     async fn archive_admission(&self, method: &str, key: RouteKey) -> Result<bool, HandlerError> {
         let admission = self.admission_for(key);
         super::refuse_flow_write(method, admission.flow_id.as_deref())?;
@@ -174,7 +355,9 @@ impl ProjectsHandler {
         }
         Err(HandlerError::new(
             "caller_forbidden",
-            if method == RESTORE {
+            if matches!(method, ARCHIVE_CANCEL | RESTORE_CANCEL) {
+                "caller cannot cancel archive or restore cuts"
+            } else if method == RESTORE {
                 "caller cannot restore agents"
             } else {
                 "caller cannot archive agents"
@@ -858,11 +1041,9 @@ async fn wait_tick(
             Ok(Some(delay))
         }
         Err(error) => {
-            // The wait has made no cut or freeze calls, so it has nothing to
-            // unwind before failing. Keep the failed step and peer detail.
-            row.step = MoveStep::Aborted;
-            row.reason = Some(error.code);
-            row.detail = error.detail;
+            // Ask the driver to finish the failure. When saving this request,
+            // keep an operator cancel instead if it reached the store first.
+            row.abort_requested = Some(json!({"reason":error.code,"detail":error.detail}));
             row.plan[WAIT]["failed_step"] = json!("waiting_for_turn");
             worker.save(&mut row, false).await?;
             Ok(None)
@@ -1103,6 +1284,335 @@ mod tests {
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    struct Notices(tokio::sync::mpsc::UnboundedSender<Value>);
+
+    #[async_trait]
+    impl crate::watches::WatchTransport for Notices {
+        async fn emit(&self, body: Vec<u8>) -> Result<(), HandlerError> {
+            self.0.send(serde_json::from_slice(&body).unwrap()).unwrap();
+            Ok(())
+        }
+
+        async fn ended(&self) {
+            std::future::pending().await
+        }
+    }
+
+    async fn waiting_archive(f: &Fixture) -> String {
+        install_observed_claim(&f.handler, &f.agent, HERE);
+        f.bind("s", "runner");
+        f.set_liveness("s", "active");
+        f.runner()
+            .set_busy(AgentRef::new("session", "s"), running("run-one"));
+        f.admit(RELAY).await.unwrap()["cut_id"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    #[tokio::test]
+    async fn archive_progress_watch_tracks_commits_and_a_late_watch_reads_cancelled() {
+        let f = Fixture::new("archive-progress-watch", || 700).await;
+        let cut = waiting_archive(&f).await;
+        let args = json!({"cut_id":cut});
+        let waiting = json!({"cut_id":cut,"agent_id":f.agent,"state":{
+            "kind":"waiting_for_turn","module":"runner","run_id":"run-one","harness":"host","session":"s"
+        }});
+        assert_eq!(
+            result(f.serve(SCOPED, ARCHIVE_STATUS, args.clone()).await),
+            waiting
+        );
+
+        let (send, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        let watch_body = body(crate::watches::ARCHIVE, args.clone());
+        let handler = f.handler.clone();
+        let request = watch_body.clone();
+        let watch =
+            tokio::spawn(
+                async move { handler.serve_watch(&Notices(send), &request, SCOPED).await },
+            );
+        let failed = json!({"cut_id":cut,"agent_id":f.agent,"state":{
+            "kind":"failed","step":"waiting_for_turn","code":"cancelled"
+        }});
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(notices.recv().await.unwrap(), waiting);
+            let mut row = f.store().agent_move(&cut).unwrap().unwrap();
+            row.plan[WAIT]["turn"]["run_id"] = json!("run-two");
+            f.store().update_agent_move(&row).unwrap();
+            let mut changed = waiting;
+            changed["state"]["run_id"] = json!("run-two");
+            assert_eq!(notices.recv().await.unwrap(), changed);
+
+            let reply = result(
+                f.serve(
+                    DIRECT,
+                    ARCHIVE_CANCEL,
+                    json!({"cut_id":cut,"request_key":"cancel"}),
+                )
+                .await,
+            );
+            assert_eq!(reply, json!({"cut_id":cut,"state":{"kind":"cancelling"}}));
+            let mut final_notice = notices.recv().await.unwrap();
+            if final_notice["state"]["kind"] == "cancelling" {
+                final_notice = notices.recv().await.unwrap();
+            }
+            assert_eq!(final_notice, failed);
+            assert!(matches!(watch.await.unwrap(), HandlerOutcome::Streamed));
+            assert!(notices.recv().await.is_none());
+
+            let (send, mut notices) = tokio::sync::mpsc::unbounded_channel();
+            assert!(matches!(
+                f.handler
+                    .serve_watch(&Notices(send), &watch_body, RELAY)
+                    .await,
+                HandlerOutcome::Streamed
+            ));
+            assert_eq!(notices.recv().await.unwrap(), failed);
+            assert!(notices.recv().await.is_none());
+        })
+        .await
+        .expect("watch sends the committed snapshots and ends at failed");
+        f.handler.stop_move_driver().await;
+        let row = f.store().agent_move(&cut).unwrap().unwrap();
+        assert!(row.claim_take_body.is_none());
+        assert!(f.prompt.calls.lock().unwrap().is_empty());
+        assert_eq!(
+            result(
+                f.serve(
+                    RELAY,
+                    ARCHIVE_CANCEL,
+                    json!({"cut_id":cut,"request_key":"again"})
+                )
+                .await
+            ),
+            json!({"cut_id":cut,"state":failed["state"]})
+        );
+        f.handler.stop_move_driver().await;
+    }
+
+    #[tokio::test]
+    async fn archive_progress_kind_and_swap_start_are_strict() {
+        let f = Fixture::new("archive-progress-swap", || 700).await;
+        let cut = waiting_archive(&f).await;
+        let store = f.store();
+        let mut row = store.agent_move(&cut).unwrap().unwrap();
+        row.step = MoveStep::Written;
+        row.claim_take_body = Some(json!({"swap":"started"}));
+        store.checkpoint_agent_move(&row, false).unwrap();
+        let args = json!({"cut_id":cut,"request_key":"cancel"});
+        let status_args = json!({"cut_id":cut});
+        assert_eq!(
+            result(f.serve(RELAY, ARCHIVE_STATUS, status_args.clone()).await)["state"],
+            json!({"kind":"moving_location"})
+        );
+        assert_eq!(
+            code(f.serve(RELAY, ARCHIVE_CANCEL, args.clone()).await),
+            "cancel_too_late"
+        );
+        assert_eq!(
+            code(f.serve(RELAY, RESTORE_CANCEL, args.clone()).await),
+            "unknown_cut"
+        );
+        assert_eq!(
+            code(f.serve(RELAY, RESTORE_STATUS, status_args).await),
+            "unknown_cut"
+        );
+        for key in [ENGRAM, OTHER, AGENT_ROUTE] {
+            assert_eq!(
+                code(f.serve(key, ARCHIVE_CANCEL, args.clone()).await),
+                "caller_forbidden"
+            );
+        }
+        assert!(store
+            .agent_move(&cut)
+            .unwrap()
+            .unwrap()
+            .abort_requested
+            .is_none());
+
+        row.reason = Some("location_moved".into());
+        row.detail = Some(json!({"holder":AWAY}));
+        row.plan["_source"]["failed_step"] = json!("moving_location");
+        row.abort_requested = Some(json!({"reason":row.reason,"detail":row.detail}));
+        store.checkpoint_agent_move(&row, false).unwrap();
+        assert_eq!(
+            cut_state(
+                &store
+                    .request_archive_cancel(&cut, MoveKind::Archive, 900)
+                    .unwrap(),
+                MoveKind::Archive
+            ),
+            json!({"kind":"cancelling"})
+        );
+        row.step = MoveStep::Aborted;
+        store.checkpoint_agent_move(&row, true).unwrap();
+        assert_eq!(
+            result(f.serve(RELAY, ARCHIVE_CANCEL, args).await),
+            json!({"cut_id":cut,"state":{
+                "kind":"failed","step":"moving_location","code":"location_moved","detail":{"holder":AWAY}
+            }})
+        );
+        row.cut_id = "plain-move".into();
+        row.kind = None;
+        row.request_key = None;
+        row.abort_requested = None;
+        row.protection_ticket = None;
+        store.insert_agent_move(&row).unwrap();
+        for method in [ARCHIVE_STATUS, RESTORE_STATUS] {
+            assert_eq!(
+                code(f.serve(RELAY, method, json!({"cut_id":"plain-move"})).await),
+                "unknown_cut"
+            );
+        }
+        for method in [ARCHIVE_CANCEL, RESTORE_CANCEL] {
+            assert_eq!(
+                code(
+                    f.serve(
+                        RELAY,
+                        method,
+                        json!({"cut_id":"plain-move","request_key":"cancel"})
+                    )
+                    .await
+                ),
+                "unknown_cut"
+            );
+        }
+        let (send, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        let request = body(crate::watches::ARCHIVE, json!({"cut_id":"plain-move"}));
+        assert_eq!(
+            code(f.handler.serve_watch(&Notices(send), &request, RELAY).await),
+            "unknown_cut"
+        );
+        assert!(notices.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn restore_progress_watch_ends_at_done_and_cancel_refuses_swap_start() {
+        let f = Fixture::new("restore-progress-watch", || 700).await;
+        let store = f.store();
+        let mut row = crate::session_move::archive_tests::row(
+            "restore",
+            MoveSide::Receiver,
+            Some(MoveKind::Restore),
+            json!({}),
+        );
+        row.agent_id = f.agent.clone();
+        store.insert_agent_move(&row).unwrap();
+        let params = json!({"cut_id":"restore"});
+        assert_eq!(
+            code(f.serve(RELAY, ARCHIVE_STATUS, params.clone()).await),
+            "unknown_cut"
+        );
+        let initial = result(f.serve(RELAY, RESTORE_STATUS, params.clone()).await);
+        assert_eq!(
+            initial,
+            json!({"cut_id":"restore","agent_id":f.agent,"state":{"kind":"taking_over"}})
+        );
+        let (send, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        let handler = f.handler.clone();
+        let request = body(crate::watches::RESTORE, params);
+        let watch =
+            tokio::spawn(async move { handler.serve_watch(&Notices(send), &request, RELAY).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(notices.recv().await.unwrap(), initial);
+            row.plan = json!({"participants":[],"_receiver":{"restore":{"missing":[
+                {"module":"optional","optional":true,"reason":"absent"}
+            ]}}});
+            store.checkpoint_agent_move(&row, false).unwrap();
+            assert_eq!(
+                notices.recv().await.unwrap()["state"],
+                json!({"kind":"checking","missing":[
+                    {"module":"optional","optional":true,"reason":"absent"}
+                ]})
+            );
+
+            row.step = MoveStep::Imported;
+            row.claim_take_body = Some(json!({"swap":"started"}));
+            store.checkpoint_agent_move(&row, false).unwrap();
+            assert_eq!(
+                notices.recv().await.unwrap()["state"],
+                json!({"kind":"claiming"})
+            );
+            let args = json!({"cut_id":"restore","request_key":"cancel"});
+            assert_eq!(
+                code(f.serve(RELAY, RESTORE_CANCEL, args.clone()).await),
+                "cancel_too_late"
+            );
+            row.step = MoveStep::Done;
+            store.checkpoint_agent_move(&row, false).unwrap();
+            assert_eq!(
+                notices.recv().await.unwrap()["state"],
+                json!({"kind":"done"})
+            );
+            assert!(matches!(watch.await.unwrap(), HandlerOutcome::Streamed));
+            assert!(notices.recv().await.is_none());
+            assert_eq!(
+                code(f.serve(RELAY, RESTORE_CANCEL, args).await),
+                "cancel_too_late"
+            );
+        })
+        .await
+        .expect("watch sends restore status and ends at done");
+    }
+
+    #[tokio::test]
+    async fn restore_progress_cancel_wins_against_stale_swap_and_replays_while_cancelling() {
+        let f = Fixture::new("restore-progress-cancel", || 700).await;
+        let store = f.store();
+        let mut row = crate::session_move::archive_tests::row(
+            "restore",
+            MoveSide::Receiver,
+            Some(MoveKind::Restore),
+            json!({}),
+        );
+        row.agent_id = f.agent.clone();
+        store.insert_agent_move(&row).unwrap();
+        store
+            .request_archive_cancel("restore", MoveKind::Restore, 701)
+            .unwrap();
+        row.claim_take_body = Some(json!({"swap":"attempt"}));
+        let saved = store.checkpoint_agent_move(&row, false).unwrap();
+        assert!(saved.claim_take_body.is_none());
+        assert_eq!(saved.abort_requested.unwrap()["reason"], "operator");
+
+        let reply = result(
+            f.serve(
+                RELAY,
+                RESTORE_CANCEL,
+                json!({"cut_id":"restore","request_key":"again"}),
+            )
+            .await,
+        );
+        assert_eq!(
+            reply,
+            json!({"cut_id":"restore","state":{"kind":"cancelling"}})
+        );
+        let (send, mut notices) = tokio::sync::mpsc::unbounded_channel();
+        let request = body(crate::watches::RESTORE, json!({"cut_id":"restore"}));
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            f.handler.serve_watch(&Notices(send), &request, RELAY),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(outcome, HandlerOutcome::Streamed));
+        let mut final_notice = notices.recv().await.unwrap();
+        if final_notice["state"]["kind"] == "cancelling" {
+            final_notice = notices.recv().await.unwrap();
+        }
+        assert_eq!(
+            final_notice["state"],
+            json!({"kind":"failed","step":"taking_over","code":"cancelled"})
+        );
+        assert!(store
+            .agent_move("restore")
+            .unwrap()
+            .unwrap()
+            .claim_take_body
+            .is_none());
+        f.handler.stop_move_driver().await;
     }
 
     fn running(run_id: &str) -> BusyRef {

@@ -872,6 +872,14 @@ Rules are in [agent-move-contract.md](agent-move-contract.md); the guide is
 | `agent.move_abort {cut_id, request_key}` | mutate | Direct with operator confirmation; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
 | `agent.set_lid_close_moves {enabled, request_key}` | mutate | Direct with operator confirmation | Allow or deny engram's lid-close moves on this machine. |
 
+## Archive and restore progress
+
+| Operation | Kind | Who | What it does |
+|---|---|---|---|
+| `agent.archive_status {cut_id}`, `agent.restore_status {cut_id}` | query | any | Read `{cut_id, agent_id, state}` for a local cut of the named kind. A missing cut, move cut, or cut of the other kind refuses `unknown_cut`. |
+| `agent.archive_watch {cut_id}`, `agent.restore_watch {cut_id}` | watch | any | Send the current status first, then changed snapshots, and end after `done` or `failed`. Fast transitions such as `cancelling` can be coalesced; a terminal status is still sent, even when the watch starts after the cut finished. |
+| `agent.archive_cancel {cut_id, request_key}`, `agent.restore_cancel {cut_id, request_key}` | mutate | Direct or orchestrator outside a flow; no confirmation prompt | Return `{cut_id, state}`. Cancel before the residence swap starts or refuse `cancel_too_late`. An already cancelling or failed cut returns its current state, including when a competing residence write won the swap. A missing or wrong-kind cut refuses `unknown_cut`. `request_key` is required but replay uses the cut's state. |
+
 ## Shared identity log
 
 Rules are in [hub-log-contract.md](hub-log-contract.md); the guide
