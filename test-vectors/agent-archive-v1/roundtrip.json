@@ -281,11 +281,11 @@
       "name": "Archive me",
       "participants": [
         {
-          "format": "entorhinal",
+          "format": "session-bindings/v2",
           "module": "entorhinal"
         },
         {
-          "format": "optional",
+          "format": "test/v1",
           "module": "optional"
         },
         {
@@ -317,6 +317,9 @@
       "agentId": "agent_0000000000000042",
       "participants": [
         {
+          "formats": {
+            "session-bindings": "session-bindings/v2"
+          },
           "module": "entorhinal",
           "optional": false,
           "refs": [
@@ -327,6 +330,9 @@
           ]
         },
         {
+          "formats": {
+            "agent": "test/v1"
+          },
           "module": "optional",
           "optional": true,
           "refs": [

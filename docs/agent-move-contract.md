@@ -599,3 +599,47 @@ Tests: `export_reads_every_binding_with_its_history_under_the_open_source_move`,
 `activation_keeps_an_existing_local_binding_and_its_history`,
 `activation_downgrades_a_colliding_row_to_a_placeholder_and_still_activates`,
 `session_bindings_stream_golden_round_trip`.
+
+## 12. Archive and restore
+
+An archive keeps the agent's identity but replaces its computer residence with
+an engram archive file. `agent.archive` runs on the current holder. It waits
+for the agent to be idle, freezes and exports its participants, and seals the
+cut with a restore plan. The plan records the frozen refs and the write formats
+from live participant descriptions. A prepared item that does not match its
+declared format fails the archive with `archive_format_unconfirmed`. Entorhinal
+writes `session-bindings/v2` for archives and reads both v1 and v2; ordinary
+moves still write v1 when no binding names a data holder. The package closure
+uses `package-closure/v1` for both. After engram
+confirms the file is written, the source compares and swaps the residence to
+the archived holder and only then releases the source participants.
+
+`agent.restore` runs on the intended holder and requires that the requested
+file is still the agent's archived residence. It opens a distinct restore cut,
+verifies the sealed plan, and checks live participant support for the plan's
+ref kinds and formats before importing. A missing or incompatible required
+participant stops the restore; an incompatible optional participant is skipped.
+Once imports are staged, the receiver compares and swaps the archived residence
+to a claim for itself, then activates the imports. Two receivers racing for
+the same archive cannot both claim it.
+
+Both operations return a local `{cut_id}`. Status, watch and cancel
+are listed in the [module surface](module-surface.md#archive-and-restore).
+Cancellation is allowed before the residence write intent is saved. After
+that, the driver must settle the write before completing or undoing the cut.
+Each join or rejoin starts a distinct membership episode for that computer.
+After the episode changes, the driver will not send the old intent. If a
+leader read still shows the unchanged predecessor, restore can checkpoint a
+claim for the new episode. Archive instead fails with `membership_changed`:
+the new episode does not own the original computer claim. A matching landed
+write lets the cut continue; an inconclusive read leaves the cut on hold.
+If the door cannot report the outcome of an accepted archive save, the source
+keeps polling and reports a `writing` state with `hold: {op, code}`. The cut
+can still be cancelled until the residence write intent is saved.
+An optional `protection: {ticket}` is for the engram file operation, not a
+location credential; it is not returned in progress or refusal diagnostics.
+`agent.archive_targets` is advice from cached member records, not authorization
+or a substitute for restore's live checks.
+
+Read the [hub contract](hub-log-contract.md#what-is-shared) before writing an
+archive or restore claim on a mixed-version fleet.

@@ -261,6 +261,13 @@ impl From<cortexkit_role_agent_data::describe::Formats> for Formats {
 }
 
 impl Formats {
+    pub(super) fn can_read(declaration: Option<&Self>, written: Option<&str>) -> bool {
+        match (declaration, written) {
+            (Some(declaration), Some(written)) => declaration.reads.iter().any(|r| r == written),
+            _ => false,
+        }
+    }
+
     pub(super) fn valid(&self) -> bool {
         fn valid_token(token: &str) -> bool {
             (1..=128).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())

@@ -17,7 +17,7 @@ use crate::{
     HandlerError, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
-    describe::{DescribeReply, Store},
+    describe::{DescribeReply, Formats, Store},
     refs::Ref,
     release::ReleaseRequest,
     request::CutRequest,
@@ -39,7 +39,7 @@ use std::{
 use tokio::time::{Duration, Instant};
 
 const KIND: &str = "package-closure";
-const FORMAT: &str = "package-closure/v1";
+pub(crate) const FORMAT: &str = "package-closure/v1";
 const STREAM: &str = "reserved:entorhinal";
 #[cfg(test)]
 pub(crate) fn stream_bytes(text: &str) -> Result<Vec<u8>, HandlerError> {
@@ -262,6 +262,10 @@ impl CatalogMove {
                     .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
             return Ok(serde_json::to_value(
                 DescribeReply::new(vec![KIND.into()], vec![Store::new(FORMAT, "agent")], false)
+                    .with_formats(Formats::new(
+                        [(KIND.into(), FORMAT.into())].into(),
+                        vec![FORMAT.into()],
+                    ))
                     .with_archive(true),
             )
             .unwrap());

@@ -1093,10 +1093,28 @@ impl Receiver {
                     let reply = client
                         .import(&self.data_request(row, p)?)
                         .await
-                        .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
-                    progress.record_drops(&p.module_id, &reply);
-                    if progress.hub_items.is_some() || row.kind == Some(MoveKind::Restore) {
-                        progress.hub_imported.push(p.module_id.clone());
+                        .map_err(|e| Failure::participant(&p.module_id, &pending.op, e));
+                    match reply {
+                        Ok(reply) => {
+                            progress.record_drops(&p.module_id, &reply);
+                            if progress.hub_items.is_some() || row.kind == Some(MoveKind::Restore) {
+                                progress.hub_imported.push(p.module_id.clone());
+                            }
+                        }
+                        Err(failure) => {
+                            if failure.reason.is_none() {
+                                return Err(failure);
+                            }
+                            // A terminal import refusal settles the pending call,
+                            // so cleanup need not replay it before aborting staging.
+                            progress.pending = None;
+                            self.save(row, progress).await?;
+                            return if row.abort_requested.is_some() {
+                                Ok(())
+                            } else {
+                                Err(failure)
+                            };
+                        }
                     }
                 }
                 "agent_data.diverged" => {

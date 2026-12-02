@@ -229,6 +229,14 @@ impl Request {
             | Self::Release(request) => &request.cut_id,
         }
     }
+
+    fn is_archive_protection_call(&self) -> bool {
+        match self {
+            Self::Seal(request) => request.archive.is_some(),
+            Self::Takeover(request) => request.archive.is_some(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +452,30 @@ pub(crate) enum DoorError {
 }
 
 impl DoorError {
+    fn redact_protection_refusal(self) -> Self {
+        match self {
+            // Only these fixed reason tokens are diagnostic data, never the
+            // peer's text or arbitrary detail, which may echo the ticket.
+            Self::Refused { code, detail, .. } => {
+                let detail = detail.as_ref().and_then(|detail| {
+                    match (code.as_str(), detail["reason"].as_str()) {
+                        (
+                            "archive_unreadable",
+                            Some(reason @ ("account" | "damaged" | "password")),
+                        ) => Some(serde_json::json!({"reason":reason})),
+                        _ => None,
+                    }
+                });
+                Self::Refused {
+                    code,
+                    detail,
+                    message: None,
+                }
+            }
+            other => other,
+        }
+    }
+
     // A cloud outage or handoff_not_covered refusal leaves the cut active, so
     // the move driver can retry without discarding the move.
     pub(crate) fn retryable(&self) -> bool {
@@ -485,7 +517,16 @@ impl DoorClient {
     }
 
     async fn once<T: DeserializeOwned>(&self, request: &Request) -> Result<T, DoorError> {
-        let transport = self.connector.connect().await.map_err(map_transport)?;
+        let protected = request.is_archive_protection_call();
+        let refusal = |error| {
+            let error = map_transport(error);
+            if protected {
+                error.redact_protection_refusal()
+            } else {
+                error
+            }
+        };
+        let transport = self.connector.connect().await.map_err(refusal)?;
         let mut params =
             serde_json::to_value(request).map_err(|e| DoorError::InvalidReply(e.to_string()))?;
         params
@@ -495,10 +536,16 @@ impl DoorClient {
         let bytes = transport
             .call(request.op(), params)
             .await
-            .map_err(map_transport)?;
+            .map_err(refusal)?;
         serde_json::from_slice::<Envelope<T>>(&bytes)
             .map(|reply| reply.result)
-            .map_err(|error| DoorError::InvalidReply(error.to_string()))
+            .map_err(|error| {
+                DoorError::InvalidReply(if protected {
+                    "invalid reply to archive protection call".into()
+                } else {
+                    error.to_string()
+                })
+            })
     }
 
     async fn reconcile(&self, cut_id: &str) -> Result<(), DoorError> {

@@ -243,7 +243,18 @@ fn cut_state(row: &AgentMove, kind: MoveKind) -> Value {
             json!({"kind":"saving","module":module})
         }
         (MoveKind::Archive, Exported) => json!({"kind":"sealing"}),
-        (MoveKind::Archive, Sealed) => json!({"kind":"writing"}),
+        (MoveKind::Archive, Sealed) => {
+            let mut state = json!({"kind":"writing"});
+            if let Some(code) = row
+                .hold
+                .as_ref()
+                .filter(|hold| hold["op"] == "cut.status")
+                .and_then(|hold| hold["code"].as_str())
+            {
+                state["hold"] = json!({"op":"cut.status","code":code});
+            }
+            state
+        }
         (MoveKind::Archive, Written) if row.claim_take_body.is_none() => json!({"kind":"written"}),
         (MoveKind::Archive, Written) => json!({"kind":"moving_location"}),
         (MoveKind::Archive, LocationMoved | Releasing) => {
@@ -372,7 +383,7 @@ impl ProjectsHandler {
     ) -> Result<(Snapshot, Vec<PlannedParticipant>), HandlerError> {
         let hub = self.residence().filter(|_| self.hub_backend_selected());
         let id = agent_id.to_owned();
-        let (agent, own, location, refs, digest, formats) = self
+        let (agent, own, location, refs, digest) = self
             .move_sql(received, move |handler| {
                 if handler
                     .with_store(|store| store.hub_move_held(handler.hub_move_clock_ms(store)?))?
@@ -394,23 +405,10 @@ impl ProjectsHandler {
                     hub.with_context(|context| store.hub_agent_where(&id, context))
                 })?)?;
                 let own = hub.move_box().to_owned();
-                let (refs, pins, node) = handler.with_store(|store| {
-                    let node = hub
-                        .cached_members(store)
-                        .and_then(|members| members.into_iter().find(|(member, _)| member == &own))
-                        .and_then(|(_, episode)| hub.cached_node(store, &own, episode));
-                    Ok((store.agent_bound_refs(&id)?, store.catalog_pins(&id)?, node))
+                let (refs, pins) = handler.with_store(|store| {
+                    Ok((store.agent_bound_refs(&id)?, store.catalog_pins(&id)?))
                 })?;
-                let formats: Formats = node
-                    .into_iter()
-                    .flat_map(|node| node.participants)
-                    .filter_map(|p| {
-                        p.formats
-                            .filter(|f| !f.writes.is_empty())
-                            .map(|f| (p.module, f.writes))
-                    })
-                    .collect();
-                Ok((agent, own, location, refs, pin_digest(&pins)?, formats))
+                Ok((agent, own, location, refs, pin_digest(&pins)?))
             })
             .await?;
 
@@ -437,6 +435,21 @@ impl ProjectsHandler {
                 detail: Some(json!({"module":p.client.module_id})),
             });
         }
+        let formats: Formats = plan
+            .iter()
+            .filter_map(|p| {
+                let formats = crate::hub_moves::Formats::from(p.description.formats.clone()?);
+                if !formats.valid() {
+                    return None;
+                }
+                let writes: BTreeMap<_, _> = formats
+                    .writes
+                    .into_iter()
+                    .filter(|(kind, _)| p.refs.iter().any(|r| r.ref_kind == *kind))
+                    .collect();
+                (!writes.is_empty()).then(|| (p.client.module_id.clone(), writes))
+            })
+            .collect();
         let participants = freeze_participants(&plan);
         let label = ArchiveLabel {
             agent_id: agent.agent_id,
@@ -1768,7 +1781,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_admission_freezes_published_formats_and_keeps_ticket_out_of_views() {
+    async fn archive_admission_freezes_live_formats_and_keeps_ticket_out_of_views() {
         let f = Fixture::new("archive-row", || 700).await;
         install_observed_claim(&f.handler, &f.agent, HERE);
         f.store()
@@ -1785,6 +1798,21 @@ mod tests {
                 "formats":{"writes":{"session-bindings":"bindings/1","package-closure":"pins/1"},"reads":[]}},
             {"module":"runner","optional":false,"ref_kinds":["agent","session"],"formats":{"writes":{},"reads":[]}}
         ]})).await;
+        f.discovery.participants["entorhinal"].set_formats(
+            cortexkit_role_agent_data::describe::Formats::new(
+                [
+                    (SESSION_BINDINGS_KIND.into(), "bindings/2".into()),
+                    (PACKAGE_CLOSURE_KIND.into(), "pins/2".into()),
+                ]
+                .into(),
+                vec!["bindings/2".into(), "pins/2".into()],
+            ),
+        );
+        f.runner()
+            .set_formats(cortexkit_role_agent_data::describe::Formats::new(
+                [("agent".into(), "runner/1".into())].into(),
+                vec!["runner/1".into()],
+            ));
         // Keep the served driver waiting so this test can inspect admission
         // independently of the seal's later ticket cleanup.
         f.runner()
@@ -1813,7 +1841,7 @@ mod tests {
         );
         assert_eq!(
             row.plan["formats"],
-            json!({"entorhinal":{"session-bindings":"bindings/1","package-closure":"pins/1"}})
+            json!({"entorhinal":{"session-bindings":"bindings/2"},"runner":{"agent":"runner/1"}})
         );
         let mut label = row.plan["label"].clone();
         let fingerprint = label
@@ -1829,8 +1857,8 @@ mod tests {
         assert_eq!(
             label,
             json!({"agentId":f.agent,"name":"Archive me","computerName":"Studio","participants":[
-                {"module":"entorhinal","format":"bindings/1"},
-                {"module":"runner","format":"runner"},
+                {"module":"entorhinal","format":"bindings/2"},
+                {"module":"runner","format":"runner/1"},
             ]})
         );
         let serialized = serde_json::to_string(&row).unwrap();

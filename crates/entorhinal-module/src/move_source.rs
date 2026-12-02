@@ -17,6 +17,7 @@ use crate::{
         AgentRef, ClientError, CutRequest, ParticipantClient, Refs, ReleaseRequest,
     },
     participant_discovery::Participant,
+    session_move::restore_plan::{PLAN_FORMAT, PLAN_KIND},
     HandlerError,
 };
 use cortexkit_role_agent_data::{
@@ -356,13 +357,21 @@ impl Failure {
     }
 
     fn archive_retryable(&self, busy_retry: bool) -> bool {
+        if self.op == "cut.status" {
+            // A poll refusal is not a failed save job. Engram only proves the
+            // accepted cut is gone when it explicitly returns not_found.
+            return self.code != "not_found";
+        }
         if self.contract_violation || self.malformed_reply {
             return false;
         }
         self.unknown
             || self.op == "store"
             || (self.op == "archive.swap"
-                && !matches!(self.code.as_str(), "location_moved" | "record_invalid"))
+                && !matches!(
+                    self.code.as_str(),
+                    "location_moved" | "membership_changed" | "record_invalid"
+                ))
             || if self.module.is_some() {
                 match self.action() {
                     Some(DriverAction::Retry | DriverAction::RetryWithinStep) => true,
@@ -622,11 +631,7 @@ impl Source {
                 error.module.as_deref().unwrap_or("engram"),
                 &error.op,
                 &error.code,
-                if row.kind == Some(MoveKind::Archive) && error.op == "cut.seal" {
-                    None
-                } else {
-                    error.message()
-                },
+                error.message(),
             );
         }
         let busy_retry = !error.contract_violation
@@ -749,12 +754,16 @@ impl Source {
     ) -> Result<Option<Duration>, HandlerError> {
         // After sending a swap, an ambiguous error is not permission to undo
         // the participants. Only a proven loss can still enter cleanup.
-        let swap_unsettled = row.claim_take_body.is_some() && error.code != "location_moved";
+        let swap_unsettled = row.claim_take_body.is_some()
+            && !matches!(error.code.as_str(), "location_moved" | "membership_changed");
         let delay = if aborting
             || !row.before_boundary()
             || swap_unsettled
             || error.archive_retryable(busy_retry)
         {
+            if error.op == "cut.status" {
+                row.hold = Some(json!({"code":error.code,"op":error.op}));
+            }
             self.retry(row, plan, aborting)
         } else {
             if error.op == "cut.seal" && error.refused() && row.step == Step::Exported {
@@ -904,6 +913,39 @@ impl Source {
                     return Err(failure);
                 }
             };
+            if row.kind == Some(MoveKind::Archive) {
+                let declared = |kind: &str| {
+                    plan.formats
+                        .as_ref()
+                        .and_then(|formats| formats[&participant.module_id][kind].as_str())
+                };
+                let unconfirmed = participant
+                    .refs
+                    .iter()
+                    .map(|r| r.ref_kind.as_str())
+                    .find(|kind| declared(kind).is_none())
+                    .or_else(|| {
+                        reply.items.iter().find_map(|item| {
+                            let format = if participant.module_id == "entorhinal"
+                                && item.ref_kind == PLAN_KIND
+                            {
+                                Some(PLAN_FORMAT)
+                            } else {
+                                declared(&item.ref_kind)
+                            };
+                            (format != Some(item.format.as_str())).then_some(item.ref_kind.as_str())
+                        })
+                    });
+                if let Some(kind) = unconfirmed {
+                    // The participant answered and may be frozen. Cleanup can
+                    // abort it without replaying the completed prepare call.
+                    plan.source.pending = None;
+                    let mut failure =
+                        Failure::new("agent_data.prepare", "archive_format_unconfirmed");
+                    failure.detail = json!({"module_id":participant.module_id,"ref_kind":kind});
+                    return Err(failure);
+                }
+            }
             participant.external = reply
                 .external
                 .into_iter()
@@ -1133,15 +1175,13 @@ impl Source {
                     .door
                     .status(&self.door_cut())
                     .await
-                    .map_err(|e| Failure::door("cut.status", e))?;
+                    .map_err(|e| Failure::new("cut.status", e.code()))?;
                 let Some(progress) = status.archive else {
-                    return Err(Failure::new("archive.write", "door_protocol"));
+                    return Err(Failure::new("cut.status", "door_protocol"));
                 };
                 match (progress.state, status.state) {
-                    (_, SealState::Aborted) => {
-                        return Err(Failure::new("archive.write", "aborted"))
-                    }
                     (ArchiveWriteState::Writing, SealState::Pending) => {
+                        row.hold = None;
                         let delay = self.retry(row, plan, false);
                         self.save(row, plan, false).await?;
                         return Ok(delay.min(POLL));
@@ -1165,7 +1205,7 @@ impl Source {
                         failure.refuse(None);
                         return Err(failure);
                     }
-                    _ => return Err(Failure::new("archive.write", "door_protocol")),
+                    _ => return Err(Failure::new("cut.status", "door_protocol")),
                 }
             }
             Step::Written => self.swap_to_archive(row, plan).await?,
@@ -2118,6 +2158,7 @@ mod tests {
             {"module_id":"first","refs":[{"ref_kind":"agent","ref":row.agent_id}],"external":[]},
             {"module_id":"busy","refs":[{"ref_kind":"agent","ref":row.agent_id}],"external":[]},
         ]);
+        row.plan["formats"] = json!({"first":{"agent":"test/v1"},"busy":{"agent":"test/v1"}});
         f.store_archive(row);
 
         for attempt in 1..=8 {

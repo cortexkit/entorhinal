@@ -81,7 +81,8 @@ pub(crate) struct PlanRef {
 
 /// The members of an archive checkpoint's plan the restore plan is built
 /// from. `formats` is keyed by module id, then ref kind, and is written by
-/// archive admission from this computer's published participant formats.
+/// archive admission from the participants' live descriptions. The source
+/// checks the prepared items against those declarations before sealing.
 #[derive(Deserialize)]
 struct ArchivePlan {
     participants: Vec<MoveParticipant>,

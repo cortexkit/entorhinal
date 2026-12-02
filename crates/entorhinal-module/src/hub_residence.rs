@@ -37,7 +37,7 @@ mod role_control;
 mod targets;
 #[cfg(test)]
 mod tests;
-pub(super) use moves::{Position as MovePosition, Transfer as MoveTransfer};
+pub(super) use moves::{Position as MovePosition, RestoreTransfer, Transfer as MoveTransfer};
 use role_control::role_key_name;
 #[cfg(test)]
 pub(super) use tests::{install_observed_archive, install_observed_claim, install_observed_node};

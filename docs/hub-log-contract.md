@@ -50,14 +50,18 @@ unchanged encoding and signing input. An unknown holder kind or invalid archive
 fails closed on that key as `claim_integrity_failed`; older builds do the same
 for the `archive` holder.
 
-The `archive` holder and the `archived` location status are read-only. The
-archive flow, which will write this record without changing agent identity, is
-not built yet. A hub switch carries an existing signed archive record forward
-byte for byte, just as it carries a computer claim. Do not create an archive
-record until all computers and location consumers (including Prefrontal, the
-phone and the desktop) accept the new status. A reader rejects replacements
-of a known archive until restore support is built; all
-computers must accept the restore transition before any computer writes it.
+`agent.archive` writes the archive holder by compare-and-swap against the
+source's computer claim after engram reports that the file is written. The
+location then reads `archived`; the agent identity does not change.
+`agent.restore` compares against the archived claim and writes a computer
+claim at the next generation. The new holder and episode must match the
+current member that signs the restore claim. See [Archive and restore](agent-move-contract.md#12-archive-and-restore).
+
+A hub switch carries an existing signed archive record forward byte for byte,
+just as it carries a computer claim. Do not create an archive record until all
+computers and location consumers (including Prefrontal, the phone and the
+desktop) accept the new status. All computers must accept the restore transition
+before any computer writes it.
 A lost archive does not make an agent eligible for `agent.take`; retire the
 agent instead.
 

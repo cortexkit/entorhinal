@@ -17,6 +17,16 @@ pub(crate) struct Transfer {
     body: Record,
 }
 
+pub(crate) enum RestoreTransfer {
+    Landed(u64),
+    Replan(Value),
+}
+
+enum ExpiredWrite {
+    Landed(u64),
+    Predecessor,
+}
+
 fn location_moved(current: &Record) -> HandlerError {
     let mut error = HandlerError::new("location_moved", "the agent's residence changed");
     error.detail = Some(json!({"holder":current.holder.computer()}));
@@ -422,20 +432,27 @@ impl Residence {
         {
             return Err(bad_record("invalid archive swap intent"));
         }
-        let result = if self.backend.writer_episode(Instant::now() + BUDGET).await? == writer_ep {
-            self.write_step(
+        if self.backend.writer_episode(Instant::now() + BUDGET).await? != writer_ep {
+            return match self.settle_expired_write(agent, expected, writer_ep, &intent, |previous| {
+                previous.holder.computer() == Some(self.box_id.as_str())
+                    && previous.holder_ep == writer_ep
+            }).await? {
+                ExpiredWrite::Landed(revision) => Ok(revision),
+                ExpiredWrite::Predecessor => Err(HandlerError::new(
+                    "membership_changed",
+                    "the archive was not installed and the current episode does not hold the predecessor",
+                )),
+            };
+        }
+        let result = self
+            .write_step(
                 cut,
                 intent
                     .clone()
                     .step("archive.transfer", key(agent), expected),
                 Some(writer_ep),
             )
-            .await
-        } else {
-            // A computer that has rejoined cannot send a write authorized
-            // before it rejoined. Only an observed outcome can settle it now.
-            Err(self.not_ready())
-        };
+            .await;
         let Err(error) = &result else { return result };
         let Some((current, revision)) = self.move_residence(agent).await? else {
             return result;
@@ -518,7 +535,8 @@ impl Residence {
         cut: &str,
         expected: u64,
         body: &Value,
-    ) -> Result<u64, HandlerError> {
+        archive: &str,
+    ) -> Result<RestoreTransfer, HandlerError> {
         let intent = Record::deserialize(body).map_err(crate::invalid_params)?;
         if intent.holder.computer() != Some(self.box_id.as_str())
             || intent.writer != self.box_id
@@ -528,24 +546,39 @@ impl Residence {
         {
             return Err(bad_record("invalid restore claim intent"));
         }
-        let result =
-            if self.backend.writer_episode(Instant::now() + BUDGET).await? == intent.holder_ep {
-                self.write_step(
-                    cut,
-                    intent.clone().step("archive.restore", key(agent), expected),
-                    Some(intent.holder_ep),
-                )
-                .await
-            } else {
-                Err(self.not_ready())
+        let writer_ep = self.backend.writer_episode(Instant::now() + BUDGET).await?;
+        if writer_ep != intent.holder_ep {
+            return match self
+                .settle_expired_write(agent, expected, intent.holder_ep, &intent, |previous| {
+                    previous.holder.archive_id() == Some(archive)
+                        && previous.cut_id.as_deref() == Some(archive)
+                })
+                .await?
+            {
+                ExpiredWrite::Landed(revision) => Ok(RestoreTransfer::Landed(revision)),
+                ExpiredWrite::Predecessor => {
+                    let mut replacement = intent;
+                    replacement.holder_ep = writer_ep;
+                    Ok(RestoreTransfer::Replan(json!(replacement)))
+                }
             };
-        let Err(error) = &result else { return result };
+        }
+        let result = self
+            .write_step(
+                cut,
+                intent.clone().step("archive.restore", key(agent), expected),
+                Some(writer_ep),
+            )
+            .await;
+        let Err(error) = &result else {
+            return result.map(RestoreTransfer::Landed);
+        };
         let Some((current, revision)) = self.move_residence(agent).await? else {
-            return result;
+            return result.map(RestoreTransfer::Landed);
         };
         if revision > expected && current.gen == intent.gen {
             return if json!(current) == *body {
-                Ok(revision)
+                Ok(RestoreTransfer::Landed(revision))
             } else {
                 Err(location_moved(&current))
             };
@@ -555,7 +588,48 @@ impl Residence {
         if error.code == "hub_write_superseded" && revision > expected {
             return Err(location_moved(&current));
         }
-        result
+        result.map(RestoreTransfer::Landed)
+    }
+
+    async fn settle_expired_write(
+        &self,
+        agent: &str,
+        expected: u64,
+        episode: u64,
+        intent: &Record,
+        is_predecessor: impl FnOnce(&Record) -> bool,
+    ) -> Result<ExpiredWrite, HandlerError> {
+        let deadline = Instant::now() + BUDGET;
+        let key = key(agent);
+        let entry = self
+            .backend
+            .kv_fence_entry(&key, deadline)
+            .await?
+            .ok_or_else(|| self.not_ready())?;
+        let bytes = entry.value.ok_or_else(|| self.not_ready())?;
+        check_kv_size(&key, bytes.len())?;
+        let accepted = self.backend.verify(&key, &bytes, deadline).await?;
+        let record: Record =
+            serde_json::from_value(accepted.body).map_err(crate::invalid_params)?;
+        let header = accepted.record.header();
+        if header.kind != "residence" || header.writer != record.writer {
+            return Err(self.not_ready());
+        }
+        if entry.revision == expected
+            && record.gen.checked_add(1) == Some(intent.gen)
+            && is_predecessor(&record)
+        {
+            return Ok(ExpiredWrite::Predecessor);
+        }
+        if entry.revision > expected
+            && header.writer_ep == episode
+            && json!(record) == json!(intent)
+        {
+            return Ok(ExpiredWrite::Landed(entry.revision));
+        }
+        // The last value cannot prove what happened if the predecessor is gone
+        // and the saved intent is not there either.
+        Err(self.not_ready())
     }
 
     pub(crate) async fn write_move(
@@ -601,15 +675,22 @@ impl Residence {
             Payload::Delete => Value::Null,
         };
         let digest = hub_write::params_digest(&step.name, &json!([step.key, step.expected, body]))?;
-        let request_key = format!("{}:{id}:{}", step.name, step.expected);
+        let writer_ep = match writer_ep {
+            Some(episode) => episode,
+            None => self.backend.writer_episode(Instant::now() + BUDGET).await?,
+        };
+        let request_key = if step.name == "archive.restore" {
+            // A fenced replan keeps the predecessor revision but must not
+            // replay the lower-level attempt belonging to the closed episode.
+            format!("{}:{id}:{}:{writer_ep}", step.name, step.expected)
+        } else {
+            format!("{}:{id}:{}", step.name, step.expected)
+        };
         let request = hub_write::Request {
             request_key: &request_key,
             params_digest: &digest,
             writer: &self.box_id,
-            writer_ep: match writer_ep {
-                Some(episode) => episode,
-                None => self.backend.writer_episode(Instant::now() + BUDGET).await?,
-            },
+            writer_ep,
         };
         let result = self
             .backend
