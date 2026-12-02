@@ -1,0 +1,72 @@
+[
+  {
+    "name": "diverged-at-cut",
+    "reply": {
+      "result": {
+        "refs": [
+          {
+            "state": "at_cut"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.diverged",
+      "params": {
+        "cutId": "abababababababababababababababab",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "import",
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "digest": "1aa7d4ae2379235aa26778e42946ec45dc4ff8f400e946aa1a7cdada1ae2cf8c",
+            "endOffset": 1351,
+            "sessionRef": "066c6fcd71c9b537acba2f344878cbf4"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.import",
+      "params": {
+        "cutId": "abababababababababababababababab",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "ffffffffffffffffffffffffffffffff"
+      }
+    }
+  },
+  {
+    "name": "activate-flows-wait-for-approval",
+    "reply": {
+      "result": {}
+    },
+    "request": {
+      "method": "agent_data.activate",
+      "params": {
+        "cutId": "abababababababababababababababab",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "ffffffffffffffffffffffffffffffff"
+      }
+    }
+  }
+]

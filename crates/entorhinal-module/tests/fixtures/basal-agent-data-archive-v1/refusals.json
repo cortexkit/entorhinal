@@ -1,0 +1,22 @@
+[
+  {
+    "error": {
+      "code": "invalid_request",
+      "message": "sourceCutId is not allowed on agent_data.prepare"
+    },
+    "name": "prepare-with-source-cut-id",
+    "request": {
+      "method": "agent_data.prepare",
+      "params": {
+        "cutId": "abababababababababababababababab",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ],
+        "sourceCutId": "ffffffffffffffffffffffffffffffff"
+      }
+    }
+  }
+]

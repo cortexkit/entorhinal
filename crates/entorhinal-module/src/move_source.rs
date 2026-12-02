@@ -2058,6 +2058,55 @@ mod tests {
         }
     }
 
+    // Basal answers its release to an archive file `{"enforced": true}`, and
+    // the same again when the release is repeated: from then on it holds the
+    // agent's flows and refuses changes to them. Fed through the source's
+    // release the same way as Occipital's reply above, each must be recorded
+    // as true for the module that answered it; the other participant answers
+    // false so the recorded value is shown to come from each reply. The
+    // samples' checksums are pinned in `two_machine_acceptance`'s
+    // `basal_archive_samples`.
+    #[tokio::test]
+    async fn basal_archive_samples_release_enforcement_is_recorded() {
+        let name = "tests/fixtures/basal-agent-data-archive-v1/source-archive.json";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let samples: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{name}: {e}")))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for exchange in ["release-archive", "release-archive-repeat"] {
+            let sample = samples
+                .iter()
+                .find(|s| s["name"] == exchange)
+                .unwrap_or_else(|| panic!("{name}[{exchange}]: missing"));
+            assert_eq!(
+                sample["request"]["method"], "agent_data.release",
+                "{name}[{exchange}]"
+            );
+            assert!(
+                sample["request"]["params"].get("archive").is_some(),
+                "{name}[{exchange}]: releases to an archive"
+            );
+            let reply = sample["reply"]["result"].clone();
+            assert_eq!(reply, json!({"enforced": true}), "{name}[{exchange}]");
+            let (f, a, b, seen) = release_fixture(false).await;
+            a.script("agent_data.release", ParticipantEffect::Reply(reply));
+            b.set_enforced(false);
+            let mut row = f.row();
+            let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
+            let observed = Some((seen.body.participant_plan(), seen.revision));
+            // Both releases are sent before the hub write, which this fixture
+            // has no hub for.
+            let error = f
+                .source()
+                .release(&mut row, &mut plan, observed, Some(&seen))
+                .await;
+            assert_eq!(error.err().unwrap().code, "hub_not_ready", "{exchange}");
+            let saved: Plan = serde_json::from_value(f.row().plan).unwrap();
+            assert_eq!(saved.source.enforced.get("a"), Some(&true), "{exchange}");
+            assert_eq!(saved.source.enforced.get("b"), Some(&false), "{exchange}");
+        }
+    }
+
     // AFT answers its release to an archive file `{"enforced": false}`: it
     // records the release but does not yet refuse later local writes. Fed
     // through the source's release the same way as Occipital's reply above,

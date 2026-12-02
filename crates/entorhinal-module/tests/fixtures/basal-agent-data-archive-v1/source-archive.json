@@ -1,0 +1,131 @@
+[
+  {
+    "name": "describe",
+    "reply": {
+      "result": {
+        "archive": true,
+        "external": false,
+        "formats": {
+          "reads": [
+            "basal-flows/1"
+          ],
+          "writes": {
+            "agent": "basal-flows/1"
+          }
+        },
+        "ref_kinds": [
+          "agent"
+        ],
+        "stores": [
+          {
+            "name": "basal-flows",
+            "sync_class": "agent"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.describe",
+      "params": {}
+    }
+  },
+  {
+    "name": "prepare",
+    "reply": {
+      "result": {
+        "external": [],
+        "items": [
+          {
+            "digest": "1aa7d4ae2379235aa26778e42946ec45dc4ff8f400e946aa1a7cdada1ae2cf8c",
+            "endOffset": 1351,
+            "format": "basal-flows/1",
+            "frozen": true,
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent",
+            "sessionRef": "066c6fcd71c9b537acba2f344878cbf4",
+            "stream": "reserved:basal"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.prepare",
+      "params": {
+        "cutId": "ffffffffffffffffffffffffffffffff",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "export",
+    "reply": {
+      "result": {
+        "items": [
+          {
+            "endOffset": 1351,
+            "sessionRef": "066c6fcd71c9b537acba2f344878cbf4"
+          }
+        ]
+      }
+    },
+    "request": {
+      "method": "agent_data.export",
+      "params": {
+        "cutId": "ffffffffffffffffffffffffffffffff",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "release-archive",
+    "reply": {
+      "result": {
+        "enforced": true
+      }
+    },
+    "request": {
+      "method": "agent_data.release",
+      "params": {
+        "archive": "fedcba9876543210fedcba9876543210",
+        "cutId": "ffffffffffffffffffffffffffffffff",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "release-archive-repeat",
+    "reply": {
+      "result": {
+        "enforced": true
+      }
+    },
+    "request": {
+      "method": "agent_data.release",
+      "params": {
+        "archive": "fedcba9876543210fedcba9876543210",
+        "cutId": "ffffffffffffffffffffffffffffffff",
+        "refs": [
+          {
+            "ref": "agent_0123456789abcdef",
+            "ref_kind": "agent"
+          }
+        ]
+      }
+    }
+  }
+]
