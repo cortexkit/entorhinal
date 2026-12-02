@@ -114,6 +114,15 @@ impl ChatFixture {
     /// reference that was never opened here, through the move receiver's own
     /// activation checkpoint, which writes a binding with no host session.
     fn carry_in(&self, agent_id: &str, session_ref: &str) {
+        self.carry_in_bindings(agent_id, session_ref, &[]);
+    }
+
+    fn carry_in_bindings(
+        &self,
+        agent_id: &str,
+        session_ref: &str,
+        carried: &[entorhinal_core::session_carry::CarriedBinding],
+    ) {
         let refs = [MoveRef {
             ref_kind: "broca-session".into(),
             reference: session_ref.into(),
@@ -151,7 +160,9 @@ impl ChatFixture {
         let mut activated = row;
         activated.step = MoveStep::Activated;
         activated.activated_at_ms = Some(700);
-        store.activate_agent_move(&activated, &refs).unwrap();
+        store
+            .activate_agent_move_carrying(&activated, &refs, carried)
+            .unwrap();
     }
 
     /// One served request and its reply, in the `agent-sessions-v1` record
@@ -207,6 +218,36 @@ fn sessions(result: &Value) -> Vec<(&str, &str, Option<&str>)> {
             )
         })
         .collect()
+}
+
+#[tokio::test]
+async fn registry_review_retired_chat_carried_with_host_metadata_was_not_opened_here() {
+    let f = ChatFixture::new("retired-chats-carried-host").await;
+    f.create(CARRIED, "Carried");
+    f.create(RETIRED, "Retired survivor");
+    let carried = entorhinal_core::session_carry::CarriedBinding {
+        ref_kind: "broca-session".into(),
+        session_ref: "carried-ref".into(),
+        runner: Some("broca".into()),
+        harness: Some("broca".into()),
+        session_id: Some("source-host-id".into()),
+        project_root: PROJECT_ROOT.into(),
+        registered_by: "host".into(),
+        registered_at_ms: 500,
+        ended_at_ms: None,
+        network_history: vec![],
+        held_on: None,
+    };
+    f.carry_in_bindings(CARRIED, "carried-ref", &[carried]);
+    f.merge(CARRIED, RETIRED);
+    f.retire(RETIRED);
+
+    let page = f.mc(&mut vec![], json!({})).await;
+    let chat = &page["chats"][0];
+    assert_eq!(chat["retired_agent_id"], RETIRED);
+    assert_eq!(chat["ref"], "carried-ref");
+    assert_eq!(chat["opened_here"], false);
+    assert!(chat["harness"].is_null() && chat["session"].is_null());
 }
 
 #[tokio::test]

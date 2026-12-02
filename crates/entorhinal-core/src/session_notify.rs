@@ -13,7 +13,14 @@ pub struct SessionChangeKey {
     pub session_id: String,
 }
 
-type Listener = Arc<dyn Fn(Vec<SessionChangeKey>) + Send + Sync>;
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionChanges {
+    pub keys: Vec<SessionChangeKey>,
+    /// A binding without a host key changed, so deltas cannot describe it.
+    pub resync_agent: Option<String>,
+}
+
+type Listener = Arc<dyn Fn(SessionChanges) + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub(crate) struct SessionNotifications(Arc<Mutex<Option<Listener>>>);
@@ -105,13 +112,21 @@ impl RegistryStore {
         *self.session_notifications.0.lock().unwrap() = Some(listener);
     }
 
-    pub(crate) fn notify_session_changes(&self, mut keys: Vec<SessionChangeKey>) {
+    pub(crate) fn notify_session_changes(&self, keys: Vec<SessionChangeKey>) {
+        self.notify_session_batch(keys, None);
+    }
+
+    pub(crate) fn notify_session_batch(
+        &self,
+        mut keys: Vec<SessionChangeKey>,
+        resync_agent: Option<String>,
+    ) {
         keys.sort();
         keys.dedup();
-        if !keys.is_empty() {
+        if !keys.is_empty() || resync_agent.is_some() {
             let listener = self.session_notifications.0.lock().unwrap().clone();
             if let Some(listener) = listener {
-                listener(keys);
+                listener(SessionChanges { keys, resync_agent });
             }
         }
     }

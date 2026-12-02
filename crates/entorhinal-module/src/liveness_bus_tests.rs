@@ -264,6 +264,37 @@ fn liveness_bus_old_key_delete_keeps_session_rewritten_under_new_key() {
     assert!(matches!(state.read(&session), Read::Idle));
 }
 
+#[test]
+fn registry_review_liveness_reassigned_key_keeps_surviving_alias() {
+    let mut state = LivenessState::default();
+    reconcile(&mut state);
+    let original = SessionKey::new("broca", "6162");
+    let second = SessionKey::new("broca", "ab");
+    // The old raw key of "6162" is also the new hex key of "ab".
+    for (key, value) in [("broca.36313632", "active"), ("broca.6162", "idle")] {
+        state.bus.apply(put(key, "broca", "6162", value)).unwrap();
+    }
+    assert!(matches!(state.read(&original), Read::Idle));
+    state
+        .bus
+        .apply(put("broca.6162", "broca", "ab", "idle"))
+        .unwrap();
+
+    assert!(matches!(state.read(&second), Read::Idle));
+    assert!(matches!(state.read(&original), Read::Active));
+
+    state
+        .bus
+        .apply(put("other", "broca", "6162", "idle"))
+        .unwrap();
+    assert!(matches!(state.read(&original), Read::Idle));
+    assert_eq!(
+        state.bus.apply(Update::Delete("other".into())).unwrap(),
+        None
+    );
+    assert!(matches!(state.read(&original), Read::Active));
+}
+
 #[derive(Debug, PartialEq)]
 enum Event {
     Open,
@@ -633,4 +664,54 @@ async fn liveness_bus_upkeep_stamps_only_observed_authoritative_deletes() {
     assert_eq!(ended("s1"), Some(NOW));
     f.handler.stop_liveness_bus().await;
     f.handler.stop_session_upkeep().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn registry_review_liveness_delete_does_not_end_same_tick_reregistration() {
+    use crate::sessions::tests::{provider, registration, result, Fixture, EXECUTIVE};
+    let f = Fixture::new("bus-reregister", true);
+    f.providers(
+        provider(crate::WRITER_MODULE),
+        provider(crate::WRITER_MODULE),
+    );
+    let agent = f.create("Reopened");
+    let params = registration(&agent, "ref", "broca", "chat");
+    result(f.register(EXECUTIVE, params.clone()).await);
+    result(
+        f.register(EXECUTIVE, registration(&agent, "ref2", "broca", "chat2"))
+            .await,
+    );
+
+    let mut control = start(&f.handler);
+    control.event(Event::Open).await;
+    control.ready().await;
+    control
+        .apply(put("opaque", "broca", "chat", "active"))
+        .await;
+    control
+        .apply(put("other", "broca", "chat2", "active"))
+        .await;
+    control.complete(marker()).await;
+    control.apply(Update::Delete("opaque".into())).await;
+    control.apply(Update::Delete("other".into())).await;
+
+    // Cover both fences independently: the registration supersedes the first
+    // delete without a liveness PUT; the PUT cancels the other without a write.
+    result(f.register(EXECUTIVE, params).await);
+    control
+        .apply(put("other", "broca", "chat2", "active"))
+        .await;
+    let done = f.handler.session_upkeep.stamps_done.notified();
+    tokio::pin!(done);
+    done.as_mut().enable();
+    f.handler.start_session_upkeep();
+    done.await;
+    f.handler.stop_session_upkeep().await;
+    f.handler.stop_liveness_bus().await;
+
+    let page = f
+        .handler
+        .with_store(|store| Ok(store.agent_sessions_filtered(&agent, None, 10, true)?))
+        .unwrap();
+    assert_eq!(page.sessions.len(), 2, "both reopened chats are still open");
 }

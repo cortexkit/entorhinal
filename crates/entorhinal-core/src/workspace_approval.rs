@@ -29,9 +29,6 @@ BEGIN
 END;
 "#;
 
-pub(crate) const V37_WORKSPACE_VOLUME_UUID: &str =
-    "ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;";
-
 pub const APPROVE: &str = "approve_workspace_root";
 pub const UNAPPROVE: &str = "unapprove_workspace_root";
 pub(crate) const UPDATE_IDENTITY: &str = "update_workspace_root_approval_identity";

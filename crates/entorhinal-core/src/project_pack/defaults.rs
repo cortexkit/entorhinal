@@ -13,18 +13,29 @@ pub struct DefaultRequest {
     pub project_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeedProject {
     pub project_id: String,
     pub project_name: String,
     pub domain: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DefaultTarget {
     pub project: SeedProject,
     pub registry_url: String,
     pub pack_name: String,
+}
+
+pub struct PackSeedAttempt {
+    pub plan_json: String,
+    pub progress: Vec<PackSeedProgress>,
+}
+
+pub struct PackSeedProgress {
+    pub row_index: usize,
+    /// The commit generation, or `None` if the project already had a pack.
+    pub generation: Option<i64>,
 }
 
 pub enum DefaultPrecheck {
@@ -69,6 +80,77 @@ fn target(conn: &Connection, id: &str) -> Result<DefaultTarget, RegistryError> {
 }
 
 impl RegistryStore {
+    pub fn pack_seed_attempt(
+        &self,
+        key: &str,
+        digest: &str,
+    ) -> Result<Option<PackSeedAttempt>, RegistryError> {
+        self.read(|conn| {
+            let plan_json = conn.query_row(
+                "SELECT plan_json FROM pack_seed_attempt WHERE request_key=?1 AND plan_digest=?2",
+                [key, digest],
+                |row| row.get(0),
+            ).optional()?;
+            let Some(plan_json) = plan_json else {
+                return Ok(None);
+            };
+            let progress = conn
+                .prepare(
+                    "SELECT row_index,generation FROM pack_seed_progress
+                 WHERE request_key=?1 AND plan_digest=?2 ORDER BY row_index",
+                )?
+                .query_map([key, digest], |row| {
+                    let index: i64 = row.get(0)?;
+                    Ok(PackSeedProgress {
+                        row_index: usize::try_from(index)
+                            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, index))?,
+                        generation: row.get(1)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(Some(PackSeedAttempt {
+                plan_json,
+                progress,
+            }))
+        })
+    }
+
+    pub fn begin_pack_seed_attempt(
+        &self,
+        key: &str,
+        digest: &str,
+        plan_json: &str,
+    ) -> Result<(), RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO pack_seed_attempt VALUES(?1,?2,?3)",
+                    [key, digest, plan_json],
+                )?;
+                Ok(())
+            })
+            .map_err(RegistryError::Store)
+    }
+
+    pub fn record_pack_seed_progress(
+        &self,
+        key: &str,
+        digest: &str,
+        progress: PackSeedProgress,
+    ) -> Result<(), RegistryError> {
+        let index = i64::try_from(progress.row_index)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        self.db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO pack_seed_progress VALUES(?1,?2,?3,?4)",
+                    params![key, digest, index, progress.generation],
+                )?;
+                Ok(())
+            })
+            .map_err(RegistryError::Store)
+    }
+
     pub fn project_default_target(&self, id: &str) -> Result<DefaultTarget, RegistryError> {
         self.read(|conn| Ok(target(conn, id)))?
     }

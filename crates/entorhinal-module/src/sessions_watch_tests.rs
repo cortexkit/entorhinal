@@ -70,6 +70,51 @@ async fn sessions_watch_other_agents_and_noop_writes_emit_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn registry_review_sessions_watch_reports_placeholder_move_import() {
+    use entorhinal_core::{
+        move_record::MoveRef,
+        move_store::{AgentMove, MoveSide, MoveStep},
+    };
+    let f = seeded("sessions-watch-placeholder").await;
+    let (sink, mut receiver) = Sink::new();
+    let body = request(SESSIONS, json!({"agent_id":HEAD}));
+    let watch = f.handler.serve_watch(&sink, &body, READER);
+    tokio::pin!(watch);
+    pending(watch.as_mut()).await;
+    assert_eq!(notice(&mut receiver)["sessions"], json!([]));
+
+    let refs = [MoveRef {
+        ref_kind: "broca-session".into(),
+        reference: "moved-in".into(),
+    }];
+    let mut row = AgentMove {
+        agent_id: HEAD.into(),
+        step: MoveStep::Activating,
+        ..crate::session_move::archive_tests::row(
+            "cut-placeholder",
+            MoveSide::Receiver,
+            None,
+            json!({}),
+        )
+    };
+    let db = store(&f);
+    db.insert_agent_move(&row).unwrap();
+    row.step = MoveStep::Activated;
+    row.activated_at_ms = Some(701);
+    db.activate_agent_move(&row, &refs).unwrap();
+    assert_eq!(listed(&f, false)[0]["ref"], "moved-in");
+
+    debounce(watch.as_mut()).await;
+    let notified = receiver.try_recv().is_ok();
+    sink.cancel.send_replace(true);
+    assert!(matches!(watch.await, HandlerOutcome::Streamed));
+    assert!(
+        notified,
+        "move activation added a binding without any watch notice"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn sessions_watch_rekeys_rebinds_reopens_and_prunes() {
     let f = seeded("sessions-watch-lifecycle").await;
     register(&f, HEAD, "old", "broca", "old", "runner");
@@ -112,11 +157,12 @@ async fn sessions_watch_rekeys_rebinds_reopens_and_prunes() {
     debounce(watch.as_mut()).await;
     assert!(notice(&mut receiver)["sessions"][0]["ended_at_ms"].is_null());
     store(&f)
-        .stamp_gone_sessions(&[entorhinal_core::GoneSession {
+        .stamp_gone_sessions([entorhinal_core::GoneSession {
             harness: "opencode2".into(),
             session_id: "new".into(),
             runner: None,
             ended_at_ms: 702,
+            registration_revision: RegistryStore::session_registration_revision(),
         }])
         .unwrap();
     debounce(watch.as_mut()).await;

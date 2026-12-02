@@ -256,7 +256,18 @@ impl ProjectsHandler {
         key: RouteKey,
         received: tokio::time::Instant,
     ) -> Result<ConfirmationGuard, HandlerError> {
-        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        let guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        self.confirm_agent_batch_with_guard(summary, key, received, guard)
+            .await
+    }
+
+    pub(super) async fn confirm_agent_batch_with_guard(
+        &self,
+        summary: &str,
+        key: RouteKey,
+        received: tokio::time::Instant,
+        mut guard: ConfirmationGuard,
+    ) -> Result<ConfirmationGuard, HandlerError> {
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }

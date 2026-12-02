@@ -11,7 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use entorhinal_core::{move_store::MoveKind, SessionChangeKey};
+use entorhinal_core::{move_store::MoveKind, SessionChanges};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_client_rs::{HandlerOutcome, RequestCtx};
@@ -51,7 +51,7 @@ pub(crate) struct Watches {
     changed: Notify,
     catalog: Mutex<CatalogHistory>,
     catalog_changed: Notify,
-    sessions_changed: broadcast::Sender<Arc<Vec<SessionChangeKey>>>,
+    sessions_changed: broadcast::Sender<Arc<SessionChanges>>,
     /// The fleet at the newest journal generation any identity watch asked
     /// for, shared by every identity watch. The lock is held across a build,
     /// so watches woken by one commit wait for a single build.
@@ -686,22 +686,22 @@ impl ProjectsHandler {
         &self,
         transport: &impl WatchTransport,
         request: SessionsRequest,
-        mut receiver: broadcast::Receiver<Arc<Vec<SessionChangeKey>>>,
+        mut receiver: broadcast::Receiver<Arc<SessionChanges>>,
         initial: Value,
     ) -> Result<(), HandlerError> {
         let truncated = json!({"kind":"resync","truncated":true});
         self.notice(transport, initial, truncated.clone()).await?;
         loop {
             let mut keys = BTreeSet::new();
-            let mut lagged = false;
-            while keys.is_empty() && !lagged {
+            let mut resync = false;
+            while keys.is_empty() && !resync {
                 #[cfg(test)]
                 self.health.watch_waiting.notify_waiters();
                 session_keys(
                     receiver.recv().await,
                     &request.agent_id,
                     &mut keys,
-                    &mut lagged,
+                    &mut resync,
                 )?;
             }
             let ceiling = tokio::time::sleep(CEILING);
@@ -713,13 +713,13 @@ impl ProjectsHandler {
                     _ = &mut ceiling => break,
                     _ = &mut quiet => break,
                     batch = receiver.recv() => {
-                        if session_keys(batch, &request.agent_id, &mut keys, &mut lagged)? {
+                        if session_keys(batch, &request.agent_id, &mut keys, &mut resync)? {
                             quiet.as_mut().reset(tokio::time::Instant::now() + QUIET);
                         }
                     }
                 }
             }
-            if lagged {
+            if resync {
                 self.notice(
                     transport,
                     self.sessions_resync(&request).await?,
@@ -761,22 +761,23 @@ impl ProjectsHandler {
 }
 
 fn session_keys(
-    batch: Result<Arc<Vec<SessionChangeKey>>, broadcast::error::RecvError>,
+    batch: Result<Arc<SessionChanges>, broadcast::error::RecvError>,
     agent: &str,
     keys: &mut BTreeSet<(String, String)>,
-    lagged: &mut bool,
+    resync: &mut bool,
 ) -> Result<bool, HandlerError> {
     match batch {
         Ok(batch) => {
-            let mut relevant = false;
-            for key in batch.iter().filter(|key| key.agent_id == agent) {
+            let mut relevant = batch.resync_agent.as_deref() == Some(agent);
+            *resync |= relevant;
+            for key in batch.keys.iter().filter(|key| key.agent_id == agent) {
                 relevant = true;
                 keys.insert((key.harness.clone(), key.session_id.clone()));
             }
             Ok(relevant)
         }
         Err(broadcast::error::RecvError::Lagged(_)) => {
-            *lagged = true;
+            *resync = true;
             Ok(true)
         }
         Err(broadcast::error::RecvError::Closed) => Err(HandlerError::new(

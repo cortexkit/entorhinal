@@ -462,3 +462,90 @@ async fn catalog_defaults_seed_previews_and_prompts_once_for_shared_writes() {
     assert!(summaries[0].contains("Served project"));
     assert!(store.verify().unwrap().ok);
 }
+
+#[tokio::test]
+async fn registry_review_seed_packs_replays_committed_batch() {
+    let fake = FakeRegistry::start().await;
+    let pack = serve_packs(&fake);
+    let confirmer = Arc::new(Approve {
+        summaries: Default::default(),
+    });
+    let mut f = Fixture::with_confirmer("defaults-seed-retry", confirmer.clone()).await;
+    let store = trust_fixture(&mut f, &fake);
+    vector_reply(&fake, "two_domains");
+    poll(&f, &store).await.unwrap();
+    domain(&f, "served-project", DOMAIN).await;
+    let preview = f.success(DIRECT, PREVIEW_SEED, json!({})).await;
+    let params = json!({"request_key":"seed-retry","plan_digest":preview["plan_digest"]});
+    let first = f.success(DIRECT, SEED, params.clone()).await;
+    assert_eq!(store.project_pack("served-project").unwrap()["pack"], pack);
+    let retry = f.success(DIRECT, SEED, params).await;
+    assert_eq!(retry, first);
+    assert_eq!(confirmer.summaries.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn registry_review_seed_packs_resumes_after_a_row_commits_before_its_checkpoint() {
+    let fake = FakeRegistry::start().await;
+    let pack = serve_packs(&fake);
+    let confirmer = Arc::new(Approve {
+        summaries: Default::default(),
+    });
+    let mut f = Fixture::with_confirmer("defaults-seed-restart", confirmer.clone()).await;
+    let store = trust_fixture(&mut f, &fake);
+    vector_reply(&fake, "two_domains");
+    poll(&f, &store).await.unwrap();
+    add_project(&f, "a-first", "First project");
+    add_project(&f, "b-existing", "Project set independently");
+    let ids = ["a-first", "b-existing", "served-project"];
+    for id in ids {
+        domain(&f, id, DOMAIN).await;
+    }
+    let preview = f.success(DIRECT, PREVIEW_SEED, json!({})).await;
+    let digest = preview["plan_digest"].as_str().unwrap();
+    let key = "interrupted-seed";
+    let ready = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| json!([index, store.project_default_target(id).unwrap(), pack]))
+        .collect::<Vec<_>>();
+    let plan = json!({"rows":preview["projects"], "ready":ready});
+    store
+        .begin_pack_seed_attempt(key, digest, &plan.to_string())
+        .unwrap();
+
+    // The first shared write landed, but the process never recorded progress.
+    let entry = sha256_hex(json!([key, digest, ids[0]]).to_string());
+    f.success(
+        CORE,
+        SET_DEFAULT,
+        json!({"request_key":format!("pack-seed:{entry}"),"project_id":ids[0]}),
+    )
+    .await;
+    store
+        .with_principal("direct")
+        .set_project_pack_for_test(json!({"op":"project_pack.set",
+        "project_id":ids[1],"pack":pack,"set_at_ms":650,"set_by":"direct"}))
+        .unwrap();
+    let before = store.generation().unwrap();
+    drop(store);
+    drop(f.handler.store.lock().unwrap().take());
+    let reopened = RegistryStore::open(&f.descriptor).unwrap();
+    *f.handler.store.lock().unwrap() = Some(reopened.clone());
+
+    let params = json!({"request_key":key,"plan_digest":digest});
+    let report = f.success(DIRECT, SEED, params.clone()).await;
+    let rows = report["projects"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["set", "skipped", "set"]
+    );
+    assert_eq!(rows[1]["reason"], "pack_already_set");
+    assert_eq!(reopened.project_pack(ids[1]).unwrap()["pack"], pack);
+    assert_eq!(reopened.project_pack(ids[2]).unwrap()["pack"], pack);
+    assert_eq!(reopened.generation().unwrap(), before + 1);
+    assert_eq!(f.success(DIRECT, SEED, params).await, report);
+    assert!(confirmer.summaries.lock().unwrap().is_empty());
+}

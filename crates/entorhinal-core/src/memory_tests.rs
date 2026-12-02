@@ -58,14 +58,16 @@ impl Fixture {
         self.root.join("checkout").to_string_lossy().into()
     }
     fn approval(&self, op: &str, request: Value) -> PlacementConfirmation {
-        let AgentPrecheck::Ready(summary) = self
+        let approval = match self
             .store
             .precheck_agent_confirmation(op, request, 700)
             .unwrap()
-        else {
-            panic!("expected confirmation")
+        {
+            AgentPrecheck::Placement(plan) => OperatorApproval::for_placement(plan),
+            AgentPrecheck::Ready(summary) => OperatorApproval::new(summary),
+            _ => panic!("expected confirmation"),
         };
-        PlacementConfirmation::Approved(OperatorApproval::new(summary))
+        PlacementConfirmation::Approved(approval)
     }
     fn set(&self, req: SetWorkspaceDocumentRequest) -> WorkspaceDocument {
         let approval = self.approval("workspace.set_document", json!(req));

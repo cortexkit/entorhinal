@@ -66,6 +66,7 @@ impl NamespaceMove {
 #[derive(Debug, Clone)]
 pub(crate) struct Carry {
     project_id: String,
+    source_workspace: Option<String>,
     workspace_id: String,
     moves: Vec<NamespaceMove>,
 }
@@ -127,6 +128,7 @@ pub(crate) fn plan_carry(
     }
     Ok(Carry {
         project_id: project_id.into(),
+        source_workspace: placement_of(conn, project_id)?,
         workspace_id: workspace_id.into(),
         moves,
     })
@@ -270,8 +272,7 @@ fn apply_moves(
     Ok(entries)
 }
 
-/// The operator prompt for a carry, built by one function for both the
-/// precheck and the re-check under the writer lock: `move <project> to
+/// The operator prompt for a carry: `move <project> to
 /// <workspace>: <names>`, names in agent id order, one clause per project in
 /// project id order, joined by `; `. Data is Debug-escaped like every other
 /// operator summary. Names that don't fit the prompt limit are counted in a
@@ -331,6 +332,41 @@ fn stale() -> AgentMutationError {
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacementPlan {
+    pub summary: String,
+    pub(super) fingerprint: String,
+}
+
+fn fingerprint(carries: &[&Carry]) -> String {
+    let placement = carries
+        .iter()
+        .map(|carry| {
+            let moves = carry
+                .moves
+                .iter()
+                .map(|planned| {
+                    json!([
+                        planned.row.agent_id,
+                        planned.row.workspace_id,
+                        planned.claim,
+                        planned.target
+                    ])
+                })
+                .collect::<Vec<_>>();
+            json!([
+                carry.project_id,
+                carry.source_workspace,
+                carry.workspace_id,
+                moves
+            ])
+        })
+        .collect::<Vec<_>>();
+    blake3::hash(json!(placement).to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
 impl JournalWriter<'_> {
     /// Admit a placement change's carries before anything is written: the
     /// switchover must have happened, every moving name must be free in its
@@ -354,10 +390,23 @@ impl JournalWriter<'_> {
             .iter()
             .filter(|carry| !carry.moves.is_empty())
             .collect::<Vec<_>>();
+        let approval = match &self.confirmation {
+            PlacementConfirmation::Approved(approval) => Some(approval),
+            _ => None,
+        };
+        let approved_fingerprint = approval.and_then(OperatorApproval::placement_fingerprint);
         if carrying.is_empty() && domain.is_none() {
-            return Ok(());
+            return if approved_fingerprint.is_some() {
+                Err(stale())
+            } else {
+                Ok(())
+            };
         }
         carrying.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+        let fingerprint = fingerprint(&carrying);
+        if approved_fingerprint.is_some_and(|approved| approved != fingerprint) {
+            return Err(stale());
+        }
         if !carrying.is_empty() {
             require_cutover(conn)?;
         }
@@ -366,7 +415,13 @@ impl JournalWriter<'_> {
             .flat_map(|carry| &carry.moves)
             .collect::<Vec<_>>();
         moves.sort_by(|a, b| a.row.agent_id.cmp(&b.row.agent_id));
-        check_names(conn, &moves)?;
+        check_names(conn, &moves).map_err(|error| {
+            if approved_fingerprint.is_some() && error.code == "name_conflict" {
+                stale()
+            } else {
+                error
+            }
+        })?;
         let domain_change = domain.is_some();
         let summary = match (carrying.is_empty(), domain) {
             (true, Some(domain)) => domain,
@@ -380,7 +435,10 @@ impl JournalWriter<'_> {
             ));
         }
         if let Some(probe) = self.probe {
-            *probe.borrow_mut() = Some(summary);
+            *probe.borrow_mut() = Some(PlacementPlan {
+                summary,
+                fingerprint,
+            });
             return Ok(());
         }
         match &self.confirmation {
@@ -388,7 +446,11 @@ impl JournalWriter<'_> {
                 Err(stale())
             }
             PlacementConfirmation::NotRequired => Ok(()),
-            PlacementConfirmation::Approved(approval) if approval.approves(&summary) => Ok(()),
+            PlacementConfirmation::Approved(approval)
+                if approved_fingerprint.is_some() && approval.approves(&summary) =>
+            {
+                Ok(())
+            }
             PlacementConfirmation::Approved(_) | PlacementConfirmation::NoPrompt => Err(stale()),
         }
     }
@@ -1119,15 +1181,13 @@ mod tests {
                 .unwrap(),
             AgentPrecheck::NoPrompt
         ));
-        let summary = match precheck(
-            json!({"projectId":"P","workspaceId":"W2","requestKey":"move"}),
-        )
-        .unwrap()
+        let plan = match precheck(json!({"projectId":"P","workspaceId":"W2","requestKey":"move"}))
+            .unwrap()
         {
-            AgentPrecheck::Ready(summary) => summary,
+            AgentPrecheck::Placement(plan) => plan,
             _ => panic!("a carrying move asks the operator"),
         };
-        assert_eq!(summary, r#"move "P" to "W2": "Ada", "Linus""#);
+        assert_eq!(plan.summary, r#"move "P" to "W2": "Ada", "Linus""#);
         // The precheck wrote nothing.
         let head = generation(&f);
         assert_eq!(journal_since(&f, 0).len() as i64, head);
@@ -1155,9 +1215,9 @@ mod tests {
             .with_confirmation(PlacementConfirmation::NoPrompt)
             .assign_workspace(assign("E", "W2", "move-empty"))
             .unwrap();
-        let body = direct(PlacementConfirmation::Approved(OperatorApproval::new(
-            summary,
-        )))
+        let body = direct(PlacementConfirmation::Approved(
+            OperatorApproval::for_placement(plan),
+        ))
         .unwrap();
         // A same-key retry returns the committed reply before anything else.
         match precheck(json!({"projectId":"P","workspaceId":"W2","requestKey":"move"})).unwrap() {
@@ -1193,7 +1253,7 @@ mod tests {
             )
             .unwrap()
         {
-            AgentPrecheck::Ready(summary) => summary,
+            AgentPrecheck::Placement(plan) => plan.summary,
             _ => panic!("a carrying move asks the operator"),
         };
         assert!(

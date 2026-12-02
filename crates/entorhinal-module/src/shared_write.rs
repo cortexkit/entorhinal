@@ -748,6 +748,54 @@ mod tests {
             assert_eq!(image(&f), before);
         }
 
+        #[tokio::test(start_paused = true)]
+        async fn registry_review_workspace_carry_rechecks_source_workspace() {
+            let mut f = Fixture::new("carry-source-changed");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            placed_head(&f).await;
+            let mut waiting = Box::pin(write(
+                &f,
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":"W3","requestKey":"to-w3"}),
+            ));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+            f.call(
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":"W2","requestKey":"to-w2"}),
+            )
+            .await
+            .unwrap();
+            let before = image(&f);
+            prompt.answer(0);
+            assert_eq!(waiting.await.unwrap_err().code, "operator_approval_stale");
+            assert_eq!(image(&f), before);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn registry_review_folder_prompt_does_not_keep_store_lease() {
+            let mut f = Fixture::new("folder-prompt-lease");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            let mut waiting = Box::pin(write(
+                &f,
+                "register",
+                json!({"projectId":"P","name":"Project","roots":[]}),
+            ));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+            drop(f.handler.store.lock().unwrap().take());
+
+            let while_prompting = RegistryStore::open(&f.descriptor);
+            drop(waiting);
+            assert!(
+                !matches!(&while_prompting, Err(error) if error.is_lease_held()),
+                "the outstanding operator request kept the old store lease"
+            );
+            while_prompting.unwrap();
+        }
+
         #[tokio::test]
         async fn refusals_are_unpersisted_and_retries_prompt_again() {
             for error in [
@@ -2401,15 +2449,10 @@ impl ProjectsHandler {
                 drop(store.take());
                 match self.prepare_pack_confirmation(req, received).await? {
                     ControlFlow::Break(body) => (AgentPrecheck::Cached(body), None),
-                    ControlFlow::Continue(plan) => {
-                        if !hub {
-                            store = Some(self.with_store(|s| Ok(s.clone()))?);
-                        }
-                        (
-                            AgentPrecheck::Ready(plan.summary().to_owned()),
-                            Some(Write::Pack(req.clone(), Some(plan))),
-                        )
-                    }
+                    ControlFlow::Continue(plan) => (
+                        AgentPrecheck::Ready(plan.summary().to_owned()),
+                        Some(Write::Pack(req.clone(), Some(plan))),
+                    ),
                 }
             } else {
                 let check = prepared.clone();
@@ -2463,7 +2506,7 @@ impl ProjectsHandler {
                 )
                 .await?
             };
-            let (summary, avatar_generation) = match precheck {
+            let checked_approval = match precheck {
                 AgentPrecheck::Cached(body) => {
                     return if request.method.starts_with("agent.") {
                         self.attach_incarnation(body)
@@ -2471,16 +2514,19 @@ impl ProjectsHandler {
                         Ok(body)
                     }
                 }
-                AgentPrecheck::Ready(summary) => (Some(summary), None),
+                AgentPrecheck::Ready(summary) => Some(OperatorApproval::new(summary)),
+                AgentPrecheck::Placement(plan) => Some(OperatorApproval::for_placement(plan)),
                 AgentPrecheck::Avatar {
                     summary,
                     agent_generation,
-                } => (Some(summary), Some(agent_generation)),
+                } => Some(OperatorApproval::for_avatar(summary, agent_generation)),
                 // A confirmable method whose precheck found nothing needing approval.
-                AgentPrecheck::NoPrompt => (None, None),
+                AgentPrecheck::NoPrompt => None,
             };
             prepared = confirmed_write.or(prepared);
-            if let Some(summary) = summary {
+            if let Some(checked) = checked_approval {
+                // The prompt keeps the checked plan, not a lease on SQLite.
+                drop(store.take());
                 #[cfg(test)]
                 if let Some(barrier) = &self.confirmation_admission_barrier {
                     barrier.wait().await;
@@ -2496,7 +2542,7 @@ impl ProjectsHandler {
                 tokio::select! {
                     biased;
                     _ = guard.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
-                    result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, key)) => {
+                    result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(checked.summary(), key)) => {
                         result.map_err(|_| HandlerError::from(agent_ops::OperatorConfirmError::Declined))??;
                     }
                 }
@@ -2504,10 +2550,7 @@ impl ProjectsHandler {
                     return Err(agent_ops::OperatorConfirmError::Declined.into());
                 }
                 budget_start = Instant::now();
-                approval = Some(match avatar_generation {
-                    Some(generation) => OperatorApproval::for_avatar(summary, generation),
-                    None => OperatorApproval::new(summary),
-                });
+                approval = Some(checked);
                 confirmation = Some(guard);
             }
         } else if state == "enabled" {
@@ -2596,6 +2639,9 @@ impl ProjectsHandler {
         let writer = lock_result.map_err(|_| {
             HandlerError::new("identity_log_contended", "writer lock deadline expired")
         })?;
+        if !hub && store.is_none() {
+            store = Some(self.with_store(|s| Ok(s.clone()))?);
+        }
         // Re-read after the lock: enable/join can change state while we queue.
         let (state, hub) = hub_or_local_sql(
             store.as_ref(),

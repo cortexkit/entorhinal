@@ -5,6 +5,11 @@
 //! is written to `registry_journal` or sent to the identity log, so `verify`
 //! and journal replay never see it.
 
+use std::{
+    borrow::Borrow,
+    sync::atomic::{AtomicI64, Ordering},
+};
+
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
@@ -59,9 +64,9 @@ WHERE role = 'head' AND EXISTS (
 
 /// One retention batch: delete up to `?2` delegated bindings that ended before
 /// `?1`, keeping every binding of an agent with an open move. The partial
-/// `session_binding_ended` index finds candidates without reading open bindings.
+/// index finds candidates without reading open bindings or permanent heads.
 pub(crate) const PRUNE_ENDED_SQL: &str = "DELETE FROM session_binding WHERE rowid IN (
-     SELECT rowid FROM session_binding
+     SELECT rowid FROM session_binding INDEXED BY session_binding_ended_delegated
      WHERE ended_at_ms IS NOT NULL AND ended_at_ms < ?1
        AND role = 'delegated'
        AND agent_id NOT IN (
@@ -135,6 +140,36 @@ pub struct GoneSession {
     pub session_id: String,
     pub runner: Option<String>,
     pub ended_at_ms: i64,
+    pub registration_revision: i64,
+}
+
+// The liveness bucket watch captures this watermark without waiting for
+// SQLite. Allocate a revision inside the binding write; a rollback may leave
+// a gap, but a later registration must never reuse a queued delete's revision.
+static REGISTRATION_CLOCK: AtomicI64 = AtomicI64::new(0);
+
+pub(crate) fn observe_registration_clock(conn: &Connection) -> rusqlite::Result<()> {
+    let revision = conn.query_row(
+        "SELECT revision FROM session_registration_clock WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    REGISTRATION_CLOCK.fetch_max(revision, Ordering::SeqCst);
+    Ok(())
+}
+
+pub(crate) fn next_registration_revision(tx: &Transaction<'_>) -> rusqlite::Result<i64> {
+    let revision = REGISTRATION_CLOCK
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |revision| {
+            revision.checked_add(1)
+        })
+        .map_err(|_| rusqlite::Error::InvalidQuery)?
+        + 1;
+    tx.execute(
+        "UPDATE session_registration_clock SET revision=?1 WHERE id=1",
+        [revision],
+    )?;
+    Ok(revision)
 }
 
 /// One row of the per-agent session list. `session` is the stored host
@@ -217,6 +252,10 @@ pub struct AgentSessionPage {
 }
 
 impl RegistryStore {
+    pub fn session_registration_revision() -> i64 {
+        REGISTRATION_CLOCK.load(Ordering::SeqCst)
+    }
+
     /// Mark the binding of a host session ended. A runner named here fills a
     /// binding that has none, unless another binding already holds that
     /// runner and session id, in which case the end is still recorded and the
@@ -300,8 +339,13 @@ impl RegistryStore {
     /// Stamp the end time on the open bindings of sessions the liveness feed
     /// reported `gone`, in one transaction. A newer registration supersedes
     /// the stamp, and an already-ended binding keeps its first end time.
+    /// Reads the stamps only after obtaining the writer, so a caller can
+    /// discard any pending deletes cancelled while waiting to write.
     /// Returns how many bindings were stamped.
-    pub fn stamp_gone_sessions(&self, stamps: &[GoneSession]) -> Result<usize, RegistryError> {
+    pub fn stamp_gone_sessions(
+        &self,
+        stamps: impl IntoIterator<Item = impl Borrow<GoneSession>>,
+    ) -> Result<usize, RegistryError> {
         let mut keys = Vec::new();
         let result = self
             .db
@@ -309,16 +353,18 @@ impl RegistryStore {
                 let mut statement = tx.prepare_cached(
                     "UPDATE session_binding SET ended_at_ms=?3
                      WHERE harness=?1 AND session_id=?2 AND ended_at_ms IS NULL
-                       AND registered_at_ms<=?3
+                        AND registration_revision<=?5
                        AND (?4 IS NULL OR runner IS NULL OR runner=?4)",
                 )?;
                 let mut stamped = 0;
                 for stamp in stamps {
+                    let stamp = stamp.borrow();
                     let changed = statement.execute(params![
                         stamp.harness,
                         stamp.session_id,
                         stamp.ended_at_ms,
-                        stamp.runner
+                        stamp.runner,
+                        stamp.registration_revision,
                     ])?;
                     stamped += changed;
                     if changed != 0 {

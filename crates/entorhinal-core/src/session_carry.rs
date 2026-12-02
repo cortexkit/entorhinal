@@ -260,10 +260,11 @@ pub(crate) fn install_moved_bindings(
     refs: &[MoveRef],
     carried: &[CarriedBinding],
     changed: &mut Vec<crate::SessionChangeKey>,
-) -> rusqlite::Result<CarriedInstall> {
+) -> rusqlite::Result<(CarriedInstall, bool)> {
     let carried: BTreeMap<(&str, &str), &CarriedBinding> =
         carried.iter().map(|b| (b.key(), b)).collect();
     let mut outcome = CarriedInstall::default();
+    let mut resync = false;
     let mut seen = BTreeSet::new();
     let metadata_refs: Vec<MoveRef> = carried
         .values()
@@ -304,7 +305,7 @@ pub(crate) fn install_moved_bindings(
             continue;
         }
         let Some(row) = row else {
-            insert_placeholder(tx, agent_id, activated_at_ms, r)?;
+            resync |= insert_placeholder(tx, agent_id, activated_at_ms, r)?;
             continue;
         };
         if collides(tx, row)? {
@@ -332,13 +333,14 @@ pub(crate) fn install_moved_bindings(
             // one's, so it lands as a placeholder, as it would have before
             // rows were carried, and the move goes on. Its history still
             // travels: it is keyed by the ref, which does not collide.
-            insert_placeholder(tx, agent_id, activated_at_ms, r)?;
+            resync |= insert_placeholder(tx, agent_id, activated_at_ms, r)?;
             outcome.placeholders += 1;
         } else {
+            let revision = crate::session_lifecycle::next_registration_revision(tx)?;
             tx.execute(
                 "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,
-                     registered_by,registered_at_ms,runner,ended_at_ms,held_on)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                     registered_by,registered_at_ms,runner,ended_at_ms,held_on,registered_here,registration_revision)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0,?12)",
                 params![
                     row.ref_kind,
                     row.session_ref,
@@ -353,6 +355,7 @@ pub(crate) fn install_moved_bindings(
                     row.held_on
                         .as_deref()
                         .filter(|holder| Some(*holder) != origin.as_deref()),
+                    revision,
                 ],
             )?;
             outcome.installed += 1;
@@ -360,6 +363,8 @@ pub(crate) fn install_moved_bindings(
                 crate::session_notify::key_for_ref(tx, &row.ref_kind, &row.session_ref)?
             {
                 changed.push(key);
+            } else {
+                resync = true;
             }
         }
         // Verbatim, including `since_ms` from the source machine's clock: the
@@ -372,7 +377,7 @@ pub(crate) fn install_moved_bindings(
             )?;
         }
     }
-    Ok(outcome)
+    Ok((outcome, resync))
 }
 
 fn insert_placeholder(
@@ -380,18 +385,18 @@ fn insert_placeholder(
     agent_id: &str,
     activated_at_ms: Option<i64>,
     r: &MoveRef,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     // A placeholder has no host session, runner or end time. All three stay
     // NULL until this machine's host registers the session, and that
     // registration records the runner. Retention never prunes a row whose
     // end time is NULL, so a moved-in reference survives for a later move
     // back.
-    tx.execute(
-        "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms)
-         VALUES(?1,?2,?3,NULL,NULL,'','move',?4) ON CONFLICT(ref_kind,ref) DO NOTHING",
+    let inserted = tx.execute(
+        "INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,registered_here)
+         VALUES(?1,?2,?3,NULL,NULL,'','move',?4,0) ON CONFLICT(ref_kind,ref) DO NOTHING",
         params![r.ref_kind, r.reference, agent_id, activated_at_ms],
     )?;
-    Ok(())
+    Ok(inserted != 0)
 }
 
 /// Whether another binding on this machine already holds the carried row's host

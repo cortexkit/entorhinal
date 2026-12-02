@@ -818,6 +818,34 @@ async fn folder_presence_register_non_git_is_confirmed_but_unapproved() {
     assert_eq!(store.generation().unwrap(), before + 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn registry_review_register_retry_replays_approval_only_write() {
+    let f = Fixture::new(false);
+    let root = f.batch_project("A", true);
+    let second = f.checkout("second");
+    let store = f.store();
+    store
+        .add_root(entorhinal_core::AddRootRequest {
+            project_id: "A".into(),
+            root: second.clone(),
+            label: None,
+            actor: None,
+        })
+        .unwrap();
+    store.bind_root(&second, "fixture").unwrap();
+    let before = store.generation().unwrap();
+    let params = json!({"projectId":"A","name":"Project A","roots":[root,second],"requestKey":"approve-existing"});
+    let first = f.call(DIRECT, "register", params.clone()).await.unwrap();
+    assert_eq!(first["noop"], false);
+    assert_eq!(store.generation().unwrap(), before + 3);
+    assert!(store.verify().unwrap().ok);
+    store.rebuild().unwrap();
+    assert_eq!(approval(&store, &root), "approved");
+    assert_eq!(approval(&store, &second), "approved");
+    let retry = f.call(DIRECT, "register", params).await.unwrap();
+    assert_eq!((retry, f.count()), (first, 1));
+}
+
 #[tokio::test]
 async fn folder_presence_prefrontal_mutation_admission_preserves_derived_parent() {
     let f = Fixture::new(false);
