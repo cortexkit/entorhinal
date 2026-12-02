@@ -66,10 +66,16 @@ sealing. An older receiver with a strict record decoder may also fail to
 recognize `pin_digest`. A lack of progress does not prove rejection. The
 operator can abort before handoff, upgrade the target, and retry.
 
-Entorhinal reads but does not yet write the optional `formats` field in each
-participant entry of the signed `node.<box>` advertisement: `writes` maps
-reference kinds to the formats the participant currently writes, and `reads`
-lists the formats it can import.
+Each participant entry of the signed `node.<box>` advertisement carries the
+optional `formats` field copied from that participant's `agent_data.describe`
+reply: `writes` maps reference kinds to the formats the participant currently
+writes, and `reads` lists the formats it can import. A participant that
+declares no `formats` has none in its entry, so its bytes match older records.
+A declaration beyond the record's limits (more than 32 `writes`, more than 64
+`reads`, or a token that is not 1-128 printable ASCII characters without
+spaces) is left out
+of that participant's entry, with a warning naming the module, because readers
+refuse a whole record holding one.
 
 The source copies `optional` from `agent_data.describe` into the immutable
 participant plan. Each participant entry writes `optional: true` only when

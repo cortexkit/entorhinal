@@ -10,6 +10,8 @@ use crate::{
     hub_write::tests::TestKeys,
 };
 use async_nats::jetstream::kv::Entry;
+use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
+use std::collections::BTreeMap;
 
 impl Residence {
     pub(crate) fn kv_watch_caught_up(&self) -> bool {
@@ -402,6 +404,136 @@ async fn hub_node_record_advertisement_keeps_legacy_bytes() {
     assert_eq!(
         entorhinal_catalog::jcs::to_string(&body).unwrap(),
         NODE_WITHOUT_FORMATS
+    );
+}
+
+/// Collects what a scoped `tracing` subscriber prints, so a test can check
+/// the warnings one call logs without installing a global subscriber.
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The record-side form of [`runner_formats`], as a reader decodes it.
+fn runner_record_formats() -> crate::hub_moves::Formats {
+    runner_formats().into()
+}
+
+fn runner_formats() -> Formats {
+    Formats::new(
+        [("session".into(), "session/2".into())].into(),
+        vec!["session/2".into(), "session/1".into()],
+    )
+}
+
+/// Builds the node record this computer would sign from the given `describe`
+/// replies, the way the advertisement loop does, and returns its body with
+/// the log text printed while the participants were built.
+async fn advertise_described(
+    f: &Fixture,
+    described: Vec<(&str, DescribeReply)>,
+) -> (Value, String) {
+    let logs = Logs::default();
+    let output = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || output.clone())
+        .finish();
+    let participants = tracing::subscriber::with_default(subscriber, || {
+        described
+            .into_iter()
+            .map(|(module, reply)| crate::move_driver::advertised_participant(module.into(), reply))
+            .collect()
+    });
+    f.residence.watched.write().unwrap().initial = true;
+    let error = f
+        .residence
+        .advertise_node(participants, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "captured_node");
+    let body = f.backend.advertised_node.lock().unwrap().take().unwrap();
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    (body, logs)
+}
+
+#[tokio::test]
+async fn hub_node_record_advertises_declared_formats() {
+    let f = Fixture::new("node-declared-formats", "captured_node");
+    let reply = DescribeReply::new(vec!["session".into()], Vec::new(), false)
+        .with_formats(runner_formats());
+    let (body, logs) = advertise_described(&f, vec![("runner", reply)]).await;
+    assert_eq!(
+        entorhinal_catalog::jcs::to_string(&body).unwrap(),
+        NODE_WITH_FORMATS
+    );
+    assert!(!logs.contains("WARN"), "unexpected warning: {logs}");
+    let accepted = f.judge_node(body).await.unwrap();
+    let node: Node = serde_json::from_value(accepted.body).unwrap();
+    assert_eq!(node.participants[0].formats, Some(runner_record_formats()));
+}
+
+#[tokio::test]
+async fn hub_node_record_drops_formats_beyond_record_limits() {
+    let f = Fixture::new("node-invalid-declared-formats", "captured_node");
+    let reply = DescribeReply::new(vec!["session".into()], Vec::new(), false)
+        .with_formats(Formats::new(BTreeMap::new(), vec!["session 2".into()]));
+    let (body, logs) = advertise_described(&f, vec![("runner", reply)]).await;
+    assert_eq!(
+        entorhinal_catalog::jcs::to_string(&body).unwrap(),
+        NODE_WITHOUT_FORMATS
+    );
+    assert_eq!(logs.matches("WARN").count(), 1, "logs: {logs}");
+    assert!(logs.contains("module=runner"), "logs: {logs}");
+    f.judge_node(body).await.unwrap();
+}
+
+#[tokio::test]
+async fn hub_node_record_keeps_each_participants_own_formats() {
+    let f = Fixture::new("node-mixed-formats", "captured_node");
+    let kinds = || vec!["session".into()];
+    let too_many_reads = Formats::new(BTreeMap::new(), vec!["f".into(); 65]);
+    let (body, logs) = advertise_described(
+        &f,
+        vec![
+            (
+                "alpha",
+                DescribeReply::new(kinds(), Vec::new(), false).with_formats(runner_formats()),
+            ),
+            (
+                "beta",
+                DescribeReply::new(kinds(), Vec::new(), false).with_formats(too_many_reads),
+            ),
+            ("gamma", DescribeReply::new(kinds(), Vec::new(), false)),
+        ],
+    )
+    .await;
+    assert_eq!(logs.matches("WARN").count(), 1, "logs: {logs}");
+    assert!(logs.contains("module=beta"), "logs: {logs}");
+    let accepted = f.judge_node(body).await.unwrap();
+    let node: Node = serde_json::from_value(accepted.body).unwrap();
+    let formats: Vec<_> = node
+        .participants
+        .iter()
+        .map(|p| (p.module.as_str(), p.formats.clone()))
+        .collect();
+    assert_eq!(
+        formats,
+        [
+            ("alpha", Some(runner_record_formats())),
+            ("beta", None),
+            ("gamma", None),
+        ]
     );
 }
 

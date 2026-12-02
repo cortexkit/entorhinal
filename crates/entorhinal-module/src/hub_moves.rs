@@ -251,6 +251,15 @@ pub(super) struct Formats {
     pub reads: Vec<String>,
 }
 
+impl From<cortexkit_role_agent_data::describe::Formats> for Formats {
+    fn from(formats: cortexkit_role_agent_data::describe::Formats) -> Self {
+        Self {
+            writes: formats.writes,
+            reads: formats.reads,
+        }
+    }
+}
+
 impl Formats {
     pub(super) fn valid(&self) -> bool {
         fn valid_token(token: &str) -> bool {

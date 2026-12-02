@@ -8,6 +8,7 @@ use crate::{
     HandlerError, HealthGauges, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
+    describe::DescribeReply,
     errors::{driver_action_for, DriverAction, ErrorBody, RefusalCode},
     Op,
 };
@@ -596,17 +597,7 @@ async fn advertise_nodes(worker: Worker) {
         };
         let mut participants: Vec<_> = described
             .into_iter()
-            .map(|p| {
-                let mut ref_kinds = p.description.ref_kinds;
-                ref_kinds.sort();
-                ref_kinds.dedup();
-                crate::hub_moves::Participant {
-                    module: p.client.module_id,
-                    ref_kinds,
-                    optional: p.description.optional,
-                    formats: None,
-                }
-            })
+            .map(|p| advertised_participant(p.client.module_id, p.description))
             .collect();
         participants.sort_by(|a, b| a.module.cmp(&b.module));
         let Ok(engram_hub_cuts) = crate::hub_switch::local_hub_cuts(
@@ -618,6 +609,41 @@ async fn advertise_nodes(worker: Worker) {
             continue;
         };
         let _ = hub.advertise_node(participants, engram_hub_cuts).await;
+    }
+}
+
+/// Builds one participant's entry in this computer's `node.<box>` hub record
+/// from its `describe` reply.
+///
+/// Every reader refuses a whole node record when any participant's `formats`
+/// break the record's limits, so a participant whose declared formats would
+/// break them is advertised without formats, with one warning naming it.
+/// The rest of the record, and every other participant's formats, still
+/// publish.
+pub(crate) fn advertised_participant(
+    module: String,
+    description: DescribeReply,
+) -> crate::hub_moves::Participant {
+    let mut ref_kinds = description.ref_kinds;
+    ref_kinds.sort();
+    ref_kinds.dedup();
+    let formats = description.formats.map(crate::hub_moves::Formats::from);
+    let formats = match formats {
+        Some(formats) if !formats.valid() => {
+            tracing::warn!(
+                target: "move_driver",
+                module = %module,
+                "participant declared formats beyond the node record's limits; advertising it without formats"
+            );
+            None
+        }
+        formats => formats,
+    };
+    crate::hub_moves::Participant {
+        module,
+        ref_kinds,
+        optional: description.optional,
+        formats,
     }
 }
 
