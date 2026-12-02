@@ -1,0 +1,7 @@
+Byte-for-byte copy of Magic Context's agent-data archive and restore samples from
+/Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-ento-readers/mc-agent-data-archive-v1.1/
+
+SHA256SUMS has SHA-256 8f92839519186fb169c73c538b8c6450dd314d0cc25cd5c7614580f506ceff20.
+It lists 21 files, including README.md. SOURCE.txt is local to this copy.
+The recorded JSON is sorted and indented, not in wire order, so tests compare
+decoded JSON values. Replace the folder only with a newer published copy.
