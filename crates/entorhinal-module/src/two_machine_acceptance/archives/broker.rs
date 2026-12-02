@@ -1,4 +1,4 @@
-use super::*;
+use super::{machine::Gates, *};
 use crate::{
     fleet_record::{self, Header, LOG_KEY},
     hub_identity_log::LogTransport,
@@ -16,6 +16,7 @@ pub(super) struct Broker {
     bucket: Mutex<Vec<(String, Vec<u8>)>>,
     changed: watch::Sender<usize>,
     race: Mutex<Option<Arc<Race>>>,
+    pub(super) residence_delivery: Gates,
 }
 
 struct Race {
@@ -91,7 +92,11 @@ impl Broker {
         .unwrap();
     }
 
-    pub(super) fn watch(self: &Arc<Self>, health: Arc<HealthGauges>) -> Feed<KvDelivery> {
+    pub(super) fn watch(
+        self: &Arc<Self>,
+        health: Arc<HealthGauges>,
+        box_id: &'static str,
+    ) -> Feed<KvDelivery> {
         let broker = self.clone();
         test_kv_feed(health, move || {
             let broker = broker.clone();
@@ -108,6 +113,9 @@ impl Broker {
                     }
                     let _ = changed.wait_for(|count| *count > index).await.unwrap();
                     let (key, value) = broker.bucket.lock().unwrap()[index].clone();
+                    if key.starts_with("residence.") {
+                        broker.residence_delivery.pause(box_id).await;
+                    }
                     let revision = index as u64 + 1;
                     let entry = WatchedEntry {
                         key,

@@ -67,7 +67,7 @@ impl Gates {
         (observed, resume)
     }
 
-    async fn pause(&self, method: &str) {
+    pub(super) async fn pause(&self, method: &str) {
         let gate = {
             let mut slot = self.0.lock().unwrap();
             if slot.as_ref().is_some_and(|(op, _, _)| op == method) {
@@ -358,7 +358,11 @@ impl ArchiveMachine {
                 .unwrap(),
         );
         let hub = handler
-            .activate_hub_residence(log, broker.watch(handler.health.clone()), Arc::new(Image))
+            .activate_hub_residence(
+                log,
+                broker.watch(handler.health.clone(), box_id),
+                Arc::new(Image),
+            )
             .unwrap();
         Self {
             machine,
@@ -370,13 +374,6 @@ impl ArchiveMachine {
             edits,
             box_id,
         }
-    }
-
-    pub(super) async fn ready(&self, expected: &str) {
-        until(|| async {
-            self.hub.ready() && matches!(self.call(DIRECT, "agent.where", json!({"agent_id":AGENT})).await,
-                HandlerOutcome::Response(bytes) if serde_json::from_slice::<Value>(&bytes).unwrap()["result"]["status"] == expected)
-        }).await;
     }
 
     pub(super) async fn publish_node(&self) {

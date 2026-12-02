@@ -5,14 +5,14 @@ pub(super) async fn run() -> Vec<u8> {
     let a = world.machine(A, SOURCE);
     let b = world.machine(B, TARGET);
     let c = world.machine(C, TARGET);
-    a.ready("held_here").await;
+    current_claim(&a, "held_here").await;
     a.publish_node().await;
     until(|| async { a.hub.watched_node(A).await.unwrap().is_some() }).await;
     let archive = archive_to_disk(&mut Records::default(), &a).await;
     let mut records = Records::default();
     records.alias(&archive, "11111111111111111111111111111111");
-    b.ready("archived").await;
-    c.ready("archived").await;
+    current_claim(&b, "archived").await;
+    current_claim(&c, "archived").await;
 
     let b_cut = admit(
         &mut records,
@@ -50,7 +50,7 @@ pub(super) async fn run() -> Vec<u8> {
     .expect("both receivers must reach the same residence CAS");
 
     assert_eq!(b.row(&b_cut).step, MoveStep::Claimed);
-    c.ready("held_elsewhere").await;
+    current_claim(&c, "held_elsewhere").await;
     if c.row(&c_cut).abort_requested.is_none() {
         c.tick(&c_cut).await;
     }

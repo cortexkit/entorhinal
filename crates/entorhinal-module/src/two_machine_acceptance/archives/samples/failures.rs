@@ -272,13 +272,54 @@ async fn wait_and_cancel(records: &mut Records, a: &ArchiveMachine) {
 }
 
 pub(super) async fn admission() -> Vec<u8> {
-    let world = World::new().await;
-    let mut a = world.machine(A, SOURCE);
+    let world = World::unseeded();
     let b = world.machine(B, TARGET);
-    a.ready("held_here").await;
-    b.ready("held_elsewhere").await;
+    until(|| async { b.hub.ready() }).await;
+    let (held, resume) = world.broker.residence_delivery.hold(B);
+    world.broker.seed(&world.keys).await;
+    let mut a = world.machine(A, SOURCE);
+    current_claim(&a, "held_here").await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), held)
+        .await
+        .expect("B did not reach the residence delivery gate")
+        .unwrap();
+
+    // Reproduce the gap between caching a residence and confirming its
+    // revision on the answering machine's watch. Use A's verified bytes so
+    // B's real watch can confirm the cached value when delivery resumes.
+    let key = format!("residence.{AGENT}");
+    let cached = a.machine.store().hub_kv_cached(&key).unwrap().unwrap();
+    assert!(b
+        .machine
+        .store()
+        .record_hub_kv(
+            &key,
+            cached.revision,
+            Some((cached.value.as_deref().unwrap(), cached.body.as_ref())),
+            cached.read_at_ms.unwrap(),
+        )
+        .unwrap());
+
     let mut records = Records::default();
-    request_refusals(&mut records, &mut a, &b).await;
+    let watching = b.machine.handler.health.watch_waiting.notified();
+    tokio::pin!(watching);
+    watching.as_mut().enable();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            async {
+                current_claim(&b, "held_elsewhere").await;
+                request_refusals(&mut records, &mut a, &b).await;
+            },
+            async {
+                // A status-only wait would send the request while the cached
+                // claim is still stale, without ever starting this watch.
+                watching.await;
+                resume.send(()).unwrap();
+            }
+        );
+    })
+    .await
+    .expect("admission recorder did not finish after residence catch-up");
     wait_and_cancel(&mut records, &a).await;
     durable_guards(&mut records, &world, &a).await;
     records.bytes()
@@ -286,7 +327,7 @@ pub(super) async fn admission() -> Vec<u8> {
 
 async fn durable_guards(records: &mut Records, world: &World, a: &ArchiveMachine) {
     let a_missing = world.machine(A, &["runner"]);
-    a_missing.ready("held_here").await;
+    current_claim(&a_missing, "held_here").await;
     refuse(
         records,
         &a_missing,
@@ -387,7 +428,7 @@ async fn durable_guards(records: &mut Records, world: &World, a: &ArchiveMachine
 pub(super) async fn source() -> Vec<u8> {
     let world = World::new().await;
     let a = world.machine(A, SOURCE);
-    a.ready("held_here").await;
+    current_claim(&a, "held_here").await;
     let mut records = Records::default();
     for (code, alias) in [
         ("archive_ticket_unknown", "44444444444444444444444444444444"),
@@ -420,7 +461,7 @@ pub(super) async fn source() -> Vec<u8> {
             .values()
             .any(|peer| !peer.frozen().is_empty()));
         assert_no_ticket(&a, &cut);
-        a.ready("held_here").await;
+        current_claim(&a, "held_here").await;
     }
     let cut = admit(
         &mut records,
@@ -442,7 +483,7 @@ pub(super) async fn source() -> Vec<u8> {
             json!({"v":1,"writer":A,"holder":B,"gen":2,"forced":false}),
         )
         .await;
-    a.ready("held_elsewhere").await;
+    current_claim(&a, "held_elsewhere").await;
     a.tick(&cut).await;
     a.tick(&cut).await;
     let failed = status(&mut records, &a, ARCHIVE_STATUS, &cut, "failed").await;
