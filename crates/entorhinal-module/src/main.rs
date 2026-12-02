@@ -2682,6 +2682,9 @@ fn printed_manifest() -> serde_json::Result<String> {
 
 fn manifest() -> ModuleManifest {
     ModuleManifest::builder(MODULE_ID, env!("CARGO_PKG_VERSION"))
+    // The name `ck`, the desktop and the phone show for this module.
+    .display_name(Some("Agents and Projects".into()))
+    .expect("the display name is short plain text")
     .protocol_ver(PROTOCOL_VERSION)
     // The SDK registers over the private channel the daemon hands a launched
     // module, and entorhinal names no consumer identity on its own calls, so
