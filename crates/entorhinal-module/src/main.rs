@@ -1546,23 +1546,33 @@ impl ModuleHandler for ProjectsHandler {
         let failed = self.health.store_failed.load(Ordering::Relaxed);
         let bus_outage = self.health.local_bus.outage();
         let bus_unreachable = bus_outage.as_ref().is_some_and(|outage| outage.degraded);
-        let status = if opening {
-            HealthStatus::Degraded
+        let degraded = |summary| (HealthStatus::Degraded, Some(summary));
+        let (status, summary) = if opening {
+            degraded("The previous instance still holds the projects store lease.")
         } else if failed || !ready {
-            HealthStatus::Failing
-        } else if self.health.origin.is_foreign()
-            || self.health.log_state.load(Ordering::Relaxed) != 0
+            (
+                HealthStatus::Failing,
+                Some("The projects store is not open."),
+            )
+        } else if self.health.origin.is_foreign() {
+            degraded("The projects store was copied from another computer.")
+        } else if self.health.log_state.load(Ordering::Relaxed) != 0
             || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0
-            || self.health.move_errors.load(Ordering::Relaxed) != 0
+        {
+            degraded("The identity log is not making progress.")
+        } else if self.health.move_errors.load(Ordering::Relaxed) != 0
             || self.health.move_inbox_rejected.load(Ordering::Relaxed) != 0
             || self.health.move_task_panics.load(Ordering::Relaxed) != 0
-            || bus_unreachable
-            || self.health.hub.movement.seeding()
-            || self.health.hub.bucket_was_reset()
         {
-            HealthStatus::Degraded
+            degraded("A project move encountered an error.")
+        } else if bus_unreachable {
+            degraded("This computer cannot reach the local account bus.")
+        } else if self.health.hub.bucket_was_reset() {
+            degraded("The hub's location records were reset and need to be restored.")
+        } else if self.health.hub.movement.seeding() {
+            degraded("Entorhinal is copying shared records to a new hub.")
         } else {
-            HealthStatus::Ok
+            (HealthStatus::Ok, None)
         };
         let detail = if opening {
             Some("projects storage lease is held by an exiting predecessor; retrying".to_string())
@@ -1589,6 +1599,7 @@ impl ModuleHandler for ProjectsHandler {
         let mut report = HealthReport {
             status,
             detail,
+            summary: None,
             metrics: Some(self.health.bus_changes_metrics(self.health.cut_release_metrics(self.health.origin.metrics(self.session_upkeep.metrics(self.session_binding_metrics(json!({
                     "storeReady": ready,
                     "catalogLastSuccessMs": catalog["catalogLastSuccessMs"],
@@ -1644,7 +1655,7 @@ impl ModuleHandler for ProjectsHandler {
             metrics["providerCacheMisses"] = json!(providers.misses);
             metrics["providerWatchLive"] = json!(providers.watch_live);
         }
-        report
+        report.with_summary(summary.map(str::to_owned))
     }
 }
 
@@ -4144,6 +4155,7 @@ mod tests {
             subc_capabilities: Vec::new(),
             storage: Some(serde_json::to_value(descriptor).unwrap()),
             machine_id: None,
+            resume_token: None,
         }
     }
 
@@ -5189,6 +5201,10 @@ mod tests {
         handler.on_hello_ack(&hello_ack(&descriptor)).await;
         let during = handler.health().await;
         assert_eq!(during.status, HealthStatus::Degraded, "{during:?}");
+        assert_eq!(
+            during.summary.as_deref(),
+            Some("The previous instance still holds the projects store lease.")
+        );
         assert!(
             during
                 .detail
@@ -5208,6 +5224,7 @@ mod tests {
         wait_until_settled(&handler, Duration::from_secs(30)).await;
         let after = handler.health().await;
         assert_eq!(after.status, HealthStatus::Ok, "{after:?}");
+        assert_eq!(after.summary, None);
         assert!(handler.store.lock().unwrap().is_some());
         // Opening the store starts every background task, and the catalog
         // poll's first pass runs on the other runtime thread with its own
@@ -5272,7 +5289,39 @@ mod tests {
         );
         let after = handler.health().await;
         assert_eq!(after.status, HealthStatus::Failing, "{after:?}");
+        assert_eq!(
+            after.summary.as_deref(),
+            Some("The projects store is not open.")
+        );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn health_summarizes_an_identity_log_failure() {
+        let handler = ProjectsHandler::with_runtime("log-health".into(), || 7);
+        handler.health.store_ready.store(true, Ordering::Relaxed);
+        handler.health.log_state.store(5, Ordering::Relaxed);
+
+        let report = handler.health().await;
+        assert_eq!(report.status, HealthStatus::Degraded);
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("The identity log is not making progress.")
+        );
+    }
+
+    #[tokio::test]
+    async fn health_summarizes_a_move_error() {
+        let handler = ProjectsHandler::with_runtime("move-health".into(), || 7);
+        handler.health.store_ready.store(true, Ordering::Relaxed);
+        handler.health.move_errors.store(1, Ordering::Relaxed);
+
+        let report = handler.health().await;
+        assert_eq!(report.status, HealthStatus::Degraded);
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("A project move encountered an error.")
+        );
     }
 
     #[tokio::test]
@@ -5521,6 +5570,7 @@ mod startup_tests {
             subc_capabilities: vec![],
             storage,
             machine_id: None,
+            resume_token: None,
         }
     }
 

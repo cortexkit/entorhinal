@@ -199,6 +199,7 @@ mod tests {
         assert_eq!(bus.connect(ready(failure)).await, failure);
         let report = handler.health().await;
         assert_eq!(report.status, HealthStatus::Ok, "59s of failed connects");
+        assert_eq!(report.summary, None);
         assert_eq!(report.detail, None);
         assert_eq!(report.metrics.unwrap()[metric], since);
 
@@ -208,6 +209,10 @@ mod tests {
             report.status,
             HealthStatus::Degraded,
             "60s of failed connects"
+        );
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("This computer cannot reach the local account bus.")
         );
         assert_eq!(report.detail.as_deref(), Some("bus_unreachable"));
         assert_eq!(report.metrics.unwrap()[metric], since);
@@ -219,11 +224,20 @@ mod tests {
             report.detail.as_deref(),
             Some("projects storage lease is held by an exiting predecessor; retrying")
         );
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("The previous instance still holds the projects store lease.")
+        );
         assert_eq!(report.metrics.unwrap()[metric], since);
         health.store_opening.store(false, Ordering::Relaxed);
         health.store_ready.store(false, Ordering::Relaxed);
         let report = handler.health().await;
         assert_eq!(report.status, HealthStatus::Failing);
+        assert_eq!(
+            report.summary.as_deref(),
+            Some("The projects store is not open."),
+            "the store failure takes precedence over the bus outage"
+        );
         assert_eq!(
             report.detail.as_deref(),
             Some("projects storage is not ready")

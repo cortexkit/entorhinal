@@ -4,9 +4,47 @@ use futures_util::{poll, stream};
 
 use super::*;
 use crate::tests::log_surface_handler;
-use subc_client_rs::ModuleHandler;
+use subc_client_rs::{HealthStatus, ModuleHandler};
 
 mod live;
+
+#[tokio::test]
+async fn health_summarizes_hub_seeding() {
+    let handler = crate::ProjectsHandler::with_runtime("hub-seeding-health".into(), || 7);
+    handler.health.store_ready.store(true, Ordering::Relaxed);
+    let movement = &handler.health.hub.movement;
+    movement.set_installed(Some("old-hub".into()));
+    movement.observe(crate::hub_move::ConnectionState {
+        hub: Some(crate::hub_move::HubRef {
+            id: "new-hub".into(),
+            generation: 2,
+        }),
+        moving: false,
+    });
+
+    let report = handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded);
+    assert_eq!(report.detail.as_deref(), Some("hub_seeding"));
+    assert_eq!(
+        report.summary.as_deref(),
+        Some("Entorhinal is copying shared records to a new hub.")
+    );
+}
+
+#[tokio::test]
+async fn health_summarizes_a_hub_bucket_reset() {
+    let handler = crate::ProjectsHandler::with_runtime("hub-reset-health".into(), || 7);
+    handler.health.store_ready.store(true, Ordering::Relaxed);
+    handler.health.hub.mark_bucket_reset();
+
+    let report = handler.health().await;
+    assert_eq!(report.status, HealthStatus::Degraded);
+    assert_eq!(report.detail.as_deref(), Some("hub_bucket_reset"));
+    assert_eq!(
+        report.summary.as_deref(),
+        Some("The hub's location records were reset and need to be restored.")
+    );
+}
 
 #[tokio::test]
 async fn hub_health_is_absent_for_unswitched_store_and_reads_stay_local() {

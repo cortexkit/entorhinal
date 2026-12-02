@@ -224,6 +224,7 @@ pub(crate) fn warn_call_error(module: &str, service: &str, method: &str, error: 
         CallError::NotSent(_) => "NotSent",
         CallError::DaemonTooOld { .. } => "DaemonTooOld",
         CallError::OutcomeUnknown(_) => "OutcomeUnknown",
+        CallError::RouteDead(_) => "RouteDead",
         CallError::SubscriptionBackpressure(_) => "SubscriptionBackpressure",
         CallError::StaleRouteHandle(_) => "StaleRouteHandle",
         CallError::CapabilityUnprovided { .. } => "CapabilityUnprovided",
@@ -353,6 +354,7 @@ mod tests {
                 subc_capabilities: vec![],
                 storage: Some(serde_json::to_value(descriptor).unwrap()),
                 machine_id: None,
+                resume_token: None,
             })
             .await;
         assert_eq!(handler.health().await.status, HealthStatus::Ok);

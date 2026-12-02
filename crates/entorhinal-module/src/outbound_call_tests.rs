@@ -108,6 +108,13 @@ fn other_non_module_variants_are_named_without_discarding_the_error() {
             "StaleRouteHandle",
         ),
         (
+            CallError::RouteDead(Box::new(subc_protocol::ErrorBody::new(
+                "route_dead",
+                "route closed",
+            ))),
+            "RouteDead",
+        ),
+        (
             CallError::CapabilityUnprovided {
                 capability: "agent-data".into(),
             },
