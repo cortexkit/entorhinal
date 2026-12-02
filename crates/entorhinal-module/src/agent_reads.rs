@@ -1993,6 +1993,7 @@ mod tests {
             "agent.refresh_claims",
             "agent.move",
             "agent.move_abort",
+            "agent.archive",
             "agent.set_lid_close_moves",
             "member.set_name",
             "role.take",

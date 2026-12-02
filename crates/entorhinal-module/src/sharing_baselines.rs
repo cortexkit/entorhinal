@@ -709,7 +709,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             assert!(rows(&conn, "SELECT role FROM catalog_pin WHERE role IS NOT NULL").is_empty());
         }
         // Archive and restore checkpoints share agent_move; its rebuild
-        // appends their two columns, which every captured move leaves NULL.
+        // appends their columns, which every captured move leaves NULL.
         if table == "agent_move" {
             let added = actual_columns.split_off(columns.len());
             assert_eq!(
@@ -717,12 +717,12 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     .iter()
                     .map(|col| col[1].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                ["kind", "archive_id"],
+                ["kind", "archive_id", "protection_ticket"],
                 "{name}: agent_move added columns"
             );
             assert!(rows(
                 &conn,
-                "SELECT cut_id FROM agent_move WHERE kind IS NOT NULL OR archive_id IS NOT NULL"
+                "SELECT cut_id FROM agent_move WHERE kind IS NOT NULL OR archive_id IS NOT NULL OR protection_ticket IS NOT NULL"
             )
             .is_empty());
         }
