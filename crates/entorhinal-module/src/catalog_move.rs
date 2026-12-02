@@ -18,7 +18,7 @@ use crate::{
 use cortexkit_role_agent_data::{
     describe::{DescribeReply, Store},
     refs::Ref,
-    release::{ReleaseRequest, ReleaseTarget},
+    release::ReleaseRequest,
     request::CutRequest,
 };
 use entorhinal_catalog::{hex, record, sha256_hex};
@@ -253,11 +253,10 @@ impl CatalogMove {
             let _: cortexkit_role_agent_data::describe::DescribeRequest =
                 serde_json::from_value(params)
                     .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
-            return Ok(serde_json::to_value(DescribeReply::new(
-                vec![KIND.into()],
-                vec![Store::new(FORMAT, "agent")],
-                false,
-            ))
+            return Ok(serde_json::to_value(
+                DescribeReply::new(vec![KIND.into()], vec![Store::new(FORMAT, "agent")], false)
+                    .with_archive(true),
+            )
             .unwrap());
         }
         if method == "agent_data.busy" {
@@ -272,14 +271,10 @@ impl CatalogMove {
             );
         }
         let cut: CutRequest = if method == "agent_data.release" {
+            // A release to a computer and one to an archive file end the
+            // source's copy the same way.
             let release: ReleaseRequest = serde_json::from_value(params)
                 .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
-            if !matches!(release.target, ReleaseTarget::Holder { .. }) {
-                return Err(HandlerError::new(
-                    "invalid_request",
-                    "the package closure participant does not support archive release",
-                ));
-            }
             CutRequest::new(release.refs, release.cut_id)
         } else {
             serde_json::from_value(params)
@@ -294,6 +289,13 @@ impl CatalogMove {
         }
         let agent = check_ref(&refs[0])?;
         let id = cut.cut_id.as_str();
+        // The cut whose sealed item holds the closure: the archive's own cut
+        // during a restore, otherwise this request's cut. Checkpoints stay
+        // keyed by the request's cut.
+        let sealed = cut
+            .source_cut_id
+            .as_ref()
+            .map_or(id, |source| source.as_str());
         let mut saved = self.load(id)?;
         if method == "agent_data.status" {
             if saved.as_ref().is_some_and(|s| s.agent != agent) {
@@ -319,7 +321,8 @@ impl CatalogMove {
         {
             return Err(HandlerError::new("id_reused", "catalog cut changed"));
         }
-        self.advance(method, id, agent, &expected, &mut saved).await
+        self.advance(method, id, sealed, agent, &expected, &mut saved)
+            .await
     }
 }
 impl CatalogMove {
@@ -327,6 +330,7 @@ impl CatalogMove {
         &self,
         method: &str,
         id: &str,
+        sealed: &str,
         agent: &str,
         expected: &str,
         saved: &mut Option<Checkpoint>,
@@ -432,7 +436,7 @@ impl CatalogMove {
                 let item = read
                     .items
                     .into_iter()
-                    .find(|i| i.session_ref == session_ref(agent, id) && i.stream == STREAM)
+                    .find(|i| i.session_ref == session_ref(agent, sealed) && i.stream == STREAM)
                     .ok_or_else(|| invalid("cut has no package closure"))?;
                 let dir = self.directory(id)?;
                 private_dir(&dir)?;
@@ -497,7 +501,7 @@ impl CatalogMove {
                     pin_digest: expected.into(),
                     step: "none".into(),
                     item: CutItem {
-                        session_ref: session_ref(agent, id),
+                        session_ref: session_ref(agent, sealed),
                         stream: STREAM.into(),
                         end_offset: 0,
                         digest: sha256_hex([]),
@@ -838,21 +842,93 @@ mod tests {
     use subc_protocol::Principal;
 
     #[tokio::test]
-    async fn catalog_move_rejects_archive_release() {
-        let handler = ProjectsHandler::with_runtime("catalog-archive-release".into(), || 0);
-        let error = handler
-            .catalog_move_context()
+    async fn catalog_move_accepts_archive_release() {
+        use crate::session_move::archive_tests::{archive_plan, handler, row, AGENT, ARCHIVE};
+        use entorhinal_core::move_store::{MoveKind, MoveSide};
+        let door = crate::fake_door::FakeDoor::new([1; 16]);
+        let source = handler("catalog-archive-release", &door);
+        let store = source.store.lock().unwrap().clone().unwrap();
+        store
+            .insert_agent_move(&row(
+                ARCHIVE,
+                MoveSide::Source,
+                Some(MoveKind::Archive),
+                archive_plan(),
+            ))
+            .unwrap();
+        let context = source.catalog_move_context();
+        let closure = json!([{"ref_kind":KIND,"ref":AGENT}]);
+        context
+            .save(
+                ARCHIVE,
+                &Checkpoint {
+                    agent: AGENT.into(),
+                    pin_digest: "d".repeat(64),
+                    step: "exported".into(),
+                    item: CutItem {
+                        session_ref: session_ref(AGENT, ARCHIVE),
+                        stream: STREAM.into(),
+                        end_offset: 0,
+                        digest: sha256_hex([]),
+                    },
+                },
+            )
+            .unwrap();
+        let reply = context
             .execute(
                 "agent_data.release",
-                json!({
-                    "refs":[{"ref_kind":KIND,"ref":"agent-a"}],
-                    "cutId":"0123456789abcdef0123456789abcdef",
-                    "archive":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                }),
+                json!({"refs":closure,"cutId":ARCHIVE,"archive":ARCHIVE}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply, json!({"enforced":true}));
+        assert_eq!(context.load(ARCHIVE).unwrap().unwrap().step, "released");
+    }
+
+    #[tokio::test]
+    async fn catalog_move_restore_reads_its_rows_pin_digest_and_the_archive_cuts_item() {
+        use crate::session_move::archive_tests::{handler, row, AGENT, ARCHIVE, RESTORE};
+        use entorhinal_core::move_store::{MoveKind, MoveSide};
+        let door = crate::fake_door::FakeDoor::new([2; 16]);
+        let receiver = handler("catalog-restore", &door);
+        let store = receiver.store.lock().unwrap().clone().unwrap();
+        store
+            .insert_agent_move(&row(
+                RESTORE,
+                MoveSide::Receiver,
+                Some(MoveKind::Restore),
+                json!({"agent_id":AGENT,"participants":[],"pin_digest":"e".repeat(64)}),
+            ))
+            .unwrap();
+        let context = receiver.catalog_move_context();
+        let closure = json!([{"ref_kind":KIND,"ref":AGENT}]);
+        // This computer has no pins for the agent, so the digest the restore
+        // row's plan carries is compared with the empty closure's and refused.
+        let error = context
+            .execute(
+                "agent_data.diverged",
+                json!({"refs":closure,"cutId":RESTORE}),
             )
             .await
             .unwrap_err();
         assert_eq!(error.code, "invalid_request");
+        let detail = error.detail.unwrap();
+        assert_eq!(detail["reason"], "pin_digest_mismatch");
+        assert_eq!(detail["detail"]["source_pin_digest"], "e".repeat(64));
+
+        // A restore's abort keeps its checkpoint under the restore's cut and
+        // names the item sealed under the archive's cut.
+        context
+            .execute(
+                "agent_data.abort",
+                json!({"refs":closure,"cutId":RESTORE,"sourceCutId":ARCHIVE}),
+            )
+            .await
+            .unwrap();
+        let saved = context.load(RESTORE).unwrap().unwrap();
+        assert_eq!(saved.step, "aborted");
+        assert_eq!(saved.item.session_ref, session_ref(AGENT, ARCHIVE));
+        assert!(context.load(ARCHIVE).unwrap().is_none());
     }
 
     #[tokio::test]

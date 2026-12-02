@@ -20,6 +20,15 @@
 //! * Receiver `activate` rechecks the kept bytes. The driver installs the rows
 //!   in the same transaction that records activation (see
 //!   `entorhinal_core::session_carry`).
+//!
+//! In an archive cut the participant also seals the restore plan (see
+//! `restore_plan.rs`). During a restore, `import`, `activate` and `abort`
+//! carry `sourceCutId`, the cut the archive was sealed under: the sealed
+//! item is found by that cut's session ref, while this participant's own
+//! checkpoint stays keyed by the restore's cut.
+#[cfg(test)]
+pub(crate) mod archive_tests;
+pub(crate) mod restore_plan;
 mod stream;
 
 use crate::{
@@ -30,7 +39,7 @@ use crate::{
 use cortexkit_role_agent_data::{
     describe::{DescribeReply, Store},
     refs::Ref,
-    release::{ReleaseRequest, ReleaseTarget},
+    release::ReleaseRequest,
     request::CutRequest,
     Op,
 };
@@ -138,15 +147,31 @@ pub(crate) async fn execute_participant(
         let _: cortexkit_role_agent_data::describe::DescribeRequest =
             serde_json::from_value(params)
                 .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
-        return Ok(serde_json::to_value(DescribeReply::new(
-            vec![PACKAGE_CLOSURE_KIND.into(), KIND.into()],
-            vec![
-                Store::new("package-closure/v1", "agent"),
-                Store::new(FORMAT, "agent"),
-            ],
-            false,
-        ))
+        return Ok(serde_json::to_value(
+            DescribeReply::new(
+                vec![PACKAGE_CLOSURE_KIND.into(), KIND.into()],
+                vec![
+                    Store::new("package-closure/v1", "agent"),
+                    Store::new(FORMAT, "agent"),
+                ],
+                false,
+            )
+            .with_archive(true),
+        )
         .expect("a describe reply always serializes"));
+    }
+    // Only a restore's import, activate and abort name the archive's cut, as
+    // the agent-data contract refuses it on every other op.
+    if params.get("sourceCutId").is_some()
+        && !matches!(
+            method,
+            "agent_data.import" | "agent_data.activate" | "agent_data.abort"
+        )
+    {
+        return Err(HandlerError::new(
+            "invalid_request",
+            format!("sourceCutId is not allowed on {method}"),
+        ));
     }
     let refs: Vec<Ref> = params
         .get("refs")
@@ -155,6 +180,30 @@ pub(crate) async fn execute_participant(
         .transpose()
         .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?
         .unwrap_or_default();
+    let cut = params["cutId"].as_str().map(str::to_owned);
+    let mut reply = route(catalog, bindings, method, params, &refs).await?;
+    // An archive cut also carries the restore plan, after the per-ref items;
+    // a move's reply is unchanged.
+    if method == "agent_data.prepare" {
+        if let (Some(cut), Some(agent)) = (cut, refs.first()) {
+            if let Some(item) = bindings.restore_plan_item(&cut, &agent.r#ref).await? {
+                if let Some(items) = reply["items"].as_array_mut() {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    Ok(reply)
+}
+
+/// Send the request to the half that owns its refs, or split it between both.
+async fn route(
+    catalog: &CatalogMove,
+    bindings: &SessionMove,
+    method: &str,
+    params: Value,
+    refs: &[Ref],
+) -> Result<Value, HandlerError> {
     let ours = refs.iter().filter(|r| r.ref_kind == KIND).count();
     if ours == 0 {
         return catalog.execute(method, params).await;
@@ -181,7 +230,7 @@ pub(crate) async fn execute_participant(
     }
     let closure = catalog.execute(method, split(false)).await?;
     let carried = bindings.execute(method, split(true)).await?;
-    Ok(join(method, &refs, closure, carried))
+    Ok(join(method, refs, closure, carried))
 }
 
 /// Join the two halves' replies, keeping per-ref lists in request order.
@@ -249,7 +298,25 @@ impl SessionMove {
             .into_iter()
             .find(|op| op.method() == method)
             .ok_or_else(|| HandlerError::new("invalid_request", "unknown agent-data operation"))?;
-        tokio::time::timeout(self.request_timeout, self.execute_inner(method, params))
+        self.answer(op, self.execute_inner(method, params)).await
+    }
+
+    /// The restore plan item an archive cut's `prepare` reply adds, answered
+    /// under the same deadline and refusal rules as the `prepare` itself.
+    async fn restore_plan_item(
+        &self,
+        cut: &str,
+        agent: &str,
+    ) -> Result<Option<Value>, HandlerError> {
+        self.answer(Op::Prepare, self.plan_item(cut, agent)).await
+    }
+
+    async fn answer<T>(
+        &self,
+        op: Op,
+        request: impl std::future::Future<Output = Result<T, HandlerError>>,
+    ) -> Result<T, HandlerError> {
+        tokio::time::timeout(self.request_timeout, request)
             .await
             .unwrap_or_else(|_| Err(unavailable("session bindings request deadline exceeded")))
             .map_err(|mut error| {
@@ -280,14 +347,11 @@ impl SessionMove {
                 .map(|_| json!({"state":"idle"})).collect::<Vec<_>>()}));
         }
         let cut: CutRequest = if method == "agent_data.release" {
+            // A release to a computer and one to an archive file end the
+            // source's copy the same way: the kept stream is never written
+            // again under this cut.
             let release: ReleaseRequest = serde_json::from_value(params)
                 .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
-            if !matches!(release.target, ReleaseTarget::Holder { .. }) {
-                return Err(HandlerError::new(
-                    "invalid_request",
-                    "the session bindings participant does not support archive release",
-                ));
-            }
             CutRequest::new(release.refs, release.cut_id)
         } else {
             serde_json::from_value(params)
@@ -302,6 +366,12 @@ impl SessionMove {
         }
         let agent = check_ref(&refs[0])?.to_owned();
         let id = cut.cut_id.as_str().to_owned();
+        // The cut whose sealed item holds the bindings: the archive's own cut
+        // during a restore, otherwise this request's cut.
+        let sealed = cut
+            .source_cut_id
+            .as_ref()
+            .map_or_else(|| id.clone(), |source| source.as_str().to_owned());
         let saved = self.load(&id)?;
         if saved.as_ref().is_some_and(|s| s.agent != agent) {
             return Err(HandlerError::new("id_reused", "cut belongs to another ref"));
@@ -325,7 +395,8 @@ impl SessionMove {
                 "cut belongs to another agent",
             ));
         }
-        self.advance(method, &id, &agent, &row, saved).await
+        self.advance(method, &id, &sealed, &agent, &row, saved)
+            .await
     }
 
     async fn agent_move(&self, cut: &str) -> Result<AgentMove, HandlerError> {
@@ -354,6 +425,7 @@ impl SessionMove {
         &self,
         method: &str,
         id: &str,
+        sealed: &str,
         agent: &str,
         row: &AgentMove,
         mut saved: Option<Checkpoint>,
@@ -377,7 +449,8 @@ impl SessionMove {
                     ));
                 }
                 if state.step == "prepared" {
-                    self.upload(id, &state.item).await?;
+                    self.upload(&self.directory(id)?.join("payload"), &state.item)
+                        .await?;
                 }
                 Ok(json!({"items":[{"ref_kind":KIND,"ref":agent,
                     "sessionRef":state.item.session_ref,"stream":STREAM,
@@ -434,7 +507,7 @@ impl SessionMove {
                 let item = read
                     .items
                     .into_iter()
-                    .find(|i| i.session_ref == session_ref(agent, id) && i.stream == STREAM)
+                    .find(|i| i.session_ref == session_ref(agent, sealed) && i.stream == STREAM)
                     .ok_or_else(|| invalid("cut has no session bindings"))?;
                 let dir = self.directory(id)?;
                 crate::catalog_sql::run({
@@ -483,7 +556,7 @@ impl SessionMove {
                     step: "aborted".into(),
                     format: FORMAT.into(),
                     item: saved.map(|s| s.item).unwrap_or_else(|| CutItem {
-                        session_ref: session_ref(agent, id),
+                        session_ref: session_ref(agent, sealed),
                         stream: STREAM.into(),
                         end_offset: 0,
                         digest: sha256_hex([]),
@@ -573,13 +646,19 @@ impl SessionMove {
     }
 
     fn save(&self, cut: &str, state: &Checkpoint) -> Result<(), HandlerError> {
+        let bytes = serde_json::to_vec(state).map_err(unavailable)?;
+        self.write_durably(cut, "checkpoint.json", &bytes)
+    }
+
+    /// Replace one file of this cut's directory so that a crash leaves
+    /// either the old or the new bytes, never a mix.
+    fn write_durably(&self, cut: &str, name: &str, bytes: &[u8]) -> Result<(), HandlerError> {
         let dir = self.directory(cut)?;
         private_dir(&dir)?;
-        let path = dir.join("checkpoint.json");
+        let path = dir.join(name);
         let temporary = path.with_extension("tmp");
         let mut file = File::create(&temporary).map_err(unavailable)?;
-        file.write_all(&serde_json::to_vec(state).map_err(unavailable)?)
-            .map_err(unavailable)?;
+        file.write_all(bytes).map_err(unavailable)?;
         file.sync_all().map_err(unavailable)?;
         fs::rename(temporary, &path).map_err(unavailable)?;
         #[cfg(unix)]
@@ -605,11 +684,11 @@ impl SessionMove {
         Ok(())
     }
 
-    /// Admit the stream through the session door in calls of at most
-    /// [`CALL_CAP`] bytes. A resend after a lost reply finds the door ahead
-    /// of it, confirms the admitted prefix is the same bytes, and goes on.
-    async fn upload(&self, id: &str, item: &CutItem) -> Result<(), HandlerError> {
-        let mut file = File::open(self.directory(id)?.join("payload")).map_err(unavailable)?;
+    /// Admit the stream kept at `path` through the session door in calls of
+    /// at most [`CALL_CAP`] bytes. A resend after a lost reply finds the door
+    /// ahead of it, confirms the admitted prefix is the same bytes, and goes on.
+    async fn upload(&self, path: &Path, item: &CutItem) -> Result<(), HandlerError> {
+        let mut file = File::open(path).map_err(unavailable)?;
         let mut offset = 0;
         let mut buffer = vec![0; CALL_CAP];
         loop {
@@ -798,24 +877,6 @@ pub(crate) fn staged_bindings(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn session_move_rejects_archive_release() {
-        let handler = ProjectsHandler::with_runtime("bindings-archive-release".into(), || 0);
-        let error = handler
-            .session_move_context()
-            .execute(
-                "agent_data.release",
-                json!({
-                    "refs":[{"ref_kind":KIND,"ref":"agent-a"}],
-                    "cutId":"0123456789abcdef0123456789abcdef",
-                    "archive":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                }),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "invalid_request");
-    }
 
     fn r(kind: &str, reference: &str) -> Ref {
         serde_json::from_value(json!({"ref_kind":kind,"ref":reference})).unwrap()
