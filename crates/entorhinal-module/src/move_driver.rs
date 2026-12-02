@@ -518,14 +518,7 @@ impl ProjectsHandler {
                     };
                     let _ = worker.gauges().await;
                     for row in rows {
-                        // Archive source work starts here only for the turn wait.
-                        // Preparing and later use the archive source steps, never
-                        // the hub-move source path.
-                        if row.kind.is_some()
-                            && !(row.kind == Some(MoveKind::Archive)
-                                && row.step == MoveStep::WaitingForTurn
-                                && row.abort_requested.is_none())
-                        {
+                        if row.kind == Some(MoveKind::Restore) {
                             continue;
                         }
                         let owner = (row.cut_id.clone(), false);
@@ -542,7 +535,15 @@ impl ProjectsHandler {
                                         Receiver::new(worker, cut.clone(), liveness).run().await
                                     }
                                     (Some(MoveKind::Archive), _) => {
-                                        crate::archive_ops::run_wait(worker, &cut, liveness).await
+                                        if row.step == MoveStep::WaitingForTurn {
+                                            crate::archive_ops::run_wait(
+                                                worker.clone(),
+                                                &cut,
+                                                liveness,
+                                            )
+                                            .await;
+                                        }
+                                        Source::new(worker, cut.clone()).run().await;
                                     }
                                     (Some(MoveKind::Restore), _) => {}
                                 }

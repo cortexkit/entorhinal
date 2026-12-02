@@ -17,6 +17,12 @@ pub(crate) struct Transfer {
     body: Record,
 }
 
+fn location_moved(current: &Record) -> HandlerError {
+    let mut error = HandlerError::new("location_moved", "the agent's residence changed");
+    error.detail = Some(json!({"holder":current.holder.computer()}));
+    error
+}
+
 impl Residence {
     pub(crate) fn move_box(&self) -> &str {
         &self.box_id
@@ -320,6 +326,90 @@ impl Residence {
         Ok(())
     }
 
+    pub(crate) async fn plan_archive(
+        &self,
+        agent: &str,
+        generation: i64,
+        cut: &str,
+        archive_id: &str,
+    ) -> Result<(u64, u64, Value), HandlerError> {
+        let (previous, expected) = self
+            .move_residence(agent)
+            .await?
+            .ok_or_else(|| self.not_ready())?;
+        if previous.gen < generation {
+            return Err(self.not_ready());
+        }
+        if previous.gen != generation
+            || previous.holder.computer() != Some(self.box_id.as_str())
+            || self.move_member(&self.box_id).await? != Some(previous.holder_ep)
+        {
+            return Err(location_moved(&previous));
+        }
+        let next = generation
+            .checked_add(1)
+            .ok_or_else(|| bad_record("residence generation exhausted"))?;
+        let mut body = Record::new(&self.box_id, 0, next, false);
+        body.holder = Holder::Tagged(TaggedHolder::Archive {
+            archive_id: archive_id.into(),
+        });
+        body.cut_id = Some(cut.into());
+        if !body.valid_archive() || archive_id != cut {
+            return Err(bad_record("invalid archive residence body"));
+        }
+        Ok((expected, previous.holder_ep, json!(body)))
+    }
+
+    pub(crate) async fn transfer_archive(
+        &self,
+        agent: &str,
+        cut: &str,
+        expected: u64,
+        writer_ep: u64,
+        body: &Value,
+    ) -> Result<u64, HandlerError> {
+        let intent = Record::deserialize(body).map_err(crate::invalid_params)?;
+        if !intent.valid_archive()
+            || intent.writer != self.box_id
+            || intent.cut_id.as_deref() != Some(cut)
+            || intent.holder.archive_id() != Some(cut)
+        {
+            return Err(bad_record("invalid archive swap intent"));
+        }
+        let result = if self.backend.writer_episode(Instant::now() + BUDGET).await? == writer_ep {
+            self.write_step(
+                cut,
+                intent
+                    .clone()
+                    .step("archive.transfer", key(agent), expected),
+                Some(writer_ep),
+            )
+            .await
+        } else {
+            // A computer that has rejoined cannot send a write authorized
+            // before it rejoined. Only an observed outcome can settle it now.
+            Err(self.not_ready())
+        };
+        let Err(error) = &result else { return result };
+        let Some((current, revision)) = self.move_residence(agent).await? else {
+            return result;
+        };
+        if revision > expected && current.gen == intent.gen {
+            // A different accepted body at the same next generation proves
+            // the compare-and-swap lost. A later generation alone does not:
+            // our archive could already have been restored.
+            return if json!(current) == *body {
+                Ok(revision)
+            } else {
+                Err(location_moved(&current))
+            };
+        }
+        if error.code == "hub_write_superseded" && revision > expected {
+            return Err(location_moved(&current));
+        }
+        result
+    }
+
     pub(crate) async fn write_move(
         &self,
         body: &Move,
@@ -349,6 +439,15 @@ impl Residence {
     }
 
     async fn write_move_step(&self, id: &str, step: Step) -> Result<u64, HandlerError> {
+        self.write_step(id, step, None).await
+    }
+
+    async fn write_step(
+        &self,
+        id: &str,
+        step: Step,
+        writer_ep: Option<u64>,
+    ) -> Result<u64, HandlerError> {
         let body = match &step.payload {
             Payload::Record { body, .. } => body.clone(),
             Payload::Delete => Value::Null,
@@ -359,7 +458,10 @@ impl Residence {
             request_key: &request_key,
             params_digest: &digest,
             writer: &self.box_id,
-            writer_ep: self.backend.writer_episode(Instant::now() + BUDGET).await?,
+            writer_ep: match writer_ep {
+                Some(episode) => episode,
+                None => self.backend.writer_episode(Instant::now() + BUDGET).await?,
+            },
         };
         let result = self
             .backend

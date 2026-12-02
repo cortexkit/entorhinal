@@ -913,10 +913,12 @@ impl RegistryStore {
     ) -> Result<AgentMove, RegistryError> {
         self.with_where_move_changes(|tx| {
             let current = load_move(tx, &row.cut_id)?;
-            if row.step == MoveStep::Activating
-                && current.step == MoveStep::Claimed
-                && current.abort_requested.is_some()
-            {
+            let starts_activation =
+                row.step == MoveStep::Activating && current.step == MoveStep::Claimed;
+            let starts_archive_swap = current.kind == Some(MoveKind::Archive)
+                && current.claim_take_body.is_none()
+                && row.claim_take_body.is_some();
+            if current.abort_requested.is_some() && (starts_activation || starts_archive_swap) {
                 return Ok(current);
             }
             let mut next = row.clone();
@@ -1797,6 +1799,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn archive_swap_start_cannot_overwrite_an_accepted_abort() {
+        let f = Fixture::new();
+        let mut row = checkpoint("cut", MoveSide::Source);
+        row.kind = Some(MoveKind::Archive);
+        row.step = MoveStep::Written;
+        row.archive_id = Some("aa".repeat(16));
+        row.abort_requested = None;
+        row.claim_take_body = None;
+        row.claim_take_version = None;
+        f.store.insert_agent_move(&row).unwrap();
+
+        let accepted = f.store.request_agent_move_abort("cut", 99).unwrap();
+        row.claim_take_body =
+            Some(json!({"holder":{"kind":"archive","archive_id":row.archive_id}}));
+        row.claim_take_version = Some(3);
+        let saved = f.store.checkpoint_agent_move(&row, false).unwrap();
+        assert_eq!(saved, accepted);
+        assert!(saved.claim_take_body.is_none());
+        assert_eq!(f.store.agent_move("cut").unwrap(), Some(accepted));
     }
 
     #[test]

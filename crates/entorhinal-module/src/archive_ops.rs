@@ -97,14 +97,16 @@ fn label_participants(
     participants
         .iter()
         .filter_map(|p| {
-            let writes = formats.get(&p.module_id)?;
-            let mut used = p.refs.iter().filter_map(|r| writes.get(&r.ref_kind));
-            let format = used.next()?;
-            // Engram's display label can show only one format per module. The
-            // sealed restore-plan item carries the actual per-kind formats.
-            used.all(|f| f == format).then(|| ArchiveParticipant {
+            let first_kind = p.refs.iter().map(|r| &r.ref_kind).min()?;
+            // The label only displays one format. Restore uses the complete
+            // per-kind map in entorhinal's sealed plan item instead.
+            Some(ArchiveParticipant {
                 module: p.module_id.clone(),
-                format: format.clone(),
+                format: formats
+                    .get(&p.module_id)
+                    .and_then(|writes| writes.get(first_kind))
+                    .unwrap_or(&p.module_id)
+                    .clone(),
             })
         })
         .collect()
@@ -495,13 +497,17 @@ fn binding_read(
 }
 
 pub(super) async fn run_wait(worker: Worker, cut: &str, liveness: Arc<Mutex<LivenessState>>) {
+    let mut signals = worker.wake.subscribe();
     loop {
         let delay = match wait_tick(&worker, cut, &liveness).await {
             Ok(Some(delay)) => delay,
             Ok(None) => return,
             Err(_) => Duration::from_secs(1),
         };
-        tokio::time::sleep(delay).await;
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {},
+            _ = signals.notified() => signals.handled(),
+        }
     }
 }
 
@@ -1037,6 +1043,10 @@ mod tests {
                 "formats":{"writes":{"session-bindings":"bindings/1","package-closure":"pins/1"},"reads":[]}},
             {"module":"runner","optional":false,"ref_kinds":["agent","session"],"formats":{"writes":{},"reads":[]}}
         ]})).await;
+        // Keep the served driver waiting so this test can inspect admission
+        // independently of the seal's later ticket cleanup.
+        f.runner()
+            .set_busy(AgentRef::new("agent", &f.agent), running("archive-row"));
         let reply = result(
             f.serve(
                 RELAY,
@@ -1050,6 +1060,7 @@ mod tests {
         assert_eq!(reply, json!({"cut_id":cut}));
         let mut row = f.store().agent_move(cut).unwrap().unwrap();
         assert_eq!(row.kind, Some(MoveKind::Archive));
+        assert_eq!(row.step, MoveStep::WaitingForTurn);
         assert_eq!(row.side, MoveSide::Source);
         assert_eq!(row.peer, HERE);
         assert_eq!(row.request_body, Some(json!({"agent_id":f.agent})));
@@ -1075,7 +1086,10 @@ mod tests {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
         assert_eq!(
             label,
-            json!({"agentId":f.agent,"name":"Archive me","computerName":"Studio","participants":[{"module":"entorhinal","format":"bindings/1"}]})
+            json!({"agentId":f.agent,"name":"Archive me","computerName":"Studio","participants":[
+                {"module":"entorhinal","format":"bindings/1"},
+                {"module":"runner","format":"runner"},
+            ]})
         );
         let serialized = serde_json::to_string(&row).unwrap();
         assert!(!serialized.contains(TICKET) && !serialized.contains("protection_ticket"));
@@ -1113,22 +1127,28 @@ mod tests {
     }
 
     #[test]
-    fn archive_admission_label_only_displays_unambiguous_formats() {
+    fn archive_admission_label_displays_first_kind_without_defining_restore_formats() {
         use crate::session_move::{archive_tests::row, restore_plan::RestorePlan};
         let participants: Vec<MoveParticipant> = serde_json::from_value(json!([
             {"module_id":"one","refs":[{"ref_kind":"agent","ref":"a"},{"ref_kind":"session","ref":"r"}],"external":[]},
-            {"module_id":"several","refs":[{"ref_kind":"agent","ref":"a"},{"ref_kind":"session","ref":"r"}],"external":[]},
-            {"module_id":"none","refs":[{"ref_kind":"agent","ref":"a"}],"external":[]}
+            {"module_id":"several","refs":[{"ref_kind":"session","ref":"r"},{"ref_kind":"agent","ref":"a"}],"external":[]},
+            {"module_id":"none","refs":[{"ref_kind":"agent","ref":"a"},{"ref_kind":"session","ref":"r"}],"external":[]},
+            {"module_id":"empty","refs":[],"external":[]}
         ])).unwrap();
         let formats: Formats = serde_json::from_value(json!({
             "one":{"agent":"shared/1","session":"shared/1","unadmitted":"unrelated/1"},
             "several":{"agent":"agent/1","session":"session/2"},
+            "none":{"session":"session/2"},
         }))
         .unwrap();
         let display = label_participants(&participants, &formats);
         assert_eq!(
             serde_json::to_value(display).unwrap(),
-            json!([{"module":"one","format":"shared/1"}])
+            json!([
+                {"module":"one","format":"shared/1"},
+                {"module":"several","format":"agent/1"},
+                {"module":"none","format":"none"},
+            ])
         );
         let mut row = row(
             "display-only",

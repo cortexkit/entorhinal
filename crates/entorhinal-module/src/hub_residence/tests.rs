@@ -46,12 +46,15 @@ impl SnapshotClaims for Image {
     }
 }
 
+type ArchiveWrite = (u64, String, u64, Value);
+
 struct TestBackend {
     keys: Arc<TestKeys>,
     applied: AtomicU64,
     writes: AtomicU64,
     reply_code: &'static str,
     advertised_node: std::sync::Mutex<Option<Value>>,
+    archive_write: std::sync::Mutex<Option<ArchiveWrite>>,
     /// A computer whose membership join entry this backend has not applied
     /// yet: it is neither a current nor a known member.
     joining: std::sync::Mutex<Option<&'static str>>,
@@ -143,7 +146,7 @@ impl Backend for TestBackend {
     }
     async fn write(
         &self,
-        _: &hub_write::Request<'_>,
+        request: &hub_write::Request<'_>,
         step: &Step,
         _: Option<hub_write::NextStep<'_>>,
         _: Option<&dyn LogReplan>,
@@ -155,6 +158,24 @@ impl Backend for TestBackend {
                 panic!("node advertisement must be a record");
             };
             *self.advertised_node.lock().unwrap() = Some(body.clone());
+        }
+        if step.name == "archive.transfer" {
+            let Payload::Record { kind, body, .. } = &step.payload else {
+                panic!("archive swap must write a residence record");
+            };
+            assert_eq!(kind, "residence");
+            *self.archive_write.lock().unwrap() = Some((
+                request.writer_ep,
+                step.key.clone(),
+                step.expected,
+                body.clone(),
+            ));
+            if self.reply_code == "archive_write_ok" {
+                return Ok(hub_write::Landed {
+                    op_id: CREATE_ID.into(),
+                    position: Some(step.expected + 1),
+                });
+            }
         }
         Err(HandlerError::new(self.reply_code, "test write reply"))
     }
@@ -203,6 +224,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             writes: AtomicU64::new(0),
             reply_code: "unexpected_write",
             advertised_node: Default::default(),
+            archive_write: Default::default(),
             joining: Default::default(),
         }),
         snapshot: Arc::new(Image),
@@ -285,7 +307,7 @@ fn hub_residence_archived_codec_preserves_computer_body_bytes() {
 }
 
 struct Fixture {
-    residence: Residence,
+    residence: Arc<Residence>,
     slot: Arc<std::sync::Mutex<Option<RegistryStore>>>,
     backend: Arc<TestBackend>,
     clock: Arc<AtomicU64>,
@@ -303,6 +325,7 @@ impl Fixture {
             writes: AtomicU64::new(0),
             reply_code,
             advertised_node: Default::default(),
+            archive_write: Default::default(),
             joining: Default::default(),
         });
         let clock = Arc::new(AtomicU64::new(1_000));
@@ -311,7 +334,7 @@ impl Fixture {
         leases.sample_clock(move || lease_clock.load(Ordering::Relaxed));
         let leases = Arc::new(leases);
         let slot = Arc::new(std::sync::Mutex::new(Some(store)));
-        let residence = Residence {
+        let residence = Arc::new(Residence {
             backend: backend.clone(),
             snapshot: Arc::new(Image),
             box_id: A.into(),
@@ -325,7 +348,7 @@ impl Fixture {
             link: Notify::new(),
             move_wake: Weak::new(),
             watches: Weak::new(),
-        };
+        });
         Self {
             residence,
             slot,
@@ -419,6 +442,36 @@ impl Fixture {
             .unwrap()
     }
 
+    fn archive_predecessor(&self, holder: &str, holder_ep: u64) {
+        let key = key(AGENT);
+        self.residence
+            .sql
+            .test_store()
+            .record_hub_kv(
+                &key,
+                7,
+                Some((
+                    b"observed claim",
+                    Some(&json!(Record::new(holder, holder_ep, 4, false))),
+                )),
+                1000,
+            )
+            .unwrap();
+        let mut watched = self.residence.watched.write().unwrap();
+        watched.initial = true;
+        watched.revisions.insert(key, 7);
+    }
+
+    async fn archive_observe(&self, body: Value) {
+        self.residence
+            .observe(
+                &self.residence_entry(A, 8, body).await,
+                Instant::now() + BUDGET,
+            )
+            .await
+            .unwrap();
+    }
+
     async fn judge_node(&self, body: Value) -> Result<AcceptedKv, HandlerError> {
         let key = node_key(A);
         let bytes = self.sign(&key, "node", A, CREATE_ID, body).await;
@@ -484,6 +537,347 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.slot.lock().unwrap().take();
         let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+mod archive_driver {
+    use super::*;
+    use crate::{
+        door_client::Request as DoorRequest,
+        fake_door::{Effect, FakeDoor},
+        log_client::{LogTransport, TransportError},
+        move_driver::{MoveWake, SqlOperations, Worker},
+        move_source::Source,
+        participant_discovery::ParticipantDiscovery,
+        session_move::{archive_tests::row, restore_plan::plan_session_ref},
+    };
+    use entorhinal_core::{
+        move_store::{MoveKind, MoveSide, MoveStep as Step, ProtectionTicket},
+        session_carry::SESSION_BINDINGS_KIND,
+    };
+
+    const CUT: &str = "10101010101010101010101010101010";
+    const TICKET: &str = "example-private-ticket";
+
+    thread_local! { static NOW: std::cell::Cell<i64> = const { std::cell::Cell::new(1_000) }; }
+
+    struct OwnParticipant {
+        handler: ProjectsHandler,
+        calls: std::sync::Mutex<Vec<(String, Value)>>,
+    }
+
+    #[async_trait]
+    impl LogTransport for OwnParticipant {
+        async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.into(), params.clone()));
+            let reply = crate::session_move::execute_participant(
+                &self.handler.catalog_move_context(),
+                &self.handler.session_move_context(),
+                method,
+                params,
+            )
+            .await
+            .map_err(|error| TransportError::Refusal {
+                code: error.code,
+                detail: error.detail,
+                message: Some(error.message),
+            })?;
+            Ok(serde_json::to_vec(&json!({"result":reply})).unwrap())
+        }
+    }
+
+    struct Discovery(Arc<OwnParticipant>);
+
+    #[async_trait]
+    impl ParticipantDiscovery for Discovery {
+        async fn supervisor_list(
+            &self,
+        ) -> Result<subc_client_rs::SupervisorListResponse, TransportError> {
+            unreachable!("archive recovery uses the recorded plan")
+        }
+
+        async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+            unreachable!("archive recovery uses the recorded plan")
+        }
+
+        async fn open_participant(
+            &self,
+            module: &str,
+        ) -> Result<Arc<dyn LogTransport>, TransportError> {
+            assert_eq!(module, "entorhinal");
+            Ok(self.0.clone())
+        }
+    }
+
+    fn archive_worker(f: &Fixture, door: &FakeDoor) -> (Worker, Arc<OwnParticipant>) {
+        let store = f.residence.sql.test_store();
+        let mut handler = ProjectsHandler::with_runtime("archive-driver".into(), || NOW.get());
+        handler.door_client = door.client();
+        *handler.store.lock().unwrap() = Some(store.clone());
+        let peer = Arc::new(OwnParticipant {
+            handler,
+            calls: Default::default(),
+        });
+        let mut archive = row(
+            CUT,
+            MoveSide::Source,
+            Some(MoveKind::Archive),
+            json!({
+                "agent_id":AGENT,"from":A,"claim_version":4,"hub_gen":4,
+                "participants":[{"module_id":"entorhinal","refs":[{"ref_kind":SESSION_BINDINGS_KIND,"ref":AGENT}],"external":[]}],
+                "label":{"agentId":AGENT,"name":"Agent","computerName":"Computer",
+                    "participants":[{"module":"entorhinal","format":"entorhinal"}]},
+                "formats":{"entorhinal":{"session-bindings":"bindings/1"}},
+            }),
+        );
+        archive.agent_id = AGENT.into();
+        archive.peer = A.into();
+        archive.protection_ticket = Some(ProtectionTicket(TICKET.into()));
+        archive.request_body = Some(json!({"agent_id":AGENT,"request_key":"archive-file"}));
+        store.insert_agent_move(&archive).unwrap();
+        let wake = Arc::new(MoveWake::default());
+        wake.attach_hub(Some(&f.residence));
+        let worker = Worker {
+            store: Arc::downgrade(&f.slot),
+            sql_operations: Arc::new(SqlOperations::default()),
+            door: door.client(),
+            discovery: Arc::new(Discovery(peer.clone())),
+            catalog: None,
+            health: f.residence.health.clone(),
+            clock: || NOW.get(),
+            wake,
+        };
+        (worker, peer)
+    }
+
+    #[tokio::test]
+    async fn archive_driver_restarts_through_seal_swap_and_release() {
+        NOW.set(1_000);
+        let f = Fixture::new("archive-driver-restarts", "archive_write_ok");
+        f.archive_predecessor(A, 0);
+        let door = FakeDoor::new([0xaa; 16]);
+        let (worker, participant) = archive_worker(&f, &door);
+        let drive = || Source::new(worker.clone(), CUT.into());
+        let store = f.residence.sql.test_store();
+        let read = || store.agent_move(CUT).unwrap().unwrap();
+        let methods = || {
+            participant
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(op, _)| op.clone())
+                .collect::<Vec<_>>()
+        };
+        let writes = || f.backend.writes.load(Ordering::Relaxed);
+
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::Exported);
+        assert_eq!(methods(), ["agent_data.prepare", "agent_data.export"]);
+        for _ in 0..2 {
+            door.script("cut.seal", Effect::LoseReply(TransportError::NoReply));
+        }
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::Exported);
+        assert!(read().seal_sent);
+        assert_eq!(
+            read().protection_ticket,
+            Some(ProtectionTicket(TICKET.into()))
+        );
+        assert_eq!(writes(), 0);
+
+        NOW.set(2_000);
+        drive().tick().await.unwrap();
+        let sealed = read();
+        assert_eq!(sealed.step, Step::Sealed);
+        assert!(sealed.protection_ticket.is_none());
+        assert!(sealed.archive_id.is_none());
+        assert!(!serde_json::to_string(&sealed).unwrap().contains(TICKET));
+        let seals: Vec<_> = door
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call.request {
+                DoorRequest::Seal(seal) => Some(seal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seals.len(), 3);
+        assert!(seals.iter().all(|seal| seal == &seals[0]));
+        let seal = &seals[0];
+        assert_eq!(seal.cut_id, CUT);
+        assert!(seal.receiver.is_none());
+        let archive = serde_json::to_value(seal.archive.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            archive,
+            json!({"ticket":TICKET,"label":sealed.plan["label"]})
+        );
+        assert!(seal
+            .items
+            .iter()
+            .any(|item| item.session_ref == plan_session_ref(AGENT, CUT)));
+        assert_eq!(
+            sealed.plan["formats"]["entorhinal"]["session-bindings"],
+            "bindings/1"
+        );
+
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::Written);
+        assert_eq!(read().archive_id.as_deref(), Some(CUT));
+        assert_eq!(writes(), 0);
+
+        drive().tick().await.unwrap();
+        let starting = read();
+        assert_eq!(starting.step, Step::Written);
+        assert_eq!(starting.claim_take_version, Some(7));
+        let body = starting.claim_take_body.unwrap();
+        assert_eq!(
+            body,
+            json!({"v":1,"holder":{"kind":"archive","archive_id":CUT},
+            "holder_ep":0,"gen":5,"writer":A,"forced":false,"cut_id":CUT})
+        );
+        assert_eq!(writes(), 0);
+
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::LocationMoved);
+        assert_eq!(read().claim_landed_version, Some(8));
+        assert_eq!(
+            *f.backend.archive_write.lock().unwrap(),
+            Some((0, key(AGENT), 7, body.clone()))
+        );
+        f.archive_observe(body.clone()).await;
+        assert_eq!(f.cached_residence().body, Some(body));
+
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::Releasing);
+        assert_eq!(methods(), ["agent_data.prepare", "agent_data.export"]);
+        door.script(
+            "cut.release",
+            Effect::ArchiveRefuse("archive_not_written".into(), None),
+        );
+        drive().tick().await.unwrap();
+        assert_eq!(read().step, Step::Releasing);
+        assert_eq!(
+            read().plan["_source"]["enforced"],
+            json!({"entorhinal":true})
+        );
+        assert_eq!(participant.calls.lock().unwrap()[2].1["archive"], CUT);
+
+        NOW.set(3_000);
+        assert_eq!(drive().tick().await.unwrap(), None);
+        assert_eq!(read().step, Step::Done);
+        assert_eq!(
+            methods(),
+            [
+                "agent_data.prepare",
+                "agent_data.export",
+                "agent_data.release"
+            ]
+        );
+        assert!(door
+            .calls()
+            .iter()
+            .all(|call| !matches!(call.request, DoorRequest::Handoff(_))));
+        assert_eq!(writes(), 1, "no hub move record was written");
+    }
+
+    #[tokio::test]
+    async fn archive_driver_lost_swap_cancels_the_sealed_cut() {
+        NOW.set(1_000);
+        let f = Fixture::new("archive-driver-lost", "hub_write_unsettled");
+        f.archive_predecessor(A, 0);
+        let door = FakeDoor::new([0xaa; 16]);
+        let (worker, participant) = archive_worker(&f, &door);
+        let drive = || Source::new(worker.clone(), CUT.into());
+        for _ in 0..4 {
+            drive().tick().await.unwrap();
+        }
+        let store = f.residence.sql.test_store();
+        let read = || store.agent_move(CUT).unwrap().unwrap();
+        assert!(read().claim_take_body.is_some());
+        let mut moved = Record::new(B, 0, 5, false);
+        moved.writer = A.into();
+        f.archive_observe(json!(moved)).await;
+
+        drive().tick().await.unwrap();
+        let cancelling = read();
+        assert_eq!(cancelling.step, Step::Written);
+        assert_eq!(
+            cancelling.abort_requested.unwrap()["reason"],
+            "location_moved"
+        );
+        assert!(cancelling.claim_landed_version.is_none());
+        assert_eq!(drive().tick().await.unwrap(), None);
+        let failed = read();
+        assert_eq!(failed.step, Step::Aborted);
+        assert_eq!(failed.reason.as_deref(), Some("location_moved"));
+        assert_eq!(failed.detail, Some(json!({"holder":B})));
+        assert_eq!(failed.plan["_source"]["failed_step"], "moving_location");
+        assert_eq!(f.cached_residence().body.unwrap()["holder"], B);
+        assert!(matches!(
+            door.calls().last().unwrap().request,
+            DoorRequest::Abort(_)
+        ));
+        assert_eq!(
+            participant.calls.lock().unwrap().last().unwrap().0,
+            "agent_data.abort"
+        );
+        assert!(door
+            .calls()
+            .iter()
+            .all(|call| !matches!(call.request, DoorRequest::Release(_))));
+    }
+
+    #[tokio::test]
+    async fn archive_swap_requires_the_admitted_generation_and_current_local_episode() {
+        for (holder, holder_ep, generation, code) in [
+            (B, 0, 4, "location_moved"),
+            (A, 9, 4, "location_moved"),
+            (A, 0, 3, "location_moved"),
+            (A, 0, 5, "hub_not_ready"),
+        ] {
+            let f = Fixture::new("archive-swap-invalid-predecessor", "unexpected_write");
+            f.archive_predecessor(holder, holder_ep);
+            let refused = f
+                .residence
+                .plan_archive(AGENT, generation, CUT, CUT)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                refused.code, code,
+                "holder={holder}, ep={holder_ep}, gen={generation}"
+            );
+            assert_eq!(f.backend.writes.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_swap_uncertainty_needs_the_intended_generation_to_settle() {
+        for observed_intent in [true, false] {
+            let f = Fixture::new("archive-swap-uncertainty", "hub_write_unsettled");
+            f.archive_predecessor(A, 0);
+            let (expected, episode, body) =
+                f.residence.plan_archive(AGENT, 4, CUT, CUT).await.unwrap();
+            let observed = if observed_intent {
+                body.clone()
+            } else {
+                let mut later = Record::new(B, 0, 6, false);
+                later.writer = A.into();
+                json!(later)
+            };
+            f.archive_observe(observed).await;
+            let outcome = f
+                .residence
+                .transfer_archive(AGENT, CUT, expected, episode, &body)
+                .await;
+            if observed_intent {
+                assert_eq!(outcome.unwrap(), 8);
+            } else {
+                assert_eq!(outcome.unwrap_err().code, "hub_write_unsettled");
+            }
+        }
     }
 }
 

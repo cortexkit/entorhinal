@@ -3,8 +3,9 @@
 
 use crate::{
     door_client::{
-        CutItem, CutRequest as DoorCut, DoorError, HandoffState, HubStatusReply, SealRequest,
-        SealState, StatusReply,
+        ArchiveLabel, ArchiveTicket, ArchiveWriteState, CutItem, CutRequest as DoorCut, DoorError,
+        HandoffState, HubStatusReply, ReleaseOutcome, SealArchive, SealRequest, SealState,
+        StatusReply,
     },
     hub_moves::{self, SeenMove, State as HubState},
     hub_residence::{MovePosition, MoveTransfer, Residence},
@@ -18,13 +19,17 @@ use crate::{
     participant_discovery::Participant,
     HandlerError,
 };
-use cortexkit_role_agent_data::{errors::DriverAction, refs::CutId};
+use cortexkit_role_agent_data::{
+    errors::{codes::BUSY, DriverAction},
+    refs::CutId,
+    release::ArchiveId,
+};
 use entorhinal_core::{
     move_record::{
         self as wire, ExternalRef, MoveParticipant, MoveReason, MoveRecord,
         MoveRecordState as State,
     },
-    move_store::{AgentMove, MoveStep as Step},
+    move_store::{AgentMove, MoveKind, MoveStep as Step},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -85,6 +90,10 @@ struct Progress {
     publish_started: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exports_with_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive_writer_ep: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_step: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -93,10 +102,16 @@ struct PendingCall {
     op: String,
 }
 
+enum ReleaseDestination<'a> {
+    Computer { skipped: &'a [String] },
+    Archive(ArchiveId),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Plan {
     agent_id: String,
     from: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     to: String,
     claim_version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +119,16 @@ struct Plan {
     participants: Vec<MoveParticipant>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pin_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<ArchiveLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    formats: Option<Value>,
+    #[serde(
+        default,
+        rename = "_archive_wait",
+        skip_serializing_if = "Option::is_none"
+    )]
+    archive_wait: Option<Value>,
     #[serde(default, rename = "_source")]
     source: Progress,
 }
@@ -134,6 +159,25 @@ impl Plan {
     }
 }
 
+fn archive_step(row: &AgentMove, plan: &Plan, error: Option<&Failure>) -> &'static str {
+    match row.step {
+        Step::WaitingForTurn => "waiting_for_turn",
+        Step::Preparing if error.map_or(plan.source.prepared, |e| e.op == "agent_data.export") => {
+            "saving"
+        }
+        Step::Preparing => "freezing",
+        Step::Exported => "sealing",
+        Step::Sealed => "writing",
+        Step::Written
+            if row.claim_take_body.is_some() || error.is_some_and(|e| e.op == "archive.swap") =>
+        {
+            "moving_location"
+        }
+        Step::Written => "written",
+        _ => "releasing",
+    }
+}
+
 fn state_conflict() -> Failure {
     hub_failure(hub_moves::conflict())
 }
@@ -160,6 +204,7 @@ struct Failure {
     module: Option<String>,
     diagnostic: bool,
     unknown: bool,
+    malformed_reply: bool,
     contract_violation: bool,
     terminal_hub_seal: bool,
     /// Set when the door or a participant answered with a refusal (or a
@@ -177,12 +222,14 @@ impl Failure {
             module: None,
             diagnostic: false,
             unknown: false,
+            malformed_reply: false,
             contract_violation: false,
             terminal_hub_seal: false,
             refusal: None,
         }
     }
     fn participant(op: &str, module: &str, error: ClientError) -> Self {
+        let malformed_reply = matches!(error, ClientError::InvalidReply(_));
         let (code, detail, unknown, contract_violation, message) = match error {
             ClientError::Refused(r) => (
                 r.code,
@@ -210,6 +257,7 @@ impl Failure {
             diagnostic: false,
             refusal: (!unknown).then(|| Box::new(PeerRefusal { message })),
             unknown,
+            malformed_reply,
             contract_violation,
             terminal_hub_seal: false,
         }
@@ -223,9 +271,14 @@ impl Failure {
                 failure.detail = detail.unwrap_or(Value::Null);
                 failure.refuse(message);
             }
-            DoorError::OutcomeUnknown | DoorError::InvalidReply(_) => {
+            DoorError::OutcomeUnknown => {
                 failure.code = "unavailable".into();
                 failure.unknown = true;
+            }
+            DoorError::InvalidReply(_) => {
+                failure.code = "unavailable".into();
+                failure.unknown = true;
+                failure.malformed_reply = true;
             }
         }
         failure
@@ -300,6 +353,38 @@ impl Failure {
                         | "hub_unavailable"
                 )
             }
+    }
+
+    fn archive_retryable(&self, busy_retry: bool) -> bool {
+        if self.contract_violation || self.malformed_reply {
+            return false;
+        }
+        self.unknown
+            || self.op == "store"
+            || (self.op == "archive.swap"
+                && !matches!(self.code.as_str(), "location_moved" | "record_invalid"))
+            || if self.module.is_some() {
+                match self.action() {
+                    Some(DriverAction::Retry | DriverAction::RetryWithinStep) => true,
+                    Some(DriverAction::RetryLater) if self.archive_prepare_busy() => busy_retry,
+                    Some(DriverAction::RetryLater) => true,
+                    _ => false,
+                }
+            } else {
+                self.refused()
+                    && matches!(self.code.as_str(), "cut_not_ready" | "archive_not_written")
+                    && self.op != "archive.write"
+            }
+    }
+
+    fn archive_prepare_busy(&self) -> bool {
+        self.op == "agent_data.prepare" && self.code == BUSY
+    }
+
+    fn pending_outcome(&self, kind: Option<MoveKind>) -> bool {
+        // A malformed archive reply still means the call finished. The
+        // participant can be aborted without replaying the broken reply.
+        self.unknown && !(kind == Some(MoveKind::Archive) && self.malformed_reply)
     }
 }
 impl From<HandlerError> for Failure {
@@ -406,8 +491,11 @@ impl Source {
         }
         // Poll the shared move record even during a long backoff. Reads that
         // fail signature, author, or persisted-plan checks cannot advance the row.
-        let watching = matches!(row.step, Step::Sealed | Step::Published | Step::Releasing);
-        let poll = watching || self.last_poll.is_none_or(|last| last.elapsed() >= POLL);
+        let archive = row.kind == Some(MoveKind::Archive);
+        let watching =
+            !archive && matches!(row.step, Step::Sealed | Step::Published | Step::Releasing);
+        let poll =
+            !archive && (watching || self.last_poll.is_none_or(|last| last.elapsed() >= POLL));
         let mut hub_seen = None;
         let observed = if poll {
             self.last_poll = Some(tokio::time::Instant::now());
@@ -482,7 +570,12 @@ impl Source {
         if self.abort_held {
             return Ok(Some(POLL));
         }
-        let aborting = row.abort_requested.is_some() && row.step != Step::Releasing;
+        let aborting = row.abort_requested.is_some()
+            && if archive {
+                row.before_boundary()
+            } else {
+                row.step != Step::Releasing
+            };
         let now = (self.worker.clock)();
         if (!aborting || plan.source.retry_is_cleanup) && now < plan.source.retry_at_ms {
             let remaining = Duration::from_millis((plan.source.retry_at_ms - now) as u64);
@@ -512,7 +605,7 @@ impl Source {
         error: Failure,
         aborting: bool,
     ) -> Result<Option<Duration>, HandlerError> {
-        if error.code == "move_state_conflict" && !error.terminal_hub_seal {
+        if row.kind.is_none() && error.code == "move_state_conflict" && !error.terminal_hub_seal {
             // An inconsistent move/residence pair cannot authorize an abort or a handover.
             let detail = error.detail();
             plan.source.contract_violation = Some(detail.clone());
@@ -529,13 +622,22 @@ impl Source {
                 error.module.as_deref().unwrap_or("engram"),
                 &error.op,
                 &error.code,
-                error.message(),
+                if row.kind == Some(MoveKind::Archive) && error.op == "cut.seal" {
+                    None
+                } else {
+                    error.message()
+                },
             );
         }
         let busy_retry = !error.contract_violation
             && error.action() == Some(DriverAction::RetryLater)
             && error.op == "agent_data.prepare"
             && row.attempts < 8;
+        if row.kind == Some(MoveKind::Archive) {
+            return self
+                .archive_failed(row, plan, error, aborting, busy_retry)
+                .await;
+        }
         let cleanup = row.abort_requested.is_some();
         if !error.contract_violation
             && error.op == "agent_data.abort"
@@ -588,13 +690,9 @@ impl Source {
             }
         }
         if retry {
-            row.attempts += 1;
-            let delay = backoff(row.attempts);
-            plan.source.retry_at_ms =
-                (self.worker.clock)().saturating_add(delay.as_millis() as i64);
             // A forward call can pick up an operator request while saving its
             // result. Backoff belongs to the path that ran.
-            plan.source.retry_is_cleanup = aborting;
+            let delay = self.retry(row, plan, aborting);
             row.hold = Some(error.hold_with_message(
                 json!({"code":error.code,"module_id":error.module,"op":error.op,
                 "move_error":row.step == Step::Releasing && !error.retryable()}),
@@ -639,6 +737,57 @@ impl Source {
                 .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
             Ok(Some(Duration::ZERO))
         }
+    }
+
+    async fn archive_failed(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &mut Plan,
+        error: Failure,
+        aborting: bool,
+        busy_retry: bool,
+    ) -> Result<Option<Duration>, HandlerError> {
+        // After sending a swap, an ambiguous error is not permission to undo
+        // the participants. Only a proven loss can still enter cleanup.
+        let swap_unsettled = row.claim_take_body.is_some() && error.code != "location_moved";
+        let delay = if aborting
+            || !row.before_boundary()
+            || swap_unsettled
+            || error.archive_retryable(busy_retry)
+        {
+            self.retry(row, plan, aborting)
+        } else {
+            if error.op == "cut.seal" && error.refused() && row.step == Step::Exported {
+                plan.source.seal_refused = Some(error.code.clone());
+                row.protection_ticket = None;
+            }
+            let code = if error.malformed_reply {
+                if error.module.is_some() {
+                    "participant_protocol"
+                } else {
+                    "door_protocol"
+                }
+            } else if error.archive_prepare_busy() && !error.contract_violation {
+                "agent_busy"
+            } else {
+                &error.code
+            };
+            row.abort_requested = Some(json!({"reason":code,"detail":error.detail}));
+            plan.source.failed_step = Some(archive_step(row, plan, Some(&error)).into());
+            Duration::ZERO
+        };
+        self.save(row, plan, false)
+            .await
+            .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
+        Ok(Some(delay.min(POLL)))
+    }
+
+    fn retry(&self, row: &mut AgentMove, plan: &mut Plan, cleanup: bool) -> Duration {
+        row.attempts = row.attempts.saturating_add(1);
+        let delay = backoff(row.attempts);
+        plan.source.retry_at_ms = (self.worker.clock)().saturating_add(delay.as_millis() as i64);
+        plan.source.retry_is_cleanup = cleanup;
+        delay
     }
 
     async fn client(&mut self, module: &str) -> Result<ParticipantClient, Failure> {
@@ -748,7 +897,7 @@ impl Source {
                 Err(e) => {
                     let failure =
                         Failure::participant("agent_data.prepare", &participant.module_id, e);
-                    if !failure.unknown {
+                    if !failure.pending_outcome(row.kind) {
                         plan.source.pending = None;
                         self.save(row, plan, false).await?;
                     }
@@ -786,13 +935,14 @@ impl Source {
         plan.source.items = items;
         plan.source.prepared = true;
         self.save(row, plan, false).await?;
-        wire::encode_move_record(&format!("move:{}", self.cut), &plan.record(&self.cut)).map_err(
-            |e| {
-                let mut failure = Failure::new("move.encode", e.code());
-                failure.detail = json!({"limit":wire::MOVE_BODY_CAP});
-                failure
-            },
-        )?;
+        if row.kind.is_none() {
+            wire::encode_move_record(&format!("move:{}", self.cut), &plan.record(&self.cut))
+                .map_err(|e| {
+                    let mut failure = Failure::new("move.encode", e.code());
+                    failure.detail = json!({"limit":wire::MOVE_BODY_CAP});
+                    failure
+                })?;
+        }
         for participant in plan.participants.clone() {
             let client = self.client(&participant.module_id).await?;
             plan.source.pending = Some(PendingCall {
@@ -815,7 +965,7 @@ impl Source {
                 Err(e) => {
                     let failure =
                         Failure::participant("agent_data.export", &participant.module_id, e);
-                    if !failure.unknown {
+                    if !failure.pending_outcome(row.kind) {
                         plan.source.pending = None;
                         self.save(row, plan, false).await?;
                     }
@@ -838,7 +988,7 @@ impl Source {
         observed: Option<(MoveRecord, u64)>,
         hub_seen: Option<&SeenMove>,
     ) -> Result<Duration, Failure> {
-        if !self.resumed && row.step == Step::Exported && !row.seal_sent {
+        if row.kind.is_none() && !self.resumed && row.step == Step::Exported && !row.seal_sent {
             self.freeze_export(row, plan).await?;
             if row.abort_requested.is_some() {
                 return Ok(Duration::ZERO);
@@ -856,6 +1006,7 @@ impl Source {
                 self.save(row, plan, false).await?;
                 Ok(Duration::ZERO)
             }
+            _ if row.kind == Some(MoveKind::Archive) => self.advance_archive(row, plan).await,
             Step::Exported => {
                 let status = self.seal_hub(row, plan).await?;
                 if plan.source.seal_state != Some(status.state) {
@@ -956,6 +1107,157 @@ impl Source {
         DoorCut {
             cut_id: self.cut.clone(),
         }
+    }
+
+    async fn advance_archive(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &mut Plan,
+    ) -> Result<Duration, Failure> {
+        match row.step {
+            Step::Exported => {
+                if !row.seal_sent {
+                    row.seal_sent = true;
+                    self.save(row, plan, false).await?;
+                    if row.abort_requested.is_some() {
+                        row.seal_sent = false;
+                        self.save(row, plan, false).await?;
+                        return Ok(Duration::ZERO);
+                    }
+                }
+                self.seal_archive(row, plan).await?;
+            }
+            Step::Sealed => {
+                let status = self
+                    .worker
+                    .door
+                    .status(&self.door_cut())
+                    .await
+                    .map_err(|e| Failure::door("cut.status", e))?;
+                let Some(progress) = status.archive else {
+                    return Err(Failure::new("archive.write", "door_protocol"));
+                };
+                match (progress.state, status.state) {
+                    (_, SealState::Aborted) => {
+                        return Err(Failure::new("archive.write", "aborted"))
+                    }
+                    (ArchiveWriteState::Writing, SealState::Pending) => {
+                        let delay = self.retry(row, plan, false);
+                        self.save(row, plan, false).await?;
+                        return Ok(delay.min(POLL));
+                    }
+                    (ArchiveWriteState::Written, SealState::Sealed) => {
+                        // Engram names the file after the sealing cut; its
+                        // status reports the write state but no separate id.
+                        if !crate::hub_membership::box_id(&self.cut) {
+                            return Err(Failure::new("archive.write", "invalid_cut_id"));
+                        }
+                        row.archive_id = Some(self.cut.clone());
+                        Self::change_step(row, plan, Step::Written);
+                        self.save(row, plan, false).await?;
+                    }
+                    (ArchiveWriteState::Failed, _) => {
+                        let mut failure = Failure::new(
+                            "archive.write",
+                            progress.code.as_deref().unwrap_or("door_protocol"),
+                        );
+                        failure.detail = progress.detail.unwrap_or(Value::Null);
+                        failure.refuse(None);
+                        return Err(failure);
+                    }
+                    _ => return Err(Failure::new("archive.write", "door_protocol")),
+                }
+            }
+            Step::Written => self.swap_to_archive(row, plan).await?,
+            Step::LocationMoved | Step::Releasing => {
+                if row.claim_landed_version.is_none() {
+                    return Err(Failure::new("archive.release", "swap_not_recorded"));
+                }
+                if row.step == Step::LocationMoved {
+                    Self::change_step(row, plan, Step::Releasing);
+                    self.save(row, plan, false).await?;
+                } else {
+                    self.release_archive(row, plan).await?;
+                }
+            }
+            _ => return Ok(POLL),
+        }
+        Ok(Duration::ZERO)
+    }
+
+    async fn seal_archive(&self, row: &mut AgentMove, plan: &mut Plan) -> Result<(), Failure> {
+        let label = plan
+            .label
+            .clone()
+            .ok_or_else(|| Failure::new("plan.read", "plan_malformed"))?;
+        let reply = self
+            .worker
+            .door
+            .seal(&SealRequest {
+                cut_id: self.cut.clone(),
+                items: plan.source.items.clone(),
+                receiver: None,
+                archive: Some(SealArchive {
+                    ticket: row
+                        .protection_ticket
+                        .as_ref()
+                        .map(|ticket| ArchiveTicket(ticket.0.clone())),
+                    label,
+                }),
+            })
+            .await
+            .map_err(|e| Failure::door("cut.seal", e))?;
+        plan.source.seal_state = Some(reply.state);
+        Self::change_step(row, plan, Step::Sealed);
+        row.protection_ticket = None;
+        self.save(row, plan, false).await
+    }
+
+    async fn swap_to_archive(&self, row: &mut AgentMove, plan: &mut Plan) -> Result<(), Failure> {
+        fn swap_error(error: HandlerError) -> Failure {
+            let mut failure = Failure::new("archive.swap", &error.code);
+            failure.detail = error.detail.unwrap_or(Value::Null);
+            failure
+        }
+
+        let hub = self
+            .worker
+            .hub()
+            .ok_or_else(|| Failure::new("archive.swap", "hub_not_ready"))?;
+        if let Some(body) = &row.claim_take_body {
+            let expected = row
+                .claim_take_version
+                .and_then(|v| u64::try_from(v).ok())
+                .ok_or_else(|| Failure::new("archive.swap", "swap_revision_missing"))?;
+            let writer_ep = plan
+                .source
+                .archive_writer_ep
+                .ok_or_else(|| Failure::new("archive.swap", "swap_writer_missing"))?;
+            let landed = hub
+                .transfer_archive(&row.agent_id, &self.cut, expected, writer_ep, body)
+                .await
+                .map_err(swap_error)?;
+            row.claim_landed_version = Some(landed as i64);
+            Self::change_step(row, plan, Step::LocationMoved);
+        } else {
+            let generation = plan
+                .hub_gen
+                .ok_or_else(|| Failure::new("plan.read", "plan_malformed"))?;
+            let archive_id = row
+                .archive_id
+                .as_deref()
+                .ok_or_else(|| Failure::new("plan.read", "archive_id_missing"))?;
+            let (expected, writer_ep, body) = hub
+                .plan_archive(&row.agent_id, generation, &self.cut, archive_id)
+                .await
+                .map_err(swap_error)?;
+            row.claim_take_version = Some(expected as i64);
+            row.claim_take_body = Some(body);
+            plan.source.archive_writer_ep = Some(writer_ep);
+            // If a cancel already won, the store does not record the swap
+            // intent. Read the stored row again before the compare-and-swap.
+        }
+        self.save(row, plan, false).await
     }
 
     fn seal_request(&self, plan: &Plan) -> SealRequest {
@@ -1140,7 +1442,9 @@ impl Source {
         };
         if let Err(error) = result {
             let failure = Failure::participant(&pending.op, &pending.module_id, error);
-            if failure.unknown || failure.contract_violation {
+            if failure.pending_outcome(row.kind)
+                || (row.kind.is_none() && failure.contract_violation)
+            {
                 return Err(failure);
             }
         }
@@ -1155,6 +1459,9 @@ impl Source {
         observed: Option<(MoveRecord, u64)>,
         hub_seen: Option<&SeenMove>,
     ) -> Result<Duration, Failure> {
+        if row.kind == Some(MoveKind::Archive) {
+            return self.cleanup_archive(row, plan).await;
+        }
         self.settle_pending(row, plan).await?;
         let request = row
             .abort_requested
@@ -1291,6 +1598,56 @@ impl Source {
         Ok(Duration::ZERO)
     }
 
+    async fn cleanup_archive(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &mut Plan,
+    ) -> Result<Duration, Failure> {
+        if plan.source.failed_step.is_none() {
+            plan.source.failed_step = Some(archive_step(row, plan, None).into());
+            self.save(row, plan, false).await?;
+        }
+        if row.step != Step::WaitingForTurn {
+            self.settle_pending(row, plan).await?;
+            self.abort_participants(row, plan).await?;
+        }
+        if row.seal_sent && plan.source.seal_refused.is_none() {
+            if row.step == Step::Exported {
+                // A restart may not know whether the ticket-bearing seal
+                // reached engram. Settle the identical request before aborting.
+                if let Err(failure) = self.seal_archive(row, plan).await {
+                    if failure.refused() && !failure.archive_retryable(false) {
+                        plan.source.seal_refused = Some(failure.code);
+                        row.protection_ticket = None;
+                        self.save(row, plan, false).await?;
+                    } else if !failure.malformed_reply {
+                        return Err(failure);
+                    }
+                }
+            }
+            if plan.source.seal_refused.is_none() {
+                match self.worker.door.abort_archive(&self.door_cut()).await {
+                    Ok(reply) if reply.outcome == ReleaseOutcome::Aborted => {}
+                    Ok(_) => return Err(Failure::new("cut.abort", "door_protocol")),
+                    Err(DoorError::Refused { code, .. }) if code == "not_found" => {}
+                    Err(error) => return Err(Failure::door("cut.abort", error)),
+                }
+            }
+        }
+        let request = row.abort_requested.as_ref().unwrap_or(&Value::Null);
+        row.reason = Some(match request["reason"].as_str() {
+            None | Some("operator") => "cancelled".into(),
+            Some(code) => code.into(),
+        });
+        row.detail = request
+            .get("detail")
+            .filter(|detail| !detail.is_null())
+            .cloned();
+        Self::change_step(row, plan, Step::Aborted);
+        self.save(row, plan, true).await?;
+        Ok(Duration::ZERO)
+    }
+
     async fn abort_door_cut(&self) -> Result<(), Failure> {
         match self.worker.door.abort(&self.door_cut()).await {
             Ok(_) => Ok(()),
@@ -1376,21 +1733,82 @@ impl Source {
                 ));
             }
         }
+        self.release_participants(
+            row,
+            plan,
+            ReleaseDestination::Computer {
+                skipped: &record.skipped,
+            },
+        )
+        .await?;
+        let seen = hub_seen.ok_or_else(state_conflict)?;
+        let mut body = seen.body.clone();
+        body.state = HubState::Released;
+        row.record_version = self
+            .hub()?
+            .write_move(&body, Some(seen))
+            .await
+            .map_err(hub_failure)? as i64;
+        Self::change_step(row, plan, Step::Released);
+        self.save(row, plan, true).await?;
+        Ok(Duration::ZERO)
+    }
+
+    async fn release_archive(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &mut Plan,
+    ) -> Result<(), Failure> {
+        let archive_id = row
+            .archive_id
+            .clone()
+            .and_then(|id| ArchiveId::new(id).ok())
+            .ok_or_else(|| Failure::new("archive.release", "archive_id_missing"))?;
+        self.release_participants(row, plan, ReleaseDestination::Archive(archive_id))
+            .await?;
+        let reply = self
+            .worker
+            .door
+            .release(&self.door_cut())
+            .await
+            .map_err(|e| Failure::door("cut.release", e))?;
+        if reply.outcome != ReleaseOutcome::Published {
+            return Err(Failure::new("cut.release", "door_protocol"));
+        }
+        Self::change_step(row, plan, Step::Done);
+        self.save(row, plan, true).await
+    }
+
+    async fn release_participants(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &mut Plan,
+        destination: ReleaseDestination<'_>,
+    ) -> Result<(), Failure> {
         for participant in plan.participants.clone() {
             if plan.source.enforced.contains_key(&participant.module_id) {
                 continue;
             }
-            if participant.optional && record.skipped.binary_search(&participant.module_id).is_ok()
+            if matches!(destination, ReleaseDestination::Computer { skipped }
+                if participant.optional && skipped.binary_search(&participant.module_id).is_ok())
             {
                 continue;
             }
             let request = self.request(&participant)?;
-            let release = ReleaseRequest::new(request.refs, request.cut_id, plan.to.clone());
-            let release = match &plan.source.release_holder_box {
-                Some(box_id) => release
-                    .with_holder_box(box_id.clone())
-                    .map_err(|_| Failure::new("agent_data.release", "plan_malformed"))?,
-                None => release,
+            let release = match &destination {
+                ReleaseDestination::Computer { .. } => {
+                    let release =
+                        ReleaseRequest::new(request.refs, request.cut_id, plan.to.clone());
+                    match &plan.source.release_holder_box {
+                        Some(box_id) => release
+                            .with_holder_box(box_id.clone())
+                            .map_err(|_| Failure::new("agent_data.release", "plan_malformed"))?,
+                        None => release,
+                    }
+                }
+                ReleaseDestination::Archive(archive_id) => {
+                    ReleaseRequest::to_archive(request.refs, request.cut_id, archive_id.clone())
+                }
             };
             let reply = self
                 .client(&participant.module_id)
@@ -1406,17 +1824,7 @@ impl Source {
                 .or_insert(reply.enforced);
             self.save(row, plan, false).await?;
         }
-        let seen = hub_seen.ok_or_else(state_conflict)?;
-        let mut body = seen.body.clone();
-        body.state = HubState::Released;
-        row.record_version = self
-            .hub()?
-            .write_move(&body, Some(seen))
-            .await
-            .map_err(hub_failure)? as i64;
-        Self::change_step(row, plan, Step::Released);
-        self.save(row, plan, true).await?;
-        Ok(Duration::ZERO)
+        Ok(())
     }
 }
 
@@ -1437,6 +1845,8 @@ mod tests {
     use entorhinal_core::{move_store::MoveSide, RegistryStore};
     use std::sync::{Arc, Mutex};
     use subc_client_rs::{CatalogList, SupervisorListResponse};
+
+    thread_local! { static ARCHIVE_TIME: std::cell::Cell<i64> = const { std::cell::Cell::new(1_000) }; }
 
     struct Fixture {
         worker: Worker,
@@ -1519,6 +1929,22 @@ mod tests {
                 .agent_move("aabb0123456789abcdef0123456789ab")
                 .unwrap()
                 .unwrap()
+        }
+
+        fn store_archive(&self, mut row: AgentMove) {
+            row.kind = Some(MoveKind::Archive);
+            row.peer = "01".repeat(16);
+            row.plan.as_object_mut().unwrap().remove("to");
+            row.plan["label"] = json!({"agentId":row.agent_id,"name":"Agent",
+                "computerName":"Computer","participants":[{"module":"data","format":"data"}]});
+            assert!(self
+                .slot
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .update_agent_move(&row)
+                .unwrap());
         }
     }
 
@@ -1664,6 +2090,132 @@ mod tests {
             writer_ep: 1,
         };
         (f, a, b, seen)
+    }
+
+    #[tokio::test]
+    async fn archive_prepare_keeps_the_bounded_busy_retry_then_unfreezes_every_participant() {
+        use cortexkit_role_agent_data::busy::{BusyEntry, BusyState};
+
+        ARCHIVE_TIME.set(1_000);
+        let mut f = Fixture::new();
+        f.worker.clock = || ARCHIVE_TIME.get();
+        let mut row = f.row();
+        let agent = AgentRef::new("agent", &row.agent_id);
+        let first = Arc::new(FakeParticipant::new(&["agent"], vec![agent.clone()]));
+        let busy = Arc::new(FakeParticipant::new(&["agent"], vec![agent.clone()]));
+        busy.set_busy(
+            agent,
+            BusyEntry::new(BusyState::Busy).with_reason_code("run_active"),
+        );
+        f.worker.discovery = Arc::new(Discovery {
+            peers: [
+                ("first".into(), first.clone()),
+                ("busy".into(), busy.clone()),
+            ]
+            .into(),
+        });
+        row.plan["participants"] = json!([
+            {"module_id":"first","refs":[{"ref_kind":"agent","ref":row.agent_id}],"external":[]},
+            {"module_id":"busy","refs":[{"ref_kind":"agent","ref":row.agent_id}],"external":[]},
+        ]);
+        f.store_archive(row);
+
+        for attempt in 1..=8 {
+            assert!(f.source().tick().await.unwrap().is_some());
+            let backoff = f.row();
+            assert_eq!(backoff.step, Step::Preparing);
+            assert_eq!(backoff.attempts, attempt);
+            assert!(backoff.abort_requested.is_none());
+            assert_eq!(first.frozen().len(), 1);
+            ARCHIVE_TIME.set(backoff.plan["_source"]["retry_at_ms"].as_i64().unwrap());
+        }
+        f.source().tick().await.unwrap();
+        let cancelling = f.row();
+        let request = cancelling.abort_requested.unwrap();
+        assert_eq!(request["reason"], "agent_busy");
+        assert_eq!(request["detail"]["refs"][0]["reason_code"], "run_active");
+        assert_eq!(f.source().tick().await.unwrap(), None);
+        let failed = f.row();
+        assert_eq!(failed.step, Step::Aborted);
+        assert_eq!(failed.reason.as_deref(), Some("agent_busy"));
+        assert_eq!(failed.detail, request.get("detail").cloned());
+        assert_eq!(failed.plan["_source"]["failed_step"], "freezing");
+        assert!(first.frozen().is_empty());
+        assert!(matches!(
+            busy.calls().last().unwrap(),
+            crate::participant_client::Request::Abort(_)
+        ));
+        assert!(f.door.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn archive_ticket_unknown_erases_ticket_and_cancels_without_resealing() {
+        use entorhinal_core::move_store::ProtectionTicket;
+
+        let f = Fixture::new();
+        let mut row = f.row();
+        row.step = Step::Exported;
+        row.protection_ticket = Some(ProtectionTicket("example-ticket".into()));
+        let item = CutItem {
+            session_ref: "11".repeat(16),
+            stream: "reserved:data".into(),
+            end_offset: 1,
+            digest: "a".repeat(64),
+        };
+        f.door.set_stream(item.clone());
+        row.plan["_source"]["items"] = json!([item]);
+        f.store_archive(row);
+        f.door.script(
+            "cut.seal",
+            DoorEffect::ArchiveRefuse("archive_ticket_unknown".into(), None),
+        );
+        f.source().tick().await.unwrap();
+        assert_eq!(
+            f.row().abort_requested.unwrap()["reason"],
+            "archive_ticket_unknown"
+        );
+        assert!(f.row().protection_ticket.is_none());
+        assert_eq!(f.source().tick().await.unwrap(), None);
+        let failed = f.row();
+        assert_eq!(failed.step, Step::Aborted);
+        assert_eq!(failed.reason.as_deref(), Some("archive_ticket_unknown"));
+        assert_eq!(failed.plan["_source"]["failed_step"], "sealing");
+        assert_eq!(f.door.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn archive_cancels_after_a_malformed_prepare_reply_without_repeating_the_freeze() {
+        let mut f = Fixture::new();
+        let mut row = f.row();
+        let data = Arc::new(FakeParticipant::new(
+            &["agent"],
+            vec![AgentRef::new("agent", &row.agent_id)],
+        ));
+        f.worker.discovery = Arc::new(Discovery {
+            peers: [("data".into(), data.clone())].into(),
+        });
+        row.plan["participants"] = json!([
+            {"module_id":"data","refs":[{"ref_kind":"agent","ref":row.agent_id}],"external":[]},
+        ]);
+        f.store_archive(row);
+        data.script("agent_data.prepare", ParticipantEffect::Reply(json!(false)));
+
+        f.source().tick().await.unwrap();
+        assert_eq!(
+            f.row().abort_requested.unwrap()["reason"],
+            "participant_protocol"
+        );
+        assert_eq!(data.frozen().len(), 1);
+        assert_eq!(f.source().tick().await.unwrap(), None);
+        assert_eq!(f.row().step, Step::Aborted);
+        assert!(data.frozen().is_empty());
+        assert!(matches!(
+            data.calls().as_slice(),
+            [
+                crate::participant_client::Request::Prepare(_),
+                crate::participant_client::Request::Abort(_)
+            ]
+        ));
     }
 
     #[tokio::test]
