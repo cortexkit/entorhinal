@@ -5,7 +5,7 @@
 //! what its real participant handlers accepted and answered, under
 //! `cortexkit-role-agent-data` 0.4.2 (the version `Cargo.lock` pins), while one
 //! synthetic session was archived to a file and restored from it. A
-//! byte-exact copy lives in `tests/fixtures/mc-agent-data-archive-v1/`, with
+//! byte-exact copy lives in `tests/fixtures/mc-agent-data-archive-v1.1/`, with
 //! its origin in `SOURCE.txt` and ck-mc's description of every file in
 //! `README.md`.
 //!
@@ -22,7 +22,8 @@
 //! The tests check:
 //! - every request and reply decodes through the client unchanged;
 //! - `describe`'s `archive` is read as true and its `formats` reach this
-//!   computer's hub record without a warning;
+//!   computer's hub record without a warning, with both runners ready or just
+//!   Broca; the main `describe` advertises every ref kind the requests use;
 //! - the archive-form `release` names the archive file and answers
 //!   `enforced: true`;
 //! - the restore's `diverged` answers `at_cut`, so the receiver goes on to
@@ -50,18 +51,19 @@ use sha2::{Digest, Sha256};
 use crate::log_client::{service_call_error, LogTransport, TransportError};
 use crate::move_driver::{advertised_participant, participant_action, InvalidFormats};
 use crate::participant_client::{
-    describe_participants, ClientError, DivergedReply, DivergedState, ImportReply,
+    describe_participants, ClientError, DescribeReply, DivergedReply, DivergedState, ImportReply,
     ParticipantClient, Refusal, ReleaseReply, ReleaseTarget, Request, Step,
 };
 use crate::participant_discovery::Participant;
 
 const MODULE: &str = "magic-context";
-const DIR: &str = "tests/fixtures/mc-agent-data-archive-v1";
+const DIR: &str = "tests/fixtures/mc-agent-data-archive-v1.1";
 const README: &str = "README.md";
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "02c5768814595a4f40c08db3f1f4bf45aa3b842879779cb947efa77522448cdb";
+const SUMS_SHA256: &str = "8f92839519186fb169c73c538b8c6450dd314d0cc25cd5c7614580f506ceff20";
 
 const DESCRIBE_STEM: &str = "service-describe-formats";
+const BROCA_ONLY_DESCRIBE_STEM: &str = "service-describe-formats-broca-only";
 const RELEASE_STEM: &str = "archive-release";
 const DIVERGED_STEM: &str = "restore-diverged";
 const IMPORT_STEM: &str = "restore-import";
@@ -73,8 +75,9 @@ const INCOMPATIBLE_STEM: &str = "restore-import-incompatible-version";
 
 /// Every successful exchange: `<stem>-request.json` answered by
 /// `<stem>-reply.json`, with the op the README names for it.
-const EXCHANGES: [(&str, &str); 6] = [
+const EXCHANGES: [(&str, &str); 7] = [
     (DESCRIBE_STEM, DESCRIBE),
+    (BROCA_ONLY_DESCRIBE_STEM, DESCRIBE),
     (RELEASE_STEM, RELEASE),
     (DIVERGED_STEM, DIVERGED),
     (IMPORT_STEM, IMPORT),
@@ -129,8 +132,13 @@ const RESTORE_CUT: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const ABORTED_RESTORE_CUT: &str = "b2c3d4e5f60718293a4b5c6d7e8f90a1";
 const SESSION_REF: &str = "sample-head";
 const SESSION_REF_KIND: &str = "pi-session";
-/// The ref kind and snapshot format `describe` declares.
-const DESCRIBED_REF_KIND: &str = "broca-session";
+const BROCA_REF_KIND: &str = "broca-session";
+const MAIN_REF_KINDS: [&str; 4] = [
+    BROCA_REF_KIND,
+    "opencode2-session",
+    SESSION_REF_KIND,
+    "claude-code-session",
+];
 const WRITES: &str = "mc-agent-data-session/1+context.db/113";
 
 fn request_file(stem: &str) -> String {
@@ -382,42 +390,31 @@ async fn mc_archive_samples_replies_decode_through_the_client_unchanged() {
 // record unchanged: a declaration beyond the record's limits would be dropped
 // with a warning instead. The record's participant entry has no `archive`
 // field, so `archive` is checked on the decoded `describe` reply.
-#[tokio::test(start_paused = true)]
-async fn mc_archive_samples_describe_archive_and_formats_reach_the_hub_record() {
-    let samples = load_samples();
-    let (request, params) = request(&samples, DESCRIBE_STEM, DESCRIBE);
-    let (participant, _) = sample_participant(
-        DESCRIBE_STEM,
-        &request,
-        params,
-        reply_answer(&samples, DESCRIBE_STEM),
-    );
+async fn assert_describe_advertised(samples: &BTreeMap<String, Value>, stem: &str, kinds: &[&str]) {
+    let (request, params) = request(samples, stem, DESCRIBE);
+    let (participant, _) = sample_participant(stem, &request, params, reply_answer(samples, stem));
     let described = describe_participants(&[participant])
         .await
-        .unwrap_or_else(|e| panic!("{DESCRIBE_STEM}: describe refused: {e:?}"));
-    assert_eq!(described.len(), 1);
+        .unwrap_or_else(|e| panic!("{stem}: describe refused: {e:?}"));
+    assert_eq!(described.len(), 1, "{stem}: one participant");
     let description = described[0].description.clone();
-    assert!(
-        description.archive,
-        "{DESCRIBE_STEM}: archive is read as true"
-    );
-    assert!(!description.optional, "{DESCRIBE_STEM}: ck-mc is required");
-    assert!(!description.external, "{DESCRIBE_STEM}: external");
-    assert_eq!(
-        description.ref_kinds,
-        [DESCRIBED_REF_KIND],
-        "{DESCRIBE_STEM}: ref_kinds"
-    );
+    assert!(description.archive, "{stem}: archive is read as true");
+    assert!(!description.optional, "{stem}: ck-mc is required");
+    assert!(!description.external, "{stem}: external");
+    assert_eq!(description.ref_kinds, kinds, "{stem}: ref_kinds");
     let formats = description
         .formats
-        .clone()
-        .unwrap_or_else(|| panic!("{DESCRIBE_STEM}: formats are read"));
+        .as_ref()
+        .unwrap_or_else(|| panic!("{stem}: formats are read"));
     assert_eq!(
         formats.writes,
-        BTreeMap::from([(DESCRIBED_REF_KIND.to_owned(), WRITES.to_owned())]),
-        "{DESCRIBE_STEM}: formats.writes"
+        kinds
+            .iter()
+            .map(|&kind| (kind.to_owned(), WRITES.to_owned()))
+            .collect::<BTreeMap<_, _>>(),
+        "{stem}: formats.writes"
     );
-    assert_eq!(formats.reads, [WRITES], "{DESCRIBE_STEM}: formats.reads");
+    assert_eq!(formats.reads, [WRITES], "{stem}: formats.reads");
 
     let logs = Logs::default();
     let output = logs.clone();
@@ -435,24 +432,85 @@ async fn mc_archive_samples_describe_archive_and_formats_reach_the_hub_record() 
         )
     });
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(!logs.contains("WARN"), "unexpected warning: {logs}");
+    assert!(!logs.contains("WARN"), "{stem}: unexpected warning: {logs}");
     // The driver remembers every declaration it dropped; an empty map is the
     // proof that does not depend on which subscriber saw the log line.
-    assert!(invalid.is_empty(), "the declared formats are within limits");
+    assert!(
+        invalid.is_empty(),
+        "{stem}: the declared formats are within limits"
+    );
     let record = serde_json::to_value(&advertised).unwrap();
+    // The hub entry sorts ref kinds; the describe reply preserves runner order.
+    let mut hub_kinds = kinds.to_vec();
+    hub_kinds.sort_unstable();
     assert_eq!(
         record,
         json!({
             "module": MODULE,
-            "ref_kinds": [DESCRIBED_REF_KIND],
+            "ref_kinds": hub_kinds,
             "optional": false,
-            "formats": samples[&reply_file(DESCRIBE_STEM)]["formats"],
+            "formats": samples[&reply_file(stem)]["formats"],
         }),
-        "the node record's participant entry"
+        "{stem}: the node record's participant entry"
     );
     let read_back: crate::hub_moves::Participant = serde_json::from_value(record).unwrap();
-    assert_eq!(read_back, advertised, "the entry reads back unchanged");
-    assert!(read_back.formats.as_ref().is_some_and(|f| f.valid()));
+    assert_eq!(
+        read_back, advertised,
+        "{stem}: the entry reads back unchanged"
+    );
+    assert!(
+        read_back.formats.as_ref().is_some_and(|f| f.valid()),
+        "{stem}: the hub formats are valid"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn mc_archive_samples_describe_archive_and_formats_reach_the_hub_record() {
+    assert_describe_advertised(&load_samples(), DESCRIBE_STEM, &MAIN_REF_KINDS).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn mc_archive_samples_broca_only_describe_publishes_only_broca_formats() {
+    assert_describe_advertised(&load_samples(), BROCA_ONLY_DESCRIBE_STEM, &[BROCA_REF_KIND]).await;
+}
+
+// Replay uses requests from the setup with both runners ready. Its describe
+// must advertise the ref kinds those requests use, even on refused calls.
+#[test]
+fn mc_archive_samples_main_describe_covers_every_request_ref_kind() {
+    let samples = load_samples();
+    let described: DescribeReply = typed(&samples, DESCRIBE_STEM);
+    let formats = described.formats.expect("main describe has formats");
+    for (stem, op) in EXCHANGES
+        .into_iter()
+        .chain(REFUSALS.iter().map(|s| (s.stem, s.op)))
+    {
+        let (request, _) = request(&samples, stem, op);
+        let refs = match &request {
+            Request::Describe(_) => continue,
+            Request::Busy(busy) => &busy.refs,
+            Request::Status(cut)
+            | Request::Prepare(cut)
+            | Request::Export(cut)
+            | Request::Diverged(cut)
+            | Request::Import(cut)
+            | Request::Activate(cut)
+            | Request::Abort(cut) => &cut.refs,
+            Request::Release(release) => &release.refs,
+        };
+        for r in refs.as_slice() {
+            assert!(
+                described.ref_kinds.contains(&r.ref_kind),
+                "{stem}: main describe does not declare {} in ref_kinds",
+                r.ref_kind
+            );
+            assert!(
+                formats.writes.contains_key(&r.ref_kind),
+                "{stem}: main describe does not declare {} in formats.writes",
+                r.ref_kind
+            );
+        }
+    }
 }
 
 // ck-mc's format names carry `+`, `/` and `.`, which no other recorded
@@ -759,7 +817,7 @@ fn mc_archive_samples_refusal_details_name_the_recorded_cause() {
     let described = &samples[&reply_file(DESCRIBE_STEM)]["formats"];
     assert_eq!(version.required, WRITES, "{INCOMPATIBLE_STEM}: required");
     assert_eq!(
-        described["writes"][DESCRIBED_REF_KIND], version.required,
+        described["writes"][SESSION_REF_KIND], version.required,
         "{INCOMPATIBLE_STEM}: requires the format describe writes"
     );
     let reads = described["reads"].as_array().expect("formats.reads");

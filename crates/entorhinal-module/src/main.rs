@@ -143,7 +143,7 @@ mod participant_client_broca_busy_run_id_samples_tests;
 #[cfg(test)]
 mod participant_client_cerebellum_archive_samples_tests;
 #[cfg(test)]
-mod participant_client_mc_archive_samples_tests;
+mod participant_client_mc_archive_v1_1_samples_tests;
 #[cfg(test)]
 mod participant_client_prefrontal_archive_samples_tests;
 #[cfg(test)]
