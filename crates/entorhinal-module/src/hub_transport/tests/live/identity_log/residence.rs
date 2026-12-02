@@ -515,13 +515,21 @@ fn bind(handler: &ProjectsHandler, principal: subc_protocol::Principal) {
 }
 
 pub(super) fn residence(node: &Node, image: Arc<Image>) {
+    residence_with_filter(node, image, |_| true);
+}
+
+fn residence_with_filter(
+    node: &Node,
+    image: Arc<Image>,
+    keep: impl Fn(&KvDelivery) -> bool + Clone + Send + Sync + 'static,
+) {
     let leaf = node.leaf.clone();
     let feed = Feed::kv(node.handler.health.clone(), move |_| {
         Binding {
             session: leaf.session(),
             changes: None,
         }
-        .residence_watch()
+        .residence_watch_filter(keep.clone())
     })
     .with_durable_cursor();
     node.handler
