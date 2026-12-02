@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "agent_data.release",
+    "params": {
+      "archive": "fedcba9876543210fedcba9876543210",
+      "cutId": "7f3a9c2e5b8d41f6a0c3e9b7d2f84a15",
+      "refs": [
+        {
+          "ref": "abcdef0123456789abcdef0123456789",
+          "ref_kind": "pi-session"
+        }
+      ]
+    }
+  },
+  "response": {
+    "result": {
+      "enforced": false
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "request": {
+    "method": "agent_data.import",
+    "params": {
+      "cutId": "0123456789abcdef0123456789abcdef",
+      "refs": [
+        {
+          "ref": "abcdef0123456789abcdef0123456789",
+          "ref_kind": "pi-session"
+        }
+      ],
+      "sourceCutId": "7f3a9c2e5b8d41f6a0c3e9b7d2f84a15"
+    }
+  },
+  "response": {
+    "result": {
+      "items": [
+        {
+          "digest": "713ba293f6c4f9927157ab5a12b18a2c1b16fa6128ac95ad632909a3a3c60055",
+          "endOffset": 414,
+          "sessionRef": "abcdef0123456789abcdef0123456789"
+        }
+      ]
+    }
+  }
+}

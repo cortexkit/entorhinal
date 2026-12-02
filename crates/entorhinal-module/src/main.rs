@@ -135,6 +135,8 @@ mod user_profile;
 #[allow(dead_code)]
 mod participant_client;
 #[cfg(test)]
+mod participant_client_aft_samples_tests;
+#[cfg(test)]
 mod participant_client_broca_busy_run_id_samples_tests;
 #[cfg(test)]
 mod participant_client_prefrontal_busy_detail_samples_tests;

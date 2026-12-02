@@ -1,0 +1,39 @@
+{
+  "request": {
+    "method": "agent_data.describe",
+    "params": {}
+  },
+  "response": {
+    "result": {
+      "archive": true,
+      "external": false,
+      "formats": {
+        "reads": [
+          "aft-session/v1"
+        ],
+        "writes": {
+          "opencode-session": "aft-session/v1",
+          "pi-session": "aft-session/v1"
+        }
+      },
+      "ref_kinds": [
+        "opencode-session",
+        "pi-session"
+      ],
+      "stores": [
+        {
+          "name": "undo",
+          "sync_class": "agent"
+        },
+        {
+          "name": "checkpoints",
+          "sync_class": "agent"
+        },
+        {
+          "name": "processes, replay ledgers, indexes and permissions",
+          "sync_class": "machine_local"
+        }
+      ]
+    }
+  }
+}
