@@ -2057,4 +2057,43 @@ mod tests {
             assert_eq!(saved.source.enforced.get("b"), Some(&false), "{file}");
         }
     }
+
+    // AFT answers its release to an archive file `{"enforced": false}`: it
+    // records the release but does not yet refuse later local writes. Fed
+    // through the source's release the same way as Occipital's reply above,
+    // the false must be recorded for the module that answered it; the other
+    // participant answers true so the recorded value is shown to come from
+    // each reply rather than a default. The sample's checksums are pinned in
+    // `participant_client_aft_samples_tests`.
+    #[tokio::test]
+    async fn aft_samples_release_enforcement_is_recorded() {
+        let name = "tests/fixtures/aft-agent-data-archive-v1/02-release-archive.json";
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let sample: Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{name}: {e}")))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(sample["request"]["method"], "agent_data.release", "{name}");
+        assert!(
+            sample["request"]["params"].get("archive").is_some(),
+            "{name}: releases to an archive"
+        );
+        let reply = sample["response"]["result"].clone();
+        assert_eq!(reply, json!({"enforced": false}), "{name}");
+        let (f, a, b, seen) = release_fixture(false).await;
+        a.script("agent_data.release", ParticipantEffect::Reply(reply));
+        b.set_enforced(true);
+        let mut row = f.row();
+        let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
+        let observed = Some((seen.body.participant_plan(), seen.revision));
+        // Both releases are sent before the hub write, which this fixture
+        // has no hub for.
+        let error = f
+            .source()
+            .release(&mut row, &mut plan, observed, Some(&seen))
+            .await;
+        assert_eq!(error.err().unwrap().code, "hub_not_ready", "{name}");
+        let saved: Plan = serde_json::from_value(f.row().plan).unwrap();
+        assert_eq!(saved.source.enforced.get("a"), Some(&false), "{name}");
+        assert_eq!(saved.source.enforced.get("b"), Some(&true), "{name}");
+    }
 }

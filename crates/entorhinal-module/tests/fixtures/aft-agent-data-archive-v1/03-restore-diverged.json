@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "agent_data.diverged",
+    "params": {
+      "cutId": "0123456789abcdef0123456789abcdef",
+      "refs": [
+        {
+          "ref": "abcdef0123456789abcdef0123456789",
+          "ref_kind": "pi-session"
+        }
+      ]
+    }
+  },
+  "response": {
+    "result": {
+      "refs": [
+        {
+          "state": "at_cut"
+        }
+      ]
+    }
+  }
+}
