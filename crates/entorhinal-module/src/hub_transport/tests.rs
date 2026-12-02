@@ -27,7 +27,7 @@ async fn health_summarizes_hub_seeding() {
     assert_eq!(report.detail.as_deref(), Some("hub_seeding"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("Entorhinal is copying shared records to a new hub.")
+        Some("Copying shared records to a new hub.")
     );
 }
 
@@ -42,7 +42,7 @@ async fn health_summarizes_a_hub_bucket_reset() {
     assert_eq!(report.detail.as_deref(), Some("hub_bucket_reset"));
     assert_eq!(
         report.summary.as_deref(),
-        Some("The hub's location records were reset and need to be restored.")
+        Some("The hub's agent locations were reset; an operator needs to re-seed the hub.")
     );
 }
 

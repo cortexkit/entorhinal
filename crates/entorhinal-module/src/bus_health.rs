@@ -212,7 +212,7 @@ mod tests {
         );
         assert_eq!(
             report.summary.as_deref(),
-            Some("This computer cannot reach the local account bus.")
+            Some("This computer can't reach the local message bus.")
         );
         assert_eq!(report.detail.as_deref(), Some("bus_unreachable"));
         assert_eq!(report.metrics.unwrap()[metric], since);
@@ -226,7 +226,7 @@ mod tests {
         );
         assert_eq!(
             report.summary.as_deref(),
-            Some("The previous instance still holds the projects store lease.")
+            Some("Waiting for the previous run to release the agents and projects store.")
         );
         assert_eq!(report.metrics.unwrap()[metric], since);
         health.store_opening.store(false, Ordering::Relaxed);
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Failing);
         assert_eq!(
             report.summary.as_deref(),
-            Some("The projects store is not open."),
+            Some("The agents and projects store isn't open."),
             "the store failure takes precedence over the bus outage"
         );
         assert_eq!(

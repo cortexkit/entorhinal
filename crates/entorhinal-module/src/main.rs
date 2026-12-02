@@ -1548,29 +1548,29 @@ impl ModuleHandler for ProjectsHandler {
         let bus_unreachable = bus_outage.as_ref().is_some_and(|outage| outage.degraded);
         let degraded = |summary| (HealthStatus::Degraded, Some(summary));
         let (status, summary) = if opening {
-            degraded("The previous instance still holds the projects store lease.")
+            degraded("Waiting for the previous run to release the agents and projects store.")
         } else if failed || !ready {
             (
                 HealthStatus::Failing,
-                Some("The projects store is not open."),
+                Some("The agents and projects store isn't open."),
             )
         } else if self.health.origin.is_foreign() {
-            degraded("The projects store was copied from another computer.")
+            degraded("This store was copied from another computer; run `ck projects adopt-store` to use it here.")
         } else if self.health.log_state.load(Ordering::Relaxed) != 0
             || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0
         {
-            degraded("The identity log is not making progress.")
+            degraded("Shared agent and project records aren't syncing with the hub.")
         } else if self.health.move_errors.load(Ordering::Relaxed) != 0
             || self.health.move_inbox_rejected.load(Ordering::Relaxed) != 0
             || self.health.move_task_panics.load(Ordering::Relaxed) != 0
         {
-            degraded("A project move encountered an error.")
+            degraded("An agent move between computers hit an error.")
         } else if bus_unreachable {
-            degraded("This computer cannot reach the local account bus.")
+            degraded("This computer can't reach the local message bus.")
         } else if self.health.hub.bucket_was_reset() {
-            degraded("The hub's location records were reset and need to be restored.")
+            degraded("The hub's agent locations were reset; an operator needs to re-seed the hub.")
         } else if self.health.hub.movement.seeding() {
-            degraded("Entorhinal is copying shared records to a new hub.")
+            degraded("Copying shared records to a new hub.")
         } else {
             (HealthStatus::Ok, None)
         };
@@ -5203,7 +5203,7 @@ mod tests {
         assert_eq!(during.status, HealthStatus::Degraded, "{during:?}");
         assert_eq!(
             during.summary.as_deref(),
-            Some("The previous instance still holds the projects store lease.")
+            Some("Waiting for the previous run to release the agents and projects store.")
         );
         assert!(
             during
@@ -5291,7 +5291,7 @@ mod tests {
         assert_eq!(after.status, HealthStatus::Failing, "{after:?}");
         assert_eq!(
             after.summary.as_deref(),
-            Some("The projects store is not open.")
+            Some("The agents and projects store isn't open.")
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5306,7 +5306,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Degraded);
         assert_eq!(
             report.summary.as_deref(),
-            Some("The identity log is not making progress.")
+            Some("Shared agent and project records aren't syncing with the hub.")
         );
     }
 
@@ -5320,7 +5320,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Degraded);
         assert_eq!(
             report.summary.as_deref(),
-            Some("A project move encountered an error.")
+            Some("An agent move between computers hit an error.")
         );
     }
 

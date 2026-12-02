@@ -250,7 +250,7 @@ async fn foreign_store_starts_no_machine_background_work_and_health_is_lock_free
     assert_eq!(health.status, HealthStatus::Degraded);
     assert_eq!(
         health.summary.as_deref(),
-        Some("The projects store was copied from another computer.")
+        Some("This store was copied from another computer; run `ck projects adopt-store` to use it here.")
     );
     let metrics = health.metrics.unwrap();
     assert_eq!(metrics["storeOrigin"], "foreign");
