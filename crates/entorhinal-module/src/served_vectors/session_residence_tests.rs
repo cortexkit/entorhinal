@@ -50,6 +50,7 @@ fn open_move(f: &SessionFixture) -> AgentMove {
         updated_at_ms: 650,
         kind: None,
         archive_id: None,
+        protection_ticket: None,
     };
     f.store().insert_agent_move(&row).unwrap();
     row

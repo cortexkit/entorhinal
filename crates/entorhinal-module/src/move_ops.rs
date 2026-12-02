@@ -478,6 +478,7 @@ mod tests {
             updated_at_ms: 1,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         }
     }
 

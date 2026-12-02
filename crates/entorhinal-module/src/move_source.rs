@@ -1488,6 +1488,7 @@ mod tests {
                 updated_at_ms: 1000,
                 kind: None,
                 archive_id: None,
+                protection_ticket: None,
             };
             slot.lock()
                 .unwrap()

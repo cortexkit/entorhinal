@@ -144,6 +144,7 @@ impl ChatFixture {
             updated_at_ms: 700,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         };
         let store = self.store();
         store.insert_agent_move(&row).unwrap();

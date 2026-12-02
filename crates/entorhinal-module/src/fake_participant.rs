@@ -93,6 +93,10 @@ impl FakeParticipant {
     pub(crate) fn set_optional(&self) {
         self.state.lock().unwrap().description.optional = true;
     }
+
+    pub(crate) fn set_archive(&self, archive: bool) {
+        self.state.lock().unwrap().description.archive = archive;
+    }
     pub(crate) fn set_import(&self, reply: ImportReply) {
         self.state.lock().unwrap().import = reply;
     }

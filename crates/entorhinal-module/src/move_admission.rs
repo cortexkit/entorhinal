@@ -4,13 +4,14 @@
 use super::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
     encode_result,
-    participant_client::{self, AgentRef, PlannedParticipant},
-    participant_discovery::discover_participants,
+    participant_client::{self, AgentRef, ParticipantClient, PlannedParticipant},
+    participant_discovery::{discover_participants, Participant},
     sessions::MoveLiveness,
     HandlerError, ProjectsHandler, RouteKey,
 };
 use cortexkit_role_agent_data::busy::BusyState;
 use entorhinal_core::{
+    catalog_agent::CatalogPin,
     move_record::{MoveParticipant, MoveRef},
     move_store::{AgentMove, MoveSide, MoveStep},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
@@ -178,36 +179,15 @@ impl ProjectsHandler {
                 handler.with_store(|s| s.agent_bound_refs(&agent_id))
             })
             .await?;
-        // Only live session refs count toward the cap; synthetic refs, including
-        // the agent ref, do not consume a session slot.
-        if refs.len() > 256 {
-            return Err(HandlerError {
-                code: "live_ref_cap".into(),
-                message: "too many live session references".into(),
-                detail: Some(json!({"live_refs":refs.len(),"cap":256})),
-            });
-        }
+        check_live_ref_cap(&refs)?;
         let agent_id = request.agent_id.clone();
         let pins = self
             .move_sql(received, move |handler| {
                 handler.with_store(|s| s.catalog_pins(&agent_id))
             })
             .await?;
-        let pin_digest = if pins.is_empty() {
-            None
-        } else {
-            Some(
-                entorhinal_core::catalog_agent::pin_digest(&pins)
-                    .map_err(|e| HandlerError::new("storage_error", e.to_string()))?,
-            )
-        };
-        let mut available = discover_participants(self.participant_discovery.as_ref())
-            .await
-            .map_err(|e| HandlerError {
-                code: e.code().into(),
-                message: "participant unavailable".into(),
-                detail: Some(e.detail),
-            })?;
+        let pin_digest = pin_digest(&pins)?;
+        let mut available = self.discover_move_participants().await?;
         // Entorhinal's own participant carries the agent's session bindings,
         // with their network history, in a stream of its own. Every enabled
         // entorhinal serves that participant, and discovery refuses the move
@@ -225,62 +205,14 @@ impl ProjectsHandler {
         if pin_digest.is_none() && !carry_bindings {
             available.retain(|p| p.module_id != "entorhinal");
         }
-        let mut wire_refs: Vec<_> = refs
-            .iter()
-            .map(|r| AgentRef::new(r.ref_kind.clone(), r.reference.clone()))
-            .collect();
-        if pin_digest.is_some() {
-            wire_refs.push(AgentRef::new(
-                PACKAGE_CLOSURE_KIND,
-                request.agent_id.clone(),
-            ));
-        }
-        if carry_bindings {
-            wire_refs.push(AgentRef::new(
-                SESSION_BINDINGS_KIND,
-                request.agent_id.clone(),
-            ));
-        }
-        let plan_error = |e| {
-            let detail = match e {
-                participant_client::PlanError::RefKindUnavailable(kind) => json!({"ref_kind":kind}),
-                participant_client::PlanError::Participant { module_id, error } => {
-                    json!({"module_id":module_id,"op":"agent_data.describe","error":format!("{error:?}")})
-                }
-            };
-            HandlerError {
-                code: "participant_unavailable".into(),
-                message: "participant cannot cover move refs".into(),
-                detail: Some(detail),
-            }
-        };
-        let described = participant_client::describe_participants(&available)
-            .await
-            .map_err(plan_error)?;
-        // Agent-wide data has no session binding. Add its ref only when a
-        // participant can carry it, so older participant sets stay unchanged.
-        let carries_agent = described
-            .iter()
-            .any(|p| p.description.ref_kinds.iter().any(|kind| kind == "agent"));
-        if carries_agent {
-            wire_refs.push(AgentRef::new("agent", request.agent_id.clone()));
-        }
-        let plan =
-            participant_client::plan_participants(described, &wire_refs).map_err(plan_error)?;
-        // The wire contract caps each participant's fixed ref set separately.
-        // Check after routing but before busy or any state-changing call, so
-        // an oversized set is not misreported as a busy participant.
-        if let Some(participant) = plan.iter().max_by_key(|p| p.refs.len()) {
-            if participant.refs.len() > 256 {
-                return Err(HandlerError {
-                    code: "live_ref_cap".into(),
-                    message: "too many participant references".into(),
-                    detail: Some(
-                        json!({"live_refs":refs.len(),"cap":256,"module_id":participant.client.module_id,"participant_refs":participant.refs.len()}),
-                    ),
-                });
-            }
-        }
+        let plan = plan_move_participants(
+            &available,
+            &request.agent_id,
+            &refs,
+            pin_digest.is_some(),
+            carry_bindings,
+        )
+        .await?;
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
         if direct {
@@ -349,22 +281,7 @@ impl ProjectsHandler {
             };
             confirmation = Some(guard);
         }
-        let participants: Vec<_> = plan
-            .iter()
-            .map(|p| MoveParticipant {
-                module_id: p.client.module_id.clone(),
-                optional: p.description.optional,
-                refs: p
-                    .refs
-                    .iter()
-                    .map(|r| MoveRef {
-                        ref_kind: r.ref_kind.clone(),
-                        reference: r.r#ref.clone(),
-                    })
-                    .collect(),
-                external: vec![],
-            })
-            .collect();
+        let participants = freeze_participants(&plan);
         let mut random = [0u8; 16];
         getrandom::getrandom(&mut random)
             .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
@@ -399,6 +316,7 @@ impl ProjectsHandler {
             updated_at_ms: now,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         };
         let row = self
             .move_sql(received, move |handler| {
@@ -430,7 +348,7 @@ impl ProjectsHandler {
         else {
             return Ok(None);
         };
-        if row.request_body.as_ref() != Some(body) {
+        if !row.replays(None, Some(body)) {
             return Err(HandlerError::new(
                 "request_key_reused",
                 "request key belongs to a different move request",
@@ -439,7 +357,11 @@ impl ProjectsHandler {
         reply(&row).map(Some)
     }
 
-    async fn move_open_check(&self, received: Instant, agent_id: &str) -> Result<(), HandlerError> {
+    pub(super) async fn move_open_check(
+        &self,
+        received: Instant,
+        agent_id: &str,
+    ) -> Result<(), HandlerError> {
         let rows = self
             .move_sql(received, |handler| {
                 handler.with_store(RegistryStore::list_open_agent_moves)
@@ -459,78 +381,234 @@ impl ProjectsHandler {
     }
 }
 
-/// Whether `runner` is a participant in this move that holds `reference`.
-fn freezes(plan: &[PlannedParticipant], runner: &str, reference: &MoveRef) -> bool {
-    plan.iter().any(|participant| {
-        participant.client.module_id == runner
-            && participant.refs.iter().any(|held| {
-                held.ref_kind == reference.ref_kind && held.r#ref == reference.reference
-            })
-    })
+pub(super) fn check_live_ref_cap(refs: &[MoveRef]) -> Result<(), HandlerError> {
+    // Synthetic refs don't occupy a live session slot.
+    if refs.len() > 256 {
+        return Err(HandlerError {
+            code: "live_ref_cap".into(),
+            message: "too many live session references".into(),
+            detail: Some(json!({"live_refs":refs.len(),"cap":256})),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn pin_digest(pins: &[CatalogPin]) -> Result<Option<String>, HandlerError> {
+    if pins.is_empty() {
+        Ok(None)
+    } else {
+        entorhinal_core::catalog_agent::pin_digest(pins)
+            .map(Some)
+            .map_err(|e| HandlerError::new("storage_error", e.to_string()))
+    }
+}
+
+pub(super) async fn plan_move_participants(
+    available: &[Participant],
+    agent_id: &str,
+    refs: &[MoveRef],
+    carry_pins: bool,
+    carry_bindings: bool,
+) -> Result<Vec<PlannedParticipant>, HandlerError> {
+    let mut wire_refs: Vec<_> = refs
+        .iter()
+        .map(|r| AgentRef::new(r.ref_kind.clone(), r.reference.clone()))
+        .collect();
+    if carry_pins {
+        wire_refs.push(AgentRef::new(PACKAGE_CLOSURE_KIND, agent_id));
+    }
+    if carry_bindings {
+        wire_refs.push(AgentRef::new(SESSION_BINDINGS_KIND, agent_id));
+    }
+    let plan_error = |e| {
+        let detail = match e {
+            participant_client::PlanError::RefKindUnavailable(kind) => json!({"ref_kind":kind}),
+            participant_client::PlanError::Participant { module_id, error } => {
+                json!({"module_id":module_id,"op":"agent_data.describe","error":format!("{error:?}")})
+            }
+        };
+        HandlerError {
+            code: "participant_unavailable".into(),
+            message: "participant cannot cover move refs".into(),
+            detail: Some(detail),
+        }
+    };
+    let described = participant_client::describe_participants(available)
+        .await
+        .map_err(plan_error)?;
+    // Agent-wide data has no session binding; older participant sets need not carry it.
+    if described
+        .iter()
+        .any(|p| p.description.ref_kinds.iter().any(|kind| kind == "agent"))
+    {
+        wire_refs.push(AgentRef::new("agent", agent_id));
+    }
+    let plan = participant_client::plan_participants(described, &wire_refs).map_err(plan_error)?;
+    // The wire caps each participant's ref set independently of the session cap.
+    if let Some(participant) = plan
+        .iter()
+        .max_by_key(|p| p.refs.len())
+        .filter(|p| p.refs.len() > 256)
+    {
+        return Err(HandlerError {
+            code: "live_ref_cap".into(),
+            message: "too many participant references".into(),
+            detail: Some(
+                json!({"live_refs":refs.len(),"cap":256,"module_id":participant.client.module_id,"participant_refs":participant.refs.len()}),
+            ),
+        });
+    }
+    Ok(plan)
+}
+
+pub(super) fn freeze_participants(plan: &[PlannedParticipant]) -> Vec<MoveParticipant> {
+    plan.iter()
+        .map(|p| MoveParticipant {
+            module_id: p.client.module_id.clone(),
+            optional: p.description.optional,
+            refs: p
+                .refs
+                .iter()
+                .map(|r| MoveRef {
+                    ref_kind: r.ref_kind.clone(),
+                    reference: r.r#ref.clone(),
+                })
+                .collect(),
+            external: vec![],
+        })
+        .collect()
 }
 
 impl ProjectsHandler {
+    pub(super) async fn discover_move_participants(
+        &self,
+    ) -> Result<Vec<Participant>, HandlerError> {
+        discover_participants(self.participant_discovery.as_ref())
+            .await
+            .map_err(|e| HandlerError {
+                code: e.code().into(),
+                message: "participant unavailable".into(),
+                detail: Some(e.detail),
+            })
+    }
+
     async fn move_idle(
         &self,
         received: Instant,
         refs: &[MoveRef],
         plan: &[PlannedParticipant],
     ) -> Result<(), HandlerError> {
-        let answers = self.read_move_liveness(received, refs).await?;
-        let mut busy = Vec::new();
-        for (reference, answer) in refs.iter().zip(answers) {
-            let (reason_code, reason) = match answer {
-                MoveLiveness::Gone => continue,
-                // An idle session is safe to move only when the module that
-                // runs it takes part in the move for that exact ref: its
-                // `prepare` refuses while a turn runs and freezes the session
-                // before answering. A host that is not a participant (such as
-                // an OpenCode or Pi process) can keep writing during the move,
-                // so its session must be closed first.
-                MoveLiveness::Idle {
-                    runner: Some(runner),
-                } if freezes(plan, &runner, reference) => continue,
-                MoveLiveness::Idle { .. } | MoveLiveness::Active => ("session_active", None),
-                MoveLiveness::Unknown(cause) => ("liveness_unknown", cause),
-            };
-            busy.push(json!({"ref_kind":reference.ref_kind,"ref":reference.reference,"participant":"agent.session_liveness",
-                "reason_code":reason_code, "reason":reason}));
-        }
-        for participant in plan {
-            match participant.client.busy(&participant.refs).await {
-                Ok(answer) if answer.refs.len() == participant.refs.len() => {
-                    for (reference, verdict) in participant.refs.iter().zip(answer.refs) {
-                        if verdict.state != BusyState::Idle {
-                            let mut entry = json!({"ref_kind":reference.ref_kind,"ref":reference.r#ref,"participant":participant.client.module_id,
-                                "reason_code":verdict.reason_code,"reason":verdict.reason});
-                            if let Some(detail) = verdict.detail {
-                                entry["detail"] = detail;
-                            }
-                            busy.push(entry);
-                        }
-                    }
-                }
-                answer => {
-                    for reference in &participant.refs {
-                        busy.push(json!({"ref_kind":reference.ref_kind,"ref":reference.r#ref,"participant":participant.client.module_id,
-                            "reason_code":"busy_unknown","reason":format!("{answer:?}")}));
-                    }
-                    if participant.refs.is_empty() {
-                        busy.push(json!({"participant":participant.client.module_id,"reason_code":"busy_unknown","reason":format!("{answer:?}")}));
-                    }
-                }
-            }
-        }
+        let busy = self.move_busy(received, refs, plan).await?;
         if busy.is_empty() {
             Ok(())
         } else {
-            Err(HandlerError {
-                code: "agent_busy".into(),
-                message: "agent is not idle".into(),
-                detail: Some(json!({"refs":busy})),
-            })
+            Err(busy_refusal("agent_busy", busy))
         }
     }
+
+    pub(super) async fn move_busy(
+        &self,
+        received: Instant,
+        refs: &[MoveRef],
+        plan: &[PlannedParticipant],
+    ) -> Result<Vec<Value>, HandlerError> {
+        let answers = self.read_move_liveness(received, refs).await?;
+        let probes: Vec<_> = plan
+            .iter()
+            .map(|p| BusyProbe {
+                module: &p.client.module_id,
+                refs: &p.refs,
+                client: Some(&p.client),
+            })
+            .collect();
+        Ok(move_busy(refs, answers, &probes).await)
+    }
+}
+
+pub(super) struct BusyProbe<'a> {
+    pub(super) module: &'a str,
+    pub(super) refs: &'a [AgentRef],
+    pub(super) client: Option<&'a ParticipantClient>,
+}
+
+pub(super) fn busy_refusal(code: &str, busy: Vec<Value>) -> HandlerError {
+    HandlerError {
+        code: code.into(),
+        message: "agent is not idle".into(),
+        detail: Some(json!({"refs":busy})),
+    }
+}
+
+pub(super) async fn move_busy(
+    refs: &[MoveRef],
+    answers: Vec<MoveLiveness>,
+    plan: &[BusyProbe<'_>],
+) -> Vec<Value> {
+    let freezes = |runner: &str, reference: &MoveRef| {
+        plan.iter().any(|p| {
+            p.module == runner
+                && p.refs.iter().any(|held| {
+                    held.ref_kind == reference.ref_kind && held.r#ref == reference.reference
+                })
+        })
+    };
+    let mut busy = Vec::new();
+    for (reference, answer) in refs.iter().zip(answers) {
+        let (reason_code, reason) = match answer {
+            MoveLiveness::Gone => continue,
+            // An idle session is safe to move only when the module that
+            // runs it takes part in the move for that exact ref: its
+            // `prepare` refuses while a turn runs and freezes the session
+            // before answering. A host that is not a participant (such as
+            // an OpenCode or Pi process) can keep writing during the move,
+            // so its session must be closed first.
+            MoveLiveness::Idle {
+                runner: Some(runner),
+            } if freezes(&runner, reference) => continue,
+            MoveLiveness::Idle { .. } | MoveLiveness::Active => ("session_active", None),
+            MoveLiveness::Unknown(cause) => ("liveness_unknown", cause),
+        };
+        busy.push(json!({"ref_kind":reference.ref_kind,"ref":reference.reference,"participant":"agent.session_liveness",
+                "reason_code":reason_code, "reason":reason}));
+    }
+    for participant in plan {
+        let result = if let Some(client) = participant.client {
+            client
+                .busy(participant.refs)
+                .await
+                .map_err(|error| format!("Err({error:?})"))
+        } else {
+            Err("participant route unavailable".into())
+        };
+        match result {
+            Ok(answer) if answer.refs.len() == participant.refs.len() => {
+                for (reference, verdict) in participant.refs.iter().zip(answer.refs) {
+                    if verdict.state != BusyState::Idle {
+                        let mut entry = json!({"ref_kind":reference.ref_kind,"ref":reference.r#ref,"participant":participant.module,
+                                "reason_code":verdict.reason_code,"reason":verdict.reason});
+                        if let Some(detail) = verdict.detail {
+                            entry["detail"] = detail;
+                        }
+                        busy.push(entry);
+                    }
+                }
+            }
+            answer => {
+                let reason = match answer {
+                    Ok(answer) => format!("Ok({answer:?})"),
+                    Err(reason) => reason,
+                };
+                for reference in participant.refs {
+                    busy.push(json!({"ref_kind":reference.ref_kind,"ref":reference.r#ref,"participant":participant.module,
+                            "reason_code":"busy_unknown","reason":reason}));
+                }
+                if participant.refs.is_empty() {
+                    busy.push(json!({"participant":participant.module,"reason_code":"busy_unknown","reason":reason}));
+                }
+            }
+        }
+    }
+    busy
 }
 
 #[cfg(test)]
@@ -1127,6 +1205,7 @@ mod tests {
             updated_at_ms: 700,
             kind: None,
             archive_id: None,
+            protection_ticket: None,
         }
     }
 

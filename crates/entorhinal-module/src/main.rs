@@ -59,6 +59,7 @@ const DEFAULT_STORAGE_NAMESPACE: &str = "default";
 
 mod agent_ops;
 mod agent_reads;
+mod archive_ops;
 mod archive_targets;
 mod bus_changes;
 mod bus_health;
@@ -876,6 +877,10 @@ const MUTATING_METHODS: &[&str] = &[
     role_leases::RELEASE,
     role_leases::YIELD,
     "agent.move",
+    archive_ops::ARCHIVE,
+    archive_ops::RESTORE,
+    archive_ops::ARCHIVE_CANCEL,
+    archive_ops::RESTORE_CANCEL,
     "agent.move_abort",
     "agent.set_lid_close_moves",
     hub_move::ADMIT,
@@ -906,6 +911,10 @@ const SELF_ADMITTED_METHODS: &[&str] = &[
     role_leases::YIELD,
     hub_residence::TAKE,
     move_admission::MOVE,
+    archive_ops::ARCHIVE,
+    archive_ops::RESTORE,
+    archive_ops::ARCHIVE_CANCEL,
+    archive_ops::RESTORE_CANCEL,
     move_ops::ABORT,
     move_ops::SET_LID,
     permissions::REVOKE,
@@ -1817,6 +1826,24 @@ impl ProjectsHandler {
                 self.move_wake.notify_one();
             }
             result
+        } else if request.method == archive_ops::ARCHIVE {
+            let result = self.admit_archive(request.params, key, received).await;
+            if result.is_ok() {
+                self.start_move_driver();
+                self.move_wake.notify_one();
+            }
+            result
+        } else if matches!(
+            request.method.as_str(),
+            archive_ops::RESTORE | archive_ops::ARCHIVE_CANCEL | archive_ops::RESTORE_CANCEL
+        ) {
+            let admission = self.admission_for(key);
+            refuse_flow_write(&request.method, admission.flow_id.as_deref()).and_then(|_| {
+                Err(HandlerError::new(
+                    "unknown_method",
+                    "archive operation is not served",
+                ))
+            })
         } else if hub_move::WRITES.contains(&request.method.as_str()) {
             self.hub_move_write(&request.method, request.params, key, received)
                 .await
@@ -2087,6 +2114,10 @@ impl ProjectsHandler {
                 "claim refresh requires the asynchronous served path",
             )),
             move_admission::MOVE
+            | archive_ops::ARCHIVE
+            | archive_ops::RESTORE
+            | archive_ops::ARCHIVE_CANCEL
+            | archive_ops::RESTORE_CANCEL
             | move_ops::ABORT
             | move_ops::SET_LID
             | hub_move::ADMIT
@@ -2903,7 +2934,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, "Take a role from Direct with operator confirmation and an idempotent request id.")
             })).chain(std::iter::once(hub_residence::TAKE).map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, "Take an agent held on a removed computer, with Direct operator confirmation.")
-            })).chain(std::iter::once(move_admission::MOVE).map(|method| {
+            })).chain([move_admission::MOVE, archive_ops::ARCHIVE].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD]).map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
@@ -3058,6 +3089,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "node.self" => "Read this machine's identity-log author, member name and sharing state.",
         "agent.refresh_claims" => "Refresh live agents' claim records from engram without waiting for the shared-log writer.",
         "agent.move" => "Admit an idle agent move to a named member, with Direct confirmation, an orchestrator relay or enabled lid-close moves.",
+        archive_ops::ARCHIVE => "Admit an archive with Direct confirmation or an orchestrator relay, waiting for a running turn to end.",
         "agent.move_status" => "Read a local move checkpoint, holds, warnings and diagnostics without calling a participant or engram.",
         "agent.move_refs" => "Read the frozen session references carried by a local move, excluding synthetic participant references.",
         "agent.moves" => "Read open local moves followed by the last 32 finished moves, including warnings and diagnostics.",
@@ -3803,6 +3835,10 @@ mod tests {
                 "role.lease.yield",
                 "agent.take",
                 "agent.move",
+                "agent.archive",
+                "agent.restore",
+                "agent.archive_cancel",
+                "agent.restore_cancel",
                 "agent.move_abort",
                 "agent.set_lid_close_moves",
                 "permissions.revoke",
