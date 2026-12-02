@@ -4,11 +4,18 @@ use crate::{
 };
 
 async fn claim_ready(machine: &ArchiveMachine, expected: &str) {
-    // On the paused clock, wait for the fixture's reader to verify the claim
-    // without waiting for an agent.where_watch notification or for Tokio time
-    // to advance.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // Wake on each committed store change instead of polling: on the paused
+    // clock a Tokio timeout would fire while the verifier's SQL runs on the
+    // blocking pool. The real-time bound only turns a missed wake into a
+    // failure rather than a hang, so it is generous for loaded runners.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let commits = &machine.machine.handler.commits;
+    let mut progress = machine.progress.clone();
     loop {
+        let committed = commits.notified();
+        tokio::pin!(committed);
+        committed.as_mut().enable();
+        progress.borrow_and_update();
         if let HandlerOutcome::Response(bytes) = machine
             .call(DIRECT, "agent.where", json!({"agent_id":AGENT}))
             .await
@@ -26,7 +33,10 @@ async fn claim_ready(machine: &ArchiveMachine, expected: &str) {
             std::time::Instant::now() < deadline,
             "expected a current {expected} claim"
         );
-        tokio::task::yield_now().await;
+        tokio::select! {
+            () = &mut committed => {}
+            result = progress.changed() => result.expect("residence feed closed"),
+        }
     }
 }
 

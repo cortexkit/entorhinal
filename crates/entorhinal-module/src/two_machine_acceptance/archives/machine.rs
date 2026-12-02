@@ -225,7 +225,7 @@ pub(super) struct ArchiveMachine {
     pub hub: Arc<Residence>,
     broker: Arc<Broker>,
     log: Arc<IdentityLog<LinkTransport, TestKeys>>,
-    progress: watch::Receiver<Option<usize>>,
+    pub progress: watch::Receiver<Option<usize>>,
     pub participants: BTreeMap<&'static str, Arc<FakeParticipant>>,
     pub door: FakeDoor,
     pub gates: Arc<Gates>,
