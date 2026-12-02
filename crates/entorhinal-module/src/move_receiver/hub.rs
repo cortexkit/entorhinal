@@ -42,17 +42,33 @@ fn cut_failure(op: &str, error: DoorError, claimed: bool) -> Failure {
 }
 
 impl Receiver {
+    // None means the leader proved the record gone and pre-claim cleanup is safe.
     pub(super) async fn read_hub_move(
         &self,
         checkpoint: &SeenMove,
-    ) -> Result<(Arc<Residence>, SeenMove), Failure> {
+        row: &AgentMove,
+    ) -> Result<Option<(Arc<Residence>, SeenMove)>, Failure> {
         let hub = self
             .worker
             .hub()
             .ok_or_else(|| Failure::hold("hub_not_ready", json!({"op":"hub.move"})))?;
-        let seen = hub.watched_move(&self.cut).await?.ok_or_else(conflict)?;
-        checkpoint.body.pin(&seen.body).map_err(|_| conflict())?;
-        Ok((hub, seen))
+        let failure = match hub.watched_move(&self.cut).await {
+            Ok(Some(seen)) => {
+                checkpoint.body.pin(&seen.body).map_err(|_| conflict())?;
+                return Ok(Some((hub, seen)));
+            }
+            Ok(None) => conflict(),
+            Err(error) => error.into(),
+        };
+        if matches!(row.step, Step::PickedUp | Step::Imported | Step::Staged)
+            && hub
+                .move_record_gone(&self.cut, &row.agent_id)
+                .await
+                .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        Err(failure)
     }
 
     async fn fetch_cut(
@@ -358,7 +374,7 @@ impl Receiver {
                     }
                     _ => {}
                 };
-                self.cleanup(row, plan, progress).await?;
+                self.cleanup(row, plan, progress, None).await?;
                 return Ok(Duration::ZERO);
             }
             HubState::Published | HubState::Staged => {

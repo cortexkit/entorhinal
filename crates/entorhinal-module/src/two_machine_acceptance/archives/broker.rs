@@ -16,6 +16,8 @@ pub(super) struct Broker {
     bucket: Mutex<Vec<(String, Vec<u8>)>>,
     changed: watch::Sender<usize>,
     race: Mutex<Option<Arc<Race>>>,
+    pub(super) fail_fence: Mutex<Option<(&'static str, String)>>,
+    pub(super) caught_up_delivery: Gates,
     pub(super) residence_delivery: Gates,
 }
 
@@ -100,6 +102,7 @@ impl Broker {
         self: &Arc<Self>,
         health: Arc<HealthGauges>,
         box_id: &'static str,
+        latest_only: bool,
     ) -> (Feed<KvDelivery>, watch::Receiver<Option<usize>>) {
         let broker = self.clone();
         let (processed, progress) = watch::channel(None);
@@ -111,7 +114,18 @@ impl Broker {
             processed.send_replace(None);
             stream::unfold(
                 (broker, changed, 0, false, processed),
-                move |(broker, mut changed, index, caught_up, processed)| async move {
+                move |(broker, mut changed, mut index, caught_up, processed)| async move {
+                    if latest_only && index < initial {
+                        // The live bucket keeps only the last revision of a key.
+                        let bucket = broker.bucket.lock().unwrap();
+                        while index < initial
+                            && bucket[index + 1..initial]
+                                .iter()
+                                .any(|(key, _)| key == &bucket[index].0)
+                        {
+                            index += 1;
+                        }
+                    }
                     // Residence asks for the next event only after handling the previous
                     // one. A delivered revision alone does not mean the cache is ready.
                     if caught_up {
@@ -119,6 +133,7 @@ impl Broker {
                             .send_if_modified(|previous| previous.replace(index) != Some(index));
                     }
                     if index == initial && !caught_up {
+                        broker.caught_up_delivery.pause(box_id).await;
                         return Some((
                             (index as u64, KvDelivery::CaughtUp),
                             (broker, changed, index, true, processed),
@@ -130,11 +145,16 @@ impl Broker {
                         broker.residence_delivery.pause(box_id).await;
                     }
                     let revision = index as u64 + 1;
+                    let operation = if value.is_empty() {
+                        async_nats::jetstream::kv::Operation::Delete
+                    } else {
+                        async_nats::jetstream::kv::Operation::Put
+                    };
                     let entry = WatchedEntry {
                         key,
                         revision,
                         value,
-                        operation: async_nats::jetstream::kv::Operation::Put,
+                        operation,
                     };
                     Some((
                         (revision, KvDelivery::Entry(entry)),
@@ -170,7 +190,7 @@ impl Transport for LinkTransport {
             .find_map(|(index, (stored, value))| {
                 (stored == key).then(|| KvEntry {
                     revision: index as u64 + 1,
-                    value: Some(value.clone()),
+                    value: (!value.is_empty()).then(|| value.clone()),
                 })
             }))
     }
@@ -180,6 +200,19 @@ impl Transport for LinkTransport {
         key: &str,
         deadline: Instant,
     ) -> Result<Option<KvEntry>, HandlerError> {
+        {
+            let mut failure = self.0.fail_fence.lock().unwrap();
+            if failure
+                .as_ref()
+                .is_some_and(|(id, name)| *id == self.2 && name == key)
+            {
+                failure.take();
+                return Err(HandlerError::new(
+                    "hub_not_ready",
+                    "test leader read failed",
+                ));
+            }
+        }
         self.kv_entry(key, deadline).await
     }
 

@@ -33,6 +33,8 @@ use subc_client_rs::{CatalogList, SupervisorListResponse};
 mod hub;
 mod restore;
 
+const MOVE_RECORD_GONE: &str = "move_record_gone";
+
 fn error(code: &str) -> HandlerError {
     HandlerError::new(code, code)
 }
@@ -589,22 +591,39 @@ impl Receiver {
         let mut aborting =
             row.abort_requested.is_some() && row.step.before_boundary(MoveSide::Receiver);
         let result: Result<Duration, Failure> = async {
-            let (hub, seen) = self.read_hub_move(&hub_plan).await?;
-            let observed = seen.body.participant_plan();
-            let version = seen.revision;
-            row.record_version = checked_version(version)?;
-            if observed.state == State::Aborted
-                && matches!(
-                    row.step,
-                    Step::PickedUp | Step::Imported | Step::Staged | Step::Claimed
-                )
-                && row.abort_requested.is_none()
-            {
-                row.reason = observed.reason.clone().map(String::from);
-                row.detail = observed.detail.clone();
-                row.abort_requested = Some(json!({"reason":row.reason,"detail":row.detail}));
+            let hub_move = self.read_hub_move(&hub_plan, &row).await?;
+            if let Some((_, seen)) = &hub_move {
+                row.record_version = checked_version(seen.revision)?;
+                if seen.body.state == HubState::Aborted
+                    && matches!(
+                        row.step,
+                        Step::PickedUp | Step::Imported | Step::Staged | Step::Claimed
+                    )
+                    && row.abort_requested.is_none()
+                {
+                    row.reason = seen.body.reason.clone().map(String::from);
+                    row.detail = seen.body.detail.clone();
+                    row.abort_requested = Some(json!({"reason":row.reason,"detail":row.detail}));
+                    aborting = true;
+                    self.save(&mut row, &progress).await?;
+                }
+            } else {
                 aborting = true;
-                self.save(&mut row, &progress).await?;
+                // Proof of absence supersedes a hold from the missing move,
+                // but not a participant's contract violation.
+                let hub_conflict = progress
+                    .contract_violation
+                    .as_ref()
+                    .is_some_and(|detail| detail["op"] == "hub.move");
+                if hub_conflict {
+                    progress.contract_violation = None;
+                }
+                if progress.hub_decision.is_none() || hub_conflict {
+                    progress.hub_decision = Some(Decision::Abort);
+                    row.abort_requested
+                        .get_or_insert_with(|| json!({"reason":MOVE_RECORD_GONE}));
+                    self.save(&mut row, &progress).await?;
+                }
             }
             if progress.contract_violation.is_some() || progress.activation_fork.is_some() {
                 return Ok(POLL);
@@ -614,7 +633,11 @@ impl Receiver {
             }
             // Finish the move when the source reports release, even if accepting
             // a previous move-back cut is still failing or waiting for its retry deadline.
-            if row.step == Step::Activated && observed.state == State::Released {
+            if row.step == Step::Activated
+                && hub_move
+                    .as_ref()
+                    .is_some_and(|(_, seen)| seen.body.state == HubState::Released)
+            {
                 Self::step(&mut row, &mut progress, Step::Done);
                 self.save(&mut row, &progress).await?;
                 return Ok(Duration::ZERO);
@@ -623,8 +646,14 @@ impl Receiver {
             if (!aborting || progress.retry_is_cleanup) && now < progress.retry_at_ms {
                 return Ok(Duration::from_millis((progress.retry_at_ms - now) as u64).min(POLL));
             }
-            self.advance_hub(&hub, &seen, &hub_plan, &mut row, &plan, &mut progress)
-                .await
+            if let Some((hub, seen)) = hub_move {
+                self.advance_hub(&hub, &seen, &hub_plan, &mut row, &plan, &mut progress)
+                    .await
+            } else {
+                self.cleanup(&mut row, &plan, &mut progress, Some(MOVE_RECORD_GONE))
+                    .await?;
+                Ok(Duration::ZERO)
+            }
         }
         .await;
         match result {
@@ -1314,6 +1343,7 @@ impl Receiver {
         row: &mut AgentMove,
         plan: &MoveRecord,
         progress: &mut Progress,
+        reason_override: Option<&str>,
     ) -> Result<(), Failure> {
         // An abort can arrive before the preconditions decided which absent
         // participants to skip. Decide here with the same rule, before any
@@ -1325,8 +1355,14 @@ impl Receiver {
             .abort_requested
             .clone()
             .ok_or_else(|| Failure::hold("abort_request_missing", Value::Null))?;
-        row.reason = request["reason"].as_str().map(str::to_owned);
-        row.detail = request.get("detail").filter(|d| !d.is_null()).cloned();
+        row.reason = reason_override
+            .or_else(|| request["reason"].as_str())
+            .map(str::to_owned);
+        row.detail = if reason_override.is_none() {
+            request.get("detail").filter(|d| !d.is_null()).cloned()
+        } else {
+            None
+        };
         self.abort_participants(row, plan, progress).await?;
         // Discard participant staging before clearing the door's write block.
         self.abort_hub_cut().await?;

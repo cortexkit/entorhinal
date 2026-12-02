@@ -11,6 +11,7 @@ use entorhinal_core::move_store::MoveStep;
 use tokio::sync::{mpsc, oneshot};
 
 mod failures;
+mod move_record_gone;
 mod race;
 
 fn archive_request(key: &str) -> Value {
