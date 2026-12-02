@@ -26,6 +26,10 @@ struct Race {
 }
 
 impl Broker {
+    pub(super) fn head(&self) -> usize {
+        *self.changed.borrow()
+    }
+
     pub(super) fn race(&self, revision: u64) {
         assert!(self
             .race
@@ -96,19 +100,28 @@ impl Broker {
         self: &Arc<Self>,
         health: Arc<HealthGauges>,
         box_id: &'static str,
-    ) -> Feed<KvDelivery> {
+    ) -> (Feed<KvDelivery>, watch::Receiver<Option<usize>>) {
         let broker = self.clone();
-        test_kv_feed(health, move || {
+        let (processed, progress) = watch::channel(None);
+        let feed = test_kv_feed(health, move || {
             let broker = broker.clone();
             let changed = broker.changed.subscribe();
             let initial = *changed.borrow();
+            let processed = processed.clone();
+            processed.send_replace(None);
             stream::unfold(
-                (broker, changed, 0, false),
-                move |(broker, mut changed, index, caught_up)| async move {
+                (broker, changed, 0, false, processed),
+                move |(broker, mut changed, index, caught_up, processed)| async move {
+                    // Residence asks for the next event only after handling the previous
+                    // one. A delivered revision alone does not mean the cache is ready.
+                    if caught_up {
+                        processed
+                            .send_if_modified(|previous| previous.replace(index) != Some(index));
+                    }
                     if index == initial && !caught_up {
                         return Some((
                             (index as u64, KvDelivery::CaughtUp),
-                            (broker, changed, index, true),
+                            (broker, changed, index, true, processed),
                         ));
                     }
                     let _ = changed.wait_for(|count| *count > index).await.unwrap();
@@ -125,11 +138,12 @@ impl Broker {
                     };
                     Some((
                         (revision, KvDelivery::Entry(entry)),
-                        (broker, changed, index + 1, caught_up),
+                        (broker, changed, index + 1, caught_up, processed),
                     ))
                 },
             )
-        })
+        });
+        (feed, progress)
     }
 }
 

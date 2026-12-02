@@ -177,6 +177,7 @@ struct Watch<'a> {
 
 impl<'a> Watch<'a> {
     async fn start(machine: &'a ArchiveMachine, op: &str, cut: &str, kind: &str) -> Self {
+        machine.residence_caught_up().await;
         let (send, mut sent) = mpsc::unbounded_channel();
         let (resume, wait) = oneshot::channel();
         let handler = &machine.machine.handler;
@@ -269,7 +270,8 @@ async fn current_claim(machine: &ArchiveMachine, expected: &str) {
     let watch = handler.serve_watch(&wire, &request, DIRECT);
     tokio::pin!(watch);
 
-    // A cached claim can have the expected status before the watch has verified
+    // The watch only sends invalidations; it does not read residence. A cached
+    // claim can have the expected status before the watch has verified
     // its revision. Read after the initial notice and again on invalidation.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
@@ -450,27 +452,16 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     current_claim(&c, "held_elsewhere").await;
     a.publish_node().await;
     b.publish_node().await;
-    c.hub
-        .advertise_node(
-            vec![Participant {
-                module: "runner".into(),
-                ref_kinds: vec!["agent".into()],
-                optional: false,
-                formats: None,
-            }],
-            true,
-        )
-        .await
-        .unwrap();
-    until(|| async {
-        for id in [A, B, C] {
-            if a.hub.watched_node(id).await.unwrap().is_none() {
-                return false;
-            }
-        }
-        true
-    })
+    c.advertise_node(vec![Participant {
+        module: "runner".into(),
+        ref_kinds: vec!["agent".into()],
+        optional: false,
+        formats: None,
+    }])
     .await;
+    for id in [A, B, C] {
+        assert!(a.watched_node(id).await.is_some());
+    }
     let mut records = Records::default();
     let display = json!({"agentId":AGENT,"name":"Different display name","computerName":"Different computer","participants":[{"module":"display-only","format":"display/v9"}]});
     *a.edits.display_label.lock().unwrap() = Some(display.clone());
@@ -513,14 +504,14 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     assert!(target(C)["reasons"].as_array().unwrap().contains(&json!({"kind":"version_pair_untested","module":"runner","ref_kind":"agent","writes":"test/v1","reads":null})));
     assert_eq!(target(D)["reasons"], json!([{"kind":"unknown"}]));
     current_claim(&c, "archived").await;
-    assert!(a.hub.move_member(E).await.unwrap().is_none());
+    assert!(a.move_member(E).await.is_none());
     world
         .peers
         .0
         .send_modify(|members| members.push(anchor(E, &world.keys)));
     let late = world.machine(E, &[]);
     current_claim(&late, "archived").await;
-    until(|| async { a.hub.move_member(E).await.unwrap().is_some() }).await;
+    until(|| async { a.move_member(E).await.is_some() }).await;
     // Use a separate target store for negative checks so its failed row
     // cannot satisfy the archive-target label lookup.
     let missing = world.machine(C, &["entorhinal"]);
@@ -619,6 +610,28 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     )
     .await;
     (records.bytes(), restore_failures)
+}
+
+#[tokio::test]
+async fn recorder_waits_for_hub_residence_catch_up() {
+    let world = World::new().await;
+    let b = world.machine(B, TARGET);
+    b.publish_node().await;
+
+    let (held, resume) = world.broker.residence_delivery.hold(A);
+    let a = world.machine(A, SOURCE);
+    tokio::time::timeout(std::time::Duration::from_secs(10), held)
+        .await
+        .expect("A did not reach the residence delivery gate")
+        .unwrap();
+    assert!(!a.hub.ready());
+
+    // Give the recorder's node lookup a turn while A cannot finish its replay.
+    let lookup = a.watched_node(B);
+    tokio::pin!(lookup);
+    assert!(futures_util::poll!(&mut lookup).is_pending());
+    resume.send(()).unwrap();
+    assert_eq!(lookup.await.unwrap().box_id, B);
 }
 
 #[tokio::test]

@@ -274,7 +274,7 @@ async fn wait_and_cancel(records: &mut Records, a: &ArchiveMachine) {
 pub(super) async fn admission() -> Vec<u8> {
     let world = World::unseeded();
     let b = world.machine(B, TARGET);
-    until(|| async { b.hub.ready() }).await;
+    b.residence_caught_up().await;
     let (held, resume) = world.broker.residence_delivery.hold(B);
     world.broker.seed(&world.keys).await;
     let mut a = world.machine(A, SOURCE);
@@ -311,8 +311,8 @@ pub(super) async fn admission() -> Vec<u8> {
                 request_refusals(&mut records, &mut a, &b).await;
             },
             async {
-                // A status-only wait would send the request while the cached
-                // claim is still stale, without ever starting this watch.
+                // The invalidation watch can start even while delivery is held;
+                // the subsequent claim read must wait for the broker revision.
                 watching.await;
                 resume.send(()).unwrap();
             }
@@ -382,10 +382,6 @@ async fn durable_guards(records: &mut Records, world: &World, a: &ArchiveMachine
         .unwrap();
 
     world.broker.corrupt_residence(1);
-    until(|| async {
-        let outcome = a.call(DIRECT, "agent.where", json!({"agent_id":AGENT})).await;
-        matches!(outcome, HandlerOutcome::Error { code, .. } | HandlerOutcome::ErrorWithDetail { code, .. } if code == "claim_integrity_failed")
-    }).await;
     refuse(
         records,
         a,

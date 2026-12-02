@@ -6,7 +6,7 @@ use crate::{
     fake_participant::FakeParticipant,
     hub_identity_log::Link,
     hub_membership::tests::ChangingRoster,
-    hub_moves::{Formats, Participant},
+    hub_moves::{Formats, Node, Participant},
     hub_residence::{Residence, SnapshotClaims},
     log_client::{LogConnector, LogTransport, TransportError},
     move_driver::{SqlOperations, Worker},
@@ -20,7 +20,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use entorhinal_core::move_store::{AgentMove, MoveKind, MoveStep};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 pub(super) const RELAY: RouteKey = (93, 1);
 pub(super) const ENGRAM: RouteKey = (94, 1);
@@ -219,6 +219,8 @@ impl ParticipantDiscovery for Discovery {
 pub(super) struct ArchiveMachine {
     pub machine: Machine,
     pub hub: Arc<Residence>,
+    broker: Arc<Broker>,
+    progress: watch::Receiver<Option<usize>>,
     pub participants: BTreeMap<&'static str, Arc<FakeParticipant>>,
     pub door: FakeDoor,
     pub gates: Arc<Gates>,
@@ -357,16 +359,15 @@ impl ArchiveMachine {
                 )
                 .unwrap(),
         );
+        let (feed, progress) = broker.watch(handler.health.clone(), box_id);
         let hub = handler
-            .activate_hub_residence(
-                log,
-                broker.watch(handler.health.clone(), box_id),
-                Arc::new(Image),
-            )
+            .activate_hub_residence(log, feed, Arc::new(Image))
             .unwrap();
         Self {
             machine,
             hub,
+            broker: broker.clone(),
+            progress,
             participants,
             door,
             gates,
@@ -374,6 +375,59 @@ impl ArchiveMachine {
             edits,
             box_id,
         }
+    }
+
+    pub(super) async fn residence_caught_up(&self) {
+        let handler = &self.machine.handler;
+        // The offline refusal deliberately has no residence runtime to await.
+        if handler.residence().is_none() {
+            return;
+        }
+        let head = self.broker.head();
+        let mut progress = self.progress.clone();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                // Membership can finish after the KV watch has drained its feed.
+                let committed = handler.commits.notified();
+                tokio::pin!(committed);
+                committed.as_mut().enable();
+                if progress
+                    .borrow_and_update()
+                    .is_some_and(|seen| seen >= head)
+                    && self.hub.ready()
+                {
+                    return;
+                }
+                tokio::select! {
+                    result = progress.changed() => result.expect("residence feed closed"),
+                    () = &mut committed => {},
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{} residence did not catch up to broker revision {head}: processed {:?}, ready {}",
+                self.box_id,
+                *progress.borrow(),
+                self.hub.ready()
+            )
+        });
+    }
+
+    pub(super) async fn watched_node(&self, id: &str) -> Option<Node> {
+        self.residence_caught_up().await;
+        self.hub.watched_node(id).await.unwrap()
+    }
+
+    pub(super) async fn move_member(&self, id: &str) -> Option<u64> {
+        self.residence_caught_up().await;
+        self.hub.move_member(id).await.unwrap()
+    }
+
+    pub(super) async fn advertise_node(&self, participants: Vec<Participant>) {
+        self.residence_caught_up().await;
+        self.hub.advertise_node(participants, true).await.unwrap();
     }
 
     pub(super) async fn publish_node(&self) {
@@ -394,7 +448,7 @@ impl ArchiveMachine {
             formats: formats(name),
         }))
         .collect();
-        self.hub.advertise_node(participants, true).await.unwrap();
+        self.advertise_node(participants).await;
     }
 
     pub(super) async fn call(
@@ -403,6 +457,7 @@ impl ArchiveMachine {
         method: &str,
         params: Value,
     ) -> HandlerOutcome {
+        self.residence_caught_up().await;
         Box::pin(
             self.machine
                 .handler
@@ -430,6 +485,7 @@ impl ArchiveMachine {
     }
 
     pub(super) async fn tick(&self, cut: &str) {
+        self.residence_caught_up().await;
         DRIVER_NOW.set(DRIVER_NOW.get() + 60_000);
         let worker = self.worker();
         let handler = &self.machine.handler;

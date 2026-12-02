@@ -7,7 +7,7 @@ pub(super) async fn run() -> Vec<u8> {
     let c = world.machine(C, TARGET);
     current_claim(&a, "held_here").await;
     a.publish_node().await;
-    until(|| async { a.hub.watched_node(A).await.unwrap().is_some() }).await;
+    assert!(a.watched_node(A).await.is_some());
     let archive = archive_to_disk(&mut Records::default(), &a).await;
     let mut records = Records::default();
     records.alias(&archive, "11111111111111111111111111111111");
