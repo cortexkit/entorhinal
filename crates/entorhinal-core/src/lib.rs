@@ -250,11 +250,9 @@ ALTER TABLE identity_log_state DROP COLUMN hub_quieting;
 ALTER TABLE pending_entry DROP COLUMN continuation;
 "#;
 
-// Migration 37: the stable volume id behind workspace folder approvals, then
-// session registration provenance and ordering, the delegated-retention index,
-// and the saved plans that let a pack seed resume after a lost reply.
-const V37_SCHEMA: &str = r#"
-ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;
+// Persist session registration provenance and ordering, and the plans and
+// progress needed to resume installing default project memory packs.
+const V38_SCHEMA: &str = r#"
 ALTER TABLE session_binding ADD COLUMN registered_here INTEGER NOT NULL DEFAULT 1
     CHECK(registered_here IN (0,1));
 UPDATE session_binding SET registered_here=0 WHERE registered_by='move' OR held_on IS NOT NULL;
@@ -281,7 +279,7 @@ CREATE TABLE pack_seed_progress (
     FOREIGN KEY (request_key, plan_digest) REFERENCES pack_seed_attempt(request_key, plan_digest)
 );
 "#;
-const MIGRATIONS: [Migration; 37] = [
+const MIGRATIONS: [Migration; 38] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -428,7 +426,11 @@ const MIGRATIONS: [Migration; 37] = [
     },
     Migration {
         version: 37,
-        statements: V37_SCHEMA,
+        statements: workspace_approval::V37_WORKSPACE_VOLUME_UUID,
+    },
+    Migration {
+        version: 38,
+        statements: V38_SCHEMA,
     },
 ];
 
@@ -565,7 +567,7 @@ impl RegistryStore {
                 outcome.recorded, outcome.chain_max
             )));
         }
-        if chain_max >= 37 {
+        if chain_max >= 38 {
             db.with_conn(session_lifecycle::observe_registration_clock)
                 .map_err(RegistryError::Store)?;
         }
@@ -2260,9 +2262,8 @@ mod tests {
     fn catalog_freshness_migration_is_additive_and_survives_reopen() {
         let scratch = TestStore::new("catalog-freshness-upgrade");
         let descriptor = legacy_descriptor(&scratch, "freshness.db");
-        let old =
-            RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..MIGRATIONS.len() - 1])
-                .unwrap();
+        let before_freshness = &MIGRATIONS[..19];
+        let old = RegistryStore::open_with_migrations(&descriptor, before_freshness).unwrap();
         drop(old);
         let store = RegistryStore::open(&descriptor).unwrap();
         store
@@ -2304,13 +2305,66 @@ mod tests {
         );
         assert!(store.verify().unwrap().ok);
         drop(store);
-        let error =
-            RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..MIGRATIONS.len() - 1])
-                .unwrap_err();
+        let error = RegistryStore::open_with_migrations(&descriptor, before_freshness).unwrap_err();
         assert!(error.to_string().contains(&format!(
             "schema version {}",
             MIGRATIONS.last().unwrap().version
         )));
+    }
+
+    #[test]
+    fn opening_released_v37_store_migrates_session_and_pack_seed_state() {
+        let scratch = TestStore::new("v38-upgrade");
+        let descriptor = legacy_descriptor(&scratch, "v37.db");
+        let mut released = MIGRATIONS[..36].to_vec();
+        // Use the released SQL independently of the current chain so the
+        // fixture cannot pick up the new schema when it records version 37.
+        released.push(Migration {
+            version: 37,
+            statements: "ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;",
+        });
+        let old = RegistryStore::open_with_migrations(&descriptor, &released).unwrap();
+        old.db
+            .with_conn_fenced(|tx| {
+                tx.execute_batch(
+                    "INSERT INTO session_binding
+                       (ref_kind,ref,agent_id,project_root,registered_by,registered_at_ms,held_on)
+                     VALUES ('session','local','agent-local','','host',1,NULL),
+                            ('session','imported','agent-imported','','move',2,NULL),
+                            ('session','held','agent-held','','host',3,'peer');",
+                )
+            })
+            .unwrap();
+        drop(old);
+
+        let store = RegistryStore::open(&descriptor).unwrap();
+        assert_eq!(MIGRATIONS[36].statements, released[36].statements);
+        store
+            .read(|conn| {
+                for (sql, expected) in [
+                    ("SELECT COUNT(*) FROM cortexkit_schema_version WHERE namespace='projects' AND version=38", 1),
+                    ("SELECT COUNT(*) FROM pragma_table_info('workspace_root_approval') WHERE name='volume_uuid'", 1),
+                    ("SELECT revision FROM session_registration_clock WHERE id=1", 0),
+                    ("SELECT COUNT(*) FROM pack_seed_attempt", 0),
+                    ("SELECT COUNT(*) FROM pack_seed_progress", 0),
+                    ("SELECT COUNT(*) FROM pragma_index_list('session_binding') WHERE name='session_binding_ended_delegated' AND partial=1", 1),
+                ] {
+                    let value = conn.query_row(sql, [], |row| row.get::<_, i64>(0))?;
+                    assert_eq!(value, expected, "{sql}");
+                }
+                let mut query = conn.prepare(
+                    "SELECT ref,registered_here,registration_revision FROM session_binding ORDER BY ref",
+                )?;
+                let actual = query
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                assert_eq!(
+                    actual,
+                    [("held".to_owned(), 0, 0), ("imported".to_owned(), 0, 0), ("local".to_owned(), 1, 0)]
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// A store last opened by a binary whose chain ends at migration 7 gains

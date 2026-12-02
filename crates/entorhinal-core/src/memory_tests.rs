@@ -535,16 +535,18 @@ fn memory_registration_combines_domain_and_name_carry_in_one_approval() {
         domain: Some("@example/software".into()),
         ..Default::default()
     };
-    let AgentPrecheck::Ready(text) = f
+    let AgentPrecheck::Placement(plan) = f
         .store
         .precheck_agent_confirmation("register", json!(request), 700)
         .unwrap()
     else {
         panic!("approval required")
     };
-    assert!(text.contains("Ada"));
-    assert!(text.contains("set domain of project Project to @example/software"));
-    assert!(text.chars().count() <= 200);
+    assert!(plan.summary.contains("Ada"));
+    assert!(plan
+        .summary
+        .contains("set domain of project Project to @example/software"));
+    assert!(plan.summary.chars().count() <= 200);
     assert_eq!(
         code(
             f.store
@@ -554,9 +556,23 @@ fn memory_registration_combines_domain_and_name_carry_in_one_approval() {
         ),
         "operator_approval_stale"
     );
+    assert_eq!(
+        code(
+            f.store
+                .with_principal("direct")
+                .with_confirmation(PlacementConfirmation::Approved(OperatorApproval::new(
+                    plan.summary.clone(),
+                )))
+                .register_at(request.clone(), 700)
+                .unwrap_err()
+        ),
+        "operator_approval_stale"
+    );
     f.store
         .with_principal("direct")
-        .with_confirmation(PlacementConfirmation::Approved(OperatorApproval::new(text)))
+        .with_confirmation(PlacementConfirmation::Approved(
+            OperatorApproval::for_placement(plan),
+        ))
         .register_at(request, 700)
         .unwrap();
     assert_eq!(

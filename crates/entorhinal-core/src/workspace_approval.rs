@@ -29,6 +29,9 @@ BEGIN
 END;
 "#;
 
+pub(crate) const V37_WORKSPACE_VOLUME_UUID: &str =
+    "ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;";
+
 pub const APPROVE: &str = "approve_workspace_root";
 pub const UNAPPROVE: &str = "unapprove_workspace_root";
 pub(crate) const UPDATE_IDENTITY: &str = "update_workspace_root_approval_identity";
@@ -844,7 +847,8 @@ mod tests {
             .unwrap();
         assert!(!migrated.is_foreign());
         eprintln!(
-            "v36 fixture copy (2 approvals) to v37: open {open:?}, origin check and upkeep {:?}; live volume UUID available: {}",
+            "v36 fixture copy (2 approvals) to v{}: open {open:?}, origin check and upkeep {:?}; live volume UUID available: {}",
+            crate::SCHEMA_VERSION,
             start.elapsed(),
             current.volume_uuid.is_some()
         );

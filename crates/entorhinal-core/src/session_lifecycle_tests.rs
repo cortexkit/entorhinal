@@ -196,7 +196,7 @@ fn move_session_regression_delayed_delete_keeps_new_registration_open() {
 
 #[test]
 fn move_session_regression_registration_uses_cutover_marker_index() {
-    let f = Fixture::with_migrations(&MIGRATIONS[..MIGRATIONS.len() - 1]);
+    let f = Fixture::with_migrations(&MIGRATIONS[..26]);
     drop(f.store);
     let store = RegistryStore::open(&f.descriptor).unwrap();
     let plan = store

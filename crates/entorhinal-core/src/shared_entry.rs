@@ -792,6 +792,7 @@ mod tests {
                     // Machine-local agent session and role state.
                     "session_binding",
                     "session_network",
+                    "session_registration_clock",
                     "role_cache",
                     "role_gen_high_water",
                     "self_identity",
@@ -811,6 +812,10 @@ mod tests {
                     "catalog_registry_opt_out",
                     "catalog_feed",
                     "catalog_defaults",
+                    // This machine saves the approved plan and completed steps
+                    // so it can resume installing default project memory packs.
+                    "pack_seed_attempt",
+                    "pack_seed_progress",
                     "catalog_status",
                     // When this machine last confirmed a version's status, and
                     // which pinned flows it polls every ten minutes.

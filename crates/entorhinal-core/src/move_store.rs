@@ -1606,7 +1606,7 @@ mod tests {
 
     #[test]
     fn move_session_regression_where_searches_only_this_agents_moves_in_order() {
-        let f = Fixture::with_migrations(&crate::MIGRATIONS[..crate::MIGRATIONS.len() - 1]);
+        let f = Fixture::with_migrations(&crate::MIGRATIONS[..26]);
         // Raw SQL: the typed writer names columns a later migration adds.
         f.store
             .db

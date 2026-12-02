@@ -494,6 +494,60 @@ fn schema(conn: &Connection) -> Vec<Vec<Value>> {
     )
 }
 
+fn add_v38_session_and_seed_schema(expected: &mut Vec<Vec<Value>>) {
+    let binding = expected
+        .iter_mut()
+        .find(|item| item[0] == "table" && item[1] == "session_binding")
+        .unwrap();
+    // SQLite inserts appended columns before the retained table-level primary key.
+    let primary_key = ",\n    PRIMARY KEY (ref_kind, ref)\n)";
+    let old_columns = binding[3]
+        .as_str()
+        .unwrap()
+        .strip_suffix(primary_key)
+        .unwrap();
+    binding[3] = json!(format!(
+        "{old_columns}, registered_here INTEGER NOT NULL DEFAULT 1\n    CHECK(registered_here IN (0,1)), registration_revision INTEGER NOT NULL DEFAULT 0{primary_key}"
+    ));
+
+    let objects = [
+        ("index", "session_binding_ended_delegated", "session_binding", Some(
+            "CREATE INDEX session_binding_ended_delegated ON session_binding(ended_at_ms)\n    WHERE ended_at_ms IS NOT NULL AND role='delegated'",
+        )),
+        ("index", "sqlite_autoindex_pack_seed_attempt_1", "pack_seed_attempt", None),
+        ("index", "sqlite_autoindex_pack_seed_progress_1", "pack_seed_progress", None),
+        ("table", "session_registration_clock", "session_registration_clock", Some(
+            "CREATE TABLE session_registration_clock (\n    id INTEGER PRIMARY KEY CHECK(id=1),\n    revision INTEGER NOT NULL\n)",
+        )),
+        ("table", "pack_seed_attempt", "pack_seed_attempt", Some(
+            r#"CREATE TABLE pack_seed_attempt (
+    request_key TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    plan_json TEXT NOT NULL,
+    PRIMARY KEY (request_key, plan_digest)
+)"#,
+        )),
+        ("table", "pack_seed_progress", "pack_seed_progress", Some(
+            r#"CREATE TABLE pack_seed_progress (
+    request_key TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    row_index INTEGER NOT NULL,
+    generation INTEGER,
+    PRIMARY KEY (request_key, plan_digest, row_index),
+    FOREIGN KEY (request_key, plan_digest) REFERENCES pack_seed_attempt(request_key, plan_digest)
+)"#,
+        )),
+    ];
+    expected.extend(
+        objects.map(|(kind, name, table, sql)| {
+            vec![json!(kind), json!(name), json!(table), json!(sql)]
+        }),
+    );
+    expected.sort_unstable_by(|a, b| {
+        (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
+    });
+}
+
 fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     let conn = file.read();
     check_legacy_rows(&conn, name);
@@ -575,6 +629,18 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "{name}: workspace approval schema"
     );
     assert!(rows(&conn, "SELECT * FROM workspace_root_approval").is_empty());
+    assert_eq!(
+        table_info(&conn, "workspace_root_approval").last().unwrap(),
+        &vec![
+            json!(6),
+            json!("volume_uuid"),
+            json!("TEXT"),
+            json!(0),
+            Value::Null,
+            json!(0)
+        ],
+        "{name}: workspace approval volume column"
+    );
     // Joining retains the captured projections and starts with no join history.
     let count = after_schema.len();
     after_schema
@@ -659,6 +725,15 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         1,
         "{name}: session id index schema"
     );
+    add_v38_session_and_seed_schema(&mut expected_schema);
+    assert_eq!(
+        rows(&conn, "SELECT * FROM session_registration_clock"),
+        vec![vec![json!(1), json!(0)]],
+        "{name}: initial session registration revision"
+    );
+    for table in ["pack_seed_attempt", "pack_seed_progress"] {
+        assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
+    }
     // SQLite rewrites these CREATE TABLE texts. Compare their retained
     // columns below, but compare every other schema object byte-for-byte.
     for items in [&mut expected_schema, &mut after_schema] {
@@ -725,6 +800,28 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 "SELECT cut_id FROM agent_move WHERE kind IS NOT NULL OR archive_id IS NOT NULL OR protection_ticket IS NOT NULL"
             )
             .is_empty());
+        }
+        if table == "session_binding" {
+            // The schema comparison pins the appended columns. Check their backfill
+            // against each captured binding while preserving every old column.
+            let registered_by = columns
+                .iter()
+                .position(|col| col[1] == "registered_by")
+                .unwrap();
+            let held_on = columns.iter().position(|col| col[1] == "held_on").unwrap();
+            let mut expected = data.clone();
+            for binding in &mut expected {
+                let registered_here =
+                    binding[registered_by] != "move" && binding[held_on].is_null();
+                binding.extend([json!(i64::from(registered_here)), json!(0)]);
+            }
+            expected.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
+            assert_eq!(
+                projection(&conn, &table, &actual_columns),
+                expected,
+                "{name}: session registration backfill"
+            );
+            actual_columns.truncate(columns.len());
         }
         assert_eq!(actual_columns, columns, "{name}: {table} columns");
         if table == "cortexkit_fence" {

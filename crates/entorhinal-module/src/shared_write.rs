@@ -2506,6 +2506,8 @@ impl ProjectsHandler {
                 )
                 .await?
             };
+            // A placement approval carries a digest of the planned move. Box
+            // the approval so the writer holds only a pointer across awaits.
             let checked_approval = match precheck {
                 AgentPrecheck::Cached(body) => {
                     return if request.method.starts_with("agent.") {
@@ -2522,7 +2524,8 @@ impl ProjectsHandler {
                 } => Some(OperatorApproval::for_avatar(summary, agent_generation)),
                 // A confirmable method whose precheck found nothing needing approval.
                 AgentPrecheck::NoPrompt => None,
-            };
+            }
+            .map(Box::new);
             prepared = confirmed_write.or(prepared);
             if let Some(checked) = checked_approval {
                 // The prompt keeps the checked plan, not a lease on SQLite.
@@ -2605,7 +2608,7 @@ impl ProjectsHandler {
                         time,
                         id,
                         avatar.clone(),
-                        approval.as_ref(),
+                        approval.as_deref(),
                     )
                 })
             };
@@ -2750,7 +2753,7 @@ impl ProjectsHandler {
                 (self.clock)(),
                 &agent_id,
                 avatar,
-                approval.as_ref(),
+                approval.as_deref(),
             )?;
             // Prepared local commits wake the identity feed just like
             // execute does; a cached reply must not wake idle readers.
@@ -2772,7 +2775,7 @@ impl ProjectsHandler {
         request: &WireRequest,
         write: Write,
         principal: &str,
-        approval: Option<OperatorApproval>,
+        approval: Option<Box<OperatorApproval>>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
@@ -2832,7 +2835,7 @@ impl ProjectsHandler {
                 preview_local(store, entry_id, consent, label, now, || {
                     write
                         .clone()
-                        .run(store, &principal, now, id, avatar, approval.as_ref())
+                        .run(store, &principal, now, id, avatar, approval.as_deref())
                 })
             },
         );
