@@ -45,7 +45,12 @@ impl Broker {
             .is_none());
     }
 
-    fn write(&self, key: &str, expected: u64, bytes: Vec<u8>) -> Result<u64, HandlerError> {
+    pub(super) fn write(
+        &self,
+        key: &str,
+        expected: u64,
+        bytes: Vec<u8>,
+    ) -> Result<u64, HandlerError> {
         let mut bucket = self.bucket.lock().unwrap();
         let current = bucket.iter().rposition(|(existing, _)| existing == key);
         if current.map_or(0, |index| index as u64 + 1) != expected {
