@@ -248,7 +248,9 @@ async fn within<F: Future>(future: F) -> F::Output {
 async fn within_step<F: Future>(step: &str, future: F) -> F::Output {
     // The future decides when the rig is ready or an operation has completed.
     // This guard only prevents a missing signal from hanging the test.
-    tokio::time::timeout(Duration::from_secs(120), future)
+    // Boxed so the guard's extra layers don't grow the test thread's stack:
+    // some live rigs' futures are already close to the default test stack.
+    tokio::time::timeout(Duration::from_secs(120), Box::pin(future))
         .await
         .unwrap_or_else(|_| panic!("{step} timed out"))
 }
