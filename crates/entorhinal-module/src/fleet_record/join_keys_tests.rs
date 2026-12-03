@@ -244,6 +244,17 @@ async fn transient_vault_failures_wait_and_permanent_ones_stop_the_join() {
         assert!(hub_join::stops_join(&error), "{code}");
     }
     assert!(!hub_join::stops_join(&hub_join::keys_pending()));
+    // Join causes that waiting cannot clear also stop the background resume.
+    for code in [
+        "join_report_changed",
+        "invalid_params",
+        "join_hub_replaced",
+        "join_record_refused",
+        "join_agent_held_in_fleet",
+    ] {
+        assert!(hub_join::stops_join(&HandlerError::new(code, "")), "{code}");
+    }
+    assert!(!hub_join::stops_join(&hub_join::unavailable()));
 }
 
 #[tokio::test]

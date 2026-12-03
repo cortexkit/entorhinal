@@ -1866,7 +1866,7 @@ impl ProjectsHandler {
         } else if request.method == hub_join::APPLY {
             Box::pin(self.hub_join_apply(request.params, key, received)).await
         } else if request.method == hub_join::CANCEL {
-            self.hub_join_cancel(request.params, key, received).await
+            Box::pin(self.hub_join_cancel(request.params, key, received)).await
         } else if request.method == move_ops::ABORT {
             self.abort_move(request.params, key, received).await
         } else if request.method == move_ops::SET_LID {

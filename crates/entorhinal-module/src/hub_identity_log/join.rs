@@ -162,7 +162,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 fleet: saved.fleet_id.clone(),
                 old_fleet: saved.old_fleet_id.clone(),
             };
-            self.ensure_join_keys(&target, deadline).await?;
+            Box::pin(self.ensure_join_keys(&target, deadline)).await?;
             keys.adopt(&saved.fleet_id)
                 .await
                 .map_err(hub_join::scoped_refusal)?;
