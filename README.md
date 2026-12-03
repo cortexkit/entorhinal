@@ -79,7 +79,8 @@ ck packages registry add | repin | remove | list
 own prints the full usage. `--json` prints the raw response. Agent identity writes, hire caps,
 role takes and moves from `ck` land only after the operator approves the exact
 change at a presence prompt the daemon shows (Touch ID on macOS, Windows Hello
-on Windows). Linux has no presence provider, so there these writes refuse
+on Windows, a polkit password dialog on Linux after `ck setup` installs its
+polkit action). Where the computer can't show one, these writes refuse
 `operator_presence_unavailable`.
 
 `ck packages` includes the built-in `https://catalog.cortexkit.io` registry,

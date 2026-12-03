@@ -49,8 +49,9 @@ every operation.
   agent's own shell, reaches entorhinal as `Direct`. So a `Direct` caller can
   change agent identity only for the methods in `agent_ops::CONFIRMABLE_METHODS`,
   and only after the operator approves the exact change at a presence prompt
-  the daemon shows (Touch ID on macOS, Windows Hello on Windows). Linux has no
-  presence provider, so on Linux these writes refuse
+  the daemon shows (Touch ID on macOS, Windows Hello on Windows, a polkit
+  password dialog on Linux after `ck setup` installs its polkit action). Where
+  the computer can't show one, these writes refuse
   `operator_presence_unavailable`. Any other `Direct` agent identity write is refused with
   `direct_identity_write_not_admitted` (`authorize_write` in `main.rs`). Hire
   caps, role takes, operator moves, move aborts and the lid-close setting use

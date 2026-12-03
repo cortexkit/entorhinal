@@ -141,8 +141,10 @@ the exact change. One prompt is open at a time (a second request refuses
 `operator_confirmation_busy`); it is withdrawn when the caller's route closes;
 the request gives up after 270 seconds. A decline or timeout refuses
 `operator_declined`; a daemon or machine that cannot show the prompt refuses
-`operator_presence_unavailable`. Linux has no presence provider, so on Linux
-every such mutation refuses that way.
+`operator_presence_unavailable`. The daemon chooses the prompt: Touch ID or the
+account password on macOS, Windows Hello on Windows, and a polkit password
+dialog on Linux once `ck setup` has installed its polkit action. Without that
+action, or without a running polkit agent, the mutation refuses that way.
 
 Principals in the tables:
 
