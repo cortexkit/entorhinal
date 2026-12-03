@@ -95,5 +95,6 @@ pub(super) async fn run() -> Vec<u8> {
     }
     assert_no_ticket(&b, &b_cut);
     assert_no_ticket(&c, &c_cut);
+    ArchiveMachine::close_all([a, b, c]).await;
     records.bytes()
 }

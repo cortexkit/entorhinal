@@ -80,7 +80,12 @@ impl ReapedMove {
             staged_revision,
         };
         result.assert_still_staged(MoveStep::Staged);
+        ArchiveMachine::close_all([source]).await;
         result
+    }
+
+    async fn close(self) {
+        ArchiveMachine::close_all([self.receiver]).await;
     }
 
     async fn reconnect(&mut self) {
@@ -152,8 +157,7 @@ async fn move_record_gone_setup_waits_for_the_move_watch_after_a_hold() {
     );
     drive.await;
     assert_eq!(receiver.row(CUT).step, MoveStep::Staged);
-    source.machine.close().await;
-    receiver.machine.close().await;
+    ArchiveMachine::close_all([source, receiver]).await;
 }
 
 #[tokio::test]
@@ -168,6 +172,7 @@ async fn move_record_gone_reconnect_cleans_up_staging_after_a_refused_tombstone(
     assert!(f.receiver.door.calls().iter().any(|call| {
         call.author == B && call.request.op() == "cut.abort" && call.request.cut_id() == CUT
     }));
+    f.close().await;
 }
 
 #[tokio::test]
@@ -182,6 +187,7 @@ async fn move_record_gone_holds_until_residence_catches_up() {
     assert_eq!(f.receiver.row(CUT).hold.unwrap()["code"], "hub_not_ready");
     resume.send(()).unwrap();
     f.receiver.residence_caught_up().await;
+    f.close().await;
 }
 
 #[tokio::test]
@@ -199,6 +205,7 @@ async fn move_record_gone_holds_at_claimed_even_with_residence_elsewhere() {
     f.tick().await;
     f.assert_still_staged(MoveStep::Claimed);
     assert_eq!(f.receiver.row(CUT).hold.unwrap()["code"], "record_invalid");
+    f.close().await;
 }
 
 #[tokio::test]
@@ -225,6 +232,7 @@ async fn move_record_gone_holds_when_this_computer_is_the_verified_holder() {
     f.tick().await;
     f.assert_still_staged(MoveStep::Staged);
     assert_eq!(f.receiver.row(CUT).hold.unwrap()["code"], "record_invalid");
+    f.close().await;
 }
 
 #[tokio::test]
@@ -240,4 +248,5 @@ async fn move_record_gone_holds_when_a_leader_read_fails() {
     );
     f.assert_still_staged(MoveStep::Staged);
     assert_eq!(f.receiver.row(CUT).hold.unwrap()["code"], "record_invalid");
+    f.close().await;
 }

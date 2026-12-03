@@ -303,8 +303,7 @@ pub(super) async fn admission() -> Vec<u8> {
     let cached_claim = read_claim(&b);
     assert_eq!(cached_claim["epoch"], 1);
     assert_eq!(cached_claim["stale"], true);
-    let claim = claim_ready(&b, "held_elsewhere");
-    tokio::pin!(claim);
+    let mut claim = Box::pin(claim_ready(&b, "held_elsewhere"));
     assert!(futures_util::poll!(&mut claim).is_pending());
     resume.send(()).unwrap();
     claim.await;
@@ -313,6 +312,7 @@ pub(super) async fn admission() -> Vec<u8> {
     request_refusals(&mut records, &mut a, &b).await;
     wait_and_cancel(&mut records, &a).await;
     durable_guards(&mut records, &world, &a).await;
+    ArchiveMachine::close_all([a, b]).await;
     records.bytes()
 }
 
@@ -410,6 +410,7 @@ async fn durable_guards(records: &mut Records, world: &World, a: &ArchiveMachine
         "gone",
     )
     .await;
+    ArchiveMachine::close_all([a_missing]).await;
 }
 
 pub(super) async fn source() -> Vec<u8> {
@@ -482,6 +483,7 @@ pub(super) async fn source() -> Vec<u8> {
         .participants
         .values()
         .any(|peer| !peer.frozen().is_empty()));
+    ArchiveMachine::close_all([a]).await;
     records.bytes()
 }
 

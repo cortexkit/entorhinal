@@ -3,6 +3,7 @@ use crate::{
     door_client::Request as DoorRequest,
     hub_membership::tests::{anchor, ChangingRoster},
     hub_moves::{self, Participant},
+    move_driver::RefusalLog,
     session_move::restore_plan::plan_session_ref,
     watches::WatchTransport,
 };
@@ -604,7 +605,18 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
         "archive_superseded",
     )
     .await;
+    ArchiveMachine::close_all([a, b, c, late, missing, failing]).await;
     (records.bytes(), restore_failures)
+}
+
+#[tokio::test]
+#[should_panic(expected = "call close().await before dropping a hub-connected Machine")]
+async fn hub_connected_machine_requires_close_even_after_tasks_stop() {
+    let world = World::new().await;
+    let a = world.machine(A, SOURCE);
+    // Drain the tasks first so a scratch-folder deletion error cannot mask the guard.
+    crate::tests::stop_store_tasks(&a.machine.handler).await;
+    drop(a);
 }
 
 #[tokio::test]
@@ -622,11 +634,11 @@ async fn recorder_waits_for_hub_residence_catch_up() {
     assert!(!a.hub.ready());
 
     // Give the recorder's node lookup a turn while A cannot finish its replay.
-    let lookup = a.watched_node(B);
-    tokio::pin!(lookup);
+    let mut lookup = Box::pin(a.watched_node(B));
     assert!(futures_util::poll!(&mut lookup).is_pending());
     resume.send(()).unwrap();
     assert_eq!(lookup.await.unwrap().box_id, B);
+    ArchiveMachine::close_all([a, b]).await;
 }
 
 #[tokio::test]
@@ -649,11 +661,11 @@ async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
     assert!(store
         .record_hub_kv(&key, revision, Some((&bytes, cached.body.as_ref())), 700)
         .unwrap());
+    drop(store);
     assert!(a.hub.ready());
 
     let (waiting, resume) = a.gates.hold("move.catch_up");
-    let lookup = a.watched_node(B);
-    tokio::pin!(lookup);
+    let mut lookup = Box::pin(a.watched_node(B));
     tokio::select! {
         _ = &mut lookup => panic!("node lookup returned before its watch caught up"),
         result = waiting => result.unwrap(),
@@ -665,6 +677,7 @@ async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
         revision
     );
     assert_eq!(lookup.await.unwrap().box_id, B);
+    ArchiveMachine::close_all([a, b]).await;
 }
 
 #[tokio::test]
@@ -679,14 +692,30 @@ async fn served_agent_archive_v1_records_match_published_files() {
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
     tracing::info!("archive recorder started");
-    let (roundtrip, restore_failures) = Box::pin(roundtrip()).await;
-    verify(BTreeMap::from([
-        ("roundtrip.json", roundtrip),
-        ("admission.json", Box::pin(failures::admission()).await),
-        ("source-failures.json", Box::pin(failures::source()).await),
-        ("restore-failures.json", restore_failures),
-        ("race.json", Box::pin(race::run()).await),
-    ]));
+    // Another test can cause tracing to skip the seal warning, so also check
+    // the fields the driver chose to log before tracing applies its filters.
+    let ((), refusals) = RefusalLog::capture(Box::pin(async {
+        let (roundtrip, restore_failures) = Box::pin(roundtrip()).await;
+        verify(BTreeMap::from([
+            ("roundtrip.json", roundtrip),
+            ("admission.json", Box::pin(failures::admission()).await),
+            ("source-failures.json", Box::pin(failures::source()).await),
+            ("restore-failures.json", restore_failures),
+            ("race.json", Box::pin(race::run()).await),
+        ]));
+    }))
+    .await;
+    assert!(
+        refusals
+            .iter()
+            .any(|line| line.contains("op=\"cut.seal\";code=\"archive_ticket_unknown\";")),
+        "expected the sample's seal refusal warning"
+    );
+    assert!(
+        refusals.iter().all(|line| !line.contains(TICKET)),
+        "archive ticket reached a move refusal warning"
+    );
+
     let log = trace.lock().unwrap();
     let log = String::from_utf8_lossy(&log);
     assert!(log.contains("archive recorder started"));

@@ -181,7 +181,23 @@ pub(crate) struct RefusalLog {
     pub(crate) lines: Vec<String>,
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static REFUSAL_LINES: std::cell::RefCell<Vec<String>>;
+}
+
 impl RefusalLog {
+    /// Collect the warning fields from every driver tick polled by this future.
+    #[cfg(test)]
+    pub(crate) async fn capture<F: std::future::Future>(future: F) -> (F::Output, Vec<String>) {
+        REFUSAL_LINES
+            .scope(Default::default(), async {
+                let result = future.await;
+                (result, REFUSAL_LINES.with(std::cell::RefCell::take))
+            })
+            .await
+    }
+
     pub(crate) fn note(
         &mut self,
         cut: &str,
@@ -192,10 +208,14 @@ impl RefusalLog {
     ) {
         if self.seen.insert((peer.into(), op.into(), code.into())) {
             #[cfg(test)]
-            self.lines.push(format!(
-                "cut={cut:?};peer={peer:?};op={op:?};code={code:?};message={:?};",
-                message.unwrap_or("")
-            ));
+            {
+                let line = format!(
+                    "cut={cut:?};peer={peer:?};op={op:?};code={code:?};message={:?};",
+                    message.unwrap_or("")
+                );
+                let _ = REFUSAL_LINES.try_with(|lines| lines.borrow_mut().push(line.clone()));
+                self.lines.push(line);
+            }
             tracing::warn!(
                 target: "move",
                 cut,

@@ -250,7 +250,7 @@ impl ArchiveMachine {
             tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=0,last_applied_position=0,last_seen_head=0 WHERE id=1", [])?;
             Ok(())
         }).unwrap();
-        let handler = &mut machine.handler;
+        let handler = machine.hub_handler();
         handler.clock = clock;
         let door = door.for_author(author(box_id));
         let gates = Arc::new(Gates::default());
@@ -380,6 +380,12 @@ impl ArchiveMachine {
             releases,
             edits,
             box_id,
+        }
+    }
+
+    pub(super) async fn close_all(machines: impl IntoIterator<Item = Self>) {
+        for machine in machines {
+            machine.machine.close().await;
         }
     }
 
