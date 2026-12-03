@@ -12,6 +12,14 @@ alongside the current fleet's keys, the join replies `join_keys_pending`.
 - `join-report-removed.json` shows the refusal when the target fleet has removed
   the joining computer and it must be readmitted first.
 - `join-apply.json` shows Direct confirmation refusals and the durable result.
+- `join-cancel.json` shows a Direct caller withdrawing a confirmed join at
+  checkpoint 0, before the vault adopts the target keys. It shows refusals for
+  an unknown request member, declined or unavailable operator confirmation,
+  and a second cancel when there is no longer a confirmed join to withdraw.
+- `join-cancel-not-cancellable.json` shows a refusal after checkpoint 0, when
+  the join can only go forward.
+- `join-status-after-cancel.json` shows `join_pending` immediately after a
+  successful cancel. The selected hub is unchanged, and the join needs a new review.
 - `join-status.json` shows all four durable/observable states. Watch `registry`
   in the account-local `entorhinal.changes` KV bucket and re-read join status;
   when it is `done`, consume `id_changes`.

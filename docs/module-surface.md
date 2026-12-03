@@ -588,7 +588,7 @@ are not open to every caller.
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
 | `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only agents this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live agent is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. An agent id the selected fleet already knows is a returning agent (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no agents staying behind joins without review and reports `done`. |
 | `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for an agent renamed during apply because a fleet computer took its name after the review. |
-| `hub.join_cancel {}` | mutate | Direct, presence prompt | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. Refuses `no_join_pending`, or `join_not_cancellable` once the join has gone further. |
+| `hub.join_cancel {}` | mutate | Direct, presence prompt | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
 
@@ -607,6 +607,12 @@ changed), `operator_declined`, or `operator_presence_unavailable`. Declining lea
 old registry intact and drops the selected fleet's held keys. A
 `join_keys_pending` caller can retry every two seconds for up to a minute; a
 computer already in the selected fleet must be awake and connected to serve keys.
+
+Cancel refuses with `no_join_pending` when there is no confirmed join to withdraw,
+or `join_not_cancellable` when key adoption or another change has already begun.
+It also refuses with `operator_declined` or `operator_presence_unavailable` if
+the presence prompt is not confirmed, and `invalid_params` for an unknown request
+member.
 See [hub join samples](../test-vectors/hub-join-v1/README.md).
 
 While applying, each saved record is first applied and rolled back against the

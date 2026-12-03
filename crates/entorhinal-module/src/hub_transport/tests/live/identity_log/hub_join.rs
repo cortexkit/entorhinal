@@ -888,11 +888,16 @@ async fn live_report_digest_decline_and_resume() {
         .await["state"],
         "applying"
     );
-    assert_eq!(
-        code(Box::pin(served(&node.handler, hub_join::CANCEL, json!({}))).await),
-        "join_not_cancellable",
-        "the join is past checkpoint 0"
-    );
+    assert!(checkpoint > 0, "the join has not passed checkpoint 0");
+    let mut cancels = vec![];
+    Box::pin(sample(
+        &node.handler,
+        hub_join::CANCEL,
+        json!({}),
+        Some("join_not_cancellable"),
+        &mut cancels,
+    ))
+    .await;
     let applied = node
         .handler
         .with_store(|store| store.identity_log_status())
@@ -1023,6 +1028,7 @@ async fn live_report_digest_decline_and_resume() {
         ("join-report.json", reports),
         ("join-apply.json", applies),
         ("join-status.json", statuses),
+        ("join-cancel-not-cancellable.json", cancels),
     ] {
         crate::served_vectors::published_file("hub-join-v1", name, records);
     }
@@ -1495,19 +1501,54 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
     assert_eq!(pending.map(|p| p.step), Some(0));
     assert!(!keys.state.lock().unwrap().adopted);
 
+    let mut cancels = vec![];
+    sample(
+        &node.handler,
+        hub_join::CANCEL,
+        json!({"unexpected":true}),
+        Some("invalid_params"),
+        &mut cancels,
+    )
+    .await;
+    for (answer, refusal) in [
+        (OperatorConfirmError::Declined, "operator_declined"),
+        (
+            OperatorConfirmError::PresenceUnavailable,
+            "operator_presence_unavailable",
+        ),
+    ] {
+        *prompt.answer.lock().unwrap() = Err(answer);
+        sample(
+            &node.handler,
+            hub_join::CANCEL,
+            json!({}),
+            Some(refusal),
+            &mut cancels,
+        )
+        .await;
+    }
+
+    *prompt.answer.lock().unwrap() = Ok(());
     keys.state.lock().unwrap().drops.clear();
-    let cancelled = result(served(&node.handler, hub_join::CANCEL, json!({})).await);
-    assert_eq!(
-        cancelled,
-        json!({"cancelled":true,"hub_id":"cd".repeat(32)})
+    let cancelled = sample(
+        &node.handler,
+        hub_join::CANCEL,
+        json!({}),
+        None,
+        &mut cancels,
+    )
+    .await;
+    let hub_id = "cd".repeat(32);
+    assert_eq!(cancelled, json!({"cancelled":true,"hub_id":hub_id}));
+    let summary = prompt.questions.lock().unwrap().last().unwrap().clone();
+    assert!(
+        !summary.contains(&hub_id),
+        "prompt exposes the hub id: {summary}"
     );
-    assert!(prompt
-        .questions
-        .lock()
-        .unwrap()
-        .last()
-        .unwrap()
-        .starts_with("Cancel joining hub"));
+    assert_eq!(
+        summary,
+        "Cancel joining the fleet with Studio? Nothing on this computer has changed yet."
+    );
     assert!(node
         .handler
         .with_store(|s| s.pending_hub_join())
@@ -1518,14 +1559,26 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
         std::slice::from_ref(&keys.new)
     );
     assert_eq!(move_status(node)["state"], "join_pending");
+    let mut statuses = vec![];
     assert_eq!(
-        result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
-        "join_pending"
+        sample(
+            &node.handler,
+            hub_join::STATUS,
+            json!({}),
+            None,
+            &mut statuses
+        )
+        .await,
+        json!({"state":"join_pending","hub_id":hub_id,"id_changes":[]})
     );
-    assert_eq!(
-        code(served(&node.handler, hub_join::CANCEL, json!({})).await),
-        "no_join_pending"
-    );
+    sample(
+        &node.handler,
+        hub_join::CANCEL,
+        json!({}),
+        Some("no_join_pending"),
+        &mut cancels,
+    )
+    .await;
 
     // Confirm again and stop at checkpoint 0 once more.
     let report = result(Box::pin(ready_report(&node.handler, &server)).await);
@@ -1550,6 +1603,8 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
         result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
         "done"
     );
+    crate::served_vectors::published_file("hub-join-v1", "join-cancel.json", cancels);
+    crate::served_vectors::published_file("hub-join-v1", "join-status-after-cancel.json", statuses);
 }
 
 // The selected fleet changes its key after the review, here while a confirmed

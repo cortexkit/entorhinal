@@ -7,6 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use entorhinal_core::{
+    agent::OPERATOR_SUMMARY_LIMIT,
     hub_join::{JoinPlan, PendingJoin},
     RegistryStore,
 };
@@ -209,6 +210,45 @@ fn no_join() -> HandlerError {
     HandlerError::new("no_join_pending", "there is no hub join waiting for review")
 }
 
+fn cancel_summary(report: &Value) -> String {
+    let names: Vec<_> = report["fleet_computers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    const AFTER: &str = "? Nothing on this computer has changed yet.";
+    // As in the apply prompt, show at most three names. If they do not fit,
+    // omit whole names rather than cutting a computer's name in the middle.
+    for shown in (1..=names.len().min(3)).rev() {
+        let remaining = names.len() - shown;
+        let list = match (remaining, &names[..shown]) {
+            (0, [a]) => (*a).to_owned(),
+            (0, [a, b]) => format!("{a} and {b}"),
+            (0, [a, b, c]) => format!("{a}, {b} and {c}"),
+            (_, names) => format!("{}, …and {remaining} more", names.join(", ")),
+        };
+        let summary = format!("Cancel joining the fleet with {list}{AFTER}");
+        if summary.chars().count() <= OPERATOR_SUMMARY_LIMIT {
+            return summary;
+        }
+    }
+    format!("Cancel joining the other fleet{AFTER}")
+}
+
+#[test]
+fn hub_join_cancel_summary_shortens_long_computer_list() {
+    let first = "é".repeat(50);
+    let second = "界".repeat(50);
+    let report = json!({"fleet_computers":[first, second, "Z".repeat(50), "Spare"]});
+    let summary = cancel_summary(&report);
+    assert!(summary.chars().count() <= OPERATOR_SUMMARY_LIMIT);
+    assert_eq!(
+        summary,
+        format!("Cancel joining the fleet with {first}, {second}, …and 2 more? Nothing on this computer has changed yet.")
+    );
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -373,10 +413,7 @@ impl ProjectsHandler {
         if pending.step != 0 {
             return Err(not_cancellable());
         }
-        let summary = format!(
-            "Cancel joining hub {}? Nothing on this computer has changed yet.",
-            pending.hub_id
-        );
+        let summary = cancel_summary(&pending.plan["report"]);
         let confirmation = self.confirm_move_control(&summary, key, received).await?;
         let deadline = Instant::now() + crate::catch_up::READ_DEADLINE;
         let movement = &self.health.hub.movement;
