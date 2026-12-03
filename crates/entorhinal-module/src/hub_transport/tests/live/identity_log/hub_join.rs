@@ -11,6 +11,8 @@ use crate::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
+mod agent_names;
+
 const DIRECT: crate::RouteKey = (81, 1);
 
 fn direct(handler: &ProjectsHandler) {
