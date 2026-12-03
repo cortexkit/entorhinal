@@ -252,7 +252,10 @@ ALTER TABLE pending_entry DROP COLUMN continuation;
 
 // Persist session registration provenance and ordering, and the plans and
 // progress needed to resume installing default project memory packs.
-const V38_SCHEMA: &str = r#"
+// Repeat the role backfill for workers registered after migration 34 and before
+// Prefrontal started sending their role.
+const V38_SCHEMA: &str = concat!(
+    r#"
 ALTER TABLE session_binding ADD COLUMN registered_here INTEGER NOT NULL DEFAULT 1
     CHECK(registered_here IN (0,1));
 UPDATE session_binding SET registered_here=0 WHERE registered_by='move' OR held_on IS NOT NULL;
@@ -278,7 +281,9 @@ CREATE TABLE pack_seed_progress (
     PRIMARY KEY (request_key, plan_digest, row_index),
     FOREIGN KEY (request_key, plan_digest) REFERENCES pack_seed_attempt(request_key, plan_digest)
 );
-"#;
+"#,
+    session_lifecycle::delegated_session_prefix_backfill!(),
+);
 const MIGRATIONS: [Migration; 38] = [
     Migration {
         version: 1,
@@ -2365,6 +2370,64 @@ mod tests {
                 Ok(())
             })
             .unwrap();
+    }
+
+    #[test]
+    fn migration_38_reclassifies_legacy_worker_sessions() {
+        let scratch = TestStore::new("v38-session-role-backfill");
+        let descriptor = legacy_descriptor(&scratch, "v37.db");
+        let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..37]).unwrap();
+        let cases = [
+            ("alfonso:bg_worker", "head", "delegated"),
+            ("alfonso:consult-worker", "head", "delegated"),
+            ("alfonso:sidekick-worker", "head", "delegated"),
+            ("alfonso:oneshot-worker", "head", "delegated"),
+            ("alfonso:head:agent-local", "head", "head"),
+            ("raw-harness-session", "head", "head"),
+            ("alfonso:bgXworker", "head", "head"),
+            ("alfonso:bg_already-delegated", "delegated", "delegated"),
+        ];
+        old.db
+            .with_conn_fenced(|tx| {
+                for (id, role, _) in cases {
+                    tx.execute(
+                        "INSERT INTO session_binding
+                           (ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,role)
+                         VALUES ('broca-session',?1,'agent-local','broca',?1,'','host',1,?2)",
+                        [id, role],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let generation = old.generation().unwrap();
+        drop(old);
+
+        let store = RegistryStore::open(&descriptor).unwrap();
+        store
+            .read(|conn| {
+                let mut role_by_id =
+                    conn.prepare("SELECT role FROM session_binding WHERE session_id=?1")?;
+                for (id, _, expected) in cases {
+                    let actual: String = role_by_id.query_row([id], |row| row.get(0))?;
+                    assert_eq!(actual, expected, "{id}");
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        store
+            .db
+            .with_conn_fenced(|tx| {
+                let before = tx.total_changes();
+                tx.execute_batch(session_lifecycle::V34_DELEGATED_SESSION_PREFIX_BACKFILL)?;
+                assert_eq!(tx.total_changes(), before, "backfill must not rewrite rows");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.generation().unwrap(), generation);
+        let verification = store.verify().unwrap();
+        assert!(verification.ok, "{verification:?}");
     }
 
     /// A store last opened by a binary whose chain ends at migration 7 gains
