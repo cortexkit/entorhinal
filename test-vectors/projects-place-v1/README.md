@@ -103,7 +103,7 @@ a checkout to an existing shared root key. They require the
 to the selected project.
 
 An already registered folder returns `root_conflict`, with the owning project
-ID (`pj-notes` in the sample) in the message, not in structured `detail`.
+ID (`pj-notes` in the sample) in `detail.project_id`.
 A missing folder returns `root_not_found`. Both are refused before prompting.
 A checkout that changes during confirmation can return `operator_approval_stale`
 even after the operator approves. As with `register`, timeout and cancel both

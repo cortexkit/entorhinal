@@ -3,6 +3,7 @@
 
 use super::{cached, domain};
 use crate::folder_approval::HubFolderApprovals;
+use crate::mutations::root_conflict;
 use crate::{RegistryError, RegistryStore};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -208,9 +209,9 @@ fn local_image(
                         |r| r.get(0),
                     )
                     .optional()?;
-                if owner.is_some_and(|owner| owner != roots.project) {
-                    return Err(domain(
-                        "root_conflict",
+                if let Some(owner) = owner.filter(|owner| owner != &roots.project) {
+                    return Err(root_conflict(
+                        &owner,
                         format!("{path} now belongs to another project"),
                     ));
                 }

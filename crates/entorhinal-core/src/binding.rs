@@ -35,7 +35,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    canonical_query_path, implicit_project_id, mutations::domain, mutations::Action,
+    canonical_query_path, implicit_project_id,
+    mutations::{domain, root_conflict, Action},
     path_prefix_or_equal, RegistryError, RegistryStore, ResolveReply,
 };
 
@@ -1665,7 +1666,7 @@ impl super::JournalWriter<'_> {
             ).optional()?;
             match owner {
                 Some(owner) if owner == request.from_project_id => {}
-                Some(owner) => return Err(domain("root_conflict", format!("{} is a root of {owner}", request.root))),
+                Some(owner) => return Err(root_conflict(&owner, format!("{} is a root of {owner}", request.root))),
                 None => return Err(domain("not_found", format!("{} is not a registered root", request.root))),
             }
             let count: i64 = tx.query_row(
@@ -1777,8 +1778,8 @@ impl super::JournalWriter<'_> {
                     payload: value,
                 });
             }
-            return Err(domain(
-                "root_conflict",
+            return Err(root_conflict(
+                &owner,
                 format!("{} is a root of {owner}", request.root),
             ));
         }
@@ -1824,8 +1825,8 @@ impl super::JournalWriter<'_> {
             match owner {
                 Some(owner) if owner == request.project_id => {}
                 Some(owner) => {
-                    return Err(domain(
-                        "root_conflict",
+                    return Err(root_conflict(
+                        &owner,
                         format!("{} is a root of {owner}", request.root),
                     ))
                 }
@@ -1891,7 +1892,7 @@ impl super::JournalWriter<'_> {
             // it. Every one of them means "nothing was attached".
             match owner.as_deref() {
                 Some(owner) if owner == request.project_id => {}
-                Some(owner) => return Err(domain("root_conflict", format!("{} is a root of {owner}, not {}", request.root, request.project_id))),
+                Some(owner) => return Err(root_conflict(owner, format!("{} is a root of {owner}, not {}", request.root, request.project_id))),
                 None => return Err(domain("root_not_registered", format!("{} is not a registered root", request.root))),
             }
             let retired = tx
@@ -3151,7 +3152,13 @@ mod root_membership_tests {
         );
         assert_eq!(result(&add(&f, "pj-home", &second).unwrap())["noop"], true);
 
-        refused(add(&f, "pj-home", &other), "root_conflict");
+        match add(&f, "pj-home", &other).expect_err("expected a root conflict") {
+            RegistryError::Domain { code, detail, .. } => {
+                assert_eq!(code, "root_conflict");
+                assert_eq!(detail, Some(json!({"project_id": "pj-other"})));
+            }
+            error => panic!("expected a domain refusal, got {error:?}"),
+        }
         let inner = child_dir(&home, &["packages", "inner"]);
         fs::create_dir_all(&inner).unwrap();
         refused(add(&f, "pj-home", &inner), "root_nested");

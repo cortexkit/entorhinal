@@ -325,6 +325,14 @@ pub(crate) fn domain(code: &str, message: impl Into<String>) -> RegistryError {
     }
 }
 
+pub(crate) fn root_conflict(owner: &str, message: impl Into<String>) -> RegistryError {
+    RegistryError::Domain {
+        code: "root_conflict".into(),
+        message: message.into(),
+        detail: Some(json!({"project_id": owner})),
+    }
+}
+
 pub(crate) fn validate_workspace_id(raw: &str) -> Result<String, RegistryError> {
     super::agent::validate_workspace_id(raw)
         .map_err(|error| domain("invalid_workspace_id", error.to_string()))
@@ -791,8 +799,8 @@ impl super::JournalWriter<'_> {
                 .optional()?
             {
                 if owner != project_id {
-                    return Err(domain(
-                        "root_conflict",
+                    return Err(root_conflict(
+                        &owner,
                         format!("root {root} is owned by {owner}"),
                     ));
                 }
@@ -806,8 +814,8 @@ impl super::JournalWriter<'_> {
                 .optional()?
             {
                 if owner != project_id {
-                    return Err(domain(
-                        "root_conflict",
+                    return Err(root_conflict(
+                        &owner,
                         format!("root {root} is claimed by {owner}"),
                     ));
                 }

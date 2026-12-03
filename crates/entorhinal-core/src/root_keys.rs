@@ -8,7 +8,7 @@ use std::path::Path;
 
 use crate::{
     canonical_query_path,
-    mutations::{append, canonical, domain, Action},
+    mutations::{append, canonical, domain, root_conflict, Action},
     shared_entry::RootKeyMapping,
     GitRemote, JournalWriter, RegistryError, RegistryStore,
 };
@@ -307,8 +307,8 @@ pub(crate) fn attach_match(
         .optional()?
     {
         if owner != project || mapped_key(conn, &root)?.as_ref() != Some(&key) {
-            return Err(domain(
-                "root_conflict",
+            return Err(root_conflict(
+                &owner,
                 format!("{root} is a root of {owner}"),
             ));
         }
