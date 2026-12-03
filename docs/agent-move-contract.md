@@ -152,7 +152,15 @@ on refusal:
 8. Participant discovery: every required participant must be available, and
    every carried session reference kind must be covered by a participant
    (`participant_unavailable`).
-9. Idle: every carried session must read `gone` in session liveness, or `idle`
+9. Format check: for each planned participant and ref kind, compare its live
+   `describe.formats.writes` with that module's `formats.reads` on the receiver's
+   published node record. If the receiver declares formats for that module but
+   cannot read the declared write format, refuse before `prepare` with
+   `receiver_format_unsupported` and `detail: {module, ref_kind, format}`.
+   A missing or stale node record or an undeclared format leaves compatibility
+   unconfirmed, not verified. The move can still start, and the receiver's
+   `import` checks whether it can read the data.
+10. Idle: every carried session must read `gone` in session liveness, or `idle`
    when the session's recorded runner is itself a participant in this move
    holding that reference (its `prepare` refuses while a turn runs and freezes
    the session before answering). A host that is not a participant, such as an
@@ -164,14 +172,16 @@ on refusal:
    busy reply for a reference, entorhinal copies it unchanged into that
    reference's entry under `detail`. The key is omitted when the participant
    does not send it.
-10. The checkpoint is inserted at `preparing` in one transaction that re-checks
+11. The checkpoint is inserted at `preparing` in one transaction that re-checks
    the slot and cap and fences new session registrations for the agent
    (`agent_moving` in [session-liveness-contract.md](session-liveness-contract.md)).
 
 The reply is `{cut_id, step}`.
 
 Tests: `hub_move_admission_routes_agent_ref_and_replays_key`,
-`hub_move_admission_idle_session_requires_its_freezing_runner`.
+`hub_move_admission_idle_session_requires_its_freezing_runner`,
+`plain_move_format_mismatch_refuses_before_freeze`,
+`plain_move_format_matching_or_undeclared_proceeds`.
 
 ## 5. Crash and retry
 
@@ -619,9 +629,14 @@ file is still the agent's archived residence. It opens a distinct restore cut,
 verifies the sealed plan, and checks live participant support for the plan's
 ref kinds and formats before importing. A missing or incompatible required
 participant stops the restore; an incompatible optional participant is skipped.
-Once imports are staged, the receiver compares and swaps the archived residence
-to a claim for itself, then activates the imports. Two receivers racing for
-the same archive cannot both claim it.
+Once imports are staged, the receiver checks the local agent row again in the
+transaction that saves the first residence write intent. If a retirement has
+already been applied, the restore aborts with the same `gone` detail as at
+admission and sends `abort` to clean up the staged imports. Otherwise the
+receiver compares and swaps the archived residence to a claim for itself,
+then activates the imports. Once the intent is saved, a retirement does not
+interrupt the claim or activation. Two receivers racing for the same archive
+cannot both claim it.
 
 Both operations return a local `{cut_id}`. Status, watch and cancel
 are listed in the [module surface](module-surface.md#archive-and-restore).
