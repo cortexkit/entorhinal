@@ -3070,6 +3070,7 @@ fn manifest() -> ModuleManifest {
 /// "Not managed here yet".
 fn entorhinal_settings_schema() -> Value {
     json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "title": "Agents and Projects",
         "properties": {},
@@ -5504,12 +5505,18 @@ mod tests {
         assert_eq!(
             declaration.schema,
             json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "title": "Agents and Projects",
                 "properties": {},
                 "unevaluatedProperties": false,
             }),
         );
+        // The daemon parses the declaration with the same schema rules, so a
+        // schema this refuses (a missing `$schema` root, for one) is refused
+        // there as `schema_invalid` and the module stays unadopted.
+        subc_client_rs::config::Schema::new(declaration.schema.clone())
+            .expect("the daemon's schema rules accept the declaration");
         // The daemon refuses any user file outside the user config
         // directory with `path_invalid`. Separators differ on Windows, so
         // compare with backslashes normalized away.
