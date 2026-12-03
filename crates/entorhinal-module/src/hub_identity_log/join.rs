@@ -16,7 +16,17 @@ use crate::{
 struct PreviewVault {
     keys: Arc<dyn JoinKeys>,
     fleet: String,
-    held: BTreeSet<u64>,
+    /// The selected fleet's epochs the vault held at its last key-status
+    /// check. Replay opens only these, so a record sealed with any other
+    /// epoch waits as `join_keys_pending` until the keys are fetched and this
+    /// set refreshed.
+    held: Mutex<BTreeSet<u64>>,
+}
+
+impl PreviewVault {
+    fn hold(&self, held: &[u64]) {
+        *self.held.lock().unwrap() = held.iter().copied().collect();
+    }
 }
 
 #[async_trait]
@@ -29,7 +39,8 @@ impl EpochVault for PreviewVault {
     }
 
     async fn open(&self, aad: &[u8], body: &SealedBody) -> Result<Vec<u8>, HandlerError> {
-        if !self.held.contains(&body.epoch()) {
+        let held = self.held.lock().unwrap().contains(&body.epoch());
+        if !held {
             return Err(hub_join::keys_pending());
         }
         self.keys
@@ -152,16 +163,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         movement.join_applying.store(true, Ordering::Release);
         movement.join_fetch.lock().await.stop().await;
         runtime.stop_for_join().await;
+        let target = Target {
+            hub,
+            fleet: saved.fleet_id.clone(),
+            old_fleet: saved.old_fleet_id.clone(),
+        };
         if step == 0 {
             // After a restart nothing in this process has named the vault's
             // current fleet; the saved plan knows it, so adoption can name it
             // if the vault answers `fleet_unnamed`.
             keys.remember_current(&saved.old_fleet_id);
-            let target = Target {
-                hub,
-                fleet: saved.fleet_id.clone(),
-                old_fleet: saved.old_fleet_id.clone(),
-            };
             Box::pin(self.ensure_join_keys(&target, deadline)).await?;
             keys.adopt(&saved.fleet_id)
                 .await
@@ -176,14 +187,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             step = 2;
         }
         if step == 2 {
-            Box::pin(self.replay_join(
-                sql.clone(),
-                &saved.hub_id,
-                &saved.fleet_id,
-                deadline,
-                false,
-            ))
-            .await?;
+            Box::pin(self.replay_join(sql.clone(), &target, deadline, false)).await?;
             advance(sql, deadline, &mut step).await?;
         }
         let base = sql
@@ -277,13 +281,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         Ok(())
     }
 
-    /// Before adoption, make sure the vault holds the selected fleet's keys
-    /// through the epoch that fleet has committed now, not only through the
-    /// one it had at review. The key fetch runs again for the saved target:
-    /// it reads the verified epoch register and asks a fleet member for any
-    /// missing keys. Without this, a key change in the selected fleet after
-    /// the review would leave the replay waiting for a key after the old
-    /// registry was already reset.
+    /// Make sure the vault holds the selected fleet's keys through the epoch
+    /// that fleet has committed now, not only through the one it had at
+    /// review. The key fetch runs again for the saved target: it reads the
+    /// verified epoch register and asks a fleet member for any missing keys.
+    /// Apply runs this before adoption, and again whenever the replay after
+    /// adoption meets a record sealed with an epoch the vault lacks. Without
+    /// this, a key change in the selected fleet after the review would leave
+    /// the replay waiting for a key after the old registry was already reset.
+    /// After adoption the selected fleet is the vault's current fleet, and the
+    /// same import adds the key to it.
     async fn ensure_join_keys(
         &self,
         target: &Target,
@@ -512,9 +519,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let box_id = self.box_id.to_string();
         let scratch_slot = Arc::new(Mutex::new(Some(store.clone())));
         let sql = HubSql::new(&scratch_slot, Arc::default());
-        let replayed = self
-            .replay_join(sql, &target.hub.id, &target.fleet, deadline, true)
-            .await;
+        let replayed = self.replay_join(sql, target, deadline, true).await;
         let fleet = replayed.and_then(|_| Ok(store.capture_hub_join(false)?));
         // Close every handle to the copy before its folder is deleted.
         scratch_slot.lock().unwrap().take();
@@ -533,11 +538,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     async fn replay_join(
         &self,
         sql: HubSql,
-        hub: &str,
-        fleet: &str,
+        target: &Target,
         deadline: Instant,
         review: bool,
     ) -> Result<i64, HandlerError> {
+        let (hub, fleet) = (target.hub.id.as_str(), target.fleet.as_str());
         let head = self.log_head(deadline).await?;
         let first = self
             .link
@@ -554,7 +559,12 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 .await
                 .map_err(hub_join::scoped_refusal)?;
         }
-        let held = keys.status(fleet).await.map_err(hub_join::scoped_refusal)?;
+        let mut held = keys.status(fleet).await.map_err(hub_join::scoped_refusal)?;
+        let vault = Arc::new(PreviewVault {
+            keys: keys.clone(),
+            fleet: fleet.into(),
+            held: Mutex::new(held.iter().copied().collect()),
+        });
         let isolated = Arc::new(IdentityLog::new(
             sql.clone(),
             Arc::default(),
@@ -567,11 +577,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 trust: self.link.trust.clone(),
                 signer: self.link.signer.clone(),
                 peers: self.link.peers.clone(),
-                vault: Arc::new(PreviewVault {
-                    keys,
-                    fleet: fleet.into(),
-                    held: held.iter().copied().collect(),
-                }),
+                vault: vault.clone(),
             },
         ));
         isolated.membership.discover(head, deadline).await?;
@@ -645,7 +651,31 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 .log_entry(sequence, deadline)
                 .await?
                 .ok_or_else(hub_join::unavailable)?;
-            Box::pin(tail.apply(LogDelivery { sequence, bytes })).await?;
+            let mut fetched = false;
+            loop {
+                let delivery = LogDelivery {
+                    sequence,
+                    bytes: bytes.clone(),
+                };
+                match Box::pin(tail.apply(delivery)).await {
+                    // The selected fleet may commit a new key after adoption,
+                    // while this replay runs. Fetch it through the verified
+                    // key fetch, then apply the same entry again: a record
+                    // that cannot be opened has changed nothing yet. A
+                    // review only reads, so it waits for the background
+                    // fetch instead.
+                    Err(error) if !review && !fetched && error.code == "join_keys_pending" => {
+                        fetched = true;
+                        Box::pin(self.ensure_join_keys(target, deadline)).await?;
+                        held = keys.status(fleet).await.map_err(hub_join::scoped_refusal)?;
+                        vault.hold(&held);
+                    }
+                    result => {
+                        result?;
+                        break;
+                    }
+                }
+            }
         }
         if tail.sequence() != head {
             return Err(hub_join::unavailable());

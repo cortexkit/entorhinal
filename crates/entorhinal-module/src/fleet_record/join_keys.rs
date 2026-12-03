@@ -97,8 +97,12 @@ impl VaultJoinKeys {
         }
     }
 
-    /// Import a key wrap from the target fleet's computers into the vault's held
-    /// scope for that fleet, never into the current one.
+    /// Import a key wrap from the target fleet's computers into the vault's
+    /// scope for that fleet: the held scope before the join adopts it, and the
+    /// current scope after, when the selected fleet commits a new key while
+    /// the join is still replaying its log. The vault accepts the wrap only if
+    /// it is addressed to this computer and its sender is not removed from
+    /// that fleet.
     pub(crate) async fn import(&self, fleet: &str, wrap: &Value) -> Result<Imported, HandlerError> {
         check_fleet(fleet)?;
         self.send_named("fleet.epoch_import", ImportParams { fleet, wrap })

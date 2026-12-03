@@ -618,12 +618,16 @@ A residence claim for a returning agent follows the fleet's existing record with
 the next generation; `join_agent_held_in_fleet` stops the join if another current
 member of that fleet holds it. Before adopting the selected fleet, apply checks
 that the vault holds keys through the epoch that fleet has committed now, and
-fetches any missing ones.
+fetches any missing ones. The fleet can still commit a new epoch after adoption,
+while apply replays its log: when the replay meets a record sealed with an epoch
+the vault lacks, it runs the same verified fetch again, importing into the
+now-current fleet, and then continues. A join resumed in a new process at that
+point does the same.
 
-While a cross-fleet join is pending, the only hub write the joining computer may
-make is its own signed key request. It verifies wraps against the selected fleet's
-membership log and waits for every retained key through the epoch in the fleet's
-signed epoch register.
+While a cross-fleet join is pending, and while apply replays the selected fleet's
+log, the only hub write the joining computer may make is its own signed key
+request. It verifies wraps against the selected fleet's membership log and waits
+for every retained key through the epoch in the fleet's signed epoch register.
 
 The join keeps the selected fleet's keys in the vault's held scope until apply
 makes that fleet current, then drops the old fleet. On every hub reconnect the

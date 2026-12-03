@@ -87,6 +87,11 @@ struct Scope {
     old_dropped: bool,
     interrupt_drop: bool,
     interrupt_adopt: bool,
+    /// Refuse every key import as an unavailable vault while set.
+    interrupt_import: bool,
+    /// Hold the next adoption: signal the first sender, then wait for the
+    /// receiver before answering.
+    pause_adopt: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     drops: Vec<String>,
     imports: Vec<String>,
     /// The target fleet's epochs the held scope has keys for.
@@ -126,6 +131,13 @@ impl VaultCall for ScopedKeys {
         let params = &request["params"];
         let fleet = params["fleet"].as_str().unwrap();
         let refused = |code: &str| json!({"error":{"code":code,"class":"permanent"}});
+        if method == "fleet.adopt" {
+            let pause = self.state.lock().unwrap().pause_adopt.take();
+            if let Some((reached, release)) = pause {
+                let _ = reached.send(());
+                let _ = release.await;
+            }
+        }
         let result = match method {
             "fleet.name_current" => {
                 let mut state = self.state.lock().unwrap();
@@ -148,6 +160,12 @@ impl VaultCall for ScopedKeys {
                 let epochs: Vec<u64> = epochs.iter().map(|(e, _)| *e).collect();
                 assert_eq!(epochs, (1..=epochs.len() as u64).collect::<Vec<_>>());
                 let mut state = self.state.lock().unwrap();
+                if state.interrupt_import {
+                    return Err(HandlerError::new(
+                        "vault_unavailable",
+                        "fleet epoch route unavailable",
+                    ));
+                }
                 if state.named {
                     state.imports.push(sender.into());
                     state.requested = true;
@@ -1581,4 +1599,146 @@ async fn hub_join_apply_fetches_a_key_committed_after_the_review() {
         Some(&[1, 2][..]),
         "the fleet was adopted without the key it committed after the review"
     );
+}
+
+// The selected fleet changes its key after this computer adopts it, while the
+// join replays the fleet's log with the old registry already reset. The replay
+// meets a record sealed with the new key and must fetch that key through the
+// verified join fetch, now into the vault's current fleet, instead of waiting
+// for it forever.
+#[tokio::test]
+async fn hub_join_replay_fetches_a_key_committed_after_adoption() {
+    Box::pin(key_committed_after_adoption(false)).await;
+}
+
+// As above, but the first fetch of the new key fails and the process restarts
+// with the join at checkpoint 2. The resumed replay fetches the key itself.
+#[tokio::test]
+async fn hub_join_resumed_replay_fetches_a_key_committed_after_adoption() {
+    Box::pin(key_committed_after_adoption(true)).await;
+}
+
+async fn key_committed_after_adoption(restart: bool) {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    let keys = select_fleet(&local, &mut fleet, "adopted-rotation").await;
+    let node = &mut local.a;
+    confirm(&mut node.handler);
+    let (server, target) = Box::pin(super::epochs::join_server_with(&fleet, &[B, A, C])).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    let (reached, adopting) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    {
+        let mut state = keys.state.lock().unwrap();
+        assert_eq!(state.held, [1]);
+        state.pause_adopt = Some((reached, released));
+        state.interrupt_import = restart;
+    }
+    let apply = served(&node.handler, hub_join::APPLY, request.clone());
+    tokio::pin!(apply);
+    within(async {
+        tokio::select! {
+            _ = adopting => {},
+            outcome = &mut apply => panic!("apply ended before adopting the fleet: {outcome:?}"),
+        }
+    })
+    .await;
+
+    // While the adoption is in flight, the fleet removes a computer, commits
+    // epoch 2 and writes a record sealed with it.
+    super::epochs::roster(&target, &fleet, &[B, A]);
+    server
+        .deliver(
+            &super::epochs::event(C, "100:permanent:7"),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(super::epochs::register(&fleet).await["e"], 2);
+    fleet.keys.set_epoch(2);
+    let renamed =
+        json!({"op":"member.set_name","author":B,"display_name":"Studio after the key change"});
+    let (entry_id, bytes) = signed(
+        fleet.keys.clone(),
+        B,
+        LOG_SUBJECT,
+        "member.set_name",
+        renamed,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let head = fleet.b.leaf.log_head(deadline).await.unwrap();
+    fleet
+        .b
+        .leaf
+        .session()
+        .append(bytes, head, &entry_id, deadline)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    let applied = Box::pin(while_serving(&server, apply)).await;
+
+    let restarted = if restart {
+        assert_eq!(code(applied), "vault_unavailable");
+        let step = node
+            .handler
+            .with_store(|store| store.pending_hub_join())
+            .unwrap()
+            .unwrap()
+            .step;
+        assert_eq!(step, 2, "the key fetch failed during the replay");
+        keys.state.lock().unwrap().interrupt_import = false;
+        node.handler.stop_hub_tail().await;
+        *node.handler.store.lock().unwrap() = None;
+        let descriptor = store_descriptor(&local._processes, "box-a");
+        let restarted = ProjectsHandler::with_runtime(A.into(), || 700);
+        *restarted.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+        direct(&restarted);
+        let leaf = chosen_leaf(&mut fleet, &restarted, "adopted-rotation-restart").await;
+        restarted
+            .health
+            .hub
+            .movement
+            .observe(crate::hub_move::ConnectionState {
+                hub: Some(crate::hub_move::HubRef {
+                    id: "cd".repeat(32),
+                    generation: 3,
+                }),
+                moving: false,
+            });
+        activate_scoped(&restarted, leaf, &keys);
+        let resumed = Box::pin(while_serving(
+            &server,
+            served(&restarted, hub_join::APPLY, request),
+        ))
+        .await;
+        result(resumed);
+        Some(restarted)
+    } else {
+        result(applied);
+        None
+    };
+    let joined = restarted.as_ref().unwrap_or(&node.handler);
+    assert_eq!(
+        result(served(joined, hub_join::STATUS, json!({})).await)["state"],
+        "done"
+    );
+    assert!(
+        joined
+            .with_store(|store| store.journal_log_position(&entry_id))
+            .unwrap()
+            .is_some(),
+        "the record sealed with epoch 2 was not replayed"
+    );
+    let state = keys.state.lock().unwrap();
+    assert_eq!(
+        state.held_at_adopt.as_deref(),
+        Some(&[1][..]),
+        "the fleet committed epoch 2 only after it was adopted"
+    );
+    assert_eq!(state.held, [1, 2]);
 }
