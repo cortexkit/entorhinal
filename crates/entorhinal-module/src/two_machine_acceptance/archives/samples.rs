@@ -604,7 +604,18 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
         "archive_superseded",
     )
     .await;
+    ArchiveMachine::close_all([a, b, c, late, missing, failing]).await;
     (records.bytes(), restore_failures)
+}
+
+#[tokio::test]
+#[should_panic(expected = "call close().await before dropping a hub-connected Machine")]
+async fn hub_connected_machine_requires_close_even_after_tasks_stop() {
+    let world = World::new().await;
+    let a = world.machine(A, SOURCE);
+    // Drain the tasks first so a scratch-folder deletion error cannot mask the guard.
+    crate::tests::stop_store_tasks(&a.machine.handler).await;
+    drop(a);
 }
 
 #[tokio::test]
@@ -622,11 +633,11 @@ async fn recorder_waits_for_hub_residence_catch_up() {
     assert!(!a.hub.ready());
 
     // Give the recorder's node lookup a turn while A cannot finish its replay.
-    let lookup = a.watched_node(B);
-    tokio::pin!(lookup);
+    let mut lookup = Box::pin(a.watched_node(B));
     assert!(futures_util::poll!(&mut lookup).is_pending());
     resume.send(()).unwrap();
     assert_eq!(lookup.await.unwrap().box_id, B);
+    ArchiveMachine::close_all([a, b]).await;
 }
 
 #[tokio::test]
@@ -649,11 +660,11 @@ async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
     assert!(store
         .record_hub_kv(&key, revision, Some((&bytes, cached.body.as_ref())), 700)
         .unwrap());
+    drop(store);
     assert!(a.hub.ready());
 
     let (waiting, resume) = a.gates.hold("move.catch_up");
-    let lookup = a.watched_node(B);
-    tokio::pin!(lookup);
+    let mut lookup = Box::pin(a.watched_node(B));
     tokio::select! {
         _ = &mut lookup => panic!("node lookup returned before its watch caught up"),
         result = waiting => result.unwrap(),
@@ -665,6 +676,7 @@ async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
         revision
     );
     assert_eq!(lookup.await.unwrap().box_id, B);
+    ArchiveMachine::close_all([a, b]).await;
 }
 
 #[tokio::test]

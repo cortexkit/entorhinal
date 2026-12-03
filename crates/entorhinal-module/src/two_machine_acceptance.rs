@@ -51,6 +51,7 @@ struct Machine {
     dir: PathBuf,
     descriptor: StorageDescriptor,
     handler: ProjectsHandler,
+    requires_close: bool,
 }
 
 impl Machine {
@@ -61,6 +62,7 @@ impl Machine {
             dir: crate::tests::canonical_test_path(dir),
             descriptor,
             handler,
+            requires_close: false,
         }
     }
 
@@ -91,18 +93,34 @@ impl Machine {
         handler
     }
 
+    fn hub_handler(&mut self) -> &mut ProjectsHandler {
+        // Keep the close requirement even if a test stops or restarts a watch.
+        self.requires_close = true;
+        &mut self.handler
+    }
+
+    fn has_hub_tasks(&self) -> bool {
+        self.handler.catch_up_task.lock().unwrap().is_some()
+            || self.handler.hub_tail_task.lock().unwrap().is_some()
+            || self.handler.hub_residence.lock().unwrap().is_some()
+            || (self.handler.hub_backend_selected()
+                && self.handler.move_driver_task.lock().unwrap().is_some())
+    }
+
     async fn restart(&mut self) {
+        self.requires_close |= self.has_hub_tasks();
         crate::tests::stop_store_tasks(&self.handler).await;
         self.handler.store.lock().unwrap().take();
         self.handler = Self::open(&self.descriptor);
     }
 
-    async fn close(self) {
+    async fn close(mut self) {
         crate::tests::stop_store_tasks(&self.handler).await;
         self.handler.store.lock().unwrap().take();
         // Unix can unlink open files, so probe the lease before Drop removes
         // the folder to catch live store handles on every platform.
         drop(RegistryStore::open(&self.descriptor).expect("machine still holds its store lease"));
+        self.requires_close = false;
     }
 
     fn store(&self) -> RegistryStore {
@@ -237,6 +255,8 @@ impl Machine {
 
 impl Drop for Machine {
     fn drop(&mut self) {
+        let panicking = std::thread::panicking();
+        let missed_close = !panicking && (self.requires_close || self.has_hub_tasks());
         self.handler.store.lock().unwrap().take();
         let removed = std::fs::remove_dir_all(&self.dir);
         // A second panic while a test is already failing aborts the whole test
@@ -244,13 +264,18 @@ impl Drop for Machine {
         // unwinding, only report the leftover folder; otherwise fail loudly,
         // since a folder Windows can't delete means a store handle outlived
         // the store.
-        if std::thread::panicking() {
+        if panicking || missed_close {
             if let Err(error) = removed {
                 eprintln!("scratch folder {} not removed: {error}", self.dir.display());
             }
         } else {
             removed.unwrap();
         }
+        assert!(
+            !missed_close,
+            "call close().await before dropping a hub-connected Machine ({})",
+            self.dir.display()
+        );
     }
 }
 
@@ -332,16 +357,17 @@ async fn hub_cutover_restart_never_calls_engram() {
     }).unwrap();
     m.restart().await;
     assert!(m.handler.hub_backend_selected());
-    m.handler.start_catch_up();
-    m.handler.start_move_driver();
-    m.handler.move_wake.notify_one();
+    let handler = m.hub_handler();
+    handler.start_catch_up();
+    handler.start_move_driver();
+    handler.move_wake.notify_one();
     for _ in 0..3 {
         tokio::time::advance(Duration::from_secs(30)).await;
         for _ in 0..32 {
             tokio::task::yield_now().await;
         }
     }
-    crate::tests::stop_store_tasks(&m.handler).await;
+    m.close().await;
 }
 
 #[tokio::test(start_paused = true)]
