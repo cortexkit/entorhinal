@@ -814,6 +814,30 @@ mod restore_driver {
                 .unwrap()
         }
 
+        fn apply_retire(&self) {
+            use entorhinal_core::agent::{replay_agent_entry, AgentChangeEntry};
+
+            let store = self.hub.residence.sql.test_store();
+            let mut agent = store.agent_row(AGENT).unwrap().unwrap();
+            agent.status = "retired".into();
+            agent.terminal_at_ms = Some(1_001);
+            agent.updated_at_ms = 1_001;
+            agent.agent_generation += 1;
+            let payload = json!({"entry":AgentChangeEntry::new("agent.dispose", agent, vec![])});
+            store
+                .apply_entry(
+                    "agent.dispose",
+                    &payload.to_string(),
+                    "fixture",
+                    None,
+                    |tx| {
+                        assert!(replay_agent_entry(tx, "agent.dispose", &payload)?);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+
         async fn tick(&self, cut: &str) {
             let wake = Arc::new(MoveWake::default());
             wake.attach_hub(Some(&self.hub.residence));
@@ -987,6 +1011,67 @@ mod restore_driver {
         assert_eq!(abort["sourceCutId"], ARCHIVE);
         assert_eq!(abort["cutId"], cut);
         assert!(!calls.iter().any(|(op, _)| op == "agent_data.activate"));
+    }
+
+    #[tokio::test]
+    async fn restore_driver_aborts_retired_before_claim() {
+        let f = RestoreFixture::new(
+            "restore-retired-before",
+            "restore_write_ok",
+            Value::Null,
+            "",
+        )
+        .await;
+        let cut = f.admit(ARCHIVE, "before-retire").await.unwrap();
+        for _ in 0..3 {
+            f.tick(&cut).await;
+        }
+        assert_eq!(f.row(&cut).step, Step::Imported);
+        assert!(!f.participant.staged().is_empty());
+
+        f.apply_retire();
+        f.tick(&cut).await;
+        f.tick(&cut).await;
+        let row = f.row(&cut);
+        assert_eq!(row.step, Step::Aborted);
+        assert_eq!(row.reason.as_deref(), Some("gone"));
+        let detail = Some(json!({"reason":"deleted","at":1_001}));
+        assert_eq!(row.detail, detail);
+        let readmission = f.admit(ARCHIVE, "after-retire").await.unwrap_err();
+        assert_eq!(readmission.code, "gone");
+        assert_eq!(readmission.detail, detail);
+        assert!(row.claim_take_body.is_none());
+        assert!(f.hub.backend.restore_write.lock().unwrap().is_none());
+        assert!(f.participant.staged().is_empty());
+        assert_eq!(f.door.restore(&cut).unwrap().phase, RestorePhase::Aborted);
+        let calls = f.participant.wire_calls();
+        let (_, abort) = calls
+            .iter()
+            .find(|(op, _)| op == "agent_data.abort")
+            .unwrap();
+        assert_eq!(abort["sourceCutId"], ARCHIVE);
+        assert_eq!(abort["cutId"], cut);
+        assert!(!calls.iter().any(|(op, _)| op == "agent_data.activate"));
+    }
+
+    #[tokio::test]
+    async fn restore_driver_retire_after_claim_does_not_interrupt_activation() {
+        let f =
+            RestoreFixture::new("restore-retired-after", "restore_write_ok", Value::Null, "").await;
+        let cut = f.admit(ARCHIVE, "restore").await.unwrap();
+        for _ in 0..5 {
+            f.tick(&cut).await;
+        }
+        assert_eq!(f.row(&cut).step, Step::Claimed);
+
+        f.apply_retire();
+        for expected in [Step::Activating, Step::Activated, Step::Done] {
+            f.tick(&cut).await;
+            assert_eq!(f.row(&cut).step, expected);
+        }
+        let calls = f.participant.wire_calls();
+        assert!(calls.iter().any(|(op, _)| op == "agent_data.activate"));
+        assert!(!calls.iter().any(|(op, _)| op == "agent_data.abort"));
     }
 
     #[tokio::test(start_paused = true)]

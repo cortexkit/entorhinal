@@ -4,6 +4,7 @@
 use super::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
     encode_result,
+    hub_moves::{Formats, Node},
     participant_client::{self, AgentRef, ParticipantClient, PlannedParticipant},
     participant_discovery::{discover_participants, Participant},
     sessions::MoveLiveness,
@@ -213,6 +214,9 @@ impl ProjectsHandler {
             carry_bindings,
         )
         .await?;
+        if let Some(target) = &target {
+            check_receiver_formats(&plan, target)?;
+        }
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
         if direct {
@@ -459,6 +463,36 @@ pub(super) async fn plan_move_participants(
         });
     }
     Ok(plan)
+}
+
+fn check_receiver_formats(plan: &[PlannedParticipant], target: &Node) -> Result<(), HandlerError> {
+    for participant in plan {
+        let module = &participant.client.module_id;
+        let receiver = target.participants.iter().find(|p| &p.module == module);
+        // Undeclared formats are unconfirmed, not compatible. Plain moves
+        // predate these declarations, so only a known mismatch stops
+        // admission; the receiver's import still checks what it can read.
+        let (Some(source), Some(receiver)) = (
+            participant.description.formats.as_ref(),
+            receiver.and_then(|p| p.formats.as_ref()),
+        ) else {
+            continue;
+        };
+        for reference in &participant.refs {
+            let kind = &reference.ref_kind;
+            let Some(written) = source.writes.get(kind) else {
+                continue;
+            };
+            if !Formats::can_read(Some(receiver), Some(written)) {
+                return Err(HandlerError {
+                    code: "receiver_format_unsupported".into(),
+                    message: "receiver cannot read the participant's declared format".into(),
+                    detail: Some(json!({"module":module,"ref_kind":kind,"format":written})),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn freeze_participants(plan: &[PlannedParticipant]) -> Vec<MoveParticipant> {
@@ -1338,6 +1372,88 @@ mod tests {
         assert!(f.prompt.summaries.lock().unwrap().is_empty());
         assert!(f.discovery.daemon.calls().is_empty());
         assert_eq!(f.store().list_agent_moves().unwrap(), vec![row]);
+    }
+
+    async fn format_move(writer: Option<&str>, reader: Option<&str>) -> (Fixture, String) {
+        use crate::hub_residence::{install_observed_claim, install_observed_node};
+        use cortexkit_role_agent_data::describe::{DescribeReply, Formats};
+
+        let f = Fixture::new(true).await;
+        let agent = f.create().await;
+        install_observed_claim(&f.handler, &agent, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let mut description = DescribeReply::new(vec!["agent".into()], vec![], false);
+        if let Some(writer) = writer {
+            description = description.with_formats(Formats::new(
+                [("agent".into(), writer.into())].into(),
+                vec![writer.into()],
+            ));
+        }
+        f.discovery.participant.hold(AgentRef::new("agent", &agent));
+        f.discovery
+            .participant
+            .script("agent_data.describe", Effect::Reply(json!(description)));
+
+        let mut target = json!({"module":"data","optional":false,"ref_kinds":["agent"]});
+        if let Some(reader) = reader {
+            target["formats"] = json!({"writes":{"agent":"data/1"},"reads":[reader]});
+        }
+        install_observed_node(
+            &f.handler,
+            TARGET,
+            json!({"v":1,"box":TARGET,"engram_hub_cuts":true,"written_at":700,
+                "participants":[target]}),
+        )
+        .await;
+        (f, agent)
+    }
+
+    #[tokio::test]
+    async fn plain_move_format_mismatch_refuses_before_freeze() {
+        let (f, agent) = format_move(Some("data/2"), Some("data/1")).await;
+        let outcome = f
+            .call(
+                DIRECT,
+                MOVE,
+                json!({"agent_id":agent,"to":TARGET,"request_key":"move"}),
+            )
+            .await;
+        let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+            panic!("expected a format refusal: {outcome:?}");
+        };
+        assert_eq!(code, "receiver_format_unsupported");
+        assert_eq!(
+            detail,
+            json!({"module":"data","ref_kind":"agent","format":"data/2"})
+        );
+        assert!(f.store().list_agent_moves().unwrap().is_empty());
+        assert!(f.prompt.summaries.lock().unwrap().is_empty());
+        let calls = f.discovery.participant.wire_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "agent_data.describe");
+    }
+
+    #[tokio::test]
+    async fn plain_move_format_matching_or_undeclared_proceeds() {
+        for (writer, reader) in [
+            (Some("data/2"), Some("data/2")),
+            (None, Some("data/1")),
+            (Some("data/2"), None),
+        ] {
+            let (f, agent) = format_move(writer, reader).await;
+            let admitted = result(
+                f.call(
+                    DIRECT,
+                    MOVE,
+                    json!({"agent_id":agent,"to":TARGET,"request_key":"move"}),
+                )
+                .await,
+            );
+            assert_eq!(admitted["step"], "preparing");
+            let cut = admitted["cut_id"].as_str().unwrap();
+            let row = f.store().agent_move(cut).unwrap().unwrap();
+            assert_eq!(row.plan["participants"][0]["module_id"], "data");
+            assert_eq!(row.plan["participants"][0]["refs"][0]["ref_kind"], "agent");
+        }
     }
 
     #[tokio::test]

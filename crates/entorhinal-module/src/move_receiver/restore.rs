@@ -508,8 +508,16 @@ impl Receiver {
                 .map_err(claim_failure)?;
             row.claim_take_version = Some(checked_version(expected)?);
             row.claim_take_body = Some(body);
-            // The store refuses to record a claim intent if a cancel already
-            // won. The next tick reads the durable decision before writing.
+            // The store fences a cancel or retirement against the first claim
+            // intent. The next tick reads the durable decision before writing.
+            let result = self.save(row, progress).await;
+            if result.as_ref().is_err_and(|failure| failure.code == "gone") {
+                // No intent was recorded. Let the abort path clean up the imports
+                // instead of treating the claim as a write that might have landed.
+                row.claim_take_version = None;
+                row.claim_take_body = None;
+            }
+            return result;
         }
         self.save(row, progress).await
     }

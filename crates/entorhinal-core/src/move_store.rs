@@ -971,7 +971,19 @@ impl RegistryStore {
                 && current.claim_take_body.is_none()
                 && row.claim_take_body.is_some();
             if current.abort_requested.is_some() && (starts_activation || starts_residence_swap) {
-                return Ok(current);
+                return Ok(Ok(current));
+            }
+            if starts_residence_swap && current.kind == Some(MoveKind::Restore) {
+                // Read in the checkpoint transaction so a retirement applied
+                // from the shared log cannot land between the check and intent.
+                let gone = crate::agent::load_row(tx, &current.agent_id)?.and_then(|a| a.gone());
+                if let Some(detail) = gone {
+                    return Ok(Err(RegistryError::Domain {
+                        code: "gone".into(),
+                        message: "agent is gone".into(),
+                        detail: Some(detail),
+                    }));
+                }
             }
             let mut next = row.clone();
             if clear_abort {
@@ -997,9 +1009,9 @@ impl RegistryStore {
                 next.protection_ticket = None;
             }
             next.write(tx, false)?;
-            Ok(next)
+            Ok(Ok(next))
         })
-        .map_err(RegistryError::Store)
+        .map_err(RegistryError::Store)?
     }
 
     /// Decide an operator abort without a read/write gap. Refusal leaves every
