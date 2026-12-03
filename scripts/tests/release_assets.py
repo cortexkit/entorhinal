@@ -18,6 +18,8 @@ REVISION = "a" * 40
 VERSION = "0.1.0"
 BINARY = "ck-entorhinal"
 TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+PAGE = "module-entorhinal.md"
+PAGE_BYTES = b"# Entorhinal\n\nFixture module page.\n"
 
 
 class ReleaseAssets(unittest.TestCase):
@@ -28,6 +30,8 @@ class ReleaseAssets(unittest.TestCase):
         self.source = self.root / "source"
         self.source.mkdir()
         self.built = self.root / "built"
+        self.page = self.root / "entorhinal.md"
+        self.page.write_bytes(PAGE_BYTES)
 
     def pack(self, target):
         assets.pack(argparse.Namespace(source=self.source, directory=self.built, target=target))
@@ -107,9 +111,9 @@ else:
             digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             archive.with_suffix(".zip.sha256").write_bytes(f"{digest}  {archive.name}\n".encode())
 
-    def assemble(self, output, *, dry_run=False):
+    def assemble(self, output, *, dry_run=False, page=None):
         assets.assemble(argparse.Namespace(directory=self.built, output=output, version=VERSION,
-                                            dry_run=dry_run))
+                                            dry_run=dry_run, page=self.page if page is None else page))
 
     def test_rehearsal_and_release_keep_all_targets_but_release_needs_a_floor(self):
         self.make_inventory()
@@ -128,9 +132,13 @@ else:
         self.assertEqual(json.loads((dry / "release-manifest.json").read_text()), manifest)
         self.assertEqual(published, {**manifest, "requires_core": "1.2.3"})
         expected = {f"ck-entorhinal-{target}.zip{suffix}" for target in TARGETS for suffix in ("", ".sha256")}
-        expected.add("release-manifest.json")
+        expected.update({PAGE, f"{PAGE}.sha256", "release-manifest.json"})
         self.assertEqual({p.name for p in dry.iterdir()}, expected)
         self.assertEqual({p.name for p in release.iterdir()}, expected)
+        for output in (dry, release):
+            self.assertEqual((output / PAGE).read_bytes(), PAGE_BYTES)
+            digest = hashlib.sha256(PAGE_BYTES).hexdigest()
+            self.assertEqual((output / f"{PAGE}.sha256").read_bytes(), f"{digest}  {PAGE}\n".encode())
 
         with ZipFile(release / "ck-entorhinal-linux-x64.zip") as zipped:
             executable = Path(zipped.extract(BINARY, self.root / "unpacked"))
@@ -162,3 +170,24 @@ else:
                 archive.write_bytes(b"not the archived binary")
                 with self.assertRaisesRegex(ValueError, rf"{archive.name}.sha256: checksum does not match"):
                     self.assemble(self.root / f"release-{arch}")
+
+    def test_assembly_stages_the_module_page_as_a_byte_copy(self):
+        self.make_inventory()
+        source = self.root / "custom-entorhinal.md"
+        content = "# Entorhinal\n\nByte copy \u00e9.\n".encode("utf-8") + b"\x00\xff"
+        source.write_bytes(content)
+        with patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": "1.2.3"}):
+            self.assemble(self.root / "release", page=source)
+        staged = self.root / "release" / PAGE
+        self.assertEqual(staged.read_bytes(), content)
+        digest = hashlib.sha256(content).hexdigest()
+        self.assertEqual((self.root / "release" / f"{PAGE}.sha256").read_bytes(),
+                         f"{digest}  {PAGE}\n".encode())
+
+    def test_assembly_refuses_a_missing_module_page(self):
+        self.make_inventory()
+        missing = self.root / "no-such-page.md"
+        with patch.dict(os.environ, {"ENTORHINAL_REQUIRES_CORE": "1.2.3"}):
+            with self.assertRaisesRegex(ValueError, "docs/module/entorhinal.md is missing"):
+                self.assemble(self.root / "release", page=missing)
+        self.assertFalse((self.root / "release").exists())

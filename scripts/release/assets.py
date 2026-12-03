@@ -15,6 +15,8 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 BINARY = "ck-entorhinal"
 TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
+MODULE_PAGE_NAME = "module-entorhinal.md"
+MODULE_PAGE_SOURCE = Path("docs/module/entorhinal.md")
 TRIPLET = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
 
@@ -103,8 +105,19 @@ def core_floor(dry_run):
     return floor
 
 
+def page_source(args):
+    page = getattr(args, "page", None)
+    if page is None:
+        page = MODULE_PAGE_SOURCE
+    return Path(page)
+
+
 def assemble(args):
     floor = core_floor(args.dry_run)
+    source = page_source(args)
+    if not source.is_file():
+        raise ValueError(f"{source}: docs/module/entorhinal.md is missing; the release must publish {MODULE_PAGE_NAME}")
+    page_bytes = source.read_bytes()
     archives = [archive_path(args.directory, target) for target in TARGETS]
     files = {path.name for path in archives} | {f"{path.name}.sha256" for path in archives}
     actual = {path.name for path in args.directory.iterdir()}
@@ -122,6 +135,12 @@ def assemble(args):
                 raise ValueError(f"{path}: ZIP integrity check failed")
         shutil.copyfile(path, args.output / path.name)
         shutil.copyfile(sidecar, args.output / sidecar.name)
+
+    # The documentation site renders the module page from the release asset,
+    # so stage a byte copy of the tagged commit's page with a matching sidecar.
+    page_output = args.output / MODULE_PAGE_NAME
+    page_output.write_bytes(page_bytes)
+    (page_output.parent / f"{page_output.name}.sha256").write_bytes(checksum(page_output))
 
     # ck setup looks for reports in --version, not in --manifest.
     manifest: dict[str, object] = {"binaries": {BINARY: {"reports": args.version}}}
@@ -151,6 +170,8 @@ def main():
     assembly.add_argument("directory", type=Path)
     assembly.add_argument("output", type=Path)
     assembly.add_argument("version")
+    assembly.add_argument("--page", type=Path, default=MODULE_PAGE_SOURCE,
+                            help="module page source staged as module-entorhinal.md")
     assembly.add_argument("--dry-run", action="store_true")
     commands.add_parser("check-floor")
     args = parser.parse_args()

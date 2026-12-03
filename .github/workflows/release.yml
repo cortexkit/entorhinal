@@ -249,7 +249,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             flags+=(--dry-run)
           fi
-          python3 scripts/release/assets.py assemble built-assets release-assets "$RELEASE_VERSION" "${flags[@]}"
+          python3 scripts/release/assets.py assemble built-assets release-assets "$RELEASE_VERSION" --page docs/module/entorhinal.md "${flags[@]}"
 
       - uses: actions/upload-artifact@v4
         with:
