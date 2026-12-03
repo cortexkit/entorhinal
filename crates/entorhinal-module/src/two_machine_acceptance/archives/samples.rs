@@ -3,6 +3,7 @@ use crate::{
     door_client::Request as DoorRequest,
     hub_membership::tests::{anchor, ChangingRoster},
     hub_moves::{self, Participant},
+    move_driver::RefusalLog,
     session_move::restore_plan::plan_session_ref,
     watches::WatchTransport,
 };
@@ -691,14 +692,30 @@ async fn served_agent_archive_v1_records_match_published_files() {
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
     tracing::info!("archive recorder started");
-    let (roundtrip, restore_failures) = Box::pin(roundtrip()).await;
-    verify(BTreeMap::from([
-        ("roundtrip.json", roundtrip),
-        ("admission.json", Box::pin(failures::admission()).await),
-        ("source-failures.json", Box::pin(failures::source()).await),
-        ("restore-failures.json", restore_failures),
-        ("race.json", Box::pin(race::run()).await),
-    ]));
+    // Another test can cause tracing to skip the seal warning, so also check
+    // the fields the driver chose to log before tracing applies its filters.
+    let ((), refusals) = RefusalLog::capture(Box::pin(async {
+        let (roundtrip, restore_failures) = Box::pin(roundtrip()).await;
+        verify(BTreeMap::from([
+            ("roundtrip.json", roundtrip),
+            ("admission.json", Box::pin(failures::admission()).await),
+            ("source-failures.json", Box::pin(failures::source()).await),
+            ("restore-failures.json", restore_failures),
+            ("race.json", Box::pin(race::run()).await),
+        ]));
+    }))
+    .await;
+    assert!(
+        refusals
+            .iter()
+            .any(|line| line.contains("op=\"cut.seal\";code=\"archive_ticket_unknown\";")),
+        "expected the sample's seal refusal warning"
+    );
+    assert!(
+        refusals.iter().all(|line| !line.contains(TICKET)),
+        "archive ticket reached a move refusal warning"
+    );
+
     let log = trace.lock().unwrap();
     let log = String::from_utf8_lossy(&log);
     assert!(log.contains("archive recorder started"));

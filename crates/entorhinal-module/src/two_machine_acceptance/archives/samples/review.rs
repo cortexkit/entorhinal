@@ -133,17 +133,8 @@ async fn archive_review_refuses_unconfirmed_prepared_formats_before_seal() {
 
 #[tokio::test(start_paused = true)]
 async fn archive_review_does_not_store_a_ticket_echoed_in_a_seal_refusal() {
-    let trace = Arc::new(Mutex::new(Vec::new()));
-    let log = trace.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || Trace(log.clone()))
-        .finish();
-    let _capture = tracing::subscriber::set_default(subscriber);
     let message = format!("echoed ticket: {TICKET}");
-    drive(Box::pin(async {
+    let (cut, refusals) = RefusalLog::capture(drive(Box::pin(async {
         let world = World::new().await;
         let a = world.machine(A, SOURCE);
         claim_ready(&a, "held_here").await;
@@ -184,12 +175,19 @@ async fn archive_review_does_not_store_a_ticket_echoed_in_a_seal_refusal() {
         assert!(!reply.to_string().contains(TICKET));
         assert_no_ticket(&a, &cut);
         ArchiveMachine::close_all([a]).await;
-    }))
+        cut
+    })))
     .await;
-    let log = trace.lock().unwrap();
-    let log = String::from_utf8_lossy(&log);
-    assert!(log.contains("archive_ticket_unknown"));
-    assert!(!log.contains(TICKET), "refused seal logged the file ticket");
+    let seal =
+        format!("cut={cut:?};peer=\"engram\";op=\"cut.seal\";code=\"archive_ticket_unknown\";");
+    assert!(
+        refusals.iter().any(|line| line.starts_with(&seal)),
+        "seal refusal warning was not logged with its reason code"
+    );
+    assert!(
+        refusals.iter().all(|line| !line.contains(TICKET)),
+        "refused seal logged the file ticket"
+    );
 }
 
 #[tokio::test(start_paused = true)]
