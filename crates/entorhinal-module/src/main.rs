@@ -7,16 +7,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
-
-#[cfg(test)]
-use std::path::PathBuf;
 
 use async_trait::async_trait;
 use cortexkit_store_types::StorageDescriptor;
@@ -384,6 +381,17 @@ impl ModuleHandler for ServedHandler {
 
     async fn health(&self) -> HealthReport {
         self.0.health().await
+    }
+
+    fn config_declaration(&self) -> Option<subc_client_rs::config::ConfigDeclareRequest> {
+        self.0.config_declaration()
+    }
+
+    async fn config_apply(
+        &self,
+        view: subc_client_rs::config::ConfigView,
+    ) -> Result<(), Vec<String>> {
+        self.0.config_apply(view).await
     }
 }
 
@@ -1657,6 +1665,24 @@ impl ModuleHandler for ProjectsHandler {
             metrics["providerWatchLive"] = json!(providers.watch_live);
         }
         report.with_summary(summary.map(str::to_owned))
+    }
+
+    fn config_declaration(&self) -> Option<subc_client_rs::config::ConfigDeclareRequest> {
+        Some(subc_client_rs::config::ConfigDeclareRequest::new(
+            entorhinal_settings_schema(),
+            entorhinal_user_file(),
+            Vec::new(),
+        ))
+    }
+
+    async fn config_apply(
+        &self,
+        _view: subc_client_rs::config::ConfigView,
+    ) -> Result<(), Vec<String>> {
+        // Entorhinal has no settings: the declaration only marks the module
+        // as adopted so the desktop shows "No settings". There is nothing
+        // to store, so every delivered view applies unchanged.
+        Ok(())
     }
 }
 
@@ -3036,6 +3062,59 @@ fn manifest() -> ModuleManifest {
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
     .build()
+}
+
+/// The settings schema entorhinal declares to the daemon. The module has no
+/// settings, so this is the empty object: the daemon lists the module as
+/// adopted and the desktop shows "No settings" instead of
+/// "Not managed here yet".
+fn entorhinal_settings_schema() -> Value {
+    json!({
+        "type": "object",
+        "title": "Agents and Projects",
+        "properties": {},
+        "unevaluatedProperties": false,
+    })
+}
+
+/// The user settings file named in the declaration:
+/// `<config home>/cortexkit/entorhinal.jsonc`. Entorhinal never opens this
+/// file, which is normally absent. The daemon refuses any path outside the
+/// user config directory with `path_invalid`, so this mirrors the daemon's
+/// own resolution: `$XDG_CONFIG_HOME` on Unix when set, else `~/.config`;
+/// `%APPDATA%` on Windows.
+fn entorhinal_user_file() -> String {
+    config_home()
+        .join("cortexkit")
+        .join("entorhinal.jsonc")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The user config directory the daemon validates the declared user file
+/// against. Empty variables count as unset, matching the XDG rule that the
+/// base directory must be absolute: a relative or empty value falls back to
+/// the home-based default rather than declaring a path the daemon refuses.
+fn config_home() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|home| !home.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })
+            .unwrap_or_else(|| PathBuf::from(".config"))
+    }
 }
 
 /// Build facts embedded by `build.rs`. Debug builds intentionally omit a git
@@ -5412,6 +5491,48 @@ mod tests {
         );
         // No live session touches p2: annotation stays None, not zero.
         assert_eq!(reply.projects[1].last_route_activity_ms, None);
+    }
+
+    #[test]
+    fn config_declares_the_empty_adopted_schema() {
+        let handler = ProjectsHandler::with_runtime("config-test".into(), || 7);
+        let declaration = ModuleHandler::config_declaration(&handler)
+            .expect("entorhinal declares its empty settings schema");
+        // The daemon lists the module as adopted only for exactly this
+        // empty object (plus title); any setting would need review, apply
+        // and file-reader support the module deliberately has none of.
+        assert_eq!(
+            declaration.schema,
+            json!({
+                "type": "object",
+                "title": "Agents and Projects",
+                "properties": {},
+                "unevaluatedProperties": false,
+            }),
+        );
+        // The daemon refuses any user file outside the user config
+        // directory with `path_invalid`. Separators differ on Windows, so
+        // compare with backslashes normalized away.
+        let user_file = declaration.user_file.replace('\\', "/");
+        assert!(
+            user_file.ends_with("cortexkit/entorhinal.jsonc"),
+            "unexpected user file: {}",
+            declaration.user_file,
+        );
+        assert!(declaration.project_dirs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn config_apply_accepts_every_view() {
+        let handler = ProjectsHandler::with_runtime("config-apply-test".into(), || 7);
+        let view = subc_client_rs::config::ConfigView::new(
+            1,
+            json!({}),
+            std::collections::BTreeMap::new(),
+            Vec::new(),
+            subc_protocol::config::ConfigStatus::from("active".to_string()),
+        );
+        assert!(ModuleHandler::config_apply(&handler, view).await.is_ok());
     }
 
     #[test]
