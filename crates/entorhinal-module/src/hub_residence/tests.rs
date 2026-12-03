@@ -1997,6 +1997,7 @@ async fn hub_audit_regression_role_acquisition_held_until_expiry_or_applied_remo
             entry: f.role_entry(B, 2).await.into(),
             arrival_head: None,
             waiting_for_anchor: false,
+            waiting_for_membership: false,
             lease_retry_at: None,
         };
         let mut pending = HashMap::new();

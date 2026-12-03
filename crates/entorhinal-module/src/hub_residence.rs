@@ -707,7 +707,7 @@ impl Residence {
                             let arrival_head = pending.remove(&entry.key)
                                 .filter(|old| old.entry.revision == entry.revision)
                                 .and_then(|old| old.arrival_head);
-                            where_changed = self.observe_or_hold(HeldDelivery { entry, arrival_head, waiting_for_anchor: false, lease_retry_at: None }, &mut pending).await;
+                            where_changed = self.observe_or_hold(HeldDelivery { entry, arrival_head, waiting_for_anchor: false, waiting_for_membership: false, lease_retry_at: None }, &mut pending).await;
                         }
                     }
                 },
@@ -726,12 +726,15 @@ impl Residence {
                     }
                 }
                 _ = &mut committed => {
-                    // The log also signals when membership finishes catching up, even if
-                    // the residence feed is already idle after its own catch-up.
                     committed.set(self.commits.notified());
                     committed.as_mut().enable();
-                    let roles: Vec<_> = pending.extract_if(|_, entry| entry.lease_retry_at.is_some()).collect();
-                    for (_, entry) in roles {
+                    // The log signals when its membership view becomes ready.
+                    // Recheck deliveries deferred for that view without waiting for a retry tick.
+                    let membership_ready = self.backend.membership_ready();
+                    let retrying: Vec<_> = pending.extract_if(|_, entry| {
+                        entry.lease_retry_at.is_some() || (membership_ready && entry.waiting_for_membership)
+                    }).collect();
+                    for (_, entry) in retrying {
                         where_changed |= self.observe_or_hold(entry, &mut pending).await;
                     }
                 }
@@ -806,6 +809,9 @@ impl Residence {
         delivery.waiting_for_anchor = result
             .as_ref()
             .is_err_and(|error| error.code == "writer_unknown");
+        delivery.waiting_for_membership = result
+            .as_ref()
+            .is_err_and(|error| error.code == "hub_membership_stale");
         if delivery.waiting_for_anchor || delivery.lease_retry_at.is_some() {
             let held_key = key.clone();
             let revision = delivery.entry.revision;
@@ -1565,6 +1571,7 @@ struct HeldDelivery {
     entry: WatchedEntry,
     arrival_head: Option<u64>,
     waiting_for_anchor: bool,
+    waiting_for_membership: bool,
     lease_retry_at: Option<u64>,
 }
 

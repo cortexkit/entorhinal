@@ -3,41 +3,50 @@ use crate::{
     fake_door::Effect, fake_participant::Effect as ParticipantEffect, log_client::TransportError,
 };
 
-async fn claim_ready(machine: &ArchiveMachine, expected: &str) {
-    // Wake on each committed store change instead of polling: on the paused
-    // clock a Tokio timeout would fire while the verifier's SQL runs on the
-    // blocking pool. The real-time bound only turns a missed wake into a
-    // failure rather than a hang, so it is generous for loaded runners.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    let commits = &machine.machine.handler.commits;
-    let mut progress = machine.progress.clone();
-    loop {
-        let committed = commits.notified();
-        tokio::pin!(committed);
-        committed.as_mut().enable();
-        progress.borrow_and_update();
-        if let HandlerOutcome::Response(bytes) = machine
-            .call(DIRECT, "agent.where", json!({"agent_id":AGENT}))
-            .await
-        {
-            let reply: Value = serde_json::from_slice(&bytes).unwrap();
-            let claim = &reply["result"];
-            if claim["status"] == expected
-                && claim["stale"] == false
-                && claim["epoch"].as_i64().is_some_and(|epoch| epoch > 0)
-            {
-                return;
+#[tokio::test(start_paused = true)]
+async fn archive_review_retries_startup_claim_when_membership_catches_up() {
+    drive(Box::pin(async {
+        let world = World::new().await;
+        let (log_head, resume_log) = world.broker.log_head.hold(A);
+        let (residence, resume_residence) = world.broker.residence_delivery.hold(A);
+        let (caught_up, resume_caught_up) = world.broker.caught_up_delivery.hold(A);
+        let a = world.machine(A, SOURCE);
+
+        hang_guard("two deferred seed verifications", async {
+            // Hold the log tail's head read before the KV verifier can read
+            // the same head to discover the startup claim writer's key.
+            log_head.await.unwrap();
+            residence.await.unwrap();
+            let mut changes = a.machine.handler.move_wake.subscribe();
+            let initial = changes.hub_generation();
+            resume_residence.send(()).unwrap();
+            caught_up.await.unwrap();
+
+            // With CaughtUp still held, only claim verification wakes us:
+            // once for the delivery and once for the interval's immediate retry.
+            while changes.hub_generation() < initial + 2 {
+                changes.notified().await;
             }
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "expected a current {expected} claim"
-        );
-        tokio::select! {
-            () = &mut committed => {}
-            result = progress.changed() => result.expect("residence feed closed"),
-        }
-    }
+            resume_caught_up.send(()).unwrap();
+            a.progress
+                .clone()
+                .wait_for(|seen| *seen == Some(world.broker.head()))
+                .await
+                .unwrap();
+            assert!(!a.hub.ready());
+            let claim = read_claim(&a);
+            assert_eq!(claim["status"], "unclaimed");
+            assert_eq!(claim["stale"], true);
+        })
+        .await;
+
+        // No more KV deliveries or retry ticks. Membership's commit must trigger
+        // verification so agent.where reports the startup claim as held_here and fresh.
+        resume_log.send(()).unwrap();
+        hang_guard("membership readiness", a.residence_caught_up()).await;
+        claim_ready(&a, "held_here").await;
+    }))
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

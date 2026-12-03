@@ -264,49 +264,42 @@ fn assert_no_ticket(machine: &ArchiveMachine, cut: &str) {
     }
 }
 
-async fn current_claim(machine: &ArchiveMachine, expected: &str) {
-    let (send, mut notices) = mpsc::unbounded_channel();
-    let handler = &machine.machine.handler;
-    let request = body("agent.where_watch", json!({"agentIds":[AGENT]}));
-    let wire = Wire(send, Mutex::new(None));
-    let watch = handler.serve_watch(&wire, &request, DIRECT);
-    tokio::pin!(watch);
+fn read_claim(machine: &ArchiveMachine) -> Value {
+    let bytes = machine
+        .machine
+        .handler
+        .agent_where(json!({"agent_id":AGENT}))
+        .unwrap();
+    let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+    reply["result"].take()
+}
 
-    // The watch only sends invalidations; it does not read residence. A cached
-    // claim can have the expected status before the watch has verified
-    // its revision. Read after the initial notice and again on invalidation.
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            tokio::select! {
-                notice = notices.recv() => { notice.expect("whereabouts watch closed"); }
-                outcome = &mut watch => panic!("whereabouts watch ended: {outcome:?}"),
+async fn claim_ready(machine: &ArchiveMachine, expected: &str) {
+    let claim = hang_guard(
+        (machine.box_id, "current claim", expected),
+        machine.read_watched(AGENT, || async {
+            let claim = read_claim(machine);
+            if claim["stale"] == true {
+                return Err(HandlerError::new(
+                    "hub_not_ready",
+                    "claim revision has not been verified by the residence watch",
+                ));
             }
-            if let HandlerOutcome::Response(bytes) = machine
-                .call(DIRECT, "agent.where", json!({"agent_id":AGENT}))
-                .await
-            {
-                let reply: Value = serde_json::from_slice(&bytes).unwrap();
-                let claim = &reply["result"];
-                if claim["status"] == expected
-                    && claim["stale"] == false
-                    && claim["epoch"].as_i64().is_some_and(|epoch| epoch > 0)
-                {
-                    return;
-                }
-            }
-        }
-    })
+            Ok(claim)
+        }),
+    )
     .await
-    .unwrap_or_else(|_| {
-        panic!(
-            "{} did not observe a current {expected} claim",
-            machine.box_id
-        )
-    });
+    .unwrap();
+    assert_eq!(claim["status"], expected, "{claim}");
+    assert_eq!(claim["stale"], false, "{claim}");
+    assert!(
+        claim["epoch"].as_i64().is_some_and(|epoch| epoch > 0),
+        "{claim}"
+    );
 }
 
 async fn where_(records: &mut Records, machine: &ArchiveMachine, expected: &str) -> Value {
-    current_claim(machine, expected).await;
+    claim_ready(machine, expected).await;
     let reply = call(
         records,
         machine,
@@ -449,9 +442,9 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     let a = world.machine(A, SOURCE);
     let b = world.machine(B, TARGET);
     let c = world.machine(C, &[]);
-    current_claim(&a, "held_here").await;
-    current_claim(&b, "held_elsewhere").await;
-    current_claim(&c, "held_elsewhere").await;
+    claim_ready(&a, "held_here").await;
+    claim_ready(&b, "held_elsewhere").await;
+    claim_ready(&c, "held_elsewhere").await;
     a.publish_node().await;
     b.publish_node().await;
     c.advertise_node(vec![Participant {
@@ -484,7 +477,7 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     assert_eq!(archived["archive_id"], archive.as_str());
     assert_eq!(archived["cut_id"], archive.as_str());
     assert_eq!(archived["epoch"], 2);
-    current_claim(&a, "archived").await;
+    claim_ready(&a, "archived").await;
     refuse(
         &mut records,
         &a,
@@ -505,21 +498,21 @@ async fn roundtrip() -> (Vec<u8>, Vec<u8>) {
     assert_eq!(target(C)["can_take"], false);
     assert!(target(C)["reasons"].as_array().unwrap().contains(&json!({"kind":"version_pair_untested","module":"runner","ref_kind":"agent","writes":"test/v1","reads":null})));
     assert_eq!(target(D)["reasons"], json!([{"kind":"unknown"}]));
-    current_claim(&c, "archived").await;
+    claim_ready(&c, "archived").await;
     assert!(a.move_member(E).await.is_none());
     world
         .peers
         .0
         .send_modify(|members| members.push(anchor(E, &world.keys)));
     let late = world.machine(E, &[]);
-    current_claim(&late, "archived").await;
+    claim_ready(&late, "archived").await;
     until(|| async { a.move_member(E).await.is_some() }).await;
     // Use a separate target store for negative checks so its failed row
     // cannot satisfy the archive-target label lookup.
     let missing = world.machine(C, &["entorhinal"]);
-    current_claim(&missing, "archived").await;
+    claim_ready(&missing, "archived").await;
     let failing = world.machine(B, TARGET);
-    current_claim(&failing, "archived").await;
+    claim_ready(&failing, "archived").await;
     let restore_failures = Box::pin(failures::restore(&archive, &failing, &missing)).await;
 
     let cut = admit(

@@ -17,6 +17,7 @@ pub(super) struct Broker {
     changed: watch::Sender<usize>,
     race: Mutex<Option<Arc<Race>>>,
     pub(super) fail_fence: Mutex<Option<(&'static str, String)>>,
+    pub(super) log_head: Gates,
     pub(super) caught_up_delivery: Gates,
     pub(super) residence_delivery: Gates,
 }
@@ -176,6 +177,7 @@ pub(super) struct LinkTransport(pub Arc<Broker>, pub Arc<HealthGauges>, pub &'st
 
 impl Transport for LinkTransport {
     async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
+        self.0.log_head.pause(self.2).await;
         Ok(0)
     }
 

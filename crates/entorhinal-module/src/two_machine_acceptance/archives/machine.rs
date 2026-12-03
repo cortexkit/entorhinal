@@ -630,6 +630,27 @@ fn formats(module: &str) -> Option<Formats> {
     })
 }
 
+pub(super) async fn hang_guard<F: Future>(subject: impl std::fmt::Debug, future: F) -> F::Output {
+    // Paused-clock tests can wait on real SQL, but their Tokio timers cannot
+    // measure a hang. Use a separate thread only to report a stuck test.
+    let (done, pending) = std::sync::mpsc::channel::<()>();
+    let (expire, expired) = oneshot::channel();
+    let guard = std::thread::spawn(move || {
+        if pending.recv_timeout(std::time::Duration::from_secs(30))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            let _ = expire.send(());
+        }
+    });
+    let result = tokio::select! {
+        result = future => Some(result),
+        _ = expired => None,
+    };
+    drop(done);
+    guard.join().unwrap();
+    result.unwrap_or_else(|| panic!("archive fixture hung waiting for {subject:?}"))
+}
+
 pub(super) async fn until<F, Fut>(mut condition: F)
 where
     F: FnMut() -> Fut,

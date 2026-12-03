@@ -342,6 +342,11 @@ impl MoveSignals {
     }
 
     #[cfg(test)]
+    pub(crate) fn hub_generation(&self) -> u64 {
+        *self.reconnect.borrow()
+    }
+
+    #[cfg(test)]
     pub(crate) fn finished(&self) {
         self.wake.passes.send_modify(|passes| *passes += 1);
     }
