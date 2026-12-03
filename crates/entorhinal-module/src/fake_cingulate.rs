@@ -24,6 +24,7 @@ pub(crate) enum Effect {
     LoseReply,
     FailBefore,
     Hang,
+    SignalAndHang(Arc<tokio::sync::Notify>),
     Answer(&'static str),
     Record(Value),
 }
@@ -184,6 +185,10 @@ impl ConsentRoute for FakeRoute {
             Some(Effect::Refuse(code)) => return Err(ConsentError::Refused((*code).into())),
             Some(Effect::FailBefore) => return Err(ConsentError::Ambiguous),
             Some(Effect::Hang) => return std::future::pending().await,
+            Some(Effect::SignalAndHang(entered)) => {
+                entered.notify_one();
+                return std::future::pending().await;
+            }
             Some(Effect::Record(record)) => return Ok(record.clone()),
             _ => {}
         }

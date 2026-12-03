@@ -420,6 +420,11 @@ fn unresolved(row: &ConsentRequest, now: i64) -> ConsentDecision {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static AFTER_ELICITATION_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>>;
+}
+
 async fn resolve_on_route(
     call: &ConsentCall<'_>,
     row: &ConsentRequest,
@@ -441,8 +446,19 @@ async fn resolve_on_route(
                 };
                 let identity = row.identity.clone();
                 let saved_id = id.to_owned();
+                #[cfg(test)]
+                let after_commit = AFTER_ELICITATION_COMMIT
+                    .try_with(|hook| hook.borrow_mut().take())
+                    .ok()
+                    .flatten();
                 sql(&call.store, call.deadline, move |store| {
-                    store.consent_transaction(|tx| tx.set_elicitation(&identity, &saved_id))
+                    store.consent_transaction(|tx| tx.set_elicitation(&identity, &saved_id))?;
+                    // The row is visible, but the SQL worker still owns its store clone.
+                    #[cfg(test)]
+                    if let Some(after_commit) = after_commit {
+                        after_commit();
+                    }
+                    Ok(())
                 })
                 .await?;
                 current.elicitation_id = Some(id.to_owned());
