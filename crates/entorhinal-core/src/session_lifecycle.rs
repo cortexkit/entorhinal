@@ -47,11 +47,12 @@ CREATE INDEX session_binding_open_agent
 /// the computer that launched them when the head agent moves.
 pub const V24_SESSION_ROLE: &str = "ALTER TABLE session_binding ADD COLUMN role TEXT NOT NULL DEFAULT 'head' CHECK(role IN ('head','delegated'));";
 
-/// Backfill delegated sessions registered before Prefrontal sent a role.
-/// Prefrontal registers delegated runs as `alfonso:` plus Broca's label
-/// (`service_items.rs`). Heads use `alfonso:head:<agent_id>[:<epoch>]` or the
-/// raw runner session ID.
-pub(crate) const V34_DELEGATED_SESSION_PREFIX_BACKFILL: &str = r#"
+// Backfill delegated sessions registered before Prefrontal sent a role.
+// Prefrontal registers delegated runs as `alfonso:` plus Broca's label.
+// Heads use `alfonso:head:<agent_id>[:<epoch>]` or the raw runner session ID.
+macro_rules! delegated_session_prefix_backfill {
+    () => {
+        r#"
 WITH delegated_prefixes(prefix) AS (
     VALUES ('alfonso:bg_'), ('alfonso:consult-'), ('alfonso:sidekick-'), ('alfonso:oneshot-')
 )
@@ -60,7 +61,11 @@ WHERE role = 'head' AND EXISTS (
     SELECT 1 FROM delegated_prefixes
     WHERE substr(session_binding.session_id, 1, length(prefix)) = prefix
 );
-"#;
+"#
+    };
+}
+pub(crate) use delegated_session_prefix_backfill;
+pub(crate) const V34_DELEGATED_SESSION_PREFIX_BACKFILL: &str = delegated_session_prefix_backfill!();
 
 /// One retention batch: delete up to `?2` delegated bindings that ended before
 /// `?1`, keeping every binding of an agent with an open move. The partial
