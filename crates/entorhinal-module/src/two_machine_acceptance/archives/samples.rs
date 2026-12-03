@@ -636,6 +636,9 @@ async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
     b.publish_node().await;
     let a = world.machine(A, SOURCE);
     a.residence_caught_up().await;
+    // Residence catch-up covers the replay, not B's node record in particular,
+    // so wait for A to have watched that record before copying it.
+    assert_eq!(a.watched_node(B).await.unwrap().box_id, B);
 
     let key = hub_moves::node_key(B);
     let store = a.machine.store();
