@@ -242,9 +242,13 @@ async fn hub_identity_log_feed_reopens_from_commit_and_delivers_snapshot_prefix_
 }
 
 async fn within<F: Future>(future: F) -> F::Output {
+    within_step("NATS rig", future).await
+}
+
+async fn within_step<F: Future>(step: &str, future: F) -> F::Output {
     // The future decides when the rig is ready or an operation has completed.
     // This guard only prevents a missing signal from hanging the test.
     tokio::time::timeout(Duration::from_secs(120), future)
         .await
-        .expect("NATS rig timed out")
+        .unwrap_or_else(|_| panic!("{step} timed out"))
 }

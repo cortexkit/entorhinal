@@ -544,12 +544,27 @@ async fn hub_bucket_reset_fences_both_feeds_and_keeps_verified_reads_stale() {
     let Some(rig) = IdentityRig::new().await else {
         return;
     };
-    let (_issuer, connector) =
-        super::super::watch_credentials::start(&rig._processes.dir, rig.hub_port, B).await;
+    // Hub credentials are cached by module id across the test process.
+    let module = "entorhinal_bucket_reset";
+    let (_issuer, connector) = super::super::watch_credentials::start_with_hub(
+        &rig._processes.dir,
+        rig.hub_port,
+        B,
+        module,
+        None,
+        None,
+    )
+    .await;
     let handler = &rig.b.handler;
     bind(handler, subc_protocol::Principal::Direct);
     let hub = Hub::new(connector, handler.health.clone());
     hub.activate();
+    within_step(
+        "connect bucket-reset test to its hub",
+        hub.connect_hub(module),
+    )
+    .await
+    .unwrap();
     let residence = handler
         .activate_hub_residence(
             rig.b.log.clone(),
