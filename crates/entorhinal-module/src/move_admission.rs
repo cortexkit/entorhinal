@@ -469,9 +469,10 @@ fn check_receiver_formats(plan: &[PlannedParticipant], target: &Node) -> Result<
     for participant in plan {
         let module = &participant.client.module_id;
         let receiver = target.participants.iter().find(|p| &p.module == module);
-        // Undeclared formats are unconfirmed, not compatible. Plain moves
-        // predate these declarations, so only a known mismatch stops
-        // admission; the receiver's import still checks what it can read.
+        // Undeclared formats are unconfirmed, not compatible. But moves
+        // between computers (unlike archives) worked before modules declared
+        // formats, and some still don't, so only a declared mismatch stops
+        // admission here; the receiver's import still checks what it can read.
         let (Some(source), Some(receiver)) = (
             participant.description.formats.as_ref(),
             receiver.and_then(|p| p.formats.as_ref()),

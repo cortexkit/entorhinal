@@ -975,7 +975,7 @@ impl RegistryStore {
             }
             if starts_residence_swap && current.kind == Some(MoveKind::Restore) {
                 // Read in the checkpoint transaction so a retirement applied
-                // from the shared log cannot land between the check and intent.
+                // from another computer cannot land between the check and intent.
                 let gone = crate::agent::load_row(tx, &current.agent_id)?.and_then(|a| a.gone());
                 if let Some(detail) = gone {
                     return Ok(Err(RegistryError::Domain {

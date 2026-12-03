@@ -633,7 +633,7 @@ join codes:
 
 | Vault answer | Join code | Effect |
 |---|---|---|
-| `fleet_not_held`, `fleet_epoch_unavailable`, `fleet_epoch_pending`, `fleet_unnamed` | `join_keys_pending` | Waits for keys. On `fleet_unnamed`, adopt and import name the fleet again once first; a join resumed in a new process names it with the old fleet id saved in its plan. |
+| `fleet_not_held`, `fleet_epoch_unavailable`, `fleet_epoch_pending`, `fleet_unnamed` | `join_keys_pending` | Waits for keys. On `fleet_unnamed`, entorhinal names the vault's current fleet (`fleet.name_current`) and retries the adopt or import once. A join resumed in a new process uses the old fleet id saved in its plan as that name. |
 | `unknown_method`, or `invalid_params` for the `fleet` selector (a vault from before fleet scopes) | `join_keys_pending` | Waits; the vault must be updated. Such a computer never starts the join. Dropping a fleet on such a vault has nothing to release and succeeds. |
 | `store_error`, `fleet_peer_keys_unavailable`, another transient refusal, or the vault route unavailable or warming | `vault_unavailable` | Waits; retry. |
 | `fleet_name_conflict` | `fleet_name_conflict` | Stops. The vault believes this computer is in a different fleet: a person must check. Until a later naming succeeds, every new report and apply refuses with it. |
