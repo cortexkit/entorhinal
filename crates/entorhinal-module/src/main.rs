@@ -178,6 +178,12 @@ use shared_write::placement_confirmation;
 #[cfg(test)]
 mod two_machine_acceptance;
 
+#[cfg(test)]
+fn install_test_tls_provider() {
+    // The test harness calls client builders without running main.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 // PARSE ARGV BEFORE ACTING ON IT.
 //
 // `ck` dispatches an unknown domain to `ck-<domain>` on PATH, so `ck entorhinal
@@ -187,6 +193,7 @@ mod two_machine_acceptance;
 // `serve`, claim the module's identity against the daemon, and sit there
 // looking healthy while doing nothing the operator asked for.
 fn main() -> std::process::ExitCode {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let module_started_at = Instant::now();
     // The user-facing command surface is `ck projects`, `ck workspaces` and `ck agents`,
     // which `ck` runs as `ck-projects` / `ck-workspaces` / `ck-agents`: links to this

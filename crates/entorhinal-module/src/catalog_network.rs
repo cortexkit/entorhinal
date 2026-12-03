@@ -170,6 +170,8 @@ impl RegistryClient {
             .iter()
             .map(|s| registry_url(s))
             .collect::<Result<Vec<_>, _>>()?;
+        #[cfg(test)]
+        crate::install_test_tls_provider();
         let client = Client::builder()
             .https_only(true)
             .redirect(Policy::none())
@@ -500,6 +502,7 @@ impl RegistryClient {
         assert!(allowlist
             .iter()
             .all(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")));
+        crate::install_test_tls_provider();
         Self {
             client: Client::builder()
                 .redirect(Policy::none())

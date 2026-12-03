@@ -283,6 +283,7 @@ impl Rig {
                     .first()
                     .and_then(|url| reqwest::Url::parse(url).ok()?.join("/varz").ok())
                     .unwrap_or_else(|| failure("missing monitoring address"));
+                crate::install_test_tls_provider();
                 let response = reqwest::Client::builder()
                     .no_proxy()
                     .build()

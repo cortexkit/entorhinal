@@ -29,7 +29,8 @@ async-nats = "=0.50.0"
 futures-util = "=0.3.34"
 sha2 = "0.10.9"
 entorhinal-catalog = { path = "../entorhinal-catalog" }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ed25519-dalek = "2.2.0"
 cortexkit-role-agent-data = "0.4.2"

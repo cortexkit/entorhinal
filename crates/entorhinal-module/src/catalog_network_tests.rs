@@ -87,6 +87,26 @@ fn production_https_bundled_roots_and_limits() {
         (10_485_760, 65_536, 8_388_608)
     );
 }
+
+#[test]
+fn production_tls_offers_hybrid_key_exchange_first() {
+    let registry = "https://a.test";
+    RegistryClient::new(registry, &[registry.into()], Limits::MODULE).unwrap();
+
+    // Reqwest builds its TLS config with the installed provider.
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let groups = &config.crypto_provider().kx_groups;
+    assert_eq!(
+        groups.first().map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768)
+    );
+    assert!(groups
+        .iter()
+        .any(|group| group.name() == rustls::NamedGroup::X25519));
+}
+
 #[tokio::test(start_paused = true)]
 async fn scoped_fetch_never_contacts_other_registry() {
     let _clock = hold_paused_clock();
