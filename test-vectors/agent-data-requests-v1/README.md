@@ -82,6 +82,7 @@ For example, the new-format source prepare request is:
 | --- | --- |
 | `old-format.json` | `83286afba3a2ac8a05edbb64807b466c275fe1fb9556a9bc78cba01bbd79ff81` |
 | `new-format.json` | `9e5f909b0e1af7d30791cbfbde4f163440214988e6d95d5d7282ec5459200b5e` |
+| `with-holder-box.json` | `488a983a73aabfdd510967bbf7ad72d38daf0354bd349c6bdd84616eb40025ab` |
 
 ## Reproduce and verify
 
@@ -97,6 +98,6 @@ The generator test is
 `two_machine_acceptance::moves::agent_data_request_vectors::served_vectors_agent_data_requests_v1`.
 It reuses the existing two-machine move harness, and runs an isolated child
 process so the SDK's supervised launch identity cannot affect other tests.
-Without the write flag it regenerates and byte-compares both files and their
-`SHA256SUMS` on every CI run. It is also selected by the `served_vectors` test
-filter. Existing sample sets and their checksums are not rewritten.
+Without the write flag it regenerates and byte-compares all three JSON files and
+their `SHA256SUMS` on every CI run. It is also selected by the `served_vectors`
+test filter. Existing sample sets and their checksums are not rewritten.
