@@ -1098,23 +1098,38 @@ async fn same_key_concurrency_uses_one_card_and_a_single_terminal_commit() {
 /// A hire card can stay pending for minutes. The call must hold no store
 /// handle while it waits: once the module closes its store, the file is free
 /// for another writer to open, and the abandoned call writes nothing.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn hire_card_wait_holds_no_store_handle() {
     let (f, fake) = fixture(2);
-    fake.script("consent.await", Effect::Hang);
-    let identity = RequestIdentity {
-        agent_id: f.agents[2].clone(),
-        tool: "agents_hire".into(),
-        request_key: "held-card".into(),
-    };
-    let mut call = Box::pin(f.call("agents_hire", hire("held-card", "Worker")));
-    loop {
-        tokio::select! {
-            _ = &mut call => panic!("the call must wait for its card"),
-            _ = tokio::task::yield_now() => {
-                if store(&f).consent_request(&identity).unwrap().is_some_and(|r| r.elicitation_id.is_some()) { break; }
-            }
-        }
+    let awaiting = Arc::new(tokio::sync::Notify::new());
+    fake.script("consent.await", Effect::SignalAndHang(awaiting.clone()));
+    let (committed, writing) = tokio::sync::oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let after_commit = Box::new(move || {
+        committed.send(()).unwrap();
+        // Dropping the sender also releases the blocking worker if the test panics.
+        let _ = held.recv();
+    });
+    let mut call = Box::pin(crate::consent::AFTER_ELICITATION_COMMIT.scope(
+        std::cell::RefCell::new(Some(after_commit)),
+        f.call("agents_hire", hire("held-card", "Worker")),
+    ));
+    tokio::select! {
+        result = writing => result.expect("the SQL worker must record the card"),
+        _ = awaiting.notified() => panic!("consent await started before the SQL worker returned"),
+        _ = &mut call => panic!("the call must wait for its card"),
+    }
+    assert!(request(&f, "agents_hire", "held-card", 2)
+        .elicitation_id
+        .is_some());
+
+    // Seeing the committed ID is not enough: only entering consent.await proves
+    // the recording job has returned and dropped its store clone.
+    drop(release);
+    tokio::select! {
+        biased;
+        _ = awaiting.notified() => {},
+        _ = &mut call => panic!("the call must wait for its card"),
     }
     let pending = f.counts();
     drop(f.handler.store.lock().unwrap().take());
