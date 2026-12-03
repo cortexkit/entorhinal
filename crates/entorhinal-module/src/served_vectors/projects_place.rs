@@ -907,6 +907,145 @@ async fn project_writes_match_published_file() {
 }
 
 #[tokio::test]
+async fn folder_writes_match_published_file() {
+    let mut f = Place::new("folder-writes").await;
+    let original = f.folder("z-atlas", true);
+    let second = f.folder("m-atlas", true);
+    let added = f.folder("a-atlas", true);
+    let owned = f.folder("notes", true);
+    let missing = f.path("missing");
+    let stale = f.folder("stale", true);
+    f.seed(UNPLACED, "Field Notes", None, &[&owned]);
+    f.fixture
+        .success(
+            DIRECT,
+            "register",
+            json!({"projectId":PROJECT,"name":"Atlas","roots":[original, second]}),
+        )
+        .await;
+
+    record_project_folders(&mut f, "before-add", &[&second, &original]).await;
+    let params = |root: &str| json!({"projectId":PROJECT,"root":root});
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    for (case, root, code) in [
+        ("add-root-owned-folder", &owned, "root_conflict"),
+        ("add-root-missing-folder", &missing, "root_not_found"),
+    ] {
+        f.record(case, DIRECT, "add_root", params(root), Some(code))
+            .await;
+    }
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts);
+
+    let outcome = f
+        .during_prompt("add_root", params(&stale), async {
+            replace_checkout_token(&stale);
+            Some(Ok(()))
+        })
+        .await;
+    f.record_outcome(
+        "add-root-stale",
+        DIRECT,
+        "add_root",
+        params(&stale),
+        Some("operator_approval_stale"),
+        outcome,
+    );
+    f.prompt_cases("add_root", params(&added)).await;
+    let outcome = f
+        .during_prompt("add_root", params(&added), async { Some(Ok(())) })
+        .await;
+    let confirmed = f.record_outcome(
+        "add-root-confirmed",
+        DIRECT,
+        "add_root",
+        params(&added),
+        None,
+        outcome,
+    );
+    assert_eq!(
+        confirmed["result"]["folderApprovals"][0]["state"],
+        "approved"
+    );
+    record_project_folders(&mut f, "after-add", &[&added, &second, &original]).await;
+
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    f.record(
+        "remove-second",
+        DIRECT,
+        "remove_root",
+        params(&second),
+        None,
+    )
+    .await;
+    record_project_folders(&mut f, "after-remove-second", &[&added, &original]).await;
+    f.record("remove-first", DIRECT, "remove_root", params(&added), None)
+        .await;
+    record_project_folders(&mut f, "after-remove-first", &[&original]).await;
+    f.record(
+        "remove-last",
+        DIRECT,
+        "remove_root",
+        params(&original),
+        Some("last_root"),
+    )
+    .await;
+    record_project_folders(&mut f, "after-remove-last-refusal", &[&original]).await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts);
+
+    f.publish("folder-writes.json");
+}
+
+async fn record_project_folders(f: &mut Place, case: &str, expected_roots: &[&str]) {
+    let reply = f.record(case, DIRECT, "enumerate", json!({}), None).await;
+    let project = reply["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|project| project["projectId"] == PROJECT)
+        .unwrap();
+    assert_eq!(project["roots"], json!(expected_roots));
+    let roots = project["rootRecords"].as_array().unwrap();
+    assert!(roots
+        .iter()
+        .map(|record| record["root"].as_str().unwrap())
+        .eq(expected_roots.iter().copied()));
+}
+
+#[tokio::test]
+async fn shared_folder_removal_matches_published_file() {
+    let mut f = Place::new("shared-folder-removal").await;
+    let root = f.folder("atlas", true);
+    f.fixture
+        .success(DIRECT, "register", register(PROJECT, "Atlas", &root, None))
+        .await;
+    // Install the enabled state in the scratch store. Removing a local
+    // folder does not need to contact the hub.
+    f.store()
+        .apply_entry("identity_log.enable", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "UPDATE identity_log_state SET state='enabled', hub_log_base=0, hub_ready=1",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    record_project_folders(&mut f, "before-remove-last-local", &[&root]).await;
+    f.record(
+        "remove-last-local",
+        DIRECT,
+        "remove_root",
+        json!({"projectId":PROJECT,"root":root}),
+        None,
+    )
+    .await;
+    record_project_folders(&mut f, "after-remove-last-local", &[]).await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts);
+    f.publish("shared-folder-removal.json");
+}
+
+#[tokio::test]
 async fn domain_writes_match_published_file() {
     const SET_DOMAIN: &str = "project.set_domain";
     let mut f = Place::new("served-projects-place-domain").await;

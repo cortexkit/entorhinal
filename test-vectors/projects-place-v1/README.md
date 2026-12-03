@@ -55,6 +55,8 @@ still require a presence prompt before it can commit. The list reads and
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct only; prompts | In a workspace and unplaced, including a plain folder that stays unapproved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, non-Direct, and prompt outcomes below |
+| Add a folder to the selected project | `add_root` | Direct only; prompts after preflight | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
+| Remove a folder from the selected project | `remove_root` | Direct or reserved executive; no prompt | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
 | Create a workspace | `register`, then `assign_workspace` | Direct; `register` prompts, assignment without live agent name claims does not | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
 | (note) | | | An unapproved folder's `folderApprovals[].reason` is the operating system's own error text and differs by system. The samples record the Unix wording. Show it as text; never match on it. |
 | Rename a project | `register` | Direct only; prompts even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
@@ -91,6 +93,38 @@ detail. When the prompt cannot be shown, the handler returns
 not three: the timeout is indistinguishable from cancel. A second `register`
 while another prompt is held returns `operator_confirmation_busy`.
 
+## Project folders
+
+For **Add a folder…** on an existing project, send `add_root` with `projectId`
+and `root`. The confirmed sample adds a checkout and approves it in the same
+write. `preview_attach_root` and `attach_root` are a separate flow that matches
+a checkout to an existing shared root key. They require the
+[shared identity log](../../docs/sharing.md) and are not needed to add a folder
+to the selected project.
+
+An already registered folder returns `root_conflict`, with the owning project
+ID (`pj-notes` in the sample) in the message, not in structured `detail`.
+A missing folder returns `root_not_found`. Both are refused before prompting.
+A checkout that changes during confirmation can return `operator_approval_stale`
+even after the operator approves. As with `register`, timeout and cancel both
+return `operator_declined`; a prompt that cannot be shown returns
+`operator_presence_unavailable`.
+
+Refresh with `enumerate {}` after either write. `roots` and `rootRecords` are
+both sorted by canonical path, not by when the folder was added. The added
+`/fixture/a-atlas` sorts before the two existing folders. There is no primary
+folder or protection for the first listed folder in `remove_root`. Both the
+second and the first listed folder can be removed while another remains.
+With the shared identity log off, removing the last folder returns `last_root`.
+With the log on, the last local folder can be removed; the project stays listed
+with empty `roots` and `rootRecords` arrays.
+
+`remove_root` takes `projectId` and `root`. None of the recorded removals asks
+for confirmation; the recorder checks that the presence prompt was not called.
+A successful removal retires the folder's binding, deletes its approval, and
+revokes worker container registrations attached to that binding. It does not
+release a shared repository key.
+
 ## Reproduce and verify
 
 The test fixes the clock and the per-process `incarnation` token, seeds
@@ -98,6 +132,8 @@ project and agent IDs, and writes fixed checkout markers. To make records
 portable, it substitutes
 `/fixture/...` paths, fixed filesystem IDs, and fixed registration epochs for
 the corresponding scratch values without reserializing the served reply.
+The placeholder epochs are numbered per reply; do not compare them across
+records to determine whether a binding changed.
 Each recorder test uses a separate scratch store; `list.json` and
 `field-notes.json` come from the same test. `SHA256SUMS` lists the digests
 of the JSON files relative to this directory.
