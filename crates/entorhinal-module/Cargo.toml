@@ -20,7 +20,7 @@ test = false
 [dependencies]
 entorhinal-core = { path = "../entorhinal-core" }
 base64 = "0.22"
-cortexkit-claustrum-client = "0.18.0"
+cortexkit-claustrum-client = "0.19.0"
 cortexkit-bus-client = { workspace = true }
 cortexkit-bus-naming = { workspace = true }
 cortexkit-bus-nats = { workspace = true }
@@ -58,7 +58,7 @@ windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] 
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
 cortexkit-agent-identity = "0.1.7"
-cortexkit-bus-testkit = "0.10.0"
+cortexkit-bus-testkit = "0.11"
 cortexkit-project-identity = "0.1.6"
 cortexkit-role-llm-runner = "=0.7.19"
 cortexkit-test-support = "0.1.0"
