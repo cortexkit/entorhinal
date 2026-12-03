@@ -204,7 +204,9 @@ When that hub already belongs to a different group of computers, Agents and
 Projects prepares a review first. The review shows how projects and agents will
 merge. Only the agents this computer holds, or has archived, come along; every
 other agent stays with the old group. Nothing changes until you confirm the
-review. Declining keeps your current records as they were.
+review. Declining keeps your current records as they were. After you confirm,
+and until any key changes, `ck hub join --cancel` stops the join and leaves your
+records as they were.
 
 ## Features
 
