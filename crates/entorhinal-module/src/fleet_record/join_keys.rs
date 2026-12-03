@@ -130,6 +130,13 @@ impl JoinKeys for VaultJoinKeys {
         result
     }
 
+    fn remember_current(&self, fleet: &str) {
+        let mut naming = self.naming.lock().unwrap();
+        if naming.fleet.is_none() {
+            naming.fleet = Some(fleet.into());
+        }
+    }
+
     async fn request(&self, fleet: &str, through_epoch: u64) -> Result<(), HandlerError> {
         if self.naming.lock().unwrap().conflict {
             return Err(name_conflict());

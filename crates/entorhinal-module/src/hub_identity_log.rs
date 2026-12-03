@@ -37,7 +37,10 @@ const READ_BUDGET: Duration = Duration::from_secs(25);
 
 mod install_hub;
 mod join;
-pub(super) use self::{install_hub::fleet_id, join::Scratch};
+pub(super) use self::{
+    install_hub::fleet_id,
+    join::{remove_leftover_scratch, Scratch},
+};
 
 pub(super) trait LogTransport: Transport + Send + Sync + 'static {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery>;

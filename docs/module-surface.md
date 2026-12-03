@@ -586,20 +586,39 @@ are not open to every caller.
 | `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new agent moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
 | `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new agent moves. Replies `{cleared: bool}`. |
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
-| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, and dropped pins. An empty registry joins without review and reports `done`. |
-| `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [{kind, old_id, new_id}]}`. |
+| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only agents this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live agent is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. An agent id the selected fleet already knows is a returning agent (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no agents staying behind joins without review and reports `done`. |
+| `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for an agent renamed during apply because a fleet computer took its name after the review. |
+| `hub.join_cancel {}` | mutate | Direct, presence prompt | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. Refuses `no_join_pending`, or `join_not_cancellable` once the join has gone further. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
 
 Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
 `pending_writes` (`detail.count`; return to the old hub to settle those writes), and
 `join_member_removed` (this computer was removed from the selected fleet; readmit it first).
-Apply additionally refuses `join_report_changed`, `operator_declined`, or
-`operator_presence_unavailable`. Declining leaves the old registry intact and drops the
-selected fleet's held keys. A
+`pending_writes` counts every write to the previous hub without an outcome (identity-log
+entries, residence, role preference and move records) and every open move, archive or
+restore. A review also refuses `join_residence_unknown` when the claim cache has no
+verified residence for a live agent (reconnect to the previous hub until it is known),
+`join_agent_retired_in_fleet` when a returning agent is retired or merged in the selected
+fleet but live here, and `join_agent_conflict` when a returning agent has a different
+role there, or a carried agent's merge target is neither carried nor in that fleet.
+Apply additionally refuses `join_report_changed` (the report or saved target really
+changed), `operator_declined`, or `operator_presence_unavailable`. Declining leaves the
+old registry intact and drops the selected fleet's held keys. A
 `join_keys_pending` caller can retry every two seconds for up to a minute; a
 computer already in the selected fleet must be awake and connected to serve keys.
 See [hub join samples](../test-vectors/hub-join-v1/README.md).
+
+While applying, each saved record is first applied and rolled back against the
+caught-up registry. A name taken since the review is renamed with the review's
+rule (`-{computer}`, the computer part shortened to fit, then `-2`, `-3`, ...) and
+reported in `id_changes`; any other refusal stops the join with
+`join_record_refused` rather than publishing a record every member would refuse.
+A residence claim for a returning agent follows the fleet's existing record with
+the next generation; `join_agent_held_in_fleet` stops the join if another current
+member of that fleet holds it. Before adopting the selected fleet, apply checks
+that the vault holds keys through the epoch that fleet has committed now, and
+fetches any missing ones.
 
 While a cross-fleet join is pending, the only hub write the joining computer may
 make is its own signed key request. It verifies wraps against the selected fleet's
@@ -614,7 +633,7 @@ join codes:
 
 | Vault answer | Join code | Effect |
 |---|---|---|
-| `fleet_not_held`, `fleet_epoch_unavailable`, `fleet_epoch_pending`, `fleet_unnamed` | `join_keys_pending` | Waits for keys. On `fleet_unnamed`, adopt and import name the fleet again once first. |
+| `fleet_not_held`, `fleet_epoch_unavailable`, `fleet_epoch_pending`, `fleet_unnamed` | `join_keys_pending` | Waits for keys. On `fleet_unnamed`, adopt and import name the fleet again once first; a join resumed in a new process names it with the old fleet id saved in its plan. |
 | `unknown_method`, or `invalid_params` for the `fleet` selector (a vault from before fleet scopes) | `join_keys_pending` | Waits; the vault must be updated. Such a computer never starts the join. Dropping a fleet on such a vault has nothing to release and succeeds. |
 | `store_error`, `fleet_peer_keys_unavailable`, another transient refusal, or the vault route unavailable or warming | `vault_unavailable` | Waits; retry. |
 | `fleet_name_conflict` | `fleet_name_conflict` | Stops. The vault believes this computer is in a different fleet: a person must check. Until a later naming succeeds, every new report and apply refuses with it. |
@@ -624,7 +643,11 @@ join codes:
 | Another permanent refusal, such as `not_found` or `corrupt` | The vault's code | Refused; the background resume keeps retrying. |
 
 A join that stops is not retried in the background; the next `hub.join_apply`
-tries again.
+tries again. Besides the vault codes above, the background resume stops on
+`join_report_changed`, `invalid_params` (the saved plan cannot be read),
+`join_hub_replaced` (the bus now serves a different hub), `join_record_refused`,
+`join_agent_name_unavailable` and `join_agent_held_in_fleet`. A join still at
+checkpoint 0 can instead be withdrawn with `hub.join_cancel`.
 
 The `entorhinal/hub-move` peer share exposes only `hub.move_status` to paired
 computers. Callosum carries a paired computer's call on a route whose caller is

@@ -244,6 +244,17 @@ async fn transient_vault_failures_wait_and_permanent_ones_stop_the_join() {
         assert!(hub_join::stops_join(&error), "{code}");
     }
     assert!(!hub_join::stops_join(&hub_join::keys_pending()));
+    // Join causes that waiting cannot clear also stop the background resume.
+    for code in [
+        "join_report_changed",
+        "invalid_params",
+        "join_hub_replaced",
+        "join_record_refused",
+        "join_agent_held_in_fleet",
+    ] {
+        assert!(hub_join::stops_join(&HandlerError::new(code, "")), "{code}");
+    }
+    assert!(!hub_join::stops_join(&hub_join::unavailable()));
 }
 
 #[tokio::test]
@@ -269,6 +280,35 @@ async fn an_unnamed_fleet_is_named_again_once_before_giving_up() {
         script.sent()[2].1,
         format!(r#"{{"method":"fleet.name_current","params":{{"fleet":"{B}"}}}}"#)
     );
+}
+
+#[tokio::test]
+async fn a_resumed_join_names_the_remembered_fleet_before_adopting() {
+    // After a restart nothing has named the vault's current fleet in this
+    // process. The join remembers the old fleet from its saved plan, so an
+    // unnamed vault is named with it before adoption is tried again.
+    let script = Script::new(vec![
+        ("fleet.adopt", refusal("fleet_unnamed", "permanent")),
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", Ok(json!({"fleet":A,"adopted":true}))),
+    ]);
+    let keys = VaultJoinKeys::new(script.clone());
+    keys.remember_current(B);
+    keys.adopt(A).await.unwrap();
+    assert_eq!(script.sent().len(), 3);
+
+    // A name the process already asked for is not replaced.
+    let script = Script::new(vec![
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", refusal("fleet_unnamed", "permanent")),
+        ("fleet.name_current", Ok(json!({"fleet":B,"named":true}))),
+        ("fleet.adopt", Ok(json!({"fleet":A,"adopted":true}))),
+    ]);
+    let keys = VaultJoinKeys::new(script.clone());
+    keys.name_current(B).await.unwrap();
+    keys.remember_current(A);
+    keys.adopt(A).await.unwrap();
+    assert!(script.sent()[2].1.contains(B));
 }
 
 #[tokio::test]

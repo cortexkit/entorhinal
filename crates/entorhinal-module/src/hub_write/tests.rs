@@ -58,6 +58,11 @@ impl TestKeys {
         sha256_hex(self.signing.verifying_key().as_bytes())[..16].to_owned()
     }
 
+    /// Seal new records under `epoch`, as a vault does once it holds a newer key.
+    pub(crate) fn set_epoch(&self, epoch: u64) {
+        self.epoch.store(epoch, Ordering::Relaxed);
+    }
+
     pub(crate) fn public_hex(&self) -> String {
         hex(self.signing.verifying_key().as_bytes())
     }

@@ -49,7 +49,7 @@ struct KeyState {
 }
 
 #[derive(Default)]
-struct Fleet {
+pub(super) struct Fleet {
     next: AtomicU64,
     current: Arc<StdMutex<Vec<PeerAnchor>>>,
     supports_excluded: AtomicBool,
@@ -387,7 +387,7 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(15)
 }
 
-fn roster(fleet: &Fleet, rig: &IdentityRig, boxes: &[&str]) {
+pub(super) fn roster(fleet: &Fleet, rig: &IdentityRig, boxes: &[&str]) {
     *fleet.current.lock().unwrap() = boxes
         .iter()
         .map(|id| {
@@ -438,6 +438,15 @@ impl EpochVault for ServingVault {
 }
 
 pub(super) async fn join_server(rig: &IdentityRig) -> Arc<Controller<Leaf, TestKeys>> {
+    join_server_with(rig, &[B]).await.0
+}
+
+/// A target fleet whose first key is minted for `recipients`, with the roster
+/// the serving computer pairs with.
+pub(super) async fn join_server_with(
+    rig: &IdentityRig,
+    recipients: &[&str],
+) -> (Arc<Controller<Leaf, TestKeys>>, Arc<Fleet>) {
     let node = &rig.b;
     // The legacy log fixture has no bootstrap snapshot to trigger the normal
     // key publisher. Give the serving computer its signed membership entry.
@@ -454,7 +463,7 @@ pub(super) async fn join_server(rig: &IdentityRig) -> Arc<Controller<Leaf, TestK
     within(through(&node.handler, landed.position.unwrap())).await;
     node.handler.stop_hub_tail().await;
     let fleet = Arc::new(Fleet::default());
-    roster(&fleet, rig, &[B]);
+    roster(&fleet, rig, recipients);
     let log = Arc::new(
         node.handler
             .activate_hub_identity_log(
@@ -492,16 +501,16 @@ pub(super) async fn join_server(rig: &IdentityRig) -> Arc<Controller<Leaf, TestK
     Box::pin(controller.bootstrap(deadline())).await.unwrap();
     // Pair after the target fleet has minted its own keys.
     roster(&fleet, rig, &[B, A, C]);
-    controller
+    (controller, fleet)
 }
 
-fn event(id: &str, removal: &str) -> Vec<u8> {
+pub(super) fn event(id: &str, removal: &str) -> Vec<u8> {
     json!({"box_id":id,"fingerprint":id,"removal_id":removal})
         .to_string()
         .into_bytes()
 }
 
-async fn register(rig: &IdentityRig) -> Value {
+pub(super) async fn register(rig: &IdentityRig) -> Value {
     let entry = rig.kv.get("epoch").await.unwrap().unwrap();
     UnverifiedRecord::parse("epoch", &entry)
         .unwrap()

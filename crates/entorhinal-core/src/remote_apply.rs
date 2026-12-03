@@ -579,6 +579,23 @@ pub(crate) fn learn_identity(
     Ok(())
 }
 
+/// Apply `entry` inside a savepoint and roll it back, so the caller learns
+/// whether every fleet member could apply it without changing anything.
+pub(crate) fn preview_entry(
+    tx: &Transaction<'_>,
+    entry: &RemoteEntry,
+    store_folder: &std::path::Path,
+) -> rusqlite::Result<Result<(), String>> {
+    tx.execute_batch("SAVEPOINT remote_entry_preview")?;
+    let outcome = apply(tx, entry, store_folder)
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    tx.execute_batch(
+        "ROLLBACK TO remote_entry_preview; RELEASE remote_entry_preview; PRAGMA defer_foreign_keys=OFF;",
+    )?;
+    Ok(outcome)
+}
+
 fn apply(
     tx: &Transaction<'_>,
     entry: &RemoteEntry,

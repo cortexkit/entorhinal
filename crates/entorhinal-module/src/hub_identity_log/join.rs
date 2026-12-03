@@ -55,7 +55,45 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        remove_scratch(&self.0);
+    }
+}
+
+/// Delete a scratch folder, logging a failure instead of hiding it. On
+/// Windows the delete fails while any handle to the copied store is open, so
+/// callers drop every store clone before the `Scratch` that owns the folder.
+fn remove_scratch(dir: &std::path::Path) {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            target: "identity_log",
+            path = %dir.display(),
+            %error,
+            "could not delete a hub join scratch copy of the store"
+        ),
+    }
+}
+
+/// Delete `hub-join-*` scratch folders a stopped process left in the store
+/// folder. Each is a full copy of the store, roots and approvals included.
+pub(crate) fn remove_leftover_scratch(folder: &std::path::Path) {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(target: "identity_log", path = %folder.display(), %error, "could not list the store folder for hub join scratch copies");
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        let leftover = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("hub-join-"))
+            && entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if leftover {
+            remove_scratch(&entry.path());
+        }
     }
 }
 
@@ -87,10 +125,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             return Err(hub_join::changed());
         }
         self.log_head(deadline).await?;
-        if movement.connection().hub.as_ref().map(|h| h.id.as_str()) != Some(saved.hub_id.as_str())
-        {
-            return Err(hub_join::unavailable());
-        }
+        let connection = movement.connection();
+        let hub = match connection.hub {
+            Some(hub) if hub.id == saved.hub_id => hub,
+            // The operator pointed the bus at another hub. Waiting cannot
+            // change that, so the background resume stops until they switch
+            // back, apply again, or cancel a join still at checkpoint 0.
+            Some(_) if !connection.moving => return Err(hub_join::hub_replaced()),
+            _ => return Err(hub_join::unavailable()),
+        };
         let first = self
             .link
             .transport
@@ -110,6 +153,16 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         movement.join_fetch.lock().await.stop().await;
         runtime.stop_for_join().await;
         if step == 0 {
+            // After a restart nothing in this process has named the vault's
+            // current fleet; the saved plan knows it, so adoption can name it
+            // if the vault answers `fleet_unnamed`.
+            keys.remember_current(&saved.old_fleet_id);
+            let target = Target {
+                hub,
+                fleet: saved.fleet_id.clone(),
+                old_fleet: saved.old_fleet_id.clone(),
+            };
+            Box::pin(self.ensure_join_keys(&target, deadline)).await?;
             keys.adopt(&saved.fleet_id)
                 .await
                 .map_err(hub_join::scoped_refusal)?;
@@ -193,9 +246,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 .map_err(hub_join::scoped_refusal)?;
             advance(sql, deadline, &mut step).await?;
         }
-        let changes = json!(plan.id_changes);
+        // A record renamed during apply is saved in the pending plan, so the
+        // result is read from there rather than from the plan loaded above.
+        let latest = sql
+            .run(deadline, "pending_hub_join", |s| Ok(s.pending_hub_join()?))
+            .await?
+            .ok_or_else(hub_join::changed)?;
+        let latest: JoinPlan =
+            serde_json::from_value(latest.plan).map_err(crate::invalid_params)?;
+        let changes = json!(latest.id_changes);
         let returned = changes.clone();
-        let mut report = plan.report;
+        let mut report = latest.report;
         report["state"] = "done".into();
         let now = (runtime.clock)();
         sql.apply(deadline, "finish_hub_join", move |s| {
@@ -214,6 +275,58 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             return Err(hub_join::unavailable());
         }
         Ok(())
+    }
+
+    /// Before adoption, make sure the vault holds the selected fleet's keys
+    /// through the epoch that fleet has committed now, not only through the
+    /// one it had at review. The key fetch runs again for the saved target:
+    /// it reads the verified epoch register and asks a fleet member for any
+    /// missing keys. Without this, a key change in the selected fleet after
+    /// the review would leave the replay waiting for a key after the old
+    /// registry was already reset.
+    async fn ensure_join_keys(
+        &self,
+        target: &Target,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let movement = &self.health.hub.movement;
+        // After a restart the target is known only from the saved plan.
+        movement.set_join_target(Some(target.clone()));
+        let mut fetch = timeout_at(deadline, movement.join_fetch.lock())
+            .await
+            .map_err(|_| hub_join::unavailable())?;
+        // Start a new fetch so that no readiness from before a key change is
+        // reused.
+        fetch.stop().await;
+        let result = async {
+            loop {
+                let status = fetch
+                    .start(
+                        target,
+                        self.membership.own_box(),
+                        &self.health,
+                        &self.sql,
+                        &self.link,
+                    )
+                    .await;
+                match status {
+                    Err(error) if error.code == "join_keys_pending" => {}
+                    other => return other,
+                }
+                if timeout_at(
+                    deadline,
+                    tokio::time::sleep(std::time::Duration::from_millis(100)),
+                )
+                .await
+                .is_err()
+                {
+                    return Err(hub_join::keys_pending());
+                }
+            }
+        }
+        .await;
+        fetch.stop().await;
+        result
     }
 
     async fn wait_join_barrier(&self, deadline: Instant) -> Result<(), HandlerError> {
@@ -235,6 +348,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         }
     }
 
+    /// Publish one saved join record. Before each new attempt the record is
+    /// prepared against this store, which has applied the fleet's log through
+    /// `expected`: a name taken since the review is renamed and saved in the
+    /// plan, and a record any member would refuse stops the join instead of
+    /// stopping every member's log reader. An attempt that already exists is
+    /// left to its saved write, so a retry after the record landed settles to
+    /// that record rather than publishing a second one with new claim numbers.
     async fn append_join_record(
         &self,
         saved: Value,
@@ -245,13 +365,19 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let expected = self.log_head(deadline).await?;
         wait_for_applied(self, expected, deadline).await?;
         let episode = self.writer_episode(deadline).await?;
-        let body = self
-            .sql
-            .run(deadline, "number_hub_join_claims", move |store| {
-                Ok(store.number_hub_join_claims(&saved)?)
-            })
-            .await?;
         let key = format!("hub.join:{digest}:write:{index}");
+        let author = self.box_id.to_string();
+        let body = {
+            let (key, author) = (key.clone(), author.clone());
+            self.sql
+                .run(deadline, "prepare_hub_join_record", move |store| {
+                    if store.hub_attempt(&key)?.is_some() {
+                        return Ok(saved);
+                    }
+                    Ok(store.prepare_hub_join_record(index, &author, &saved)?)
+                })
+                .await?
+        };
         let landed = self
             .append(
                 PlannedAppend {
@@ -261,7 +387,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     writer_ep: episode,
                     body,
                 },
-                |store, body| Ok(Replanned::Body(store.number_hub_join_claims(body)?)),
+                move |store, body| {
+                    Ok(Replanned::Body(
+                        store.prepare_hub_join_record(index, &author, body)?,
+                    ))
+                },
                 deadline,
             )
             .await?;
@@ -273,6 +403,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         .await
     }
 
+    /// Claim residence in the selected fleet for an agent this computer holds.
+    /// A new agent has no record there yet. An agent returning to a fleet it
+    /// was carried out of has one: the claim then follows that record's
+    /// revision with the next generation, taking it over from this computer's
+    /// own earlier episode or from a computer that is no longer a member.
     async fn claim_joined(
         &self,
         agent: &str,
@@ -284,10 +419,64 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let writer = self.box_id.to_string();
         let writer_ep = self.writer_episode(deadline).await?;
         let request_key = format!("hub.join:{digest}:claim:{agent}");
+        let key = format!("residence.{agent}");
+        let attempted = {
+            let request_key = request_key.clone();
+            self.sql
+                .run(deadline, "hub_attempt", move |store| {
+                    Ok(store.hub_attempt(&request_key)?.is_some())
+                })
+                .await?
+        };
+        // An existing attempt settles with its saved write, so its step is
+        // not rebuilt from the current record.
+        let (expected, generation, forced) = match self.kv_fence_entry(&key, deadline).await? {
+            _ if attempted => (0, 1, false),
+            None => (0, 1, false),
+            Some(entry) => {
+                let held = || {
+                    HandlerError::new(
+                        "join_agent_held_in_fleet",
+                        format!("agent {agent} is held by another computer in the selected fleet"),
+                    )
+                };
+                let bytes = entry.value.ok_or_else(held)?;
+                let prior = self
+                    .verify_kv(
+                        &key,
+                        &bytes,
+                        crate::hub_membership::Sight::FirstOrAfterGap,
+                        deadline,
+                    )
+                    .await?
+                    .body;
+                let episode = prior["holder_ep"].as_u64().unwrap_or_default();
+                let generation = prior["gen"]
+                    .as_i64()
+                    .and_then(|gen| gen.checked_add(1))
+                    .ok_or_else(|| HandlerError::new("record_invalid", "residence generation"))?;
+                match prior["holder"].as_str() {
+                    Some(holder) if holder == writer && episode == writer_ep => return Ok(()),
+                    Some(holder) => {
+                        let applied = self.applied_sequence(deadline).await?;
+                        if holder != writer
+                            && self.current_member_episode(holder, applied) == Some(episode)
+                        {
+                            return Err(held());
+                        }
+                        // The holder's episode is closed: a forced take is
+                        // the record members accept over it.
+                        (entry.revision, generation, true)
+                    }
+                    // An archive is followed by an ordinary claim, as a restore.
+                    None => (entry.revision, generation, false),
+                }
+            }
+        };
         self.write_residence(&hub_write::Request { request_key: &request_key, params_digest: digest, writer: &writer, writer_ep }, &Step {
-            name: "join_claim".into(), key: format!("residence.{agent}"), expected: 0,
+            name: "join_claim".into(), key, expected,
             payload: Payload::Record { kind: "residence".into(), snapshot_id: None,
-                body: json!({"v":1,"holder":writer,"holder_ep":writer_ep,"gen":1,"writer":writer,"forced":false}),
+                body: json!({"v":1,"holder":writer,"holder_ep":writer_ep,"gen":generation,"writer":writer,"forced":forced}),
             },
         }, None, None, deadline).await?;
         Ok(())
@@ -310,7 +499,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 &self.link,
             )
             .await?;
-        let (_scratch, store, own, name) = self
+        let (scratch, store, own, name) = self
             .sql
             .run(deadline, "hub_join_preview", |store| {
                 store.require_hub_join_settled()?;
@@ -323,13 +512,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let box_id = self.box_id.to_string();
         let scratch_slot = Arc::new(Mutex::new(Some(store.clone())));
         let sql = HubSql::new(&scratch_slot, Arc::default());
-        self.replay_join(sql, &target.hub.id, &target.fleet, deadline, true)
-            .await?;
-        let fleet = store.capture_hub_join(false)?;
+        let replayed = self
+            .replay_join(sql, &target.hub.id, &target.fleet, deadline, true)
+            .await;
+        let fleet = replayed.and_then(|_| Ok(store.capture_hub_join(false)?));
+        // Close every handle to the copy before its folder is deleted.
+        scratch_slot.lock().unwrap().take();
+        drop(store);
+        drop(scratch);
         Ok(JoinPlan::build(
             &target.hub.id,
             own,
-            fleet,
+            fleet?,
             &box_id,
             name.as_deref().unwrap_or(&box_id),
             now,
@@ -482,4 +676,30 @@ async fn advance(sql: &HubSql, deadline: Instant, step: &mut i64) -> Result<(), 
     .await?;
     *step += 1;
     Ok(())
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    #[test]
+    fn startup_removes_only_hub_join_scratch_folders() {
+        let root = std::env::temp_dir().join(format!(
+            "hub-join-scratch-sweep-{}-{}",
+            std::process::id(),
+            crate::hub_write::new_op_id().unwrap()
+        ));
+        let leftover = root.join("hub-join-0123");
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join("store.db"), b"copy").unwrap();
+        let unrelated = root.join("engram");
+        std::fs::create_dir_all(&unrelated).unwrap();
+        // A plain file with the prefix is not a scratch folder.
+        std::fs::write(root.join("hub-join-notes"), b"keep").unwrap();
+
+        super::remove_leftover_scratch(&root);
+
+        assert!(!leftover.exists());
+        assert!(unrelated.exists());
+        assert!(root.join("hub-join-notes").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

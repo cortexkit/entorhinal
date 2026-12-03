@@ -1974,6 +1974,7 @@ mod tests {
             "hub.admit_move",
             "hub.cancel_move",
             "hub.join_apply",
+            "hub.join_cancel",
             "remove_root",
             "move_root_to_new_project",
             "attach_derived_parent",

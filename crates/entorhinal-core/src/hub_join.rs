@@ -56,10 +56,18 @@ pub struct JoinHistoryEntry {
 
 pub const PENDING_WRITES_MESSAGE: &str = "this computer has changes not yet confirmed by its previous hub; switch back to it, let them finish, then join again";
 
+/// Every write to the previous hub that is not settled yet. The join's reset
+/// deletes `hub_attempt` and `agent_move` progress without settling it, so
+/// each kind blocks the join: identity-log entries, residence takes and
+/// releases, role preferences and move records alike (any `hub_attempt` with
+/// no outcome), and every open move, archive or restore checkpoint, which may
+/// still owe the old fleet a residence write.
 fn pending_writes(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT (SELECT count(*) FROM pending_entry) +
-                (SELECT count(*) FROM hub_attempt WHERE outcome IS NULL AND key='ck.fleet.idlog')",
+                (SELECT count(*) FROM hub_attempt WHERE outcome IS NULL) +
+                (SELECT count(*) FROM agent_move
+                  WHERE step NOT IN ('released','aborted','done','taken_over'))",
         [],
         |row| row.get(0),
     )
@@ -84,7 +92,9 @@ impl RegistryStore {
             .with_conn_fenced(|tx| {
                 Ok(tx.execute(
                     "INSERT INTO hub_join_result(hub_id,report,id_changes,done_at_ms)
-              SELECT ?1,?2,'[]',?3 WHERE NOT EXISTS(SELECT 1 FROM hub_join_result WHERE hub_id=?1)",
+              SELECT ?1,?2,'[]',?3 WHERE NOT EXISTS(
+                  SELECT 1 FROM (SELECT hub_id FROM hub_join_result ORDER BY seq DESC LIMIT 1)
+                   WHERE hub_id=?1)",
                     params![hub, report.to_string(), now],
                 )? == 1)
             })
@@ -178,6 +188,17 @@ impl RegistryStore {
     pub fn advance_hub_join(&self, from: i64, to: i64) -> Result<(), RegistryError> {
         self.db
             .with_conn_fenced(|tx| step(tx, from, to))
+            .map_err(RegistryError::Store)
+    }
+
+    /// Withdraw a confirmed join that is still at checkpoint 0, before any key
+    /// adoption, reset or fleet write is recorded. Returns false when no join
+    /// is pending at that checkpoint.
+    pub fn cancel_hub_join(&self) -> Result<bool, RegistryError> {
+        self.db
+            .with_conn_fenced(|tx| {
+                Ok(tx.execute("DELETE FROM pending_join WHERE id=1 AND step=0", [])? == 1)
+            })
             .map_err(RegistryError::Store)
     }
 

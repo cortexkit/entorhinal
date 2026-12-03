@@ -84,8 +84,23 @@ struct Scope {
     adopted: bool,
     old_dropped: bool,
     interrupt_drop: bool,
+    interrupt_adopt: bool,
     drops: Vec<String>,
     imports: Vec<String>,
+    /// The target fleet's epochs the held scope has keys for.
+    held: Vec<u64>,
+    /// `held` when the target fleet was adopted.
+    held_at_adopt: Option<Vec<u64>>,
+}
+
+impl Scope {
+    fn held(&self) -> Vec<u64> {
+        if self.held.is_empty() && self.adopted {
+            vec![1]
+        } else {
+            self.held.clone()
+        }
+    }
 }
 
 impl ScopedKeys {
@@ -128,13 +143,18 @@ impl VaultCall for ScopedKeys {
                     .decode(wrap["ct"].as_str().unwrap())
                     .unwrap();
                 let epochs: Vec<(u64, String)> = serde_json::from_slice(&ct).unwrap();
-                assert_eq!(epochs.iter().map(|(e, _)| *e).collect::<Vec<_>>(), [1]);
+                let epochs: Vec<u64> = epochs.iter().map(|(e, _)| *e).collect();
+                assert_eq!(epochs, (1..=epochs.len() as u64).collect::<Vec<_>>());
                 let mut state = self.state.lock().unwrap();
                 if state.named {
                     state.imports.push(sender.into());
-                    let already_held = std::mem::replace(&mut state.requested, true);
-                    let epochs: &[u64] = if already_held { &[] } else { &[1] };
-                    json!({"epochs":epochs,"already_held":already_held})
+                    state.requested = true;
+                    let new: Vec<u64> = epochs
+                        .into_iter()
+                        .filter(|epoch| !state.held.contains(epoch))
+                        .collect();
+                    state.held.extend(&new);
+                    json!({"epochs":new,"already_held":new.is_empty()})
                 } else {
                     refused("fleet_unnamed")
                 }
@@ -143,7 +163,8 @@ impl VaultCall for ScopedKeys {
                 assert_eq!(fleet, self.new);
                 let state = self.state.lock().unwrap();
                 if state.requested || state.adopted {
-                    json!({"current":1,"held":[1],"pending":null,"sealing_blocked_by":[]})
+                    let held = state.held();
+                    json!({"current":held.iter().max(),"held":held,"pending":null,"sealing_blocked_by":[]})
                 } else {
                     refused("fleet_not_held")
                 }
@@ -152,10 +173,10 @@ impl VaultCall for ScopedKeys {
                 assert_eq!(fleet, self.new);
                 let held = {
                     let state = self.state.lock().unwrap();
-                    state.requested || state.adopted
+                    (state.requested || state.adopted).then(|| state.held())
                 };
-                if held {
-                    assert_eq!(params["epoch"], 1);
+                if let Some(held) = held {
+                    assert!(held.contains(&params["epoch"].as_u64().unwrap()));
                     let aad = URL_SAFE_NO_PAD
                         .decode(params["aad"].as_str().unwrap())
                         .unwrap();
@@ -172,9 +193,18 @@ impl VaultCall for ScopedKeys {
             "fleet.adopt" => {
                 assert_eq!(fleet, self.new);
                 let mut state = self.state.lock().unwrap();
+                if std::mem::take(&mut state.interrupt_adopt) {
+                    return Err(HandlerError::new(
+                        "vault_unavailable",
+                        "fleet epoch route unavailable",
+                    ));
+                }
                 if state.named {
                     assert!(state.requested || state.adopted);
                     let adopted = !std::mem::replace(&mut state.adopted, true);
+                    if adopted {
+                        state.held_at_adopt = Some(state.held.clone());
+                    }
                     json!({"fleet":fleet,"adopted":adopted})
                 } else {
                     refused("fleet_unnamed")
@@ -194,6 +224,7 @@ impl VaultCall for ScopedKeys {
                 } else {
                     assert_eq!(fleet, self.new);
                     state.requested = false;
+                    state.held.clear();
                 }
                 state.drops.push(fleet.into());
                 json!({"fleet":fleet,"dropped":true})
@@ -224,10 +255,12 @@ impl EpochVault for ScopedKeys {
 #[async_trait::async_trait]
 impl EpochControl for ScopedKeys {
     async fn status(&self) -> Result<EpochStatus, HandlerError> {
-        assert!(self.state.lock().unwrap().adopted);
+        let state = self.state.lock().unwrap();
+        assert!(state.adopted);
+        let held = state.held();
         Ok(EpochStatus {
-            current: Some(1),
-            held: vec![1],
+            current: held.iter().max().copied(),
+            held,
             pending: None,
             sealing_blocked_by: vec![],
         })
@@ -351,6 +384,23 @@ async fn add_agent(node: &Node, id: u64, name: &str, extra: Value) -> String {
         .unwrap();
     append(node, body).await;
     new
+}
+
+/// Record the old fleet's verified residence for `agent`, held by `holder`,
+/// in the joining computer's claim cache, as its residence watch does while
+/// the old hub is served. A join review reads this cache.
+fn residence_on_old_hub(node: &Node, agent: &str, holder: &str, revision: u64) {
+    let body = json!({"v":1,"gen":1,"holder":holder,"holder_ep":1,"writer":holder,"forced":false});
+    node.handler
+        .with_store(|store| {
+            store.record_hub_kv(
+                &format!("residence.{agent}"),
+                revision,
+                Some((b"verified", Some(&body))),
+                700,
+            )
+        })
+        .unwrap();
 }
 
 async fn pin(node: &Node, agent_id: &str) {
@@ -485,6 +535,11 @@ async fn leave_unsettled(node: &Node) -> u64 {
 
 #[tokio::test]
 async fn hub_join_live_report_digest_decline_and_resume() {
+    // The scenario's future is too large for a test thread's stack in debug builds.
+    Box::pin(live_report_digest_decline_and_resume()).await;
+}
+
+async fn live_report_digest_decline_and_resume() {
     let Some(mut local) = IdentityRig::new().await else {
         return;
     };
@@ -579,6 +634,17 @@ async fn hub_join_live_report_digest_decline_and_resume() {
     )
     .await;
     let retired = add_agent(&local.a, 12, "Retired", json!({})).await;
+    // Wren runs on another computer of the old fleet and stays there.
+    let wren = add_agent(
+        &local.a,
+        13,
+        "Wren",
+        json!({"role":"workspace_head","workspace_id":"Work"}),
+    )
+    .await;
+    residence_on_old_hub(&local.a, &old_head, A, 1);
+    residence_on_old_hub(&local.a, &renamed, A, 2);
+    residence_on_old_hub(&local.a, &wren, B, 3);
     pin(&local.a, &old_head).await;
     pin(&local.a, &renamed).await;
     let retire = AgentOperation {
@@ -696,8 +762,13 @@ async fn hub_join_live_report_digest_decline_and_resume() {
     assert_eq!(report["fleet_computers"], json!(["Studio"]));
     assert_eq!(
         report["summary"][0],
-        "Add this computer's 3 agents and 2 projects to the fleet with Studio?"
+        "Add this computer's 3 agents and 2 projects to the fleet with Studio? 1 agent stays in the old fleet."
     );
+    assert_eq!(
+        report["staying"],
+        json!([{"agent_id":wren,"name":"Wren","holder":B,"holder_name":null}])
+    );
+    assert_eq!(report["residence"], json!({"revision":3,"read_at_ms":700}));
     assert_eq!(
         report["workspaces"],
         json!([{"workspace_id":"Work","merged":true,"document_dropped":true}])
@@ -797,6 +868,11 @@ async fn hub_join_live_report_digest_decline_and_resume() {
         .await["state"],
         "applying"
     );
+    assert_eq!(
+        code(Box::pin(served(&node.handler, hub_join::CANCEL, json!({}))).await),
+        "join_not_cancellable",
+        "the join is past checkpoint 0"
+    );
     let applied = node
         .handler
         .with_store(|store| store.identity_log_status())
@@ -874,6 +950,14 @@ async fn hub_join_live_report_digest_decline_and_resume() {
         .await
         .unwrap()
         .is_none());
+    // The agent another old-fleet computer holds is neither added nor claimed.
+    assert!(fleet
+        .kv
+        .get(format!("residence.{wren}"))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(store.agent_where(&wren).unwrap_err().code, "unknown_agent");
     restarted.stop_hub_tail().await;
     let mut moved = Replacement::new().await;
     let moved_leaf = moved.leaf_for(&restarted, "joined-move", A).await;
@@ -1338,5 +1422,161 @@ async fn hub_join_detection_fences_writes_without_seeding_and_can_switch_back() 
             .await
             .unwrap(),
         0
+    );
+}
+
+/// Serve the selected fleet's join key requests until `done` resolves.
+async fn while_serving<T>(
+    server: &Controller<Leaf, TestKeys>,
+    done: impl std::future::Future<Output = T>,
+) -> T {
+    tokio::pin!(done);
+    loop {
+        tokio::select! {
+            result = &mut done => return result,
+            _ = sleep(Duration::from_millis(50)) => {
+                let _ = Box::pin(server.joins(Instant::now() + Duration::from_secs(3))).await;
+            }
+        }
+    }
+}
+
+fn confirm(handler: &mut ProjectsHandler) -> Arc<Prompt> {
+    let prompt = Arc::new(Prompt {
+        answer: StdMutex::new(Ok(())),
+        questions: StdMutex::default(),
+        writer: handler.writer.clone(),
+    });
+    handler.operator_confirmer = prompt.clone();
+    prompt
+}
+
+// A confirmed join at checkpoint 0 has changed nothing, so the operator can
+// withdraw it. A join resumed at checkpoint 0 in a new process names the
+// vault's current fleet from the saved plan when the vault has lost its name.
+#[tokio::test]
+async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    let keys = select_fleet(&local, &mut fleet, "cancel-join").await;
+    let node = &mut local.a;
+    let prompt = confirm(&mut node.handler);
+    let server = Box::pin(super::epochs::join_server(&fleet)).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+
+    keys.state.lock().unwrap().interrupt_adopt = true;
+    let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    assert_eq!(code(interrupted), "vault_unavailable");
+    let pending = node.handler.with_store(|s| s.pending_hub_join()).unwrap();
+    assert_eq!(pending.map(|p| p.step), Some(0));
+    assert!(!keys.state.lock().unwrap().adopted);
+
+    keys.state.lock().unwrap().drops.clear();
+    let cancelled = result(served(&node.handler, hub_join::CANCEL, json!({})).await);
+    assert_eq!(
+        cancelled,
+        json!({"cancelled":true,"hub_id":"cd".repeat(32)})
+    );
+    assert!(prompt
+        .questions
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .starts_with("Cancel joining hub"));
+    assert!(node
+        .handler
+        .with_store(|s| s.pending_hub_join())
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        keys.state.lock().unwrap().drops,
+        std::slice::from_ref(&keys.new)
+    );
+    assert_eq!(move_status(node)["state"], "join_pending");
+    assert_eq!(
+        result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
+        "join_pending"
+    );
+    assert_eq!(
+        code(served(&node.handler, hub_join::CANCEL, json!({})).await),
+        "no_join_pending"
+    );
+
+    // Confirm again and stop at checkpoint 0 once more.
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    keys.state.lock().unwrap().interrupt_adopt = true;
+    let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    assert_eq!(code(interrupted), "vault_unavailable");
+
+    // A new key source knows no fleet name, and the vault forgot its own.
+    node.handler.stop_hub_tail().await;
+    let leaf = chosen_leaf(&mut fleet, &node.handler, "cancel-join-restart").await;
+    activate_scoped(&node.handler, leaf, &keys);
+    keys.state.lock().unwrap().named = false;
+    let applied = Box::pin(while_serving(
+        &server,
+        served(&node.handler, hub_join::APPLY, request),
+    ))
+    .await;
+    result(applied);
+    assert!(keys.state.lock().unwrap().adopted);
+    assert_eq!(
+        result(served(&node.handler, hub_join::STATUS, json!({})).await)["state"],
+        "done"
+    );
+}
+
+// The selected fleet changes its key after the review, here while a confirmed
+// join waits at checkpoint 0. Apply must fetch the new key before it adopts
+// the fleet and resets the old registry, or the replay would wait for a key
+// with this computer's registry already erased.
+#[tokio::test]
+async fn hub_join_apply_fetches_a_key_committed_after_the_review() {
+    let Some(mut local) = IdentityRig::new().await else {
+        return;
+    };
+    let mut fleet = IdentityRig::new().await.unwrap();
+    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    let keys = select_fleet(&local, &mut fleet, "rotated-join").await;
+    let node = &mut local.a;
+    confirm(&mut node.handler);
+    let (server, target) = Box::pin(super::epochs::join_server_with(&fleet, &[B, A, C])).await;
+    let report = result(Box::pin(ready_report(&node.handler, &server)).await);
+    let request = json!({"report_digest":report["report_digest"]});
+    assert_eq!(keys.state.lock().unwrap().held, [1]);
+    keys.state.lock().unwrap().interrupt_adopt = true;
+    let interrupted = served(&node.handler, hub_join::APPLY, request.clone()).await;
+    assert_eq!(code(interrupted), "vault_unavailable");
+
+    // The fleet removes a computer and commits epoch 2 for the others.
+    super::epochs::roster(&target, &fleet, &[B, A]);
+    server
+        .deliver(
+            &super::epochs::event(C, "100:permanent:7"),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(super::epochs::register(&fleet).await["e"], 2);
+    // Records from now on are sealed under the new key.
+    fleet.keys.set_epoch(2);
+
+    let applied = Box::pin(while_serving(
+        &server,
+        served(&node.handler, hub_join::APPLY, request),
+    ))
+    .await;
+    result(applied);
+    let state = keys.state.lock().unwrap();
+    assert_eq!(
+        state.held_at_adopt.as_deref(),
+        Some(&[1, 2][..]),
+        "the fleet was adopted without the key it committed after the review"
     );
 }
