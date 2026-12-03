@@ -198,12 +198,13 @@ ck projects attach ~/src/my-app          # preview the matched project
 ck projects attach ~/src/my-app --yes    # attach after confirmation
 ```
 
-Changing which hub a computer uses is done outside Agents and Projects. When the
-new hub already belongs to a different group of computers, Agents and Projects
-prepares a review first. The review shows how projects and agents will merge.
-Only the agents this computer holds, or has archived, come along; every other
-agent stays with the old group. Nothing changes until you confirm the review.
-Declining keeps your current records as they were.
+To join another hub, run `ck hub join <computer>` on the computer that gives up
+its own hub, naming a computer of the group you join (its name or fingerprint).
+When that hub already belongs to a different group of computers, Agents and
+Projects prepares a review first. The review shows how projects and agents will
+merge. Only the agents this computer holds, or has archived, come along; every
+other agent stays with the old group. Nothing changes until you confirm the
+review. Declining keeps your current records as they were.
 
 ## Features
 
@@ -441,6 +442,10 @@ Registry changes, publisher trust and publishing need your confirmation.
 `seed` sets no trust and asks nothing.
 
 ## Troubleshooting
+
+Agents and Projects has no `ck doctor` checks of its own, so `ck doctor` lists
+it among modules without checks. Its general checks still apply: that the
+program is installed, and that the module is running and healthy.
 
 ### Check its health
 
