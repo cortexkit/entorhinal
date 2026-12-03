@@ -674,6 +674,78 @@ pub(crate) fn published_file(directory: &str, name: &str, records: Vec<String>) 
     }
 }
 
+#[test]
+fn test_vector_sha256sums_match_samples() {
+    use sha2::{Digest, Sha256};
+    use std::{collections::BTreeSet, fs};
+
+    let sample_hash = |path: &Path, expected: &str| {
+        let bytes = fs::read(path).unwrap_or_else(|err| {
+            panic!(
+                "{}: expected SHA-256 {expected}, actual SHA-256 <unavailable>: {err}",
+                path.display()
+            )
+        });
+        format!("{:x}", Sha256::digest(bytes))
+    };
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors");
+    let mut folders = vec![root.clone()];
+    let mut manifests = 0;
+    while let Some(folder) = folders.pop() {
+        let mut files = Vec::new();
+        let entries =
+            fs::read_dir(&folder).unwrap_or_else(|err| panic!("{}: {err}", folder.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|err| panic!("{}: {err}", folder.display()));
+            let path = entry.path();
+            if entry
+                .file_type()
+                .unwrap_or_else(|err| panic!("{}: {err}", path.display()))
+                .is_dir()
+            {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+
+        let manifest = folder.join("SHA256SUMS");
+        if !files.contains(&manifest) {
+            continue;
+        }
+        manifests += 1;
+        let sums = fs::read_to_string(&manifest)
+            .unwrap_or_else(|err| panic!("{}: {err}", manifest.display()));
+        let mut listed = BTreeSet::new();
+        for line in sums.lines() {
+            let (expected, name) = line.split_once("  ").unwrap_or_else(|| {
+                panic!("{}: invalid checksum entry {line:?}", manifest.display())
+            });
+            let path = folder.join(name);
+            let actual = sample_hash(&path, expected);
+            assert!(
+                actual == expected,
+                "{}: expected SHA-256 {expected}, actual SHA-256 {actual}",
+                path.display()
+            );
+            listed.insert(path);
+        }
+
+        for path in files {
+            if path == manifest || path.ends_with("README.md") || listed.contains(&path) {
+                continue;
+            }
+            let actual = sample_hash(&path, "<unlisted>");
+            panic!(
+                "{}: expected SHA-256 <unlisted>, actual SHA-256 {actual}",
+                path.display()
+            );
+        }
+    }
+    assert!(manifests > 0, "no SHA256SUMS under {}", root.display());
+}
+
 fn agent_identity_vector(directory: &str, name: &str) -> bool {
     matches!(
         (directory, name),

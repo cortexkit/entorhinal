@@ -293,7 +293,9 @@ async fn served_vectors_agent_data_requests_probe() {
             let mut records = capture(&reference, false, Some(RECEIVER_BOX)).await;
             records.extend(aborted);
             let bytes = format!("[\n{}\n]\n", records.join(",\n"));
-            publish("with-holder-box.json", bytes.as_bytes());
+            let name = "with-holder-box.json";
+            publish(name, bytes.as_bytes());
+            sums.push_str(&format!("{:x}  {name}\n", Sha256::digest(bytes.as_bytes())));
         }
     }
     publish("SHA256SUMS", sums.as_bytes());
