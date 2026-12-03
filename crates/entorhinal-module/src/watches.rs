@@ -131,6 +131,11 @@ impl Watches {
         self.where_seq.fetch_add(1, Ordering::Release);
         self.changed.notify_waiters();
     }
+
+    #[cfg(test)]
+    pub(crate) fn where_resync_event(&self) -> &Notify {
+        &self.changed
+    }
 }
 
 #[async_trait]

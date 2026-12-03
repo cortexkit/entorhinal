@@ -552,6 +552,8 @@ struct HealthGauges {
     // 0: legacy backend, 1: waiting for the hub membership barrier, 2: ready.
     hub_membership: AtomicU64,
     hub_membership_incarnation: AtomicU64,
+    #[cfg(test)]
+    park_residence_periodic_retry: AtomicBool,
     liveness_bus_connected: AtomicBool,
     liveness_bus_authoritative: AtomicBool,
     liveness_bus_sessions: AtomicU64,

@@ -122,7 +122,7 @@ impl ReapedMove {
 
 #[tokio::test]
 async fn move_record_gone_setup_waits_for_the_move_watch_after_a_hold() {
-    let (world, _source, receiver) = ReapedMove::pick_up().await;
+    let (world, source, receiver) = ReapedMove::pick_up().await;
     let key = hub_moves::move_key(CUT);
     let store = receiver.machine.store();
     let cached = store.hub_kv_cached(&key).unwrap().unwrap();
@@ -132,11 +132,11 @@ async fn move_record_gone_setup_waits_for_the_move_watch_after_a_hold() {
     assert!(store
         .record_hub_kv(&key, revision, Some((&bytes, cached.body.as_ref())), 700)
         .unwrap());
+    drop(store);
     assert!(receiver.hub.ready());
 
     let (waiting, resume) = receiver.gates.hold("move.catch_up");
-    let drive = receiver.drive_to(CUT, MoveStep::Staged);
-    tokio::pin!(drive);
+    let mut drive = Box::pin(receiver.drive_to(CUT, MoveStep::Staged));
     tokio::select! {
         () = &mut drive => panic!("receiver staged before its move watch caught up"),
         result = waiting => result.unwrap(),
@@ -152,6 +152,8 @@ async fn move_record_gone_setup_waits_for_the_move_watch_after_a_hold() {
     );
     drive.await;
     assert_eq!(receiver.row(CUT).step, MoveStep::Staged);
+    source.machine.close().await;
+    receiver.machine.close().await;
 }
 
 #[tokio::test]

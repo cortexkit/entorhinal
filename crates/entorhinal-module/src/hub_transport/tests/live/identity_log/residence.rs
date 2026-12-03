@@ -11,6 +11,8 @@ use std::{collections::HashMap, sync::atomic::AtomicUsize};
 use subc_client_rs::test_support::{BindIdentity, Frame, FrameType, ModuleHarness, RouteTarget};
 use subc_client_rs::{BindDecision, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle};
 
+mod node_replay;
+
 const ROUTE: RouteKey = (20, 1);
 const MIGRATED: &str = "agent_0000000000000040";
 const OTHER: &str = "agent_0000000000000041";

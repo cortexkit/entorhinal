@@ -18,6 +18,22 @@ impl Residence {
     pub(crate) fn kv_watch_caught_up(&self) -> bool {
         self.watched.read().unwrap().initial
     }
+
+    pub(crate) fn kv_delivery_held(&self, key: &str) -> bool {
+        self.watched.read().unwrap().held.contains(key)
+    }
+
+    pub(crate) async fn wait_for_kv_watch_caught_up(&self) {
+        loop {
+            let caught_up = self.link.notified();
+            tokio::pin!(caught_up);
+            caught_up.as_mut().enable();
+            if self.kv_watch_caught_up() {
+                return;
+            }
+            caught_up.await;
+        }
+    }
 }
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

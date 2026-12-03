@@ -97,6 +97,14 @@ impl Machine {
         self.handler = Self::open(&self.descriptor);
     }
 
+    async fn close(self) {
+        crate::tests::stop_store_tasks(&self.handler).await;
+        self.handler.store.lock().unwrap().take();
+        // Unix can unlink open files, so probe the lease before Drop removes
+        // the folder to catch live store handles on every platform.
+        drop(RegistryStore::open(&self.descriptor).expect("machine still holds its store lease"));
+    }
+
     fn store(&self) -> RegistryStore {
         self.handler.with_store(|s| Ok(s.clone())).unwrap()
     }
@@ -244,6 +252,44 @@ impl Drop for Machine {
             removed.unwrap();
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn machine_close_drains_in_flight_hub_sql_before_removing_store_dir() {
+    drive(check_machine_close_drains_hub_sql()).await;
+}
+
+async fn check_machine_close_drains_hub_sql() {
+    let machine = Machine::new("hub-sql-close");
+    machine.handler.catalog_sql.wait().await;
+    let dir = machine.dir.clone();
+    let sql =
+        crate::hub_write::HubSql::new(&machine.handler.store, machine.handler.hub_sql.clone());
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let operation = tokio::spawn(async move {
+        sql.run(
+            tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+            "held_move_watch_read",
+            move |store| {
+                entered.send(()).unwrap();
+                let _ = released.recv();
+                Ok(store.list_open_agent_moves()?)
+            },
+        )
+        .await
+    });
+    waiting.await.unwrap();
+    operation.abort();
+    assert!(operation.await.unwrap_err().is_cancelled());
+
+    let close = machine.close();
+    tokio::pin!(close);
+    assert!(futures_util::poll!(&mut close).is_pending());
+    assert!(dir.is_dir());
+    release.send(()).unwrap();
+    close.await;
+    assert!(!dir.exists());
 }
 
 fn git(path: &Path, args: &[&str]) {

@@ -664,6 +664,13 @@ impl Residence {
         let mut anchors = self.backend.anchor_changes();
         let mut retry = tokio::time::interval(Duration::from_secs(1));
         retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(test)]
+        let periodic_retry = !self
+            .health
+            .park_residence_periodic_retry
+            .load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        let periodic_retry = true;
         // The log can apply a computer's removal while this watch is still
         // judging a role record that replaces that computer as holder, so
         // re-judge the record when a commit arrives.
@@ -719,7 +726,7 @@ impl Residence {
                         where_changed |= self.observe_or_hold(entry, &mut pending).await;
                     }
                 }
-                _ = retry.tick(), if pending.values().any(|entry| !entry.waiting_for_anchor && entry.lease_retry_at.is_none()) => {
+                _ = retry.tick(), if periodic_retry && pending.values().any(|entry| !entry.waiting_for_anchor && entry.lease_retry_at.is_none()) => {
                     let retrying: Vec<_> = pending.extract_if(|_, entry| !entry.waiting_for_anchor && entry.lease_retry_at.is_none()).collect();
                     for (_, entry) in retrying {
                         where_changed |= self.observe_or_hold(entry, &mut pending).await;
