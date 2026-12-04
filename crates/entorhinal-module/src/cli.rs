@@ -29,6 +29,8 @@ use serde_json::{json, Value};
 
 #[path = "catalog_cli.rs"]
 mod catalog;
+#[path = "cli_usage.rs"]
+mod cli_usage;
 #[path = "retry_quote.rs"]
 mod retry_quote;
 #[path = "workspace_document_cli.rs"]
@@ -213,6 +215,12 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
     if arguments.len() == 1 && arguments[0] == "--manifest" && face == Face::Entorhinal {
         return Invocation::Manifest;
     }
+    let help = arguments.iter().any(|a| a == "--help" || a == "-h");
+    if help {
+        if let Some(text) = verb_usage(face, arguments) {
+            return Invocation::Report(text);
+        }
+    }
     if arguments.iter().any(|a| a == "--version") {
         return Invocation::Report(format!(
             "{} {}",
@@ -220,11 +228,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
             env!("CARGO_PKG_VERSION")
         ));
     }
-    // Help is honoured ANYWHERE in the tail, including after a verb, so
-    // `ck entorhinal register --help` explains rather than registering. A
-    // help flag that only works in first position is one a hurried operator
-    // discovers by mutating the registry.
-    if arguments.iter().any(|a| a == "--help" || a == "-h") {
+    if help {
         return Invocation::Report(usage(face));
     }
     // Everything past this point is either a well-formed command or a refusal.
@@ -339,16 +343,24 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 args.push(value.clone());
             }
             other if other.starts_with('-') => {
-                return Invocation::Refuse(format!("unknown flag '{other}'\n\n{}", usage(face)));
+                return Invocation::Refuse(with_help_hint(
+                    face,
+                    &format!("unknown flag '{other}'\n\n{}", usage(face)),
+                ));
             }
             other if verb.is_none() => verb = Some(other.to_string()),
             other
                 if face == Face::Projects
                     && verb.as_deref() == Some("log")
                     && args.is_empty()
-                    && !matches!(other, "status" | "name" | "enable") =>
+                    && cli_usage::lookup(cli_usage::PROJECTS, "log")
+                        .and_then(|log| cli_usage::lookup(log.children, other))
+                        .is_none() =>
             {
-                return Invocation::Refuse(format!("unknown log subcommand '{other}'"));
+                return Invocation::Refuse(with_help_hint(
+                    face,
+                    &format!("unknown log subcommand '{other}'"),
+                ));
             }
             other => args.push(other.to_string()),
         }
@@ -362,13 +374,31 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
         None if connection.is_some() && face == Face::Entorhinal => Invocation::Module,
         // No verb otherwise is a question, not a mistake.
         None => Invocation::Report(usage(face)),
-        Some(verb) => Invocation::Command(Command {
-            face,
-            verb,
-            connection,
-            args,
-            json,
-        }),
+        Some(verb) => {
+            if json {
+                if let Some(spec) = cli_usage::lookup(verbs(face), &verb) {
+                    if spec.children.is_empty() && !spec.json {
+                        return Invocation::Refuse(format!("--json isn't supported for {verb}"));
+                    }
+                    if let Some(subverb) = args.first() {
+                        if cli_usage::lookup(spec.children, subverb)
+                            .is_some_and(|child| !child.json)
+                        {
+                            return Invocation::Refuse(format!(
+                                "--json isn't supported for {verb} {subverb}"
+                            ));
+                        }
+                    }
+                }
+            }
+            Invocation::Command(Command {
+                face,
+                verb,
+                connection,
+                args,
+                json,
+            })
+        }
     }
 }
 
@@ -383,125 +413,146 @@ fn binary_name(face: Face) -> &'static str {
     }
 }
 
+fn verbs(face: Face) -> &'static [cli_usage::Verb] {
+    match face {
+        Face::Projects => cli_usage::PROJECTS,
+        Face::Workspaces => cli_usage::WORKSPACES,
+        Face::Agents => cli_usage::AGENTS,
+        Face::Catalog => cli_usage::CATALOG,
+        Face::Roles => cli_usage::ROLES,
+        Face::Entorhinal => &[],
+    }
+}
+
+fn with_help_hint(face: Face, message: &str) -> String {
+    match binary_name(face).strip_prefix("ck-") {
+        Some(domain) if face != Face::Entorhinal => {
+            format!("{message}\nTry 'ck {domain} --help' for usage.")
+        }
+        _ => message.to_owned(),
+    }
+}
+
+fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
+    // Locate the command without validating it. Missing values and unknown
+    // flags must not prevent help, but a value that happens to be a verb is
+    // not part of the command path.
+    let mut args = arguments.iter().map(String::as_str).peekable();
+    let mut positional = std::iter::from_fn(|| {
+        while let Some(arg) = args.next() {
+            let takes_value = arg == "--subc"
+                || match face {
+                    Face::Projects => matches!(arg, "--project" | "--label" | "--to-new-project"),
+                    Face::Workspaces => {
+                        matches!(arg, "--charter-file" | "--document-file" | "--revision")
+                    }
+                    Face::Agents => matches!(
+                        arg,
+                        "--role"
+                            | "--tag"
+                            | "--project"
+                            | "--workspace"
+                            | "--supervisor"
+                            | "--request-key"
+                            | "--to"
+                            | "--manifest"
+                    ),
+                    Face::Roles => arg == "--reason",
+                    Face::Catalog => matches!(
+                        arg,
+                        "--scope"
+                            | "--key-id"
+                            | "--public-key"
+                            | "--valid-from"
+                            | "--agent"
+                            | "--registry"
+                    ),
+                    Face::Entorhinal => false,
+                };
+            if takes_value {
+                args.next_if(|value| !value.starts_with('-'));
+            } else if !arg.starts_with('-') {
+                return Some(arg);
+            }
+        }
+        None
+    });
+    let name = positional.next()?;
+    let verb = cli_usage::lookup(verbs(face), name)?;
+    let domain = binary_name(face).strip_prefix("ck-")?;
+    let prefix = format!("ck {domain}");
+    if !verb.children.is_empty() {
+        if let Some(subname) = positional.next() {
+            if let Some(child) = cli_usage::lookup(verb.children, subname) {
+                return Some(child.usage(&format!("{prefix} {name}"), subname, None));
+            }
+        }
+    }
+    let request_key = (face == Face::Agents && agent_accepts_request_key(name)).then_some(
+        if matches!(name, "avatars" | "repair-workspaces") {
+            " (requires --yes)"
+        } else {
+            ""
+        },
+    );
+    Some(verb.usage(&prefix, name, request_key))
+}
+
 pub fn usage(face: Face) -> String {
     match face {
-        Face::Catalog => format!("{}\n  ck packages publish <package dir> --registry <url> --scope <scope>\n", catalog::usage()),
-        Face::Projects => "\
+        Face::Catalog => cli_usage::catalog_usage(true),
+        Face::Projects => format!(
+            "\
 ck projects — the project registry
 
 usage: ck projects <verb> [args] [--subc <connection file>] [--json]
 
-  list [workspace]        projects, optionally scoped to one workspace
-  resolve <dir>           which project owns a directory
-  register <name> <dir>   register a project and approve its checkout after confirmation
-  domain <project-id> <@scope/name> | --clear
-                           set or clear memory domain after operator confirmation
-  pack show|clear <project-id>
-                           show or clear the recorded memory pack
-  pack set <project-id> <name[@version]>
-  pack seed
-                           verify and set a memory pack after operator confirmation
-  remove <project>        remove a project from the registry
-  add-root <project> <dir>
-                           add and approve another checkout after confirmation
-  refresh-key <dir>        fill a missing repository key, preserving approval
-  attach <path> [--project ID] [--label L] [--yes]
-                           preview the matched project/key; --yes requests confirmation
-  remove-root <project> <dir>
-                          remove one root from a project
-  move-root <dir> --to-new-project <name>
-                          move a checkout and its key into a new project
-  rebind <dir>            rebind a replaced checkout (approval still needed)
-  owned-remotes <root> <name>...
-                          own exactly these remote names
-  owned-remotes <root> --none
-                          own no remote
-  owned-remotes <root> --default
-                          reset ownership to origin
-  approve <dir> [<dir>...]
-                          approve the named projects' roots with one confirmation
-  unapprove <dir>         withdraw that approval
-  trust <dir>             show each root's identity and approval
-  verify                  check the store against its journal
-  placement-backfill      share placement history once, after operator confirmation
-  adopt-store [--same-machine]
-                          adopt a foreign store after operator confirmation
-  log status              show local identity log state
-  log name <display name> set this member's shared display name
-  log enable [--without-agents]
-                          enable or join the shared log (operator only);
-                          skip agent import only when the fleet has no agents
-
+{}
   --subc <path>   daemon connection file; defaults to the usual discovery path
   --json          raw response instead of the rendered form
 
-workspace placement lives under 'ck workspaces'"
-            .to_string(),
-        Face::Workspaces => "\
+workspace placement lives under 'ck workspaces'",
+            cli_usage::face_rows(cli_usage::PROJECTS)
+        ),
+        Face::Workspaces => format!(
+            "\
 ck workspaces — group projects into workspaces
 
 usage: ck workspaces <verb> [args] [--subc <connection file>] [--json]
 
-  list                    workspaces known to the registry
-  assign <project-id> <workspace-id>
-                          put a project in a workspace (moves it if already in another)
-  root <workspace> <directory>  (also set-root)
-                          set and approve the root with operator confirmation
-  clear-root <workspace>  remove the recorded root
-  approve <workspace>     approve its current root with operator confirmation
-  unapprove <workspace>   revoke approval without clearing the root
-  document show <workspace> [--revision N]
-                           read an accepted workspace document
-  document set <workspace> [--charter-file PATH] [--document-file PATH] [--yes]
-                           preview a unified diff; --yes accepts after operator confirmation
-
+{}
   --subc <path>   daemon connection file; defaults to the usual discovery path
   --json          raw response instead of the rendered form
 
-projects themselves live under 'ck projects'"
-            .to_string(),
-        Face::Agents => "\
+projects themselves live under 'ck projects'",
+            cli_usage::face_rows(cli_usage::WORKSPACES)
+        ),
+        Face::Agents => format!(
+            "\
 ck agents — operator-confirmed agent identities
 
 usage: ck agents <verb> [args] [--subc <connection file>] [--json]
 
-  create <name> --role <assistant|workspace-head|head|hiree> --tag <text>
-                 [--project <id>] [--workspace <id>] [--supervisor <agent>]
-  rename <agent> <new-name>
-  retire <agent> [<agent> …]
-  tag <agent> <text>
-  labels <agent> <label>...   replace the whole label set
-  labels <agent> --none      clear the label set
-  hire-cap <project> <n>     set this machine's hiring cap (project id; operator confirmation required)
-  list [--project <id>] [--workspace <id>]
-  show <agent>               a live digest or a retired/merged identity
-  repair-workspaces [--yes]   preview the correction; --yes asks for confirmation
-  avatars --manifest <file> [--replace] [--yes]
-                             preview owner-minted avatars; --yes applies with operator confirmation
-  where <agent> [--refresh]  cached checkout claim; optionally refresh first
-  take <agent>              take residence from a removed computer with operator confirmation
-  move <agent> --to <machine>
-                             move an idle agent to another named machine
-  moves                     open moves and the last 32 finished moves
-  move-abort <cut_id>        request cleanup before the irreversible boundary
-  lid-close-moves on|off     allow or deny engram's lid-close moves
-
+{}
   <agent> is an id or a live name, optionally workspace/name
   --request-key <key>        reuse a write's key for a safe retry
   --subc <path>              daemon connection file; defaults to discovery
-  --json                     raw response instead of the rendered form"
-            .to_string(),
-        Face::Roles => format!("\
+  --json                     raw response instead of the rendered form",
+            cli_usage::face_rows(cli_usage::AGENTS)
+        ),
+        Face::Roles => format!(
+            "\
 ck roles — cached role claims and operator-confirmed takes
 
 usage: ck roles <verb> [args] [--subc <connection file>] [--json]
 
-  read <role>
-  take <role> --reason <text>
-
+{}
 Role names are 1 to {} ASCII bytes. Nonempty parts separated by dots may
 contain lowercase letters, digits, underscores and hyphens (e.g. dreamer.global).
-Takes require operator confirmation.", crate::role_leases::MAX_ROLE_BYTES),
+Takes require operator confirmation.",
+            cli_usage::face_rows(cli_usage::ROLES),
+            crate::role_leases::MAX_ROLE_BYTES
+        ),
         Face::Entorhinal => "\
 ck-entorhinal — the registry module (supervised by the subc daemon)
 
@@ -563,8 +614,14 @@ fn run_command(
     let (method, params) = match build_at(&command, &cwd) {
         Ok(request) => request,
         Err(message) => {
+            let exit = build_failure_exit(&message);
+            let message = if exit == EXIT_USAGE {
+                with_help_hint(command.face, &message)
+            } else {
+                message
+            };
             let _ = writeln!(stderr, "{message}");
-            return ExitCode::from(build_failure_exit(&message));
+            return ExitCode::from(exit);
         }
     };
 
@@ -657,7 +714,7 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
             ));
         }
         if command.verb == "publish" {
-            if command.json || command.args.len() != 5 {
+            if command.args.len() != 5 {
                 return Err("publish needs <package dir> --registry <url> --scope <scope>".into());
             }
             let mut registry = None;
@@ -1036,8 +1093,8 @@ fn agent_write(method: &str) -> bool {
     )
 }
 
-fn build_agents(command: &Command) -> Result<(String, Value), String> {
-    let mut method = match command.verb.as_str() {
+fn agent_method(verb: &str) -> Option<&'static str> {
+    Some(match verb {
         "hire-cap" => "agent.set_hire_cap",
         "repair-workspaces" => "agent.repair_workspaces",
         "avatars" => "agent.apply_avatar_manifest",
@@ -1054,8 +1111,17 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
         "moves" => "agent.moves",
         "move-abort" => "agent.move_abort",
         "lid-close-moves" => "agent.set_lid_close_moves",
-        other => return Err(format!("unknown verb '{other}'\n\n{}", usage(Face::Agents))),
-    };
+        _ => return None,
+    })
+}
+
+fn agent_accepts_request_key(verb: &str) -> bool {
+    verb != "hire-cap" && agent_method(verb).is_some_and(agent_write)
+}
+
+fn build_agents(command: &Command) -> Result<(String, Value), String> {
+    let mut method = agent_method(&command.verb)
+        .ok_or_else(|| format!("unknown verb '{}'\n\n{}", command.verb, usage(Face::Agents)))?;
     let mut flags = std::collections::BTreeMap::new();
     let mut positional = Vec::new();
     let mut rest = command.args.iter();
@@ -1065,7 +1131,7 @@ fn build_agents(command: &Command) -> Result<(String, Value), String> {
             continue;
         }
         let allowed = match arg.as_str() {
-            "--request-key" => agent_write(method) && command.verb != "hire-cap",
+            "--request-key" => agent_accepts_request_key(&command.verb),
             "--role" | "--tag" | "--supervisor" => command.verb == "create",
             "--project" | "--workspace" => matches!(command.verb.as_str(), "create" | "list"),
             "--none" => command.verb == "labels",
@@ -3425,7 +3491,10 @@ mod tests {
         ] {
             match parse_as(Face::Projects, args) {
                 Invocation::Refuse(message) => {
-                    assert_eq!(message, "unknown log subcommand 'hub-switch'");
+                    assert_eq!(
+                        message,
+                        "unknown log subcommand 'hub-switch'\nTry 'ck projects --help' for usage."
+                    );
                 }
                 _ => panic!("removed subcommand must be refused: {args:?}"),
             }
