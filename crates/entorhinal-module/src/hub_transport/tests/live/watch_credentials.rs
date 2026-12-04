@@ -27,6 +27,7 @@ pub(super) async fn start(
 pub(super) enum HubReply {
     Named { id: String, generation: u64 },
     Moving,
+    NotSetUp,
 }
 
 pub(super) async fn start_with_hub(
@@ -117,6 +118,14 @@ pub(super) async fn start_with_hub(
                                             refusal = Some(
                                                 json!({"code":"hub_unavailable","message":"hub is moving","detail":{"reason":"moving"}}),
                                             );
+                                        }
+                                        HubReply::NotSetUp => {
+                                            reply_type = FrameType::Error;
+                                            refusal = Some(json!({
+                                                "code": "hub_unavailable",
+                                                "message": "hub is not set up",
+                                                "detail": {"reason": "not_set_up"},
+                                            }));
                                         }
                                     }
                                 }

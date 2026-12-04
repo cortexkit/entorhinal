@@ -18,6 +18,42 @@ mod watch_credentials;
 
 const PREFIX: &str = "ckdel.0123456789abcdef0123456789abcdef.entorhinal";
 
+#[tokio::test]
+async fn hub_health_stays_ok_when_hub_is_not_set_up() {
+    // The bus SDK keys its credential cache by module ID.
+    let module_id = "entorhinal-health-no-hub";
+    let rig = Rig::new();
+    let (_reply, replies) = watch::channel(watch_credentials::HubReply::NotSetUp);
+    let (_issuer, connector) = watch_credentials::start_with_hub(
+        &rig.dir,
+        0,
+        "0123456789abcdef0123456789abcdef",
+        module_id,
+        Some(replies),
+        None,
+    )
+    .await;
+    let handler = crate::ProjectsHandler::with_runtime("hub-not-set-up-health".into(), || 7);
+    handler.health.store_ready.store(true, Ordering::Relaxed);
+    let hub = Hub::new(connector, handler.health.clone());
+    hub.activate();
+
+    let Err(failure) = hub.connect_hub(module_id).await else {
+        panic!("expected a refusal to issue hub credentials");
+    };
+    assert_eq!(failure.0, "hub_unavailable");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+
+    let report = handler.health().await;
+    assert_eq!(report.status, HealthStatus::Ok);
+    assert_eq!(report.summary, None);
+    assert_eq!(report.detail, None);
+    let metrics = report.metrics.unwrap();
+    assert_eq!(metrics["hubConnected"], false);
+    assert!(metrics.get("busUnreachableSinceMs").is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn nats_rig_waits_for_completion_beyond_twelve_seconds() {
     let (signal, completed) = tokio::sync::oneshot::channel();
