@@ -2734,6 +2734,9 @@ fn manifest() -> ModuleManifest {
     // The name `ck`, the desktop and the phone show for this module.
     .display_name(Some("Agents and Projects".into()))
     .expect("the display name is short plain text")
+    // The project's own name, shown under the display name in Settings.
+    .module_name(Some("Entorhinal".into()))
+    .expect("the module name is short plain text")
     .protocol_ver(PROTOCOL_VERSION)
     // The SDK registers over the private channel the daemon hands a launched
     // module, and entorhinal names no consumer identity on its own calls, so
@@ -5501,6 +5504,17 @@ mod tests {
         );
         // No live session touches p2: annotation stays None, not zero.
         assert_eq!(reply.projects[1].last_route_activity_ms, None);
+    }
+
+    #[test]
+    fn manifest_names_the_module_for_settings() {
+        // Settings shows the readable name with the project's own name under it.
+        let manifest = manifest();
+        assert_eq!(
+            manifest.display_name.as_deref(),
+            Some("Agents and Projects")
+        );
+        assert_eq!(manifest.module_name.as_deref(), Some("Entorhinal"));
     }
 
     #[test]
