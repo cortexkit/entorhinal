@@ -42,12 +42,13 @@ fn project_registration() -> (Fixture, String, ConsentWrite) {
     let f = fixture(true);
     placed(&f, "P", "W");
     let assistant = create(&f, "Assistant", "assistant", None, None);
+    let dir = RegistryStore::canonical_mutation_root(f.root.to_str().unwrap()).unwrap();
     let plan = f
         .store
         .precheck_consent_write(
             &assistant,
             "projects_register",
-            json!({"dir":f.root.canonicalize().unwrap(),"name":"New project","workspace_id":"W"}),
+            json!({"dir":dir,"name":"New project","workspace_id":"W"}),
             100,
         )
         .unwrap();

@@ -24,8 +24,11 @@ async fn hub_health_stays_ok_when_hub_is_not_set_up() {
     let module_id = "entorhinal-health-no-hub";
     let rig = Rig::new();
     let (_reply, replies) = watch::channel(watch_credentials::HubReply::NotSetUp);
+    // Let the connection-file writer create a private directory rather than
+    // asking it to use the rig directory's inherited permissions.
+    let credentials_dir = rig.dir.join("credentials");
     let (_issuer, connector) = watch_credentials::start_with_hub(
-        &rig.dir,
+        &credentials_dir,
         0,
         "0123456789abcdef0123456789abcdef",
         module_id,
