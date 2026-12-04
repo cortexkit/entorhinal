@@ -405,7 +405,8 @@ impl ProjectsHandler {
         };
         // Exclude other calls on this request key until the database commits
         // its applied or refused outcome. Card calls hold that exclusion in
-        // the attempt; calls using a standing grant keep the original lease.
+        // the attempt; calls using a standing grant keep the per-request-key
+        // lease this call took from the consent coordinator at its start.
         let commit = ConsentCommit {
             request: row.clone(),
             authorization: authorization.clone(),

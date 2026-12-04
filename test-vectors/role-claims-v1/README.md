@@ -9,7 +9,7 @@ the other served-vector sets: the structured error encoded as `{code, detail,
 message}` (`detail` is `null` when absent).
 
 Both requests use role `x` and a `reserved:plexus` route. The fixture
-reproduces the historical unknown read using a foreign store with sharing
+reproduces an unknown read using a foreign store with sharing
 disabled, then restores the store's original machine before the take.
 
 Cases, in order:

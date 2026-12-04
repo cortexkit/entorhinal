@@ -103,7 +103,7 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 
 **An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. Then the daemon shows the presence prompt with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what the operator approved. One prompt can be outstanding at a time.
 
-**An agent tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp, not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
+**An agent tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp (the agent id and role the daemon attests for the route), not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
 
 **Session registration** binds a session reference to a host session for one agent. Registering an existing session again under a new reference, harness or runner updates the same row in place. A watch of prefrontal's session-liveness bucket updates an in-memory mirror; observed deletes from an authoritative mirror queue binding end stamps for a background task.
 
