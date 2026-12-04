@@ -1,18 +1,19 @@
 # Consent contract
 
-Agents can ask entorhinal to create workspaces, register projects, create
-project heads and hire agents. These are agent tools, a separate surface from
-the operator's and the executive's management operations. A tool write lands
-only with the operator's consent: an answer to a consent card shown on the
-operator's phone, or a standing grant from an earlier "approve always" answer.
-This contract covers the tools, requests, cards, grants, the re-check before a
-write lands, the audit and the hire cap.
+Assistants can ask entorhinal to create workspaces and register projects. These
+tools are separate from management operations such as `agent.create`, which
+the operator or Prefrontal can call directly.
+Creating a workspace requires a consent card shown on the operator's phone;
+registering a project can also use a standing grant from an earlier
+"approve always" answer. Heads can list and retire their own hires. To add a
+hire, a head proposes it to Prefrontal, which obtains the person's approval
+before calling `agent.create`.
 
 Code: `crates/entorhinal-module/src/tool_provider.rs` (tools and caller
 admission), `tool_writes.rs` (the write path), `consent.rs` and
 `consent_client.rs` (cards, sent through Cingulate), `permissions.rs`
-(inventory, audit, hire caps); `crates/entorhinal-core/src/agent/consent.rs`
-(the local consent tables, grants, audit and cap). Tests are in
+(inventory and audit); `crates/entorhinal-core/src/agent/consent.rs`
+(the local consent tables, grants and audit). Tests are in
 `tool_provider_tests.rs`, `tool_writes_tests.rs`, `consent_tests.rs`,
 `permissions_tests.rs` and `crates/entorhinal-core/src/agent/consent_tests.rs`.
 
@@ -24,8 +25,6 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 |---|---|---|---|
 | `projects_create_workspace` | `assistant` | yes | A card every time; no standing grant exists for it. |
 | `projects_register` | `assistant` | yes | A card, or a `workspace_projects` grant for the workspace. |
-| `agents_create_head` | `assistant` | yes | A card, or a `workspace_heads` grant for the project's workspace. |
-| `agents_hire` | `head` | yes | A card, or a `project_hires` grant for the head's project. |
 | `agents_retire_hire` | `head` | yes | None: a head may retire its own live hire (`own_hire`). |
 | `agents_list_hires` | `head` | no | None. |
 
@@ -73,13 +72,13 @@ of its arguments.
    awaiting consent.
 3. One request key runs at most one card and commits at most one outcome, even
    under concurrent calls; a concurrent call gets `consent_pending`.
-4. Validation refusals (unknown workspace, existing project, cap reached and
-   so on) happen before any card and leave no request row.
+4. Validation refusals (such as an unknown workspace or an existing project)
+   happen before any card and leave no request row.
 
 Tests: `request_keys_are_ascii_namespaced_and_conflicts_survive_terminal_state`,
 `same_key_concurrency_uses_one_card_and_a_single_terminal_commit`,
 `validation_refusals_raise_no_cards_or_request_rows`,
-`request_namespaces_and_grant_classes_do_not_cross_authorize`.
+`request_namespaces_and_registration_grants_do_not_authorize_workspace_creation`.
 
 ## 4. Cards
 
@@ -91,8 +90,7 @@ expiry, and expires after 10 minutes. Its options are closed:
 | Option | Offered for | Effect |
 |---|---|---|
 | `approve_once` | every card | Authorizes this request only. |
-| `approve_always_workspace` | `projects_register`, `agents_create_head` | Authorizes this request and records a workspace grant. |
-| `approve_always_project` | `agents_hire` | Authorizes this request and records a project grant. |
+| `approve_always_workspace` | `projects_register` | Authorizes this request and records a workspace grant. |
 | `deny` | every card | Refuses. |
 
 A tool call waits up to 115 seconds. Outcomes:
@@ -117,7 +115,7 @@ Tests: `every_card_matches_frozen_cingulate_decoder_and_external_key_vector`,
 `preterminal_capture_timeout_returns_pending_then_uses_saved_answer_without_resend`,
 `recorded_retention_loss_and_missing_card_refuse_without_reraising`,
 `unoffered_always_approvals_are_terminal_refusals_and_replay_without_grants`,
-`always_approvals_validate_grant_class_and_saved_scope_kind`.
+`always_approvals_validate_grant_class_and_saved_scope`.
 
 ## 5. Grants
 
@@ -126,14 +124,12 @@ A grant is held by one agent and has a class and a scope. Classes are closed:
 | Class (stored) | Inventory scope | Covers |
 |---|---|---|
 | `register_project` | `workspace_projects` | `projects_register` in one workspace |
-| `create_head` | `workspace_heads` | `agents_create_head` in one workspace |
-| `hire` | `project_hires` | `agents_hire` in one project |
 
 1. A grant is created only by an approved "always" answer whose class and scope
    match the saved action. Approving again for the same holder, class and
    scope refreshes the existing grant in place and keeps its id.
 2. A grant does not expire. It stops covering requests when it is revoked,
-   when its holder is retired or merged, or when its workspace or project is
+   when its holder is retired or merged, or when its workspace is
    removed. Rows stay for the inventory history and the audit.
 3. Revocation takes effect for the next request; it does not undo a write
    already made.
@@ -141,8 +137,8 @@ A grant is held by one agent and has a class and a scope. Classes are closed:
    never authorize anything on another machine.
 
 `permissions.list {agent_id?}` lists live grants on this machine, labelled with
-workspace or project names. `permissions.revoke {id}` revokes a grant without
-prompting and returns `revoked`, or `not_found` for an unknown or already
+workspace names for project registration grants. `permissions.revoke {id}`
+revokes a grant without prompting and returns `revoked`, or `not_found` for an unknown or already
 ended grant. Both admit only `Direct` and `reserved:cingulate`; everyone else,
 agents included, gets `permissions_operator_required`. entorhinal is a
 provider of `permissions/v1`; aggregating providers for the phone is
@@ -182,10 +178,8 @@ specific moment. Before the write commits, inside the same transaction:
    changed target or placement refuses `consent_stale`.
 3. A grant used for authorization must still be live and have the plan's
    class and scope.
-4. The hire cap is checked again (`hire_cap_reached`), even with a grant.
-5. A retirement target must still be the caller's live hire (`not_your_hire`).
-6. Conflicts found at commit time (`name_conflict`, `head_exists`,
-   `project_exists`, `workspace_exists`, `invalid_role_shape`) are recorded as
+4. A retirement target must still be the caller's live hire (`not_your_hire`).
+5. A project or workspace found to exist at commit time is recorded as
    `consent_stale`.
 
 The write, its audit row, any new grant and the request's terminal outcome
@@ -197,11 +191,9 @@ any other ([hub-log-contract.md](hub-log-contract.md)). Its entry
 carries the authorization (card id and answer, grant id, or `own_hire`), so
 `verify` and `rebuild` on any machine need no live card or grant.
 
-Tests: `commit_rechecks_caller_role_liveness_cap_grant_and_own_hire`,
-`assistant_role_and_grant_scope_are_rechecked_inside_commit`,
-`hire_cap_is_rechecked_in_transaction_even_with_a_standing_grant`,
+Tests: `assistant_role_and_grant_scope_are_rechecked_inside_commit`,
 `audit_failure_rolls_back_mutation_journal_grant_and_terminal_then_retry_applies`,
-`journal_authorization_variants_survive_export_and_replay_without_local_authority`,
+`project_writes_export_authorization_and_rebuild_without_grants`,
 `own_hire_retirement_journal_carries_the_authorization`.
 
 ## 7. Audit
@@ -222,24 +214,3 @@ Only `Direct` and `reserved:callosum` may read it; others get
 Tests: `audit_pages_visit_tied_timestamps_once_and_since_is_inclusive`,
 `audit_wire_pages_tied_timestamps_once_with_inclusive_since`,
 `audit_admission_is_operator_or_callosum_only_before_decode`.
-
-## 8. The hire cap
-
-1. Each project has a hire cap on each machine. With no cap set, it is 10.
-2. The count is every live `hiree` in the project, however it was created.
-3. Only `agents_hire` is gated: at or above the cap it refuses
-   `hire_cap_reached`, with or without a grant. Operator creation, the
-   executive's relay, imports and identities received from other machines are not
-   gated.
-4. A cap of 0 stops agent hiring. Lowering the cap below the current count
-   retires nobody.
-5. `agent.set_hire_cap {project_id, cap}` is `Direct` only
-   (`direct_caller_required` otherwise) and always asks for operator confirmation. A
-   negative cap refuses `invalid_request`; an unknown project refuses
-   `not_found`. Caps are machine-local.
-
-Tests: `hire_cap_defaults_to_ten_and_operator_creation_is_not_gated`,
-`default_cap_refuses_the_eleventh_live_hire_even_with_a_grant`,
-`hire_cap_admission_validation_and_confirmation_guard_every_write`,
-`hire_cap_cancelled_or_expired_confirmation_never_writes`,
-`hire_card_grant_cap_and_own_retirement_acceptance`.

@@ -7,7 +7,7 @@ these commands are in [hub-log-contract.md](hub-log-contract.md).
 What is shared: projects, workspaces, project placement, root keys, agents and
 their names, and machine display names. What is not: folder paths, bindings,
 approvals, owned-remote choices, workspace root folders, sessions, consent
-grants, hire caps and local move checkpoints. Each machine keeps its own.
+grants and local move checkpoints. Each machine keeps its own.
 
 The hub also coordinates agent residence, role leases and agent moves. Those
 records are separate from the identity log.

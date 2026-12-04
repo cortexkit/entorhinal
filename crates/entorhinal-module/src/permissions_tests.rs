@@ -1,12 +1,12 @@
 use super::*;
 use crate::{
-    agent_ops::OperatorConfirmer,
+    agent_ops::{OperatorConfirmError, OperatorConfirmer},
     tests::{reserved, scratch_descriptor},
     RouteAdmission,
 };
 use async_trait::async_trait;
 use entorhinal_core::{
-    agent::consent::{AuditRow, Authorization},
+    agent::consent::{AuditRow, Authorization, GrantClass},
     RegisterRequest,
 };
 use std::{
@@ -87,14 +87,14 @@ impl Fixture {
     fn store(&self) -> RegistryStore {
         self.handler.with_store(|s| Ok(s.clone())).unwrap()
     }
-    fn grant(&self, id: &str, holder: usize, class: GrantClass) -> String {
+    fn grant(&self, id: &str, holder: usize) -> String {
         self.store()
             .consent_transaction(|tx| {
                 tx.put_grant(&StandingGrant {
                     id: id.into(),
                     holder_agent_id: self.agents[holder].clone(),
-                    scope_id: if class == GrantClass::Hire { "P" } else { "W" }.into(),
-                    class,
+                    scope_id: "W".into(),
+                    class: GrantClass::RegisterProject,
                     granted_at_ms: 1000000,
                     card_ref: "el_3".into(),
                     revoked_at_ms: None,
@@ -156,54 +156,24 @@ fn vector(name: &str) -> Value {
 async fn provider_vectors_list_scopes_filter_and_refresh_in_place() {
     let f = Fixture::new(Ok(()));
     f.bind(Some(reserved("cingulate")));
-    f.grant("grt_01", 0, GrantClass::RegisterProject);
-    f.grant("grt_02", 0, GrantClass::CreateHead);
-    f.grant("grt_03", 1, GrantClass::Hire);
-    // The vector describes a site grant from Cerebellum, not project hiring.
-    // Substitute id, agent/holder, module, scope and display labels, preserving
-    // the full field set, granted_at_ms and card_ref of an always-grant row.
-    let template = vector("list")["reply"]["grants"][2].clone();
-    let mut expected = Vec::new();
-    for (id, holder, scope, subject, sentence) in [
-        (
-            "grt_01",
-            0,
-            "workspace_projects",
-            "W",
-            "register projects in workspace \"W\"",
-        ),
-        (
-            "grt_02",
-            0,
-            "workspace_heads",
-            "W",
-            "create project heads in workspace \"W\"",
-        ),
-        (
-            "grt_03",
-            1,
-            "project_hires",
-            "Project",
-            "hire agents in project \"Project\"",
-        ),
-    ] {
-        let mut row = template.clone();
-        row["id"] = json!(id);
-        row["agent_id"] = json!(f.agents[holder]);
-        row["holder"]["agent_id"] = json!(f.agents[holder]);
-        row["module"] = json!("entorhinal");
-        row["scope"] = json!(scope);
-        row["subject_label"] = json!(subject);
-        row["scope_label"] = json!(sentence);
-        expected.push(row);
-    }
+    f.grant("grt_01", 0);
+    // Use the shared permission shape, with Entorhinal's registration scope.
+    let mut row = vector("list")["reply"]["grants"][2].clone();
+    row["id"] = json!("grt_01");
+    row["agent_id"] = json!(f.agents[0]);
+    row["holder"]["agent_id"] = json!(f.agents[0]);
+    row["module"] = json!("entorhinal");
+    row["scope"] = json!("workspace_projects");
+    row["subject_label"] = json!("W");
+    row["scope_label"] = json!("register projects in workspace \"W\"");
+    let mut expected = vec![row];
     assert_eq!(
         result(f.call(LIST, json!({})).await),
         json!({"grants":expected})
     );
     assert_eq!(
         result(f.call(LIST, json!({"agent_id":f.agents[1]})).await),
-        json!({"grants":[expected[2]]})
+        json!({"grants":[]})
     );
     assert_eq!(
         result(f.call(LIST, json!({"agent_id":"unknown"})).await),
@@ -229,7 +199,7 @@ async fn provider_vectors_list_scopes_filter_and_refresh_in_place() {
     expected[0]["card_ref"] = upgraded["card_ref"].clone();
     assert_eq!(
         result(f.call(LIST, json!({"agent_id":f.agents[0]})).await),
-        json!({"grants":expected[..2]})
+        json!({"grants":expected})
     );
     assert!(f.prompt.calls.lock().unwrap().is_empty());
 }
@@ -237,7 +207,7 @@ async fn provider_vectors_list_scopes_filter_and_refresh_in_place() {
 #[tokio::test]
 async fn provider_admission_precedes_decode_and_never_prompts() {
     let f = Fixture::new(Ok(()));
-    f.grant("grt_01", 0, GrantClass::RegisterProject);
+    f.grant("grt_01", 0);
     let before = f.store().generation().unwrap();
     for principal in [
         None,
@@ -290,7 +260,7 @@ async fn provider_admission_precedes_decode_and_never_prompts() {
 #[tokio::test]
 async fn provider_revoke_vectors_are_idempotent_local_and_prompt_free() {
     let f = Fixture::new(Err(OperatorConfirmError::Declined));
-    f.grant("grt_03", 1, GrantClass::Hire);
+    f.grant("grt_03", 0);
     let before = f.store().agent_changes(0, None).unwrap();
     let journal = f.store().generation().unwrap();
     for principal in [Principal::Direct, reserved("cingulate")] {
@@ -341,7 +311,7 @@ async fn revoke_during_shared_sql_answers_within_four_seconds_without_stalling_r
     }
     assert_eq!(tokio::runtime::Handle::current().metrics().num_workers(), 1);
     let f = Fixture::new(Err(OperatorConfirmError::Declined));
-    f.grant("grt_03", 1, GrantClass::Hire);
+    f.grant("grt_03", 0);
     let store = f.store();
     let writer = f.handler.writer.clone().lock_owned().await;
     let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel();
@@ -449,22 +419,10 @@ async fn publisher_revoke_is_off_runtime_persisted_and_audits_the_request_princi
 
 #[tokio::test]
 async fn provider_drops_grants_when_holder_or_subject_ends() {
-    for end in ["holder", "project", "workspace"] {
+    for end in ["holder", "workspace"] {
         let f = Fixture::new(Ok(()));
-        f.store()
-            .register(RegisterRequest {
-                project_id: Some("other".into()),
-                name: "Other project".into(),
-                workspace_id: Some("other-workspace".into()),
-                ..Default::default()
-            })
-            .unwrap();
-        let (id, holder, class) = if end == "workspace" {
-            ("workspace-grant", 0, GrantClass::RegisterProject)
-        } else {
-            ("hire-grant", 1, GrantClass::Hire)
-        };
-        f.grant(id, holder, class);
+        let id = "workspace-grant";
+        f.grant(id, 0);
         assert_eq!(
             result(f.call(LIST, json!({})).await)["grants"]
                 .as_array()
@@ -477,21 +435,13 @@ async fn provider_drops_grants_when_holder_or_subject_ends() {
                 f.store()
                     .agent_mutation(
                         "agent.dispose",
-                        json!({"agent_id":f.agents[1],"request_key":"end"}),
+                        json!({"agent_id":f.agents[0],"request_key":"end"}),
                         200,
                     )
                     .unwrap();
             }
             // Inject an absent subject while deliberately retaining its grant
             // and former dependents. Retained local rows must not grant authority.
-            "project" => {
-                rusqlite::Connection::open(f.root.join("store.db"))
-                    .unwrap()
-                    .execute_batch(
-                        "PRAGMA foreign_keys=OFF; DELETE FROM project WHERE project_id='P';",
-                    )
-                    .unwrap();
-            }
             _ => {
                 rusqlite::Connection::open(f.root.join("store.db"))
                     .unwrap()
@@ -616,179 +566,6 @@ async fn audit_wire_pages_tied_timestamps_once_with_inclusive_since() {
     assert!(next.get("next_cursor").is_none());
 }
 
-#[tokio::test]
-async fn hire_cap_admission_validation_and_confirmation_guard_every_write() {
-    let f = Fixture::new(Ok(()));
-    for principal in [
-        None,
-        Some(Principal::Unverified),
-        Some(reserved("cingulate")),
-        Some(reserved("callosum")),
-        Some(reserved("prefrontal")),
-    ] {
-        f.bind(principal);
-        assert_eq!(
-            error(f.call(SET_CAP, json!({"bad":true})).await)["code"],
-            "direct_caller_required"
-        );
-    }
-    f.bind(Some(Principal::Direct));
-    for (params, code) in [
-        (json!({"project_id":"P","cap":-1}), "invalid_request"),
-        (json!({"project_id":"P","cap":1.5}), "invalid_request"),
-        (json!({"project_id":"P","cap":"1"}), "invalid_request"),
-        (
-            json!({"project_id":"P","cap":0,"agent_id":"spoof"}),
-            "invalid_request",
-        ),
-        (json!({"project_id":"missing","cap":0}), "not_found"),
-    ] {
-        assert_eq!(error(f.call(SET_CAP, params).await)["code"], code);
-    }
-    assert!(f.prompt.calls.lock().unwrap().is_empty());
-    f.handler.route_admissions().insert(
-        ROUTE,
-        RouteAdmission::from_bind(
-            Some(Principal::Direct),
-            Some(&crate::tests::flow_stamp(Some("flow"))),
-        ),
-    );
-    assert_eq!(
-        error(f.call(SET_CAP, json!({"project_id":"P","cap":0})).await)["code"],
-        "flow_scope_not_admitted"
-    );
-    f.bind(Some(Principal::Direct));
-    let before = f.store().generation().unwrap();
-    for cap in [0, 20, 0] {
-        assert_eq!(
-            result(f.call(SET_CAP, json!({"project_id":"P","cap":cap})).await),
-            json!({"project_id":"P","cap":cap})
-        );
-        assert_eq!(f.store().project_hire_cap("P").unwrap().cap, cap);
-    }
-    assert_eq!(
-        f.store().generation().unwrap(),
-        before,
-        "cap is not shared identity"
-    );
-    assert_eq!(
-        f.prompt.calls.lock().unwrap().as_slice(),
-        [
-            "set hire cap for project \"Project\" (\"P\") to 0",
-            "set hire cap for project \"Project\" (\"P\") to 20",
-            "set hire cap for project \"Project\" (\"P\") to 0",
-        ]
-    );
-    let sync = f.handler.handle_request(
-        &serde_json::to_vec(&json!({"method":SET_CAP,"params":{"project_id":"P","cap":5}}))
-            .unwrap(),
-        ROUTE,
-    );
-    assert_eq!(error(sync)["code"], "served_path_required");
-    assert_eq!(f.store().project_hire_cap("P").unwrap().cap, 0);
-    for (answer, code) in [
-        (OperatorConfirmError::Declined, "operator_declined"),
-        (
-            OperatorConfirmError::Unsupported,
-            "operator_presence_unavailable",
-        ),
-        (
-            OperatorConfirmError::PresenceUnavailable,
-            "operator_presence_unavailable",
-        ),
-    ] {
-        let f = Fixture::new(Err(answer));
-        assert_eq!(
-            error(f.call(SET_CAP, json!({"project_id":"P","cap":0})).await)["code"],
-            code
-        );
-        assert_eq!(f.store().project_hire_cap("P").unwrap().cap, 10);
-        assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
-        assert!(f.handler.confirmation_slot.lock().unwrap().is_none());
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn hire_cap_sql_runs_off_runtime_and_is_bounded_after_confirmation() {
-    use subc_client_rs::ModuleHandler;
-    struct Delayed;
-    #[async_trait]
-    impl OperatorConfirmer for Delayed {
-        async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-            Ok(())
-        }
-    }
-    assert_eq!(tokio::runtime::Handle::current().metrics().num_workers(), 1);
-    for hold_writer in [true, false] {
-        let mut f = Fixture::new(Ok(()));
-        f.handler.operator_confirmer = Arc::new(Delayed);
-        let store = f.store();
-        let writer = if hold_writer {
-            Some(f.handler.writer.clone().lock_owned().await)
-        } else {
-            None
-        };
-        let (ready_tx, mut ready_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let sql = tokio::task::spawn_blocking(move || {
-            let _writer = writer;
-            store
-                .apply_entry("test.held", "{}", "test", None, |_| {
-                    let _ = ready_tx.send(());
-                    release_rx.recv().unwrap();
-                    Ok(())
-                })
-                .unwrap();
-        });
-        while ready_rx.try_recv().is_err() {
-            tokio::task::yield_now().await;
-        }
-        let mut cap = Box::pin(f.call(SET_CAP, json!({"project_id":"P","cap":0})));
-        assert!(cap
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending());
-        tokio::time::advance(std::time::Duration::from_secs(10)).await;
-        assert!(cap
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending());
-        let mut health = Box::pin(f.handler.health());
-        assert!(health
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_ready());
-        for method in [LIST, "agent.fleet_identity", "enumerate"] {
-            let mut read = Box::pin(f.call(method, json!({})));
-            assert!(matches!(
-                read.as_mut().poll(&mut Context::from_waker(Waker::noop())),
-                Poll::Ready(HandlerOutcome::Response(_))
-            ));
-        }
-        tokio::time::advance(std::time::Duration::from_millis(4_001)).await;
-        let answer = cap.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        // Always release the real SQL mutex before checking the deadline, so
-        // a broken bound cannot strand a blocking worker at runtime shutdown.
-        release_tx.send(()).unwrap();
-        sql.await.unwrap();
-        assert!(
-            matches!(answer, Poll::Ready(HandlerOutcome::Error { ref code, .. }) if code == "unavailable"),
-            "{answer:?}"
-        );
-        drop(cap);
-        drop(health);
-        while f.handler.confirmation_slot.lock().unwrap().is_some() {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(
-            f.store().project_hire_cap("P").unwrap().cap,
-            if hold_writer { 10 } else { 0 }
-        );
-        assert!(f.handler.writer.try_lock().is_ok());
-    }
-}
-
 #[test]
 fn manifest_declares_permissions_and_all_local_management_operations() {
     let manifest = crate::manifest();
@@ -820,10 +597,6 @@ fn manifest_declares_permissions_and_all_local_management_operations() {
             AUDIT,
             subc_protocol::manifest::ManagementOperationKind::Query,
         ),
-        (
-            SET_CAP,
-            subc_protocol::manifest::ManagementOperationKind::Mutate,
-        ),
     ] {
         assert_eq!(
             operations.iter().find(|op| op.name == name).unwrap().kind,
@@ -832,41 +605,15 @@ fn manifest_declares_permissions_and_all_local_management_operations() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn hire_cap_cancelled_or_expired_confirmation_never_writes() {
-    struct Waiting;
-    #[async_trait]
-    impl OperatorConfirmer for Waiting {
-        async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
-            std::future::pending().await
-        }
-    }
-    for closed in [true, false] {
-        let mut f = Fixture::new(Ok(()));
-        f.handler.operator_confirmer = Arc::new(Waiting);
-        let request = f.call(SET_CAP, json!({"project_id":"P","cap":0}));
-        let mut request = std::pin::pin!(request);
-        assert!(request
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending());
-        assert_eq!(f.store().project_hire_cap("P").unwrap().cap, 10);
-        if closed {
-            use subc_client_rs::ModuleHandler;
-            f.handler
-                .on_route_gone(&subc_client_rs::RouteHandle::detached(ROUTE.0, ROUTE.1))
-                .await;
-        } else {
-            tokio::time::advance(OPERATOR_BOUND + std::time::Duration::from_millis(1)).await;
-        }
-        let Poll::Ready(outcome) = request
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-        else {
-            panic!("confirmation did not cancel or expire at its bound");
-        };
-        assert_eq!(error(outcome)["code"], "operator_declined");
-        assert_eq!(f.store().project_hire_cap("P").unwrap().cap, 10);
-        assert!(f.handler.confirmation_slot.lock().unwrap().is_none());
-    }
+#[tokio::test]
+async fn removed_hiring_cap_is_not_a_management_operation() {
+    let f = Fixture::new(Ok(()));
+    assert_eq!(
+        error(
+            f.call("agent.set_hire_cap", json!({"project_id":"P","cap":0}))
+                .await
+        )["code"],
+        "unknown_method"
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
 }

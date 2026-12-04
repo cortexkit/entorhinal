@@ -1,11 +1,9 @@
-//! Local permission inventory, audit reads and operator-only hire limits.
+//! Local permission inventory and audit reads.
 //! None of these operations contact Cingulate. Revocation gives the shared
 //! writer a short deadline; permission reads never join its queue.
 
-use super::agent_ops::{ConfirmationGuard, OperatorConfirmError};
-use super::shared_write::OPERATOR_BOUND;
 use super::{encode_result, HandlerError, ProjectsHandler, RouteKey};
-use entorhinal_core::agent::consent::{GrantClass, StandingGrant};
+use entorhinal_core::agent::consent::StandingGrant;
 use entorhinal_core::RegistryStore;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -16,9 +14,7 @@ pub(super) const CAPABILITY: &str = "permissions/v1";
 pub(super) const LIST: &str = "permissions.list";
 pub(super) const REVOKE: &str = "permissions.revoke";
 pub(super) const AUDIT: &str = "agent.audit_list";
-pub(super) const SET_CAP: &str = "agent.set_hire_cap";
 const REVOKE_BOUND: std::time::Duration = std::time::Duration::from_secs(4);
-const CAP_WRITE_BOUND: std::time::Duration = std::time::Duration::from_secs(4);
 
 fn revoke_unavailable() -> HandlerError {
     HandlerError::new(
@@ -58,24 +54,19 @@ fn revoke_on_store(
 pub(super) fn admit(method: &str, principal: Option<&Principal>) -> Result<(), HandlerError> {
     let (module, code, message) = match method {
         LIST | REVOKE => (
-            Some("cingulate"),
+            "cingulate",
             "permissions_operator_required",
             "permissions operations need reserved:cingulate or the local operator's direct route",
         ),
         AUDIT => (
-            Some("callosum"),
+            "callosum",
             "audit_operator_required",
             "agent.audit_list needs reserved:callosum or the local operator's direct route",
-        ),
-        SET_CAP => (
-            None,
-            "direct_caller_required",
-            "hire caps require the local operator's direct route",
         ),
         _ => return Ok(()),
     };
     if matches!(principal, Some(Principal::Direct))
-        || matches!(principal, Some(Principal::Reserved { module_id }) if Some(module_id.as_str()) == module)
+        || matches!(principal, Some(Principal::Reserved { module_id }) if module_id == module)
     {
         return Ok(());
     }
@@ -99,12 +90,6 @@ struct AuditRequest {
     limit: Option<i64>,
     cursor: Option<String>,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CapRequest {
-    project_id: String,
-    cap: i64,
-}
 
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, HandlerError> {
     serde_json::from_value(params).map_err(|e| HandlerError::new("invalid_request", e.to_string()))
@@ -115,7 +100,7 @@ fn live(
     grant: &StandingGrant,
 ) -> Result<bool, entorhinal_core::RegistryError> {
     Ok(store
-        .covering_consent_grant(&grant.holder_agent_id, grant.class.clone(), &grant.scope_id)?
+        .covering_consent_grant(&grant.holder_agent_id, grant.class, &grant.scope_id)?
         .is_some())
 }
 
@@ -147,45 +132,18 @@ impl ProjectsHandler {
                 if !holder_live {
                     continue;
                 }
-                let (scope, subject, action) = match grant.class {
-                    GrantClass::RegisterProject | GrantClass::CreateHead => {
-                        let Some(workspace) = subjects
-                            .workspaces
-                            .iter()
-                            .find(|w| w.workspace_id == grant.scope_id)
-                        else {
-                            continue;
-                        };
-                        if grant.class == GrantClass::RegisterProject {
-                            (
-                                "workspace_projects",
-                                &workspace.name,
-                                "register projects in workspace",
-                            )
-                        } else {
-                            (
-                                "workspace_heads",
-                                &workspace.name,
-                                "create project heads in workspace",
-                            )
-                        }
-                    }
-                    GrantClass::Hire => {
-                        let Some(project) = subjects
-                            .projects
-                            .iter()
-                            .find(|p| p.project_id == grant.scope_id)
-                        else {
-                            continue;
-                        };
-                        ("project_hires", &project.name, "hire agents in project")
-                    }
+                let Some(workspace) = subjects
+                    .workspaces
+                    .iter()
+                    .find(|w| w.workspace_id == grant.scope_id)
+                else {
+                    continue;
                 };
                 rows.push(json!({
                     "id":grant.id, "agent_id":grant.holder_agent_id,
                     "holder":{"kind":"agent","agent_id":grant.holder_agent_id},
-                    "module":super::MODULE_ID, "subject_label":subject,
-                    "scope":scope, "scope_label":format!("{action} {subject:?}"),
+                    "module":super::MODULE_ID, "subject_label":workspace.name,
+                    "scope":"workspace_projects", "scope_label":format!("register projects in workspace {:?}", workspace.name),
                     "granted_at_ms":grant.granted_at_ms, "card_ref":grant.card_ref,
                 }));
             }
@@ -257,79 +215,6 @@ impl ProjectsHandler {
             s.agent_audit_page(request.since_ms, request.limit, request.cursor.as_deref())
         })?;
         encode_result(page)
-    }
-
-    pub(super) async fn set_hire_cap(
-        &self,
-        params: Value,
-        key: RouteKey,
-        received: Instant,
-    ) -> Result<Vec<u8>, HandlerError> {
-        let admission = self.admission_for(key);
-        admit(SET_CAP, admission.principal.as_ref())?;
-        super::refuse_flow_write(SET_CAP, admission.flow_id.as_deref())?;
-        let request: CapRequest = parse(params)?;
-        if request.cap < 0 {
-            return Err(HandlerError::new(
-                "invalid_request",
-                "hire cap must be non-negative",
-            ));
-        }
-        let project = self
-            .with_store(|s| s.enumerate(None))?
-            .projects
-            .into_iter()
-            .find(|p| p.project_id == request.project_id)
-            .ok_or_else(|| HandlerError::new("not_found", "unknown project"))?;
-        let summary = format!(
-            "set hire cap for project {:?} ({:?}) to {}",
-            project.name, project.project_id, request.cap
-        );
-        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
-        if !self.route_admissions().contains_key(&key) {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, key)) => {
-                result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
-            }
-        }
-        if Instant::now() >= received + OPERATOR_BOUND || *guard.cancelled.borrow() {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        // Confirmation may take minutes; bound the local SQL phase separately,
-        // without extending the receipt-relative operator deadline.
-        let deadline = (Instant::now() + CAP_WRITE_BOUND).min(received + OPERATOR_BOUND);
-        let unavailable = || {
-            HandlerError::new(
-                "unavailable",
-                "a shared write is in progress; retry setting the hire cap",
-            )
-        };
-        let writer = tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(deadline, self.writer.clone().lock_owned()) => result.map_err(|_| unavailable())?,
-        };
-        if Instant::now() >= deadline || *guard.cancelled.borrow() {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        let store = self.with_store(|s| Ok(s.clone()))?;
-        let sql = tokio::task::spawn_blocking(move || {
-            // Keep confirmation exclusion until SQL finishes, even if the
-            // caller times out or disconnects while the worker is running.
-            let (_writer, _confirmation) = (writer, guard);
-            #[cfg(test)]
-            tokio::task::block_in_place(|| {});
-            store.set_project_hire_cap(&request.project_id, request.cap)?;
-            encode_result(json!({"project_id":request.project_id,"cap":request.cap}))
-        });
-        timeout_at(deadline, sql)
-            .await
-            .map_err(|_| unavailable())?
-            .map_err(|error| HandlerError::new("storage_error", error.to_string()))?
     }
 }
 

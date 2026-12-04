@@ -3,7 +3,7 @@ use crate::{
     fake_cingulate::{Effect, FakeCingulate},
     tool_provider::tests::{error_code, module_result as result, tool_result, Fixture},
 };
-use entorhinal_core::{agent::consent::ConsentWrite, AssignWorkspaceRequest};
+use entorhinal_core::agent::consent::ConsentWrite;
 use std::sync::Arc;
 use subc_protocol::Principal;
 
@@ -22,8 +22,32 @@ fn fixture(role: usize) -> (Fixture, FakeCingulate) {
 fn store(f: &Fixture) -> RegistryStore {
     f.handler.with_store(|s| Ok(s.clone())).unwrap()
 }
-fn hire(key: &str, name: &str) -> Value {
-    json!({"request_key":key,"name":name,"tag":"worker","labels":["build"]})
+fn workspace(key: &str, name: &str) -> Value {
+    json!({"request_key":key,"workspace_id":key,"name":name})
+}
+
+fn register(f: &Fixture, key: &str, name: &str) -> Value {
+    let dir = f.root.join(key);
+    std::fs::create_dir_all(&dir).unwrap();
+    json!({"request_key":key,"workspace_id":"W","name":name,"dir":dir})
+}
+
+fn create_hire(f: &Fixture, key: &str, name: &str, tag: &str, labels: &[String]) -> String {
+    let store = store(f);
+    let reply: Value = serde_json::from_slice(&store.agent_mutation("agent.create", json!({
+        "role":"hiree","project_id":"P","supervisor_agent_id":f.agents[2],"name":name,"tag":tag,"request_key":key
+    }), 100).unwrap()).unwrap();
+    let id = reply["result"]["agent"]["agent_id"].as_str().unwrap();
+    if !labels.is_empty() {
+        store
+            .agent_mutation(
+                "agent.set_labels",
+                json!({"agent_id":id,"labels":labels,"request_key":format!("labels-{key}")}),
+                100,
+            )
+            .unwrap();
+    }
+    id.into()
 }
 fn sql(f: &Fixture, query: &str) {
     rusqlite::Connection::open(f.root.join("store.db"))
@@ -93,28 +117,18 @@ async fn management(
 
 #[tokio::test]
 async fn permissions_revocation_and_audit_verify_rebuild_acceptance() {
-    struct Confirm;
-    #[async_trait::async_trait]
-    impl crate::agent_ops::OperatorConfirmer for Confirm {
-        async fn confirm_operator(
-            &self,
-            _: &str,
-            _: crate::RouteKey,
-        ) -> Result<(), crate::agent_ops::OperatorConfirmError> {
-            Ok(())
-        }
-    }
-    let (mut f, fake) = fixture(2);
-    f.handler.operator_confirmer = Arc::new(Confirm);
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
-    let first = tool_result(f.call("agents_hire", hire("first", "First")).await);
-    let id = first["agent"]["agent_id"].as_str().unwrap();
+    let (f, fake) = fixture(0);
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    tool_result(
+        f.call("projects_register", register(&f, "first", "First"))
+            .await,
+    );
     let cingulate = crate::tests::reserved("cingulate");
     let listed =
         result(management(&f, cingulate.clone(), crate::permissions::LIST, json!({})).await);
     let grant = listed["grants"][0]["id"].as_str().unwrap();
-    assert_eq!(listed["grants"][0]["scope"], "project_hires");
-    assert_eq!(listed["grants"][0]["subject_label"], "Project");
+    assert_eq!(listed["grants"][0]["scope"], "workspace_projects");
+    assert_eq!(listed["grants"][0]["subject_label"], "W");
     let before = f.counts();
     assert_eq!(
         error_code(
@@ -129,7 +143,10 @@ async fn permissions_revocation_and_audit_verify_rebuild_acceptance() {
         "permissions_operator_required"
     );
     assert_eq!(f.counts(), before);
-    tool_result(f.call("agents_hire", hire("second", "Second")).await);
+    tool_result(
+        f.call("projects_register", register(&f, "second", "Second"))
+            .await,
+    );
     assert_eq!(fake.card_count(), 1);
     assert_eq!(
         result(
@@ -160,37 +177,15 @@ async fn permissions_revocation_and_audit_verify_rebuild_acceptance() {
         json!({"grants":[]})
     );
     fake.script("consent.await", Effect::Answer("approve_once"));
-    tool_result(f.call("agents_hire", hire("third", "Third")).await);
+    tool_result(
+        f.call("projects_register", register(&f, "third", "Third"))
+            .await,
+    );
     assert_eq!(
         fake.card_count(),
         2,
-        "revoked grant cannot cover the next hire"
+        "revoked grant cannot cover the next project"
     );
-    tool_result(
-        f.call(
-            "agents_retire_hire",
-            json!({"agent_id":id,"request_key":"retire"}),
-        )
-        .await,
-    );
-    assert_eq!(
-        result(
-            management(
-                &f,
-                Principal::Direct,
-                crate::permissions::SET_CAP,
-                json!({"project_id":"P","cap":1})
-            )
-            .await
-        ),
-        json!({"project_id":"P","cap":1})
-    );
-    assert_eq!(store(&f).project_hire_cap("P").unwrap().live_hires, 3);
-    assert_eq!(
-        error_code(f.call("agents_hire", hire("lowered", "Blocked")).await),
-        "hire_cap_reached"
-    );
-    assert_eq!(fake.card_count(), 2, "lowered cap refuses before any card");
     let audit = result(
         management(
             &f,
@@ -200,19 +195,15 @@ async fn permissions_revocation_and_audit_verify_rebuild_acceptance() {
         )
         .await,
     );
-    assert_eq!(audit["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(audit["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(audit["rows"][0]["authorization"]["answer"], "approve_once");
     assert_eq!(
-        audit["rows"][0]["authorization"],
-        json!({"kind":"own_hire"})
-    );
-    assert_eq!(audit["rows"][1]["authorization"]["kind"], "card");
-    assert_eq!(
-        audit["rows"][2]["authorization"],
+        audit["rows"][1]["authorization"],
         json!({"kind":"grant","id":grant})
     );
     assert_eq!(
-        audit["rows"][3]["authorization"]["answer"],
-        "approve_always_project"
+        audit["rows"][2]["authorization"]["answer"],
+        "approve_always_workspace"
     );
     let changes = serde_json::to_value(store(&f).agent_changes(0, None).unwrap()).unwrap();
     let rows = f.counts();
@@ -303,71 +294,10 @@ async fn tool_result_limits_register_maximum_reply() {
     assert_write_reply_margin("projects_register", reply);
 }
 
-fn maximum_project(f: &Fixture) -> String {
-    use entorhinal_core::agent::limits::MAX_SCOPE_BYTES;
-    let id = "\0".repeat(MAX_SCOPE_BYTES);
-    store(f)
-        .register(entorhinal_core::RegisterRequest {
-            project_id: Some(id.clone()),
-            name: "Maximum identity project".into(),
-            workspace_id: Some("W".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    id
-}
-
-#[tokio::test]
-async fn tool_result_limits_head_maximum_reply() {
-    use entorhinal_core::agent::limits::*;
-    let (f, fake) = fixture(0);
-    let project = maximum_project(&f);
-    fake.script("consent.await", Effect::Answer("approve_once"));
-    let reply = tool_result(f.call("agents_create_head", json!({"project_id":project,"name":"🦊".repeat(MAX_NAME_SCALARS),"tag":"\0".repeat(MAX_TAG_BYTES),"request_key":"maximum-head"})).await);
-    assert!(reply["agent"].get("avatar").is_none());
-    assert_eq!(reply["agent"]["labels"], json!([]));
-    assert_eq!(reply["agent"]["workspace_id"], Value::Null);
-    assert_write_reply_margin("agents_create_head", reply);
-}
-
-#[tokio::test]
-async fn tool_result_limits_hire_maximum_reply() {
-    use entorhinal_core::agent::limits::*;
-    let (mut f, fake) = fixture(2);
-    let project = maximum_project(&f);
-    let body = store(&f).agent_mutation("agent.create", json!({"role":"head","project_id":project,"name":"Maximum head","tag":"head","request_key":"maximum-head"}), 100).unwrap();
-    f.agents[2] = serde_json::from_slice::<Value>(&body).unwrap()["result"]["agent"]["agent_id"]
-        .as_str()
-        .unwrap()
-        .into();
-    f.admit(Some(&f.stamp(2)));
-    let labels = [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16, 17, 18, 19, 20]
-        .into_iter()
-        .map(|code| {
-            format!(
-                "{}{}",
-                "\0".repeat(MAX_AGENT_LABEL_SCALARS - 1),
-                char::from_u32(code).unwrap()
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(labels.len(), MAX_AGENT_LABELS);
-    fake.script("consent.await", Effect::Answer("approve_once"));
-    let reply = tool_result(f.call("agents_hire", json!({"name":"🦊".repeat(MAX_NAME_SCALARS),"tag":"\0".repeat(MAX_TAG_BYTES),"labels":labels,"request_key":"maximum-hire"})).await);
-    assert!(reply["agent"].get("avatar").is_none());
-    assert_eq!(reply["agent"]["workspace_id"], Value::Null);
-    assert_write_reply_margin("agents_hire", reply);
-}
-
 #[tokio::test]
 async fn tool_result_limits_retire_maximum_reply() {
     let (f, fake) = fixture(2);
-    fake.script("consent.await", Effect::Answer("approve_once"));
-    let hired = tool_result(
-        f.call("agents_hire", hire("maximum-retire-hire", "Retire me"))
-            .await,
-    );
-    let id = hired["agent"]["agent_id"].as_str().unwrap();
+    let id = create_hire(&f, "maximum-retire-hire", "Retire me", "worker", &[]);
     assert_eq!(id.len(), 22);
     let reply = tool_result(
         f.call(
@@ -377,6 +307,7 @@ async fn tool_result_limits_retire_maximum_reply() {
         .await,
     );
     assert_write_reply_margin("agents_retire_hire", reply);
+    assert_eq!(fake.card_count(), 0);
 }
 
 #[tokio::test]
@@ -408,36 +339,6 @@ async fn tool_result_limits_inputs_refuse_before_consent_and_writes() {
             "invalid_request",
         ),
         (
-            0,
-            "agents_create_head",
-            json!({"project_id":"x".repeat(MAX_SCOPE_BYTES + 1),"name":"Head","tag":"head","request_key":"large"}),
-            "invalid_project_id",
-        ),
-        (
-            0,
-            "agents_create_head",
-            json!({"project_id":"P","name":"x".repeat(MAX_NAME_SCALARS + 1),"tag":"head","request_key":"large"}),
-            "invalid_name",
-        ),
-        (
-            2,
-            "agents_hire",
-            json!({"name":"Hire","tag":"x".repeat(MAX_TAG_BYTES + 1),"request_key":"large"}),
-            "invalid_tag",
-        ),
-        (
-            2,
-            "agents_hire",
-            json!({"name":"Hire","tag":"hire","labels":vec!["x";MAX_AGENT_LABELS + 1],"request_key":"large"}),
-            "invalid_labels",
-        ),
-        (
-            2,
-            "agents_hire",
-            json!({"name":"Hire","tag":"hire","labels":["x".repeat(MAX_AGENT_LABEL_SCALARS + 1)],"request_key":"large"}),
-            "invalid_labels",
-        ),
-        (
             2,
             "catalog_install",
             json!({"plan_id":"x".repeat(MAX_CATALOG_PLAN_ID_BYTES + 1)}),
@@ -467,33 +368,6 @@ async fn tool_result_limits_inputs_refuse_before_consent_and_writes() {
     );
     assert_eq!(fake.card_count(), 0);
     assert_eq!(f.counts(), before);
-    let (f, fake) = fixture(2);
-    let project_id = "p".repeat(MAX_SCOPE_BYTES + 1);
-    store(&f)
-        .register(entorhinal_core::RegisterRequest {
-            project_id: Some(project_id.clone()),
-            name: "Oversized inherited id".into(),
-            workspace_id: Some("W".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    rusqlite::Connection::open(f.root.join("store.db"))
-        .unwrap()
-        .execute(
-            "UPDATE agent SET project_id=?1 WHERE agent_id=?2",
-            rusqlite::params![project_id, f.agents[2]],
-        )
-        .unwrap();
-    let before = f.counts();
-    assert_eq!(
-        error_code(
-            f.call("agents_hire", hire("long-inherited-id", "Hire"))
-                .await
-        ),
-        "invalid_project_id"
-    );
-    assert_eq!(fake.card_count(), 0);
-    assert_eq!(f.counts(), before);
 }
 
 #[tokio::test]
@@ -501,9 +375,7 @@ async fn tool_result_limits_hire_pages_reach_end() {
     use cortexkit_role_tool_provider::result::{
         legacy_model_visible_bytes, MAX_MODEL_VISIBLE_BYTES,
     };
-    let (f, fake) = fixture(2);
-    store(&f).set_project_hire_cap("P", 121).unwrap();
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
+    let (f, _) = fixture(2);
     let labels = (0..16)
         .map(|i| {
             format!(
@@ -514,15 +386,15 @@ async fn tool_result_limits_hire_pages_reach_end() {
         })
         .collect::<Vec<_>>();
     let mut expected = Vec::new();
-    let mut largest_hire = 0;
     for i in 0..120 {
-        let reply = tool_result(f.call("agents_hire", json!({"request_key":format!("large-{i}"),"name":format!("{i:03}{}", "🦊".repeat(21)),"tag":"t".repeat(256),"labels":labels})).await);
-        let bytes = legacy_model_visible_bytes(&reply);
-        assert!(bytes <= MAX_MODEL_VISIBLE_BYTES);
-        largest_hire = largest_hire.max(bytes);
-        expected.push(reply["agent"]["agent_id"].as_str().unwrap().to_owned());
+        expected.push(create_hire(
+            &f,
+            &format!("large-{i}"),
+            &format!("{i:03}{}", "🦊".repeat(21)),
+            &"t".repeat(256),
+            &labels,
+        ));
     }
-    println!("agents_hire: {largest_hire} model-visible bytes");
     let mut arguments = json!({});
     let mut seen = Vec::new();
     let mut pages = 0;
@@ -569,13 +441,10 @@ async fn tool_result_limits_hire_pages_reach_end() {
 /// loaded every agent row.
 #[tokio::test]
 async fn hire_listing_loads_only_the_callers_hire_rows() {
-    let (f, fake) = fixture(2);
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
-    let mut expected = Vec::new();
-    for (key, name) in [("first", "First"), ("second", "Second")] {
-        let reply = tool_result(f.call("agents_hire", hire(key, name)).await);
-        expected.push(reply["agent"]["agent_id"].as_str().unwrap().to_owned());
-    }
+    let (f, _) = fixture(2);
+    let mut expected = [("first", "First"), ("second", "Second")]
+        .map(|(key, name)| create_hire(&f, key, name, "worker", &[]))
+        .to_vec();
     expected.sort();
     sql(
         &f,
@@ -597,39 +466,10 @@ async fn hire_listing_loads_only_the_callers_hire_rows() {
 }
 
 #[tokio::test]
-async fn hire_card_grant_cap_and_own_retirement_acceptance() {
+async fn heads_can_list_and_retire_their_own_hires_without_consent() {
     let (f, fake) = fixture(2);
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
-    let first = tool_result(f.call("agents_hire", hire("first", "Worker")).await);
-    let id = first["agent"]["agent_id"].as_str().unwrap();
-    let row = store(&f).agent_row(id).unwrap().unwrap();
-    assert_eq!(
-        row.supervisor_agent_id.as_deref(),
-        Some(f.agents[2].as_str())
-    );
-    assert_eq!(row.tag, "worker");
-    assert_eq!(row.labels, ["build"]);
-    assert_eq!(fake.card_count(), 1);
-    assert_eq!(fake.routes().0[0], f.stamp(2));
-    let grant = store(&f).consent_grants().unwrap().pop().unwrap();
-    let second = tool_result(f.call("agents_hire", hire("second", "Other")).await);
-    assert_ne!(second["agent"]["agent_id"], first["agent"]["agent_id"]);
-    assert_eq!(fake.card_count(), 1, "standing grant avoids a second card");
-    let audit = store(&f).agent_audit_page(None, None, None).unwrap().rows;
-    assert_eq!(audit.len(), 2);
-    assert_eq!(
-        audit[0].authorization,
-        Authorization::Grant { id: grant.id }
-    );
-    assert!(
-        matches!(audit[1].authorization, Authorization::Card { ref answer, .. } if answer == "approve_always_project")
-    );
-    store(&f).set_project_hire_cap("P", 2).unwrap();
-    let before = f.counts();
-    let refused = f.call("agents_hire", hire("cap", "Blocked")).await;
-    assert_eq!(error_code(refused), "hire_cap_reached");
-    assert_eq!(f.counts(), before);
-    assert_eq!(fake.card_count(), 1);
+    let id = create_hire(&f, "first", "Worker", "worker", &[]);
+    create_hire(&f, "second", "Other", "worker", &[]);
     let listed = tool_result(f.call("agents_list_hires", json!({})).await);
     assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
     let _retired = tool_result(
@@ -639,8 +479,8 @@ async fn hire_card_grant_cap_and_own_retirement_acceptance() {
         )
         .await,
     );
-    assert_eq!(store(&f).agent_row(id).unwrap().unwrap().status, "retired");
-    assert_eq!(fake.card_count(), 1);
+    assert_eq!(store(&f).agent_row(&id).unwrap().unwrap().status, "retired");
+    assert_eq!(fake.card_count(), 0);
     let audit = store(&f).agent_audit_page(None, None, None).unwrap().rows;
     assert_eq!(audit[0].authorization, Authorization::OwnHire);
     let changes = store(&f).agent_changes(0, None).unwrap().entries;
@@ -654,9 +494,9 @@ async fn hire_card_grant_cap_and_own_retirement_acceptance() {
 }
 
 #[tokio::test]
-async fn janitor_workspace_register_and_head_each_apply_only_the_named_write() {
+async fn janitor_workspace_and_register_each_apply_only_the_named_write() {
     let (f, fake) = fixture(0);
-    for _ in 0..3 {
+    for _ in 0..2 {
         fake.script("consent.await", Effect::Answer("approve_once"));
     }
     let workspace = tool_result(
@@ -669,27 +509,15 @@ async fn janitor_workspace_register_and_head_each_apply_only_the_named_write() {
     assert_eq!(workspace["workspaceId"], "New");
     std::fs::create_dir_all(f.root.join("new-project")).unwrap();
     let project = tool_result(f.call("projects_register", json!({"workspace_id":"New","name":"New project","dir":f.root.join("new-project"),"request_key":"register"})).await);
-    let project_id = project["projectId"].as_str().unwrap();
-    let head = tool_result(
-        f.call(
-            "agents_create_head",
-            json!({"project_id":project_id,"name":"New head","tag":"head","request_key":"head"}),
-        )
-        .await,
-    );
-    let head = store(&f)
-        .agent_row(head["agent"]["agent_id"].as_str().unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(head.project_id.as_deref(), Some(project_id));
-    assert_eq!(fake.card_count(), 3);
+    assert_eq!(project["workspaceId"], "New");
+    assert_eq!(fake.card_count(), 2);
     assert_eq!(
         store(&f)
             .agent_audit_page(None, None, None)
             .unwrap()
             .rows
             .len(),
-        3
+        2
     );
     assert!(store(&f).verify().unwrap().ok);
     store(&f).rebuild().unwrap();
@@ -704,7 +532,7 @@ async fn janitor_workspace_register_and_head_each_apply_only_the_named_write() {
         ),
         "workspace_exists"
     );
-    assert_eq!(fake.card_count(), 3);
+    assert_eq!(fake.card_count(), 2);
 }
 
 #[tokio::test]
@@ -740,16 +568,6 @@ async fn validation_refusals_raise_no_cards_or_request_rows() {
     let after_register = f.counts();
     assert_eq!(error_code(f.call("projects_register", json!({"workspace_id":"W","name":"Renamed","dir":f.root.join("owned"),"request_key":"taken-dir"})).await), "project_exists");
     assert_eq!(f.counts(), after_register);
-    assert_eq!(
-        error_code(
-            f.call(
-                "agents_create_head",
-                json!({"project_id":"P","name":"Duplicate","tag":"head","request_key":"head"})
-            )
-            .await
-        ),
-        "agent_project_taken"
-    );
     assert_eq!(fake.card_count(), 0);
     assert_eq!(&f.counts()[2..], &before[2..]);
     f.admit(Some(&f.stamp(2)));
@@ -763,45 +581,59 @@ async fn validation_refusals_raise_no_cards_or_request_rows() {
         ),
         "not_your_hire"
     );
-    store(&f).set_project_hire_cap("P", 0).unwrap();
-    assert_eq!(
-        error_code(f.call("agents_hire", hire("zero", "Worker")).await),
-        "hire_cap_reached"
-    );
     assert_eq!(fake.card_count(), 0);
 }
 
 #[tokio::test]
 async fn deny_expiry_and_pending_retry_are_terminal_and_apply_once() {
-    let (f, fake) = fixture(2);
+    let (f, fake) = fixture(0);
     fake.script("consent.await", Effect::Answer("deny"));
     assert_eq!(
-        error_code(f.call("agents_hire", hire("deny", "Denied")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("deny", "Denied"))
+                .await
+        ),
         "consent_declined"
     );
     assert_eq!(
-        request(&f, "agents_hire", "deny", 2).state,
+        request(&f, "projects_create_workspace", "deny", 0).state,
         RequestState::Refused
     );
     assert_eq!(
-        error_code(f.call("agents_hire", hire("pending", "Worker")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("pending", "Worker"))
+                .await
+        ),
         "consent_pending"
     );
-    let row = request(&f, "agents_hire", "pending", 2);
+    let row = request(&f, "projects_create_workspace", "pending", 0);
     fake.answer(row.elicitation_id.as_deref().unwrap(), "approve_once");
-    let first = tool_result(f.call("agents_hire", hire("pending", "Worker")).await);
+    let first = tool_result(
+        f.call("projects_create_workspace", workspace("pending", "Worker"))
+            .await,
+    );
     assert_eq!(
-        tool_result(f.call("agents_hire", hire("pending", "Worker")).await),
+        tool_result(
+            f.call("projects_create_workspace", workspace("pending", "Worker"))
+                .await
+        ),
         first
     );
-    assert_eq!(store(&f).project_hire_cap("P").unwrap().live_hires, 2);
+    assert_eq!(first["workspaceId"], "pending");
+    assert_eq!(f.counts()[3], 2, "retry must not append another audit row");
     assert_eq!(
-        error_code(f.call("agents_hire", hire("expiry", "Expired")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("expiry", "Expired"))
+                .await
+        ),
         "consent_pending"
     );
     fake.set_now(700_100);
     assert_eq!(
-        error_code(f.call("agents_hire", hire("expiry", "Expired")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("expiry", "Expired"))
+                .await
+        ),
         "consent_expired"
     );
     let audit = store(&f).agent_audit_page(None, None, None).unwrap().rows;
@@ -811,29 +643,37 @@ async fn deny_expiry_and_pending_retry_are_terminal_and_apply_once() {
 
 #[tokio::test]
 async fn request_conflict_and_crash_after_commit_replay_do_not_remint_revoked_grant() {
-    let (mut f, fake) = fixture(2);
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
-    let original = tool_result(f.call("agents_hire", hire("key", "Worker")).await);
+    let (mut f, fake) = fixture(0);
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    let original = tool_result(
+        f.call("projects_register", register(&f, "key", "Worker"))
+            .await,
+    );
     let grant = store(&f).consent_grants().unwrap()[0].id.clone();
     store(&f)
         .consent_transaction(|tx| tx.revoke_grant(&grant, 200))
         .unwrap();
-    store(&f).set_project_hire_cap("P", 0).unwrap();
     let before = f.counts();
     let calls = fake.calls().len();
     let descriptor = f.descriptor.clone();
     f.handler.store.lock().unwrap().take();
     *f.handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
     f.handler.consent_coordinator = crate::consent::ConsentCoordinator::default();
-    let mut stamp = f.stamp(2);
+    let mut stamp = f.stamp(0);
     stamp.scope_epoch = 99;
     f.admit(Some(&stamp));
     assert_eq!(
-        tool_result(f.call("agents_hire", hire("key", "Worker")).await),
+        tool_result(
+            f.call("projects_register", register(&f, "key", "Worker"))
+                .await
+        ),
         original
     );
     assert_eq!(
-        error_code(f.call("agents_hire", hire("key", "Changed")).await),
+        error_code(
+            f.call("projects_register", register(&f, "key", "Changed"))
+                .await
+        ),
         "request_key_conflict"
     );
     assert_eq!(f.counts(), before);
@@ -843,49 +683,53 @@ async fn request_conflict_and_crash_after_commit_replay_do_not_remint_revoked_gr
         Some(200)
     );
     // A changed body conflicts before any target validation, even while awaiting.
-    store(&f).set_project_hire_cap("P", 10).unwrap();
     assert_eq!(
-        error_code(f.call("agents_hire", hire("awaiting", "Later")).await),
+        error_code(
+            f.call("projects_register", register(&f, "awaiting", "Later"))
+                .await
+        ),
         "consent_pending"
     );
     assert_eq!(
-        error_code(f.call("agents_hire", hire("awaiting", "Other")).await),
+        error_code(
+            f.call("projects_register", register(&f, "awaiting", "Other"))
+                .await
+        ),
         "request_key_conflict"
     );
 }
 
 #[tokio::test]
-async fn detached_approval_keeps_its_original_placement_after_restart() {
-    let (mut f, fake) = fixture(2);
+async fn detached_approval_refuses_changed_workspace_label_after_restart() {
+    let (mut f, fake) = fixture(0);
     assert_eq!(
-        error_code(f.call("agents_hire", hire("move", "Worker")).await),
+        error_code(
+            f.call("projects_register", register(&f, "move", "Worker"))
+                .await
+        ),
         "consent_pending"
     );
-    let row = request(&f, "agents_hire", "move", 2);
+    let row = request(&f, "projects_register", "move", 0);
     fake.answer(row.elicitation_id.as_deref().unwrap(), "approve_once");
-    store(&f)
-        .with_principal("relay")
-        .assign_workspace_at(
-            AssignWorkspaceRequest {
-                project_id: "P".into(),
-                workspace_id: "Other".into(),
-                ..Default::default()
-            },
-            100,
-        )
-        .unwrap();
+    sql(
+        &f,
+        "UPDATE workspace SET name='Renamed' WHERE workspace_id='W'",
+    );
     f.handler.store.lock().unwrap().take();
     *f.handler.store.lock().unwrap() = Some(RegistryStore::open(&f.descriptor).unwrap());
     f.handler.consent_coordinator = crate::consent::ConsentCoordinator::default();
     assert_eq!(
-        error_code(f.call("agents_hire", hire("move", "Worker")).await),
+        error_code(
+            f.call("projects_register", register(&f, "move", "Worker"))
+                .await
+        ),
         "consent_stale"
     );
     assert_eq!(
-        request(&f, "agents_hire", "move", 2).state,
+        request(&f, "projects_register", "move", 0).state,
         RequestState::Refused
     );
-    assert_eq!(store(&f).project_hire_cap("P").unwrap().live_hires, 1);
+    assert_eq!(store(&f).enumerate(None).unwrap().projects.len(), 1);
     assert_eq!(fake.card_count(), 1);
     assert_eq!(
         store(&f).agent_audit_page(None, None, None).unwrap().rows[0].outcome["error"]["code"],
@@ -894,7 +738,7 @@ async fn detached_approval_keeps_its_original_placement_after_restart() {
 }
 
 #[tokio::test]
-async fn commit_rechecks_caller_role_liveness_cap_grant_and_own_hire() {
+async fn commit_rechecks_head_role_liveness_and_own_hire() {
     for (mutation, expected) in [
         (
             "UPDATE agent SET role='hiree' WHERE role='head'",
@@ -904,30 +748,18 @@ async fn commit_rechecks_caller_role_liveness_cap_grant_and_own_hire() {
             "UPDATE agent SET terminal_reason='retired',terminal_at_ms=100 WHERE role='head'",
             "gone",
         ),
-        (
-            "INSERT INTO project_hire_cap(project_id,cap) VALUES('P',0)",
-            "hire_cap_reached",
-        ),
     ] {
         let (f, _) = fixture(2);
+        let id = create_hire(&f, "first", "Worker", "worker", &[]);
         let plan = store(&f)
             .precheck_consent_write(
                 &f.agents[2],
-                "agents_hire",
-                json!({"name":"Worker","tag":"worker","labels":[]}),
+                "agents_retire_hire",
+                json!({"agent_id":id}),
                 100,
             )
             .unwrap();
-        let commit = approved_commit(
-            &f,
-            &plan,
-            "commit",
-            2,
-            Authorization::Card {
-                id: "card".into(),
-                answer: "approve_once".into(),
-            },
-        );
+        let commit = approved_commit(&f, &plan, "commit", 2, Authorization::OwnHire);
         sql(&f, mutation);
         let before = f.counts();
         let error = f
@@ -943,50 +775,6 @@ async fn commit_rechecks_caller_role_liveness_cap_grant_and_own_hire() {
         assert_eq!(f.counts(), before);
     }
     let (f, _) = fixture(2);
-    let plan = store(&f)
-        .precheck_consent_write(
-            &f.agents[2],
-            "agents_hire",
-            json!({"name":"Worker","tag":"worker","labels":[]}),
-            100,
-        )
-        .unwrap();
-    let grant = StandingGrant {
-        id: "standing".into(),
-        holder_agent_id: f.agents[2].clone(),
-        class: plan.grant_class.clone().unwrap(),
-        scope_id: "P".into(),
-        granted_at_ms: 100,
-        card_ref: "card".into(),
-        revoked_at_ms: None,
-    };
-    store(&f)
-        .consent_transaction(|tx| tx.put_grant(&grant))
-        .unwrap();
-    let commit = approved_commit(
-        &f,
-        &plan,
-        "grant",
-        2,
-        Authorization::Grant {
-            id: grant.id.clone(),
-        },
-    );
-    store(&f)
-        .consent_transaction(|tx| tx.revoke_grant(&grant.id, 200))
-        .unwrap();
-    assert_eq!(
-        f.handler
-            .consent_write_wait(
-                plan,
-                commit,
-                Instant::now() + crate::consent_client::CALL_BUDGET
-            )
-            .await
-            .unwrap_err()
-            .code,
-        "consent_stale"
-    );
     sql(
         &f,
         &format!(
@@ -1030,12 +818,15 @@ async fn commit_rechecks_caller_role_liveness_cap_grant_and_own_hire() {
 
 #[tokio::test]
 async fn audit_failure_rolls_back_mutation_journal_grant_and_terminal_then_retry_applies() {
-    let (f, fake) = fixture(2);
+    let (f, fake) = fixture(0);
     let before = f.counts();
     sql(&f,"CREATE TRIGGER fail_audit BEFORE INSERT ON agent_audit BEGIN SELECT RAISE(ABORT,'audit failure'); END;");
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
     assert_eq!(
-        error_code(f.call("agents_hire", hire("atomic", "Worker")).await),
+        error_code(
+            f.call("projects_register", register(&f, "atomic", "Worker"))
+                .await
+        ),
         "storage_error"
     );
     let after = f.counts();
@@ -1043,39 +834,55 @@ async fn audit_failure_rolls_back_mutation_journal_grant_and_terminal_then_retry
     assert_eq!(after[1], before[1]);
     assert_eq!(after[3..], before[3..]);
     assert_eq!(
-        request(&f, "agents_hire", "atomic", 2).state,
+        request(&f, "projects_register", "atomic", 0).state,
         RequestState::Awaiting
     );
     sql(&f, "DROP TRIGGER fail_audit;");
-    let first = tool_result(f.call("agents_hire", hire("atomic", "Worker")).await);
+    let first = tool_result(
+        f.call("projects_register", register(&f, "atomic", "Worker"))
+            .await,
+    );
     assert_eq!(
-        tool_result(f.call("agents_hire", hire("atomic", "Worker")).await),
+        tool_result(
+            f.call("projects_register", register(&f, "atomic", "Worker"))
+                .await
+        ),
         first
     );
     assert_eq!(f.counts()[3..], [1, 1]);
+    assert_eq!(store(&f).enumerate(None).unwrap().projects.len(), 2);
     assert_eq!(fake.card_count(), 1);
 }
 
 #[tokio::test]
 async fn same_key_concurrency_uses_one_card_and_a_single_terminal_commit() {
-    let (f, fake) = fixture(2);
+    let (f, fake) = fixture(0);
     fake.script("consent.await", Effect::Hang);
-    let mut first = Box::pin(f.call("agents_hire", hire("concurrent", "Worker")));
+    let mut first = Box::pin(f.call(
+        "projects_create_workspace",
+        workspace("concurrent", "Worker"),
+    ));
     loop {
         tokio::select! {
             _ = &mut first => panic!("first call must remain held"),
             _ = tokio::task::yield_now() => {
-                let identity = entorhinal_core::agent::consent::RequestIdentity { agent_id: f.agents[2].clone(), tool: "agents_hire".into(), request_key: "concurrent".into() };
+                let identity = entorhinal_core::agent::consent::RequestIdentity { agent_id: f.agents[0].clone(), tool: "projects_create_workspace".into(), request_key: "concurrent".into() };
                 if store(&f).consent_request(&identity).unwrap().is_some_and(|r| r.elicitation_id.is_some()) { break; }
             }
         }
     }
     assert_eq!(
-        error_code(f.call("agents_hire", hire("concurrent", "Worker")).await),
+        error_code(
+            f.call(
+                "projects_create_workspace",
+                workspace("concurrent", "Worker")
+            )
+            .await
+        ),
         "consent_pending"
     );
     assert_eq!(fake.card_count(), 1);
-    let row = request(&f, "agents_hire", "concurrent", 2);
+    let row = request(&f, "projects_create_workspace", "concurrent", 0);
     fake.answer(row.elicitation_id.as_deref().unwrap(), "approve_once");
     drop(first);
     // Cancelling a held call releases its volatile lease, not its durable request.
@@ -1085,22 +892,23 @@ async fn same_key_concurrency_uses_one_card_and_a_single_terminal_commit() {
     restarted.consent_connector = Arc::new(fake.clone());
     restarted
         .route_admissions()
-        .insert((80, 2), f.handler.admission_for((80, 2)));
-    let body = json!({"name":"agents_hire","arguments":hire("concurrent","Worker")});
+        .insert((80, 0), f.handler.admission_for((80, 0)));
+    let body =
+        json!({"name":"projects_create_workspace","arguments":workspace("concurrent","Worker")});
     let reply = restarted
-        .handle_served_request(&serde_json::to_vec(&body).unwrap(), (80, 2))
+        .handle_served_request(&serde_json::to_vec(&body).unwrap(), (80, 0))
         .await;
     tool_result(reply);
     assert_eq!(f.counts()[3], 1);
     assert_eq!(fake.card_count(), 1);
 }
 
-/// A hire card can stay pending for minutes. The call must hold no store
+/// A consent card can stay pending for minutes. The call must hold no store
 /// handle while it waits: once the module closes its store, the file is free
 /// for another writer to open, and the abandoned call writes nothing.
 #[tokio::test(start_paused = true)]
-async fn hire_card_wait_holds_no_store_handle() {
-    let (f, fake) = fixture(2);
+async fn consent_card_wait_holds_no_store_handle() {
+    let (f, fake) = fixture(0);
     let awaiting = Arc::new(tokio::sync::Notify::new());
     fake.script("consent.await", Effect::SignalAndHang(awaiting.clone()));
     let (committed, writing) = tokio::sync::oneshot::channel();
@@ -1112,14 +920,17 @@ async fn hire_card_wait_holds_no_store_handle() {
     });
     let mut call = Box::pin(crate::consent::AFTER_ELICITATION_COMMIT.scope(
         std::cell::RefCell::new(Some(after_commit)),
-        f.call("agents_hire", hire("held-card", "Worker")),
+        f.call(
+            "projects_create_workspace",
+            workspace("held-card", "Worker"),
+        ),
     ));
     tokio::select! {
         result = writing => result.expect("the SQL worker must record the card"),
         _ = awaiting.notified() => panic!("consent await started before the SQL worker returned"),
         _ = &mut call => panic!("the call must wait for its card"),
     }
-    assert!(request(&f, "agents_hire", "held-card", 2)
+    assert!(request(&f, "projects_create_workspace", "held-card", 0)
         .elicitation_id
         .is_some());
 
@@ -1191,34 +1002,32 @@ async fn workspace_writer_refuses_duplicates_and_round_trips_journal() {
 }
 
 #[tokio::test]
-async fn request_namespaces_and_grant_classes_do_not_cross_authorize() {
+async fn request_namespaces_and_registration_grants_do_not_authorize_workspace_creation() {
     let (f, fake) = fixture(0);
     fake.script("consent.await", Effect::Answer("approve_always_workspace"));
-    std::fs::create_dir_all(f.root.join("registered")).unwrap();
-    let project = tool_result(f.call("projects_register", json!({"workspace_id":"W","name":"Registered","dir":f.root.join("registered"),"request_key":"same"})).await);
-    assert_eq!(error_code(f.call("agents_create_head",json!({"project_id":project["projectId"],"name":"Fresh head","tag":"head","request_key":"same"})).await),"consent_pending");
-    assert_eq!(
-        fake.card_count(),
-        2,
-        "register_project permission must not authorize create_head"
-    );
-    f.admit(Some(&f.stamp(2)));
-    assert_eq!(
-        error_code(f.call("agents_hire", hire("same", "Worker")).await),
-        "consent_pending"
-    );
-    assert_eq!(
-        fake.card_count(),
-        3,
-        "another caller and tool own an independent key"
+    tool_result(
+        f.call("projects_register", register(&f, "same", "Registered"))
+            .await,
     );
     assert_eq!(
         error_code(
             f.call(
-                "agents_hire",
-                json!({"request_key":"same","name":42,"tag":"worker"})
+                "projects_create_workspace",
+                workspace("same", "New workspace")
             )
             .await
+        ),
+        "consent_pending"
+    );
+    assert_eq!(
+        fake.card_count(),
+        2,
+        "a registration grant cannot authorize a workspace creation"
+    );
+    assert_eq!(
+        error_code(
+            f.call("projects_create_workspace", workspace("same", "Changed"))
+                .await
         ),
         "request_key_conflict"
     );
@@ -1226,72 +1035,70 @@ async fn request_namespaces_and_grant_classes_do_not_cross_authorize() {
     store(&f)
         .consent_transaction(|tx| tx.revoke_grant(&grant, 200))
         .unwrap();
-    f.admit(Some(&f.stamp(0)));
-    std::fs::create_dir_all(f.root.join("next")).unwrap();
-    assert_eq!(error_code(f.call("projects_register",json!({"workspace_id":"W","name":"Next","dir":f.root.join("next"),"request_key":"next"})).await),"consent_pending");
-    assert_eq!(fake.card_count(), 4, "revocation requires a new card");
-}
-
-#[tokio::test]
-async fn default_cap_refuses_the_eleventh_live_hire_even_with_a_grant() {
-    let (f, fake) = fixture(2);
-    fake.script("consent.await", Effect::Answer("approve_always_project"));
-    for index in 0..9 {
-        tool_result(
-            f.call(
-                "agents_hire",
-                hire(&format!("key{index}"), &format!("Worker{index}")),
-            )
-            .await,
-        );
-    }
-    assert_eq!(store(&f).project_hire_cap("P").unwrap().live_hires, 10);
-    let before = f.counts();
-    let outcome = f.call("agents_hire", hire("eleventh", "Overflow")).await;
-    match outcome {
-        crate::HandlerOutcome::ErrorWithDetail { code, detail, .. } => {
-            assert_eq!(code, "hire_cap_reached");
-            assert_eq!(detail, json!({"cap":10,"current_count":10}));
-        }
-        _ => panic!("expected cap refusal with counts"),
-    }
-    assert_eq!(f.counts(), before);
-    assert_eq!(fake.card_count(), 1);
+    assert_eq!(
+        error_code(
+            f.call("projects_register", register(&f, "next", "Next"))
+                .await
+        ),
+        "consent_pending"
+    );
+    assert_eq!(fake.card_count(), 3, "revocation requires a new card");
 }
 
 #[tokio::test]
 async fn ambiguous_raise_and_epoch_loss_use_the_saved_request_and_plan() {
-    let (f, fake) = fixture(2);
+    let (f, fake) = fixture(0);
     fake.script("consent.request", Effect::LoseReply);
     assert_eq!(
-        error_code(f.call("agents_hire", hire("ambiguous", "Worker")).await),
+        error_code(
+            f.call(
+                "projects_create_workspace",
+                workspace("ambiguous", "Worker")
+            )
+            .await
+        ),
         "consent_pending"
     );
-    assert!(request(&f, "agents_hire", "ambiguous", 2)
+    assert!(request(&f, "projects_create_workspace", "ambiguous", 0)
         .elicitation_id
         .is_none());
     fake.answer("el_1", "approve_once");
-    tool_result(f.call("agents_hire", hire("ambiguous", "Worker")).await);
+    tool_result(
+        f.call(
+            "projects_create_workspace",
+            workspace("ambiguous", "Worker"),
+        )
+        .await,
+    );
     assert_eq!(fake.card_count(), 1);
     assert_eq!(
-        error_code(f.call("agents_hire", hire("epoch", "Later")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("epoch", "Later"))
+                .await
+        ),
         "consent_pending"
     );
-    let mut stamp = f.stamp(2);
+    let mut stamp = f.stamp(0);
     stamp.scope_epoch += 1;
     f.admit(Some(&stamp));
     assert_eq!(
-        error_code(f.call("agents_hire", hire("epoch", "Later")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("epoch", "Later"))
+                .await
+        ),
         "consent_lost"
     );
     assert_eq!(
-        request(&f, "agents_hire", "epoch", 2).state,
+        request(&f, "projects_create_workspace", "epoch", 0).state,
         RequestState::Refused
     );
-    assert_eq!(fake.card_count(), 2);
+    assert_eq!(fake.card_count(), 0);
     let calls = fake.calls().len();
     assert_eq!(
-        error_code(f.call("agents_hire", hire("epoch", "Later")).await),
+        error_code(
+            f.call("projects_create_workspace", workspace("epoch", "Later"))
+                .await
+        ),
         "consent_lost"
     );
     assert_eq!(fake.calls().len(), calls);
@@ -1337,20 +1144,30 @@ async fn assistant_role_and_grant_scope_are_rechecked_inside_commit() {
             .code,
         "consent_stale"
     );
-    let (f, _) = fixture(2);
+    let (f, _) = fixture(0);
     let plan = store(&f)
         .precheck_consent_write(
-            &f.agents[2],
-            "agents_hire",
-            json!({"name":"Worker","tag":"worker","labels":[]}),
+            &f.agents[0],
+            "projects_register",
+            register(&f, "register", "New project"),
+            100,
+        )
+        .unwrap();
+    store(&f)
+        .with_principal("test")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: "Other".into(),
+                name: "Other".into(),
+            },
             100,
         )
         .unwrap();
     let grant = StandingGrant {
-        id: "wrong-class".into(),
-        holder_agent_id: f.agents[2].clone(),
+        id: "wrong-workspace".into(),
+        holder_agent_id: f.agents[0].clone(),
         class: entorhinal_core::agent::consent::GrantClass::RegisterProject,
-        scope_id: "W".into(),
+        scope_id: "Other".into(),
         granted_at_ms: 100,
         card_ref: "card".into(),
         revoked_at_ms: None,
@@ -1358,7 +1175,7 @@ async fn assistant_role_and_grant_scope_are_rechecked_inside_commit() {
     store(&f)
         .consent_transaction(|tx| tx.put_grant(&grant))
         .unwrap();
-    let commit = approved_commit(&f, &plan, "scope", 2, Authorization::Grant { id: grant.id });
+    let commit = approved_commit(&f, &plan, "scope", 0, Authorization::Grant { id: grant.id });
     assert_eq!(
         f.handler
             .consent_write_wait(
@@ -1375,22 +1192,22 @@ async fn assistant_role_and_grant_scope_are_rechecked_inside_commit() {
 
 #[tokio::test]
 async fn retry_refuses_saved_plan_without_target_label_as_consent_lost() {
-    let (f, fake) = fixture(2);
-    let args = hire("missing-label", "Worker");
+    let (f, fake) = fixture(0);
+    let args = workspace("missing-label", "Worker");
     assert_eq!(
-        error_code(f.call("agents_hire", args.clone()).await),
+        error_code(f.call("projects_create_workspace", args.clone()).await),
         "consent_pending"
     );
     let conn = rusqlite::Connection::open(f.root.join("store.db")).unwrap();
     assert_eq!(conn.execute(
-        "UPDATE consent_write_plan SET plan_json=json_remove(plan_json,'$.target.label') WHERE agent_id=?1 AND tool='agents_hire' AND request_key='missing-label'",
-        [&f.agents[2]],
+        "UPDATE consent_write_plan SET plan_json=json_remove(plan_json,'$.target.label') WHERE agent_id=?1 AND tool='projects_create_workspace' AND request_key='missing-label'",
+        [&f.agents[0]],
     ).unwrap(), 1);
     drop(conn);
     let before = f.counts();
     let calls = fake.calls().len();
     assert_eq!(
-        error_code(f.call("agents_hire", args.clone()).await),
+        error_code(f.call("projects_create_workspace", args.clone()).await),
         "consent_lost"
     );
     let mut after = before.clone();
@@ -1402,11 +1219,11 @@ async fn retry_refuses_saved_plan_without_target_label_as_consent_lost() {
         "an unreadable target must not reach Cingulate"
     );
     assert_eq!(
-        request(&f, "agents_hire", "missing-label", 2).state,
+        request(&f, "projects_create_workspace", "missing-label", 0).state,
         RequestState::Refused
     );
     assert_eq!(
-        error_code(f.call("agents_hire", args).await),
+        error_code(f.call("projects_create_workspace", args).await),
         "consent_lost"
     );
     assert_eq!(f.counts(), after);
@@ -1433,7 +1250,7 @@ fn malformed_core_reply_envelopes_are_invalid_reply() {
 async fn unoffered_always_approvals_are_terminal_refusals_and_replay_without_grants() {
     for (tool, choice) in [
         ("projects_create_workspace", "approve_always_workspace"),
-        ("projects_register", "approve_always_project"),
+        ("projects_register", "approve_always_publisher"),
     ] {
         let (f, fake) = fixture(0);
         let args = if tool == "projects_create_workspace" {
@@ -1466,26 +1283,27 @@ async fn unoffered_always_approvals_are_terminal_refusals_and_replay_without_gra
 }
 
 #[test]
-fn always_approvals_validate_grant_class_and_saved_scope_kind() {
-    let (f, _) = fixture(2);
+fn always_approvals_validate_grant_class_and_saved_scope() {
+    let (f, _) = fixture(0);
     let mut plan = store(&f)
         .precheck_consent_write(
-            &f.agents[2],
-            "agents_hire",
-            json!({"name":"Hire","tag":"worker","labels":[]}),
+            &f.agents[0],
+            "projects_register",
+            register(&f, "register", "New project"),
             100,
         )
         .unwrap();
-    assert!(approval_grant(&plan, "approve_always_project")
-        .unwrap()
-        .is_some());
+    assert_eq!(
+        approval_grant(&plan, "approve_always_workspace").unwrap(),
+        Some((GrantClass::RegisterProject, "W".into()))
+    );
     assert!(approval_grant(&plan, "approve_once").unwrap().is_none());
+    assert!(approval_grant(&plan, "approve_always_publisher").is_err());
+    plan.scope_id = Some("Other".into());
     assert!(approval_grant(&plan, "approve_always_workspace").is_err());
     plan.scope_id = Some("W".into());
-    assert!(approval_grant(&plan, "approve_always_project").is_err());
-    plan.scope_id = Some("P".into());
-    plan.grant_class = Some(GrantClass::CreateHead);
-    assert!(approval_grant(&plan, "approve_always_project").is_err());
+    plan.grant_class = None;
+    assert!(approval_grant(&plan, "approve_always_workspace").is_err());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1554,10 +1372,7 @@ fn saved_write_string_fields_refuse_without_panicking() {
             .with_principal("agent")
             .with_consent_commit(commit);
         assert_eq!(
-            writer
-                .apply_consent_write(&plan, 100, None)
-                .unwrap_err()
-                .code,
+            writer.apply_consent_write(&plan, 100).unwrap_err().code,
             "consent_lost"
         );
         assert_eq!(f.counts(), before);
@@ -1566,12 +1381,12 @@ fn saved_write_string_fields_refuse_without_panicking() {
 
 #[test]
 fn malformed_terminal_outcomes_are_consent_lost() {
-    let (f, _) = fixture(2);
+    let (f, _) = fixture(0);
     let plan = store(&f)
         .precheck_consent_write(
-            &f.agents[2],
-            "agents_hire",
-            json!({"name":"Worker","tag":"worker","labels":[]}),
+            &f.agents[0],
+            "projects_create_workspace",
+            workspace("terminal", "New workspace"),
             100,
         )
         .unwrap();

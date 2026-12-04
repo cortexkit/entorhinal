@@ -137,26 +137,18 @@ fn every_card_matches_frozen_cingulate_decoder_and_external_key_vector() {
     let f = Fixture::new();
     let key = RequestIdentity {
         agent_id: "agent-a".into(),
-        tool: "agents_hire".into(),
+        tool: "projects_register".into(),
         request_key: "same key".into(),
     };
     assert_eq!(
         external_key(&key),
-        "ent1:b35a91200ba1a49b6470d8a37f7b607ba1a0bb2f967d0b62fe2925c36fa229bd"
+        "ent1:9fea9bcea5dff166551bee4d8efe244ce2a4b05ae46087b973d18ba462e97ba5"
     );
     for (tool, choices) in [
         ("projects_create_workspace", vec!["approve_once", "deny"]),
         (
             "projects_register",
             vec!["approve_once", "approve_always_workspace", "deny"],
-        ),
-        (
-            "agents_create_head",
-            vec!["approve_once", "approve_always_workspace", "deny"],
-        ),
-        (
-            "agents_hire",
-            vec!["approve_once", "approve_always_project", "deny"],
         ),
     ] {
         let row = f.row(tool, "same key");
@@ -188,7 +180,7 @@ fn every_card_matches_frozen_cingulate_decoder_and_external_key_vector() {
         assert!(body["prompt"].as_str().unwrap().contains("Project P"));
     }
     let mut other = key.clone();
-    other.tool = "projects_register".into();
+    other.tool = "projects_create_workspace".into();
     assert_ne!(external_key(&key), external_key(&other));
     other = key.clone();
     other.agent_id = "agent-b".into();
@@ -198,7 +190,7 @@ fn every_card_matches_frozen_cingulate_decoder_and_external_key_vector() {
 #[tokio::test]
 async fn awaits_100000_then_detaches_and_closes_the_stamped_carrier() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     let id = id(f.obtain(&row).await);
     let calls = f.fake.calls();
     assert_eq!(
@@ -225,7 +217,7 @@ async fn awaits_100000_then_detaches_and_closes_the_stamped_carrier() {
 async fn settled_detach_is_consumed_in_the_same_call() {
     for (choice, expected) in [("approve_once", "approved"), ("deny", "consent_declined")] {
         let f = Fixture::new();
-        let row = f.row("agents_hire", "key");
+        let row = f.row("projects_register", "key");
         f.fake.script("consent.detach", Effect::Answer(choice));
         let attempt = f.obtain(&row).await;
         match &attempt.decision {
@@ -252,16 +244,16 @@ async fn settled_detach_is_consumed_in_the_same_call() {
 #[tokio::test]
 async fn await_settlement_and_expiry_are_not_pending_or_implicit_approval() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     f.fake
-        .script("consent.await", Effect::Answer("approve_always_project"));
+        .script("consent.await", Effect::Answer("approve_always_workspace"));
     assert!(matches!(
         f.obtain(&row).await.decision,
         ConsentDecision::Approved(_)
     ));
     assert!(!f.fake.calls().iter().any(|c| c.method == "consent.detach"));
     let g = Fixture::new();
-    let row = g.row("agents_hire", "key");
+    let row = g.row("projects_register", "key");
     let id = id(g.obtain(&row).await);
     g.fake.set_now(601_000);
     assert_eq!(
@@ -274,7 +266,7 @@ async fn await_settlement_and_expiry_are_not_pending_or_implicit_approval() {
 #[tokio::test]
 async fn ambiguous_request_captures_before_deciding_and_never_resends() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     f.fake.script("consent.request", Effect::LoseReply);
     assert_eq!(
         f.obtain(&row).await.decision,
@@ -315,7 +307,7 @@ async fn ambiguous_request_captures_before_deciding_and_never_resends() {
 #[tokio::test]
 async fn never_committed_request_waits_eleven_minutes_and_captures_even_at_cutoff() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     f.fake.script("consent.request", Effect::FailBefore);
     assert_eq!(
         f.obtain(&row).await.decision,
@@ -349,7 +341,7 @@ async fn never_committed_request_waits_eleven_minutes_and_captures_even_at_cutof
         2
     );
     let g = Fixture::new();
-    let row = g.row("agents_hire", "late-key");
+    let row = g.row("projects_register", "late-key");
     g.fake.script("consent.request", Effect::LoseReply);
     drop(g.obtain(&row).await);
     g.fake.answer("el_1", "approve_once");
@@ -363,7 +355,7 @@ async fn never_committed_request_waits_eleven_minutes_and_captures_even_at_cutof
 #[tokio::test]
 async fn definite_refusal_deletes_row_but_cancelled_preserves_ambiguous_request() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     f.fake.script(
         "consent.request",
         Effect::Refuse("elicitation_requester_refused"),
@@ -435,7 +427,7 @@ fn decoder_port_matches_frozen_v2_inputs_and_rejects_closed_shape_and_bad_refere
 #[tokio::test]
 async fn binding_mismatch_cannot_authorize_read_or_ambiguous_feed_recovery() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     let id = id(f.obtain(&row).await);
     f.fake.answer(&id, "approve_once");
     let mut wrong = f.fake.record(&id);
@@ -447,10 +439,10 @@ async fn binding_mismatch_cannot_authorize_read_or_ambiguous_feed_recovery() {
     );
     assert_eq!(f.saved(&row).settlement, None);
     let g = Fixture::new();
-    let row = g.row("agents_hire", "key");
+    let row = g.row("projects_register", "key");
     g.begin(&row);
     let mut wrong = f.fake.record(&id);
-    wrong["binding"]["tool"] = json!("projects_register");
+    wrong["binding"]["tool"] = json!("projects_create_workspace");
     g.fake.script(
         "consent.answers",
         Effect::Record(json!({"records":[wrong], "cursor":1})),
@@ -466,7 +458,7 @@ async fn binding_mismatch_cannot_authorize_read_or_ambiguous_feed_recovery() {
 async fn fake_enforces_owner_dedup_cumulative_ack_tombstones_and_nonunique_reference() {
     let f = Fixture::new();
     let route = f.route().await;
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     let body = render_card(&row, &context()).unwrap();
     let a = call(route.as_ref(), "consent.request", body.clone()).await["elicitation_id"]
         .as_str()
@@ -541,7 +533,7 @@ async fn fake_enforces_owner_dedup_cumulative_ack_tombstones_and_nonunique_refer
 #[tokio::test]
 async fn feed_commit_failure_rolls_back_settlement_and_cursor_without_ack() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     let id = id(f.obtain(&row).await);
     f.fake.answer(&id, "approve_once");
     let db = rusqlite::Connection::open(f.root.join("store.db")).unwrap();
@@ -566,8 +558,8 @@ async fn feed_commit_failure_rolls_back_settlement_and_cursor_without_ack() {
 #[tokio::test]
 async fn reversed_retries_and_restart_preserve_other_answer_before_cumulative_ack() {
     let mut f = Fixture::new();
-    let a = f.row("agents_hire", "a");
-    let b = f.row("agents_create_head", "b");
+    let a = f.row("projects_create_workspace", "a");
+    let b = f.row("projects_register", "b");
     let aid = id(f.obtain(&a).await);
     let bid = id(f.obtain(&b).await);
     f.fake.answer(&aid, "approve_once");
@@ -629,7 +621,7 @@ async fn reversed_retries_and_restart_preserve_other_answer_before_cumulative_ac
 #[tokio::test]
 async fn terminal_replay_ignores_ack_retention_and_epoch_but_awaiting_does_not() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "key");
+    let row = f.row("projects_register", "key");
     let id = id(f.obtain(&row).await);
     f.fake.answer(&id, "approve_once");
     assert!(f.capture().await.complete);
@@ -666,7 +658,7 @@ async fn terminal_replay_ignores_ack_retention_and_epoch_but_awaiting_does_not()
         .unwrap();
     assert_eq!(replay.decision, ConsentDecision::Replay(outcome));
     assert_eq!(f.fake.calls().len(), count);
-    let awaiting = f.row("agents_hire", "awaiting");
+    let awaiting = f.row("projects_register", "awaiting");
     f.begin(&awaiting);
     let mut changed = awaiting.clone();
     changed.scope_epoch = 8;
@@ -714,8 +706,8 @@ async fn terminal_replay_ignores_ack_retention_and_epoch_but_awaiting_does_not()
 #[tokio::test]
 async fn recorded_retention_loss_and_missing_card_refuse_without_reraising() {
     let f = Fixture::new();
-    let a = f.row("agents_hire", "a");
-    let b = f.row("agents_hire", "b");
+    let a = f.row("projects_register", "a");
+    let b = f.row("projects_register", "b");
     let aid = id(f.obtain(&a).await);
     let bid = id(f.obtain(&b).await);
     f.fake.answer(&aid, "approve_once");
@@ -744,8 +736,8 @@ async fn recorded_retention_loss_and_missing_card_refuse_without_reraising() {
 async fn feed_hangs_share_deadline_and_do_not_change_committed_outcome() {
     for method in ["consent.answers", "consent.ack"] {
         let f = Fixture::new();
-        let a = f.row("agents_hire", "a");
-        let b = f.row("agents_hire", "b");
+        let a = f.row("projects_register", "a");
+        let b = f.row("projects_register", "b");
         let aid = id(f.obtain(&a).await);
         let bid = id(f.obtain(&b).await);
         f.fake.answer(&aid, "approve_once");
@@ -802,8 +794,8 @@ async fn feed_hangs_share_deadline_and_do_not_change_committed_outcome() {
 async fn feed_page_or_ack_failure_stops_at_last_committed_cursor_and_later_capture_recovers() {
     for method in ["consent.answers", "consent.ack"] {
         let f = Fixture::new();
-        let a = f.row("agents_hire", "a");
-        let b = f.row("agents_hire", "b");
+        let a = f.row("projects_register", "a");
+        let b = f.row("projects_register", "b");
         let aid = id(f.obtain(&a).await);
         let bid = id(f.obtain(&b).await);
         f.fake.answer(&aid, "approve_once");
@@ -840,7 +832,7 @@ async fn feed_page_or_ack_failure_stops_at_last_committed_cursor_and_later_captu
 async fn preterminal_capture_timeout_returns_pending_then_uses_saved_answer_without_resend() {
     for method in ["consent.answers", "consent.ack"] {
         let f = Fixture::new();
-        let row = f.row("agents_hire", "key");
+        let row = f.row("projects_register", "key");
         f.fake.script("consent.request", Effect::LoseReply);
         drop(f.obtain(&row).await);
         f.fake.answer("el_1", "approve_once");
@@ -868,8 +860,8 @@ async fn preterminal_capture_timeout_returns_pending_then_uses_saved_answer_with
 #[tokio::test(start_paused = true)]
 async fn lease_serializes_same_key_through_commit_but_not_two_tools_with_one_key() {
     let f = Fixture::new();
-    let a = f.row("agents_hire", "same");
-    let b = f.row("agents_create_head", "same");
+    let a = f.row("projects_register", "same");
+    let b = f.row("projects_create_workspace", "same");
     f.fake.script("consent.await", Effect::Hang);
     let future = f.obtain(&a);
     tokio::pin!(future);
@@ -946,7 +938,7 @@ async fn lease_serializes_same_key_through_commit_but_not_two_tools_with_one_key
 #[tokio::test]
 async fn closed_store_refuses_store_unavailable_without_writing() {
     let f = Fixture::new();
-    let row = f.row("agents_hire", "closed-store");
+    let row = f.row("projects_register", "closed-store");
     let closed = f.store.lock().unwrap().take().unwrap();
     let outcome = f
         .coordinator

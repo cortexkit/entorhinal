@@ -94,14 +94,6 @@ pub(super) struct CardContext {
     pub approves_folder: bool,
 }
 
-fn always_choice(tool: &str) -> Option<&'static str> {
-    match tool {
-        "projects_register" | "agents_create_head" => Some("approve_always_workspace"),
-        "agents_hire" => Some("approve_always_project"),
-        _ => None,
-    }
-}
-
 pub(super) fn render_card(
     row: &ConsentRequest,
     context: &CardContext,
@@ -109,8 +101,6 @@ pub(super) fn render_card(
     let action = match row.identity.tool.as_str() {
         "projects_create_workspace" => "create workspace",
         "projects_register" => "register project",
-        "agents_create_head" => "create project head",
-        "agents_hire" => "hire agent",
         "catalog_install" => "install catalog packages",
         _ => {
             return Err(domain_error(
@@ -120,13 +110,8 @@ pub(super) fn render_card(
         }
     };
     let mut options = vec![json!({"id":"approve_once", "label":"Approve once", "effect":"grant"})];
-    if let Some(choice) = always_choice(&row.identity.tool) {
-        let label = if choice == "approve_always_workspace" {
-            "Approve always for this workspace"
-        } else {
-            "Approve always for this project"
-        };
-        options.push(json!({"id":choice, "label":label, "effect":"grant"}));
+    if row.identity.tool == "projects_register" {
+        options.push(json!({"id":"approve_always_workspace", "label":"Approve always for this workspace", "effect":"grant"}));
     }
     if row.identity.tool == "catalog_install"
         && context.target_scope["operation"] == "install"
@@ -348,14 +333,9 @@ fn recorded_decision(row: &ConsentRequest, now: i64) -> Option<ConsentDecision> 
     }
     Some(match (answer.state.as_str(), answer.choice.as_deref()) {
         ("answered", Some("approve_once")) => ConsentDecision::Approved(answer.clone()),
-        (
-            "answered",
-            Some(
-                "approve_always_workspace" | "approve_always_project" | "approve_always_publisher",
-            ),
-        ) => {
+        ("answered", Some("approve_always_workspace" | "approve_always_publisher")) => {
             // The executor checks the approval against the saved action's grant
-            // class and project or workspace scope. A mismatch commits a terminal
+            // class and scope. A mismatch commits a terminal
             // refusal instead of a write or a broader standing permission.
             ConsentDecision::Approved(answer.clone())
         }

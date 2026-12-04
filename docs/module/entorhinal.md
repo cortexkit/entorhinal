@@ -222,9 +222,8 @@ records as they were.
 - **Workspaces.** Agent names are unique within a workspace.
 - **Agent roles.** An agent is an `assistant`, a `workspace-head`, a `head` (at
   most one per project) or a `hiree` working under a head.
-- **Hiring by agents.** Heads can hire agents into their project with your
-  consent. Once a project has 10 live hirees, further hires that agents ask for
-  are refused. Set a different cap for this computer with `ck agents hire-cap`.
+- **Hiring by approval.** Heads can propose hires for their project. Prefrontal
+  shows you an approval card and creates the hiree only after you approve.
 - **Moves that carry the agent's data.** Each module that keeps data for the
   agent hands it over, and the agent only becomes active on the new computer
   once its data has arrived.
@@ -306,7 +305,7 @@ time, and it gives up after about four and a half minutes. These ask first:
 - registering a project, adding or attaching a folder, and approving folders;
 - setting or approving a workspace folder;
 - every change to an agent from `ck agents`, including moves, cancelling a
-  move, the hire cap and the lid-close setting;
+  move and the lid-close setting;
 - turning on sharing, adopting a copied database, taking a role, and joining
   another hub;
 - adding, changing or removing a package registry, trusting a publisher, and
@@ -337,7 +336,7 @@ covers them.
 ## Settings
 
 Agents and Projects has no settings file. You change its behaviour with
-commands: `ck agents lid-close-moves`, `ck agents hire-cap`,
+commands: `ck agents lid-close-moves`,
 `ck projects owned-remotes`, `ck projects log name` and
 `ck packages registry`.
 
@@ -403,7 +402,6 @@ text). `--help` explains a command without running it.
 | `tag <agent> <text>` | Change an agent's tag. |
 | `labels <agent> <label>...` | Replace the agent's whole label set. |
 | `labels <agent> --none` | Clear the agent's labels. |
-| `hire-cap <project> <n>` | Set this computer's hiring cap for a project (needs confirmation). |
 | `list [--project <id>] [--workspace <id>]` | List agents. |
 | `show <agent>` | Show a live agent, or a retired or merged one. |
 | `repair-workspaces [--yes]` | Preview fixes to agents' stored workspaces; `--yes` applies them after confirmation. |

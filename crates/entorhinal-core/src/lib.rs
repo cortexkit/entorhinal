@@ -439,7 +439,7 @@ const MIGRATIONS: [Migration; 39] = [
     },
     Migration {
         version: 39,
-        statements: role_cache::V39_REMOVE_ROLE_CACHE,
+        statements: role_cache::V39_REMOVE_ROLE_CACHE_AND_HIRING,
     },
 ];
 
@@ -2322,16 +2322,33 @@ mod tests {
     }
 
     #[test]
-    fn role_cache_migration_drops_legacy_tables_and_preserves_role_generations() {
+    fn role_cache_migration_drops_legacy_tables_and_preserves_role_generations_and_other_consent() {
         let scratch = TestStore::new("role-cache-upgrade");
         let descriptor = legacy_descriptor(&scratch, "before-role-cache-drop.db");
         let (_, before_drop) = MIGRATIONS.split_last().unwrap();
         let old = RegistryStore::open_with_migrations(&descriptor, before_drop).unwrap();
         old.db
             .with_conn_fenced(|tx| {
-                tx.execute(
-                    "INSERT INTO role_cache(role,epoch,source) VALUES('connector_home',3,'cloud')",
-                    [],
+                tx.execute_batch(
+                    "INSERT INTO role_cache(role,epoch,source) VALUES('connector_home',3,'cloud');
+                     INSERT INTO project_hire_cap(project_id,cap) VALUES('p',3);
+                     INSERT INTO consent_grant VALUES
+                       ('hire-grant','head','hire','p',1,'c1',NULL),
+                       ('head-grant','assistant','create_head','w',2,'c2',3),
+                       ('register-grant','assistant','register_project','w',4,'c3',5);
+                     INSERT INTO consent_request(agent_id,tool,request_key,args_digest,scope_ref,scope_epoch,created_at_ms,state) VALUES
+                       ('head','agents_hire','hire','d','s',1,1,'awaiting'),
+                       ('assistant','agents_create_head','head','d','s',1,1,'awaiting'),
+                       ('assistant','projects_register','project','d','s',1,1,'awaiting');
+                     INSERT INTO consent_write_plan VALUES
+                       ('head','agents_hire','hire','{}'),
+                       ('assistant','agents_create_head','head','{}'),
+                       ('assistant','projects_register','project','{}');
+                     INSERT INTO agent_audit(time_ms,agent_id,action,target_json,authorization_json,outcome_json) VALUES
+                       (1,'head','agents_hire','{}','{}','{}'),
+                       (2,'assistant','agents_create_head','{}','{}','{}'),
+                       (3,'head','agents_retire_hire','{}','{}','{}');
+                     INSERT INTO consent_feed_cursor VALUES ('s',1,27);",
                 )
             })
             .unwrap();
@@ -2342,15 +2359,27 @@ mod tests {
         store
             .read(|conn| {
                 let count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('role_cache','role_take_request')",
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('role_cache','role_take_request','project_hire_cap')",
                     [],
                     |row| row.get(0),
                 )?;
                 assert_eq!(count, 0);
+                for (sql, expected) in [
+                    ("SELECT group_concat(id) FROM consent_grant", "register-grant"),
+                    ("SELECT group_concat(tool) FROM consent_request", "projects_register"),
+                    ("SELECT group_concat(tool) FROM consent_write_plan", "projects_register"),
+                    ("SELECT group_concat(action) FROM agent_audit", "agents_retire_hire"),
+                ] {
+                    let value = conn.query_row(sql, [], |row| row.get::<_, String>(0))?;
+                    assert_eq!(value, expected, "{sql}");
+                }
                 Ok(())
             })
             .unwrap();
         assert_eq!(store.role_gen_high_water("connector_home").unwrap(), 13);
+        assert_eq!(store.consent_feed_cursor("s", 1).unwrap(), 27);
+        let grants = store.consent_grants().unwrap();
+        assert_eq!(grants[0].revoked_at_ms, Some(5));
     }
 
     #[test]

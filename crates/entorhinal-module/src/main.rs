@@ -909,7 +909,6 @@ const MUTATING_METHODS: &[&str] = &[
     hub_join::APPLY,
     hub_join::CANCEL,
     permissions::REVOKE,
-    permissions::SET_CAP,
 ];
 
 /// Mutations that `authorize_write` passes through because each is admitted
@@ -940,7 +939,6 @@ const SELF_ADMITTED_METHODS: &[&str] = &[
     move_ops::ABORT,
     move_ops::SET_LID,
     permissions::REVOKE,
-    permissions::SET_CAP,
 ];
 
 const CONFIRMED_FOLDER_WRITES: &[&str] = &[
@@ -1909,8 +1907,6 @@ impl ProjectsHandler {
         } else if request.method == move_ops::SET_LID {
             self.set_lid_close_moves(request.params, key, received)
                 .await
-        } else if request.method == permissions::SET_CAP {
-            self.set_hire_cap(request.params, key, received).await
         } else if request.method == permissions::REVOKE {
             self.permissions_revoke_wait(request.params, key, received)
                 .await
@@ -2132,10 +2128,6 @@ impl ProjectsHandler {
             permissions::LIST => self.permissions_list(request.params),
             permissions::REVOKE => self.permissions_revoke(request.params, key),
             permissions::AUDIT => self.agent_audit_list(request.params),
-            permissions::SET_CAP => Err(HandlerError::new(
-                "served_path_required",
-                "hire cap changes require operator confirmation on the served path",
-            )),
             sessions::REGISTER_SESSION => match session_role {
                 Some(role) => self.register_session(request.params, role),
                 None => Err(sessions::orchestrator_unbound(providers)),
@@ -2781,8 +2773,6 @@ fn manifest() -> ModuleManifest {
                     "Revoke a local standing grant without prompting (Direct or reserved:cingulate only)."),
                 management_operation(permissions::AUDIT, ManagementOperationKind::Query,
                     "Page the local agent authorization audit (Direct or reserved:callosum only)."),
-                management_operation(permissions::SET_CAP, ManagementOperationKind::Mutate,
-                    "Set a project's local hire cap (Direct only, with operator confirmation)."),
                 management_operation(
                     "resolve_project_id",
                     ManagementOperationKind::Query,
@@ -3979,7 +3969,6 @@ mod tests {
                 "agent.move_abort",
                 "agent.set_lid_close_moves",
                 "permissions.revoke",
-                "agent.set_hire_cap",
             ]
         );
         for method in SELF_ADMITTED_METHODS {

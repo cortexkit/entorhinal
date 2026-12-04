@@ -525,27 +525,6 @@ fn validate_create(
     Ok((row, edit))
 }
 
-fn hire_body(
-    conn: &Connection,
-    caller: &str,
-    hire: &super::consent::HireRequest,
-) -> Result<Value, AgentMutationError> {
-    let head = load_row(conn, caller)?
-        .ok_or_else(|| AgentMutationError::new("unknown_agent", "unknown requesting agent"))?;
-    if head.status != "live" {
-        return Err(AgentMutationError::new("gone", "requesting agent is gone"));
-    }
-    if head.role != "head" {
-        return Err(AgentMutationError::new(
-            "role_forbidden",
-            "only a project head may hire",
-        ));
-    }
-    Ok(
-        json!({"role":"hiree","name":hire.name,"tag":hire.tag,"project_id":head.project_id,"supervisor_agent_id":caller,"request_key":"agent-tool"}),
-    )
-}
-
 /// The macOS operator prompt clips longer descriptions. Count the escaped
 /// description's Unicode scalars, not bytes or the unescaped request text.
 pub const OPERATOR_SUMMARY_LIMIT: usize = 200;
@@ -1031,52 +1010,6 @@ impl JournalWriter<'_> {
         self
     }
 
-    /// Before asking for consent, validate the requesting head agent, the hire
-    /// arguments and the project cap without writing. The hire write repeats the
-    /// cap check inside its transaction so concurrent changes cannot bypass it.
-    pub fn precheck_agent_hire(
-        &self,
-        caller: &str,
-        hire: &super::consent::HireRequest,
-        now: i64,
-    ) -> Result<(), AgentMutationError> {
-        self.read_agent(|conn| {
-            require_cutover(conn)?;
-            let request = Mutation::decode("agent.create", hire_body(conn, caller, hire)?)?;
-            let prepared = validate(conn, &request, now, None)?;
-            validate_agent_labels(&hire.labels)?;
-            super::consent::check_hire_cap(conn, prepared.row.project_id.as_deref().unwrap())
-        })
-    }
-
-    /// Create a hire requested by a project head, subject to the project hire cap.
-    /// The operator, prefrontal relaying an operator's request, and journal
-    /// replay use the identity mutation methods, which do not impose this limit.
-    pub fn agents_hire(
-        &self,
-        hire: &super::consent::HireRequest,
-        now: i64,
-        agent_id: Option<&str>,
-    ) -> Result<Vec<u8>, AgentMutationError> {
-        let commit = self
-            .consent
-            .as_ref()
-            .filter(|c| c.action == "agents_hire" && c.request.identity.tool == "agents_hire")
-            .ok_or_else(|| {
-                AgentMutationError::new("invalid_request", "agent hiring requires a consent commit")
-            })?;
-        let body =
-            self.read_agent(|conn| hire_body(conn, &commit.request.identity.agent_id, hire))?;
-        self.run_agent_mutation(
-            "agent.create",
-            body,
-            now,
-            agent_id,
-            None,
-            Some(&hire.labels),
-        )
-    }
-
     /// Decode the request and require its key before looking for a cached reply.
     /// A malformed request must be refused even if that key already has a reply;
     /// returning cached bytes first would accept unknown fields or wrong field types.
@@ -1144,7 +1077,6 @@ impl JournalWriter<'_> {
             now,
             agent_id,
             approval.map(MutationApproval::Single),
-            None,
         )
     }
 
@@ -1162,7 +1094,6 @@ impl JournalWriter<'_> {
             now,
             None,
             Some(MutationApproval::Retirement(plan, approval)),
-            None,
         )
     }
 
@@ -1173,7 +1104,6 @@ impl JournalWriter<'_> {
         now: i64,
         agent_id: Option<&str>,
         approval: Option<MutationApproval<'_>>,
-        initial_labels: Option<&[String]>,
     ) -> Result<Vec<u8>, AgentMutationError> {
         if op == super::carry::REPAIR_METHOD {
             let single = approval.map(|approval| match approval {
@@ -1199,22 +1129,6 @@ impl JournalWriter<'_> {
                 if let Some(avatar) = &self.create_avatar {
                     validate_agent_avatar(&avatar.genome, Some(&avatar.avatar_type))?;
                     prepared.row.avatar = Some(avatar.clone());
-                }
-            }
-            if let Some(labels) = initial_labels {
-                prepared.row.labels = validate_agent_labels(labels)?;
-            }
-            if self.consent.is_some() && prepared.previous.is_none() {
-                prepared.row.request_key = None;
-            }
-            if let Some(commit) = &self.consent {
-                if commit.action == "agents_hire" {
-                    super::consent::check_hire_cap(
-                        tx,
-                        prepared.row.project_id.as_deref().ok_or_else(|| {
-                            AgentMutationError::new("invalid_role_shape", "hire requires a project")
-                        })?,
-                    )?;
                 }
             }
             if let Some(MutationApproval::Single(approval)) = approval {

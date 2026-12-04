@@ -33,12 +33,6 @@ fn approval_grant(
         ("approve_always_workspace", "projects_register", Some(GrantClass::RegisterProject)) => {
             scope == plan.target["workspace_id"].as_str()
         }
-        ("approve_always_workspace", "agents_create_head", Some(GrantClass::CreateHead)) => {
-            scope == plan.target["placement"]["workspace_id"].as_str()
-        }
-        ("approve_always_project", "agents_hire", Some(GrantClass::Hire)) => {
-            scope == plan.target["placement"]["project_id"].as_str()
-        }
         _ => false,
     };
     if !valid || scope.is_none() {
@@ -47,7 +41,7 @@ fn approval_grant(
             "approval choice does not match this action's grant class and scope",
         ));
     }
-    Ok(plan.grant_class.clone().zip(scope.map(str::to_owned)))
+    Ok(plan.grant_class.zip(scope.map(str::to_owned)))
 }
 
 fn load_request(
@@ -89,7 +83,6 @@ fn validate_plan(plan: &ConsentWrite, tool: AgentTool, digest: &str) -> Result<(
     let required = match tool.name {
         "projects_create_workspace" => Some(&plan.target["workspace_id"]),
         "projects_register" => Some(&plan.target["dir"]),
-        "agents_create_head" => Some(&plan.target["placement"]["project_id"]),
         _ => None,
     };
     if required.is_some_and(|value| value.as_str().is_none()) {
@@ -281,7 +274,7 @@ impl ProjectsHandler {
             outcome: None,
         };
         let grant = if saved.is_none() {
-            match plan.grant_class.clone().zip(plan.scope_id.as_deref()) {
+            match plan.grant_class.zip(plan.scope_id.as_deref()) {
                 Some((class, scope)) => store.covering_consent_grant(caller, class, scope)?,
                 None => None,
             }
@@ -392,12 +385,7 @@ impl ProjectsHandler {
                             .choice
                             .as_deref()
                             .filter(|choice| {
-                                matches!(
-                                    *choice,
-                                    "approve_once"
-                                        | "approve_always_workspace"
-                                        | "approve_always_project"
-                                )
+                                matches!(*choice, "approve_once" | "approve_always_workspace")
                             })
                             .ok_or_else(|| {
                                 HandlerError::new(
@@ -477,11 +465,7 @@ impl ProjectsHandler {
                     error.code.as_str(),
                     "consent_stale"
                         | "gone"
-                        | "hire_cap_reached"
                         | "not_your_hire"
-                        | "name_conflict"
-                        | "head_exists"
-                        | "invalid_role_shape"
                         | "project_exists"
                         | "workspace_exists"
                         | "invalid_reply"
@@ -490,12 +474,7 @@ impl ProjectsHandler {
             {
                 let error = if matches!(
                     error.code.as_str(),
-                    "gone"
-                        | "hire_cap_reached"
-                        | "not_your_hire"
-                        | "consent_stale"
-                        | "invalid_reply"
-                        | "consent_lost"
+                    "gone" | "not_your_hire" | "consent_stale" | "invalid_reply" | "consent_lost"
                 ) {
                     error
                 } else {

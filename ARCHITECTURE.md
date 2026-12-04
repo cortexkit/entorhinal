@@ -9,7 +9,7 @@ It owns:
 - **Agent identity:** names, roles, tags, labels, avatars and placement. Agent identity moved here from prefrontal-core in a one-time import; core keeps a read replica fed from entorhinal.
 - **Residence:** which machine holds each agent or role, watched from the hub's `KV_residence` bucket. Agent claims are durable; roles are renewable leases. An idle agent moves only with its data.
 - **Sessions:** which agent each host session belongs to, which runner hosts it, when it ended, and its live state from prefrontal's session-liveness bus bucket.
-- **Agent tools and consent:** the tools agents call to create workspaces, projects, heads and hires, with consent cards, standing grants and an audit.
+- **Agent tools and consent:** assistants can create workspaces and register projects with consent cards, standing grants for project registration and an audit. Heads can list and retire their own hires. Prefrontal handles hire proposals and calls `agent.create` after the person approves.
 - **Packages:** the CortexKit package catalog on this machine (registries, verified package files, each agent's pinned packages) and publishing.
 - **The user profile:** the operator's name, form of address and expertise, shared to every machine.
 
@@ -81,7 +81,7 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |
 | Other project and workspace writes, including `attach_derived_parent` | Generally `Direct` (the `ck` commands) or `reserved:prefrontal`; see [the module surface](docs/module-surface.md#projects) for exceptions |
 | Agent identity writes | `reserved:prefrontal`, or `Direct` after an operator presence prompt |
-| Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes, hire caps) | `Direct`, most after a presence prompt |
+| Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes) | `Direct`, most after a presence prompt |
 | `agent.move` | `Direct` after a presence prompt, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
 | `agent.register_session` | the provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved from the daemon per route and cached |
 | `agent.end_session`, `agent.set_session_network` | the provider of `agent-orchestrator/v1` |
@@ -133,7 +133,7 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 1. **Reads never block.** Reads use their own connection and never wait for the writer lock, engram, a participant or a prompt. Health reads only atomic counters, so the daemon's health check answers even when a write is stuck.
 2. **Never hold the database across a network call, or on an async worker thread.** Database work that may wait for the writer runs on the blocking pool with a deadline shorter than the caller's timeout. Holding a store handle across an engram call kept SQLite files open on Windows, and running writes on async threads once starved every reader and the health check until the daemon restarted the module.
 3. **The journal is the truth for derived tables.** Anything `rebuild` would reproduce is written through a journal row carrying the exact values. Even a machine-local change that clears derived state is recorded as a journal op (`store.adopt`), so the journal alone still reproduces every derived table.
-4. **Paths and authority never travel.** Only the shared tables go to the identity log. Root paths, approvals, standing grants, hire caps and catalog trust stay on their machine, and nothing received from another machine authorizes a write here.
+4. **Paths and authority never travel.** Only the shared tables go to the identity log. Root paths, approvals, standing grants and catalog trust stay on their machine, and nothing received from another machine authorizes a write here.
 5. **Core decodes strictly.** prefrontal refuses an unknown identity op in `agent.changes` and an unknown `via` on `resolve`. Before entorhinal emits a new value core reads, core must already accept it, tested against a sample entorhinal publishes under `test-vectors/`. Release 0.1.28 broke every worker launch by emitting `via: "worktree"` too early.
 6. **`Direct` is not the operator.** Every local process connects as `Direct`, agent shells included. Agent identity writes, profile writes and operator-only actions from `Direct` therefore need a presence prompt, and refuse `operator_presence_unavailable` where the computer can't show one (for example Linux without the polkit action `ck setup` installs).
 7. **A store from another machine is read-only.** The store records the daemon's machine id at first start. A store restored onto a different machine refuses every write (`store_from_another_machine`) and starts no background task acting as this machine until the operator adopts it with `ck projects adopt-store`.

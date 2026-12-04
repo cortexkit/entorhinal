@@ -73,12 +73,11 @@ fn seed_local(store: &RegistryStore) {
         INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,runner,ended_at_ms) VALUES('session','ref','agent','harness','session','/repo','host',1,'broca',NULL);
         INSERT INTO session_network VALUES('session','ref','no',1);
         INSERT INTO pending_entry(entry_id,expected_head) VALUES('pending',1);
-        INSERT INTO consent_grant VALUES('grant','agent','hire','P',1,'card',NULL);
-        INSERT INTO consent_request VALUES('agent','tool','key','digest','scope',1,1,'card','{}','awaiting',NULL);
-        INSERT INTO consent_write_plan VALUES('agent','tool','key','{}');
+        INSERT INTO consent_grant VALUES('grant','agent','register_project','W',1,'card',NULL);
+        INSERT INTO consent_request VALUES('agent','projects_register','key','digest','scope',1,1,'card','{}','awaiting',NULL);
+        INSERT INTO consent_write_plan VALUES('agent','projects_register','key','{}');
         INSERT INTO consent_feed_cursor VALUES('scope',1,4);
-        INSERT INTO agent_audit(time_ms,agent_id,action,target_json,authorization_json,outcome_json) VALUES(1,'agent','hire','{}','{}','{}');
-        INSERT INTO project_hire_cap VALUES('P',5);
+        INSERT INTO agent_audit(time_ms,agent_id,action,target_json,authorization_json,outcome_json) VALUES(1,'agent','projects_register','{}','{}','{}');
         INSERT INTO catalog_registry VALUES('registry',1,1,'incarnation');
         INSERT INTO catalog_scope_map VALUES('@scope','registry');
         INSERT INTO catalog_registry_key VALUES('registry',0,'key','pub',NULL,NULL);
@@ -134,7 +133,6 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "consent_feed_cursor",
         "consent_grant",
         "agent_audit",
-        "project_hire_cap",
         "catalog_generation",
         "catalog_prepared",
         "catalog_plan",

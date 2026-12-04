@@ -1786,7 +1786,7 @@ impl Write {
             Self::Consent(plan, commit) => {
                 return writer
                     .with_consent_commit(*commit)
-                    .apply_consent_write(&plan, now, (!agent_id.is_empty()).then_some(agent_id))
+                    .apply_consent_write(&plan, now)
                     .map_err(Into::into)
             }
             Self::Domain(r) => writer.set_project_domain_at(r, now),
@@ -2701,8 +2701,7 @@ impl ProjectsHandler {
             ));
         }
         bootstrap_fence(&store, &state, &request)?;
-        let creating = request.method == "agent.create"
-            || matches!(&prepared, Some(Write::Consent(plan,_)) if matches!(plan.tool.as_str(), "agents_hire" | "agents_create_head"));
+        let creating = request.method == "agent.create";
         if creating {
             if let Some(body) =
                 prepared
@@ -2801,32 +2800,15 @@ impl ProjectsHandler {
             return hub_reply(reply);
         }
         let now = saved_time.unwrap_or_else(self.clock);
-        let draws_agent = matches!(&write, Write::Consent(plan, _) if matches!(plan.tool.as_str(), "agents_hire" | "agents_create_head"));
-        let id = if draws_agent {
-            (self.agent_id_draw)()?
-        } else {
-            String::new()
-        };
-        let avatar = if draws_agent {
-            Some((self.agent_avatar_draw)()?)
-        } else {
-            None
-        };
         let principal = principal.to_owned();
         let preview = Arc::new(
-            move |store: &RegistryStore, saved: Option<&Value>, entry_id: &str| {
+            move |store: &RegistryStore, _: Option<&Value>, entry_id: &str| {
                 let consent = match &write {
                     Write::Consent(_, consent) | Write::CatalogInstall(_, consent) => {
                         Some(consent.as_ref())
                     }
                     _ => None,
                 };
-                let id = saved
-                    .and_then(|body| body["agent_id"].as_str())
-                    .unwrap_or(&id);
-                let avatar = saved
-                    .and_then(|body| serde_json::from_value(body["row"]["avatar"].clone()).ok())
-                    .or_else(|| avatar.clone());
                 let label = if let Write::Folder(req, _) = &write {
                     req.label()
                 } else {
@@ -2835,7 +2817,7 @@ impl ProjectsHandler {
                 preview_local(store, entry_id, consent, label, now, || {
                     write
                         .clone()
-                        .run(store, &principal, now, id, avatar, approval.as_deref())
+                        .run(store, &principal, now, "", None, approval.as_deref())
                 })
             },
         );

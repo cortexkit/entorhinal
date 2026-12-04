@@ -68,7 +68,7 @@ ck projects list | resolve | register | remove | add-root | attach | remove-root
             rebind | owned-remotes | approve | unapprove | trust | verify
             log status | log name | log enable
 ck workspaces list | assign | set-root | clear-root
-ck agents   create | rename | retire | tag | labels | hire-cap | list | show
+ck agents   create | rename | retire | tag | labels | list | show
             avatars | repair-workspaces | where | move | moves | move-abort | lid-close-moves
 ck roles    read | take
 ck packages registry add | repin | remove | list
@@ -76,7 +76,7 @@ ck packages registry add | repin | remove | list
 ```
 
 `ck projects`, `ck workspaces`, `ck agents`, `ck roles` or `ck packages` on its
-own prints the full usage. `--json` prints the raw response. Agent identity writes, hire caps,
+own prints the full usage. `--json` prints the raw response. Agent identity writes,
 role takes and moves from `ck` land only after the operator approves the exact
 change at a presence prompt the daemon shows (Touch ID on macOS, Windows Hello
 on Windows, a polkit password dialog on Linux after `ck setup` installs its

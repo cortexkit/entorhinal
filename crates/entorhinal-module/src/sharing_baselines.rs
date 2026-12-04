@@ -565,9 +565,23 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     expected_schema.retain(|item| {
         !matches!(
             item[2].as_str(),
-            Some("role_cache" | "role_take_request" | "claim_cache")
+            Some("role_cache" | "role_take_request" | "claim_cache" | "project_hire_cap")
         )
     });
+    for item in &mut expected_schema {
+        if item[0] == "table" && item[1] == "consent_grant" {
+            let sql = item[3].as_str().unwrap();
+            item[3] = json!(sql
+                .replace(
+                    "CREATE TABLE consent_grant",
+                    "CREATE TABLE \"consent_grant\""
+                )
+                .replace(
+                    "class IN ('register_project','create_head','hire')",
+                    "class = 'register_project'"
+                ));
+        }
+    }
     let mut before = BTreeMap::new();
     for item in &expected_schema {
         if item[0] != "table" {

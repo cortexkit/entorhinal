@@ -305,7 +305,6 @@ pub(super) const AGENTS: &[Verb] = &[
     verb("labels", "<agent> <label>...", "   ", "replace the whole label set").alternatives(&[
         form("<agent> --none", "      ", "clear the label set"),
     ]),
-    verb("hire-cap", "<project> <n>", "     ", "set this machine's hiring cap (project id; operator confirmation required)"),
     verb("list", "[--project <id>] [--workspace <id>]", "", "list agent identities, optionally scoped to a project or workspace"),
     verb("show", "<agent>", "               ", "a live digest or a retired/merged identity"),
     verb("repair-workspaces", "[--yes]", "   ", "preview the correction; --yes asks for confirmation"),

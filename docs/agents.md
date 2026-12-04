@@ -1,6 +1,6 @@
 # Agents
 
-How to create, rename, retag, relabel and retire agents, set the hiring cap,
+How to create, rename, retag, relabel and retire agents,
 apply owner-minted avatar manifests, and correct stored agent workspaces.
 Agent identity is shared between the
 operator's machines when the identity log is enabled ([sharing.md](sharing.md));
@@ -26,8 +26,7 @@ If the command times out, or the shared log could not confirm the write
 (`engram_outcome_unknown`), it prints a retry command, quoted for your shell,
 that carries the same `--request-key`. Running it is safe: a key that already
 landed returns the stored reply without prompting again, and the key cannot
-apply to a different agent or different arguments. For `hire-cap` the retry
-command carries no key; setting the same cap again is harmless.
+apply to a different agent or different arguments.
 
 ## Roles
 
@@ -145,27 +144,6 @@ as `already retired`, without writing. Only agents still live need confirmation.
 Verify: `ck agents show <agent-id>` shows the retired identity.
 
 Reverse: none. A retired agent cannot be brought back; create a new one.
-
-## Set the hiring cap
-
-Heads can hire agents into their project through the `agents_hire` tool, with
-the operator's consent ([consent-contract.md](consent-contract.md)). The cap
-limits how many live hirees a project may have before agent-requested hires
-are refused.
-
-```sh
-ck agents hire-cap <project-id> 4
-```
-
-- The value is a non-negative integer; 0 stops agent hiring.
-- With no cap set, the cap is 10.
-- The count includes every live hiree, however it was created; only hires an
-  agent requests are refused at the cap. Lowering the cap retires nobody.
-- Caps are local to this machine and always need operator confirmation.
-
-Verify: the command prints the project and the new cap.
-
-Reverse: set the previous value.
 
 ## Correct stored agent workspaces
 

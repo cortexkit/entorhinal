@@ -521,8 +521,7 @@ Tests: `agent_principal_matrix_precedes_decode_keys_and_cached_replies_before_an
 ## Agent tools and permissions
 
 The tools (`projects_create_workspace`, `projects_register`,
-`agents_create_head`, `agents_hire`, `agents_retire_hire`,
-`agents_list_hires`, `catalog_prepare`, `catalog_plan`, `catalog_install`,
+`agents_retire_hire`, `agents_list_hires`, `catalog_prepare`, `catalog_plan`, `catalog_install`,
 `catalog_generation`) are served through `tool-provider/v1`, with the caller
 taken from the daemon's scope stamp. Their rules are in
 [consent-contract.md](consent-contract.md).
@@ -544,11 +543,9 @@ bound is ever violated.
 For tool writes, workspace and project names are at most 1,024 UTF-8 bytes
 (workspace names are measured after trimming). A registered root is at most
 4,096 bytes, matching the session `project_root` limit. Workspace/project ids
-retain their existing 512-byte identity limit; agent names retain their existing
-24-scalar normalization rules, tags 256 bytes, and hire labels at most 16 strings
-of 32 scalars each. A root's existing implicit-alias owner id must also fit 512
-bytes, because registration echoes that id in collision warnings; choose a root
-without that collision if it does not fit. These additional tool-only size
+retain their existing 512-byte identity limit. If the root's path-derived
+project ID is already an alias for a registered project, that project's ID
+must also fit 512 bytes because the collision warning includes it. These additional tool-only size
 checks refuse `invalid_request` before a consent card or mutation. Existing
 identity validation codes still apply. `catalog_install` accepts a `plan_id` of
 1–128 printable ASCII bytes, the same limit as its consent request key.
@@ -573,7 +570,6 @@ a smaller package dependency set with fewer packages, checks or moves.
 | `permissions.list {agent_id?}` | query | Direct, `reserved:cingulate` | List live grants on this machine. |
 | `permissions.revoke {id}` | mutate | Direct, `reserved:cingulate` | Revoke a grant without prompting. |
 | `agent.audit_list {since_ms?, limit?, cursor?}` | query | Direct, `reserved:callosum` | Page the local audit of agent tool writes. |
-| `agent.set_hire_cap {project_id, cap}` | mutate | Direct, with operator confirmation | Set this machine's hiring limit for a project. |
 | `catalog.agent_generation {agent_id}` | query | `reserved:prefrontal` only | Read the agent's active or degraded package generation and any newer ready ones, with exact pin digests, from local state. A generation is one installed set of the agent's pinned packages, where a pin fixes a package's exact version and digests. `ready` generations wait for core to activate them, `active` is the set in use, and `degraded` is an active set that hit an error such as a revoked pin. Optional `pinned_status` lists non-available pins; a degradation error identifies the revoked skill by name, version and reason. |
 | `catalog.ack_activation {agent_id, generation_id}` | mutate | `reserved:prefrontal` only | Idempotently activate a ready generation after core renders it. `activation_blocked` names a revoked/tombstoned pin; withdrawn pins remain usable. No network or consumer discovery. |
 

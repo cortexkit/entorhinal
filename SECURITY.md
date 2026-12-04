@@ -73,7 +73,7 @@ every operation.
   `s3_member_author_mismatch_rolls_back_and_signer_is_not_author`,
   `forged_or_malformed_supersedes_stall_joiners_members_and_restarted_members`.
   See [docs/hub-log-contract.md](docs/hub-log-contract.md).
-- **Shared authority.** Consent grants, consent requests, the audit, hire caps,
+- **Shared authority.** Consent grants, consent requests, the audit,
   move checkpoints, session bindings and cached claims are machine-local. They
   are never written to the identity log, so another machine's state never
   authorizes a write here (`consent_state_is_local_persistent_and_not_rebuilt_or_exported`).

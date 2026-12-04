@@ -1952,7 +1952,6 @@ mod tests {
             "catalog.registry_remove",
             "catalog.ack_activation",
             "permissions.revoke",
-            "agent.set_hire_cap",
             "agent.repair_workspaces",
             "agent.apply_avatar_manifest",
             "agent.dispose_many",

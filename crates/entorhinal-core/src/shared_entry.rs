@@ -798,13 +798,12 @@ mod tests {
                     "store_origin",
                     // These machine-local consent and agent tables are never sent to other machines:
                     // consent_grant, consent_request, consent_write_plan, consent_feed_cursor,
-                    // agent_audit and project_hire_cap. They describe this machine's permissions and retries.
+                    // agent_audit. They describe this machine's permissions and retries.
                     "consent_grant",
                     "consent_request",
                     "consent_write_plan",
                     "consent_feed_cursor",
                     "agent_audit",
-                    "project_hire_cap",
                     "catalog_registry",
                     "catalog_scope_map",
                     "catalog_registry_key",

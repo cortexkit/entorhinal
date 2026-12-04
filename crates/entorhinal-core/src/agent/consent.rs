@@ -76,19 +76,15 @@ pub enum Authorization {
     OwnHire,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantClass {
     RegisterProject,
-    CreateHead,
-    Hire,
 }
 impl GrantClass {
     fn as_str(&self) -> &'static str {
         match self {
             Self::RegisterProject => "register_project",
-            Self::CreateHead => "create_head",
-            Self::Hire => "hire",
         }
     }
 }
@@ -433,7 +429,7 @@ impl RegistryStore {
     }
 
     /// Keep grants for audit and listing, but stop using them as authority when
-    /// the holder agent is retired or merged, or the workspace or project is removed.
+    /// the holder agent is retired or merged, or the workspace is removed.
     pub fn covering_consent_grant(
         &self,
         holder: &str,
@@ -455,61 +451,7 @@ impl RegistryStore {
 }
 
 fn grant_live(conn: &Connection, id: &str, holder: &str) -> rusqlite::Result<bool> {
-    conn.query_row("SELECT EXISTS(SELECT 1 FROM consent_grant g JOIN agent a ON a.agent_id=g.holder_agent_id WHERE g.id=?1 AND g.holder_agent_id=?2 AND g.revoked_at_ms IS NULL AND a.terminal_reason IS NULL AND ((g.class='hire' AND EXISTS(SELECT 1 FROM project WHERE project_id=g.scope_id)) OR (g.class IN ('register_project','create_head') AND EXISTS(SELECT 1 FROM workspace WHERE workspace_id=g.scope_id))))", params![id,holder], |r|r.get(0))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HireCap {
-    pub cap: i64,
-    pub live_hires: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HireRequest {
-    pub name: String,
-    pub tag: String,
-    #[serde(default)]
-    pub labels: Vec<String>,
-}
-
-pub(crate) fn hire_cap(conn: &Connection, project: &str) -> rusqlite::Result<HireCap> {
-    conn.query_row("SELECT COALESCE((SELECT cap FROM project_hire_cap WHERE project_id=?1),10),(SELECT COUNT(*) FROM agent WHERE project_id=?1 AND role='hiree' AND terminal_reason IS NULL)", [project], |r| Ok(HireCap { cap:r.get(0)?, live_hires:r.get(1)? }))
-}
-
-pub(crate) fn check_hire_cap(conn: &Connection, project: &str) -> Result<(), AgentMutationError> {
-    let status = hire_cap(conn, project)?;
-    if status.live_hires >= status.cap {
-        return Err(AgentMutationError::new(
-            "hire_cap_reached",
-            "project live hires have reached the hire cap",
-        )
-        .with_detail(json!({"cap":status.cap,"current_count":status.live_hires})));
-    }
-    Ok(())
-}
-
-impl RegistryStore {
-    pub fn project_hire_cap(&self, project: &str) -> Result<HireCap, RegistryError> {
-        self.read(|conn| hire_cap(conn, project))
-    }
-
-    /// Local operator configuration; lowering a cap never retires existing hires.
-    pub fn set_project_hire_cap(&self, project: &str, cap: i64) -> Result<(), AgentMutationError> {
-        if cap < 0 {
-            return Err(AgentMutationError::new(
-                "invalid_request",
-                "hire cap must be non-negative",
-            ));
-        }
-        self.consent_transaction(|local| {
-            if !local.tx.query_row("SELECT EXISTS(SELECT 1 FROM project WHERE project_id=?1)", [project], |r| r.get::<_,bool>(0))? {
-                return Err(AgentMutationError::new("not_found", "unknown project"));
-            }
-            local.tx.execute("INSERT INTO project_hire_cap(project_id,cap) VALUES(?1,?2) ON CONFLICT(project_id) DO UPDATE SET cap=excluded.cap", params![project,cap])?;
-            Ok(())
-        })
-    }
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM consent_grant g JOIN agent a ON a.agent_id=g.holder_agent_id JOIN workspace w ON w.workspace_id=g.scope_id WHERE g.id=?1 AND g.holder_agent_id=?2 AND g.revoked_at_ms IS NULL AND a.terminal_reason IS NULL AND g.class='register_project')", params![id,holder], |r|r.get(0))
 }
 
 /// Optional consent completion records the request outcome, its audit row and
@@ -597,7 +539,7 @@ pub(crate) fn admit_commit(
                 &plan.arguments,
             )
             .map_err(|e| match e.code.as_str() {
-                "gone" | "hire_cap_reached" | "not_your_hire" => e,
+                "gone" | "not_your_hire" => e,
                 _ => AgentMutationError::new("consent_stale", e.message),
             })?
         };
@@ -647,9 +589,8 @@ pub(crate) fn admit_commit(
     Ok(None)
 }
 
-/// A validated agent write. Save the project and workspace IDs and names shown
-/// on the consent card separately from the arguments, so a retry after a project
-/// move cannot apply approval for the old workspace to a different workspace.
+/// A validated tool write. Save what the consent card showed separately from
+/// the arguments, so a retry cannot apply approval to a changed target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsentWrite {
     pub tool: String,
@@ -682,8 +623,8 @@ fn prepare_write(
         return Err(AgentMutationError::new("gone", "requesting agent is gone"));
     }
     let role = match tool {
-        "projects_create_workspace" | "projects_register" | "agents_create_head" => "assistant",
-        "agents_hire" | "agents_retire_hire" => "head",
+        "projects_create_workspace" | "projects_register" => "assistant",
+        "agents_retire_hire" => "head",
         _ => return Err(AgentMutationError::new("unknown_tool", tool)),
     };
     if caller.role != role {
@@ -705,9 +646,6 @@ fn prepare_write(
         )
         .optional()?
         .ok_or_else(|| AgentMutationError::new("unknown_workspace", "workspace must already exist"))
-    };
-    let project = |id: &str| -> Result<Value, AgentMutationError> {
-        conn.query_row("SELECT p.name,pw.workspace_id FROM project p LEFT JOIN project_workspace pw ON pw.project_id=p.project_id WHERE p.project_id=?1", [id], |r| Ok(json!({"project_id":id,"name":r.get::<_,String>(0)?,"workspace_id":r.get::<_,Option<String>>(1)?}))).optional()?.ok_or_else(|| AgentMutationError::new("unknown_project", "project must already exist"))
     };
     let (target, grant_class, scope_id) = match tool {
         "projects_create_workspace" => {
@@ -783,39 +721,6 @@ fn prepare_write(
                 Some(id),
             )
         }
-        "agents_create_head" => {
-            let id = super::validate_project_id(text("project_id")?)
-                .map_err(|e| AgentMutationError::new("invalid_project_id", e.to_string()))?;
-            let placement = project(&id)?;
-            let ws = placement["workspace_id"].as_str().ok_or_else(|| {
-                AgentMutationError::new("invalid_role_shape", "head requires a placed project")
-            })?;
-            let label = workspace(ws)?;
-            (
-                json!({"kind":"agent","label":text("name")?,"placement":placement,"workspace_label":label}),
-                Some(GrantClass::CreateHead),
-                Some(ws.to_owned()),
-            )
-        }
-        "agents_hire" => {
-            let id = caller.project_id.as_deref().ok_or_else(|| {
-                AgentMutationError::new("invalid_role_shape", "head requires a project")
-            })?;
-            let normalized = super::validate_project_id(id)
-                .map_err(|e| AgentMutationError::new("invalid_project_id", e.to_string()))?;
-            if normalized != id {
-                return Err(AgentMutationError::new(
-                    "invalid_project_id",
-                    "head project id must already be normalized",
-                ));
-            }
-            check_hire_cap(conn, id)?;
-            (
-                json!({"kind":"agent","label":text("name")?,"placement":project(id)?}),
-                Some(GrantClass::Hire),
-                Some(id.to_owned()),
-            )
-        }
         "agents_retire_hire" => {
             let hire = load_row(conn, text("agent_id")?)?
                 .filter(|hire| {
@@ -862,7 +767,7 @@ fn tool_field_bytes(value: &str, maximum: usize, field: &str) -> Result<(), Agen
 }
 
 impl RegistryStore {
-    /// Run the same create, register or hire path the operator uses on a disposable
+    /// Run the same write path the operator uses on a disposable
     /// snapshot, then roll it back. Checking before raising the consent card avoids
     /// holding a database writer lock while waiting for the user.
     pub fn precheck_consent_write(
@@ -904,7 +809,7 @@ impl RegistryStore {
                 now_ms: now,
             }),
         };
-        writer.apply_consent_write(&plan, now, None)?;
+        writer.apply_consent_write(&plan, now)?;
         Ok(plan)
     }
 }
@@ -914,7 +819,6 @@ impl JournalWriter<'_> {
         &self,
         plan: &ConsentWrite,
         now: i64,
-        agent_id: Option<&str>,
     ) -> Result<Vec<u8>, AgentMutationError> {
         let commit = self
             .consent
@@ -959,8 +863,6 @@ impl JournalWriter<'_> {
                     self.register_at(request, now).map_err(Into::into)
                 }
             }
-            "agents_create_head" => self.agent_mutation_with_id("agent.create", json!({"role":"head","name":args["name"],"tag":args["tag"],"project_id":plan.target["placement"]["project_id"],"request_key":commit.request.identity.request_key}), now, agent_id),
-            "agents_hire" => self.agents_hire(&serde_json::from_value(args.clone()).map_err(|e| AgentMutationError::new("invalid_request", e.to_string()))?, now, agent_id),
             "agents_retire_hire" => self.agent_mutation("agent.dispose", json!({"agent_id":args["agent_id"],"request_key":commit.request.identity.request_key}), now),
             _ => Err(AgentMutationError::new("unknown_tool", &plan.tool)),
         };
@@ -969,7 +871,6 @@ impl JournalWriter<'_> {
                 && !matches!(
                     e.code.as_str(),
                     "gone"
-                        | "hire_cap_reached"
                         | "not_your_hire"
                         | "consent_stale"
                         | "request_key_conflict"

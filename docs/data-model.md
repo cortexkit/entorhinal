@@ -122,7 +122,6 @@ The operation travels in the shared identity log but is excluded from
 | `agent_move`, `move_setting` | Move checkpoints and the lid-close setting. |
 | `consent_grant`, `consent_request`, `consent_write_plan`, `consent_feed_cursor` | Consent state. |
 | `agent_audit` | The agent tool audit. |
-| `project_hire_cap` | Per-project hire caps. No row means the default of 10. |
 | `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
 | `catalog_plan`, `catalog_generation`, `catalog_transition` | Local catalog preparation, activation and transition receipts (each applied plan or generation transition's argument digest and original result, so a repeat returns the same result); never journaled or exported. |
 
@@ -166,13 +165,14 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 7 | The identity log: journal stream and entry columns, `identity_log_state`, `pending_entry`, root keys, and `workspace_root` (root paths move out of `workspace`). |
 | 8 | Session bindings, self identity, and member names, among other historical changes. |
 | 9 | Move checkpoints and the lid-close setting; session bindings may lack a session key. |
-| 10 | Consent state, the audit and hire caps. |
+| 10 | Consent state and the audit. Also introduced per-project limits on agent-requested hires, later removed in version 39. |
 | 11 | Catalog registry trust, held status, publisher grants and audit. |
 | 12 | Shared catalog pin sets and pins; local plans, generations and transition receipts (the recorded result of each applied plan or generation transition). |
 | 18 | Shared user profile and scoped expertise, scope-deletion triggers, and local user request receipts. |
 | 29 | Machine-local, journal-derived workspace root approvals tied to the folder's filesystem identity. Existing roots remain unapproved. |
 | 34 | Backfills `delegated` on machine-local session bindings whose stored head role conflicts with a known delegated registration prefix. No journal row is written. |
 | 35 | Index `session_binding_session_id` on `session_binding(session_id)`, so `agent.retired_chats` finds the other bindings holding a session id without scanning. |
+| 39 | Drops the obsolete role cache and per-project limits on agent-requested hires. Removes requests, plans, grants and audit rows for the removed agent hiring and head-creation tools; other consent state stays. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

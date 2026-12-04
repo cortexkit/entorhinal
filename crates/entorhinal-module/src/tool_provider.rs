@@ -44,12 +44,6 @@ const TOOLS: &[AgentTool] = &[
     AgentTool { name: "projects_register", role: "assistant", writes: true,
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"] },
-    AgentTool { name: "agents_create_head", role: "assistant", writes: true,
-        description: "Create a head for a project placed in a workspace, with user consent or a workspace grant.",
-        fields: &["project_id", "name", "tag"] },
-    AgentTool { name: "agents_hire", role: "head", writes: true,
-        description: "Hire an agent in your project under your supervision, with user consent or a project grant.",
-        fields: &["name", "tag"] },
     AgentTool { name: "agents_retire_hire", role: "head", writes: true,
         description: "Retire one of your own live hires immediately, without a consent card.",
         fields: &["agent_id"] },
@@ -74,12 +68,6 @@ impl AgentTool {
         }
         if self.name == "catalog_prepare" {
             properties.insert("spec".into(),json!({"type":"object","properties":{"operation":{"type":"string","enum":["install","upgrade"]},"target":{"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"],"additionalProperties":false},"package":{"type":"string"},"range":{"type":"string"}},"required":["operation","target","package","range"],"additionalProperties":false}));
-        }
-        if self.name == "agents_hire" {
-            properties.insert(
-                "labels".into(),
-                json!({"type":"array", "items":{"type":"string"}}),
-            );
         }
         if self.name == "agents_list_hires" {
             properties.insert("next".into(), json!({"type":"string", "description":"Opaque continuation from the previous page; omit on the first page."}));
@@ -109,10 +97,8 @@ impl AgentTool {
         // Catalog tags control which tools core exposes; route admission still
         // checks the caller's role from the daemon's scope stamp.
         let capability = match self.name {
-            "projects_create_workspace" | "projects_register" | "agents_create_head" => {
-                Some(ASSISTANT_CAPABILITY_TAG)
-            }
-            "agents_hire" | "agents_retire_hire" | "agents_list_hires" => Some(HEAD_CAPABILITY_TAG),
+            "projects_create_workspace" | "projects_register" => Some(ASSISTANT_CAPABILITY_TAG),
+            "agents_retire_hire" | "agents_list_hires" => Some(HEAD_CAPABILITY_TAG),
             "catalog_prepare" | "catalog_plan" | "catalog_install" | "catalog_generation" => {
                 Some(CATALOG_INSTALL_CAPABILITY_TAG)
             }
