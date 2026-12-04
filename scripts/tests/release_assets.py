@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -20,6 +21,15 @@ BINARY = "ck-entorhinal"
 TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64")
 PAGE = "module-entorhinal.md"
 PAGE_BYTES = b"# Entorhinal\n\nFixture module page.\n"
+READELF_2_28 = """\
+Version definition section '.gnu.version_d' contains 1 entry:
+  0x0000: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: GLIBC_2.38
+
+Version needs section '.gnu.version_r' contains 1 entry:
+  0x0000: Version: 1  File: libc.so.6  Cnt: 2
+  0x0010:   Name: GLIBC_2.28  Flags: none  Version: 3
+  0x0020:   Name: GLIBC_2.4  Flags: none  Version: 4
+"""
 
 
 class ReleaseAssets(unittest.TestCase):
@@ -94,6 +104,46 @@ else:
         with self.assertRaisesRegex(ValueError, "expected only a nonempty ck-entorhinal"):
             assets.verify_target(self.args("linux-x64"))
         self.assertEqual(list(self.built.glob("*.sha256")), [])
+
+    def check_glibc(self, versions):
+        # Feed fixture output to the real command without needing ELF binaries.
+        readelf = self.root / "readelf"
+        readelf.write_text('''#!/bin/sh
+test "$#" = 4 && test "$1 $2 $3" = '--wide --version-info --' || exit 2
+cat "$4"
+''', encoding="utf-8")
+        readelf.chmod(0o755)
+        for binary, output in versions.items():
+            if output is not None:
+                (self.root / binary).write_text(output, encoding="utf-8")
+        path = os.pathsep.join((str(self.root), os.defpath))
+        return subprocess.run(
+            [sys.executable, str(Path(assets.__file__).resolve()), "check-glibc", *versions],
+            cwd=self.root, env=dict(os.environ, PATH=path), capture_output=True, text=True,
+        )
+
+    def test_glibc_gate_accepts_2_28_and_ignores_version_definitions(self):
+        result = self.check_glibc({BINARY: READELF_2_28})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{BINARY}: requires GLIBC_2.28 (limit GLIBC_2.28)", result.stdout)
+
+    def test_glibc_gate_rejects_a_weak_2_29_requirement(self):
+        result = self.check_glibc({
+            BINARY: READELF_2_28,
+            "other-binary": """\
+Version needs section '.gnu.version_r' contains 1 entry:
+  0x0000: Version: 1  File: libc.so.6  Cnt: 1
+  0x0010:   Name: GLIBC_2.29  Flags: WEAK  Version: 3
+""",
+        })
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("other-binary: requires GLIBC_2.29", result.stdout)
+        self.assertIn("glibc requirement exceeds GLIBC_2.28: other-binary", result.stderr)
+
+    def test_glibc_gate_fails_when_readelf_fails(self):
+        result = self.check_glibc({BINARY: None})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("returned non-zero exit status", result.stderr)
 
     def make_inventory(self):
         for target in TARGETS:

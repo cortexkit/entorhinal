@@ -18,6 +18,7 @@ TARGETS = ("darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-a
 MODULE_PAGE_NAME = "module-entorhinal.md"
 MODULE_PAGE_SOURCE = Path("docs/module/entorhinal.md")
 TRIPLET = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+GLIBC_FLOOR = (2, 28)
 
 
 def archive_path(directory, target):
@@ -58,6 +59,29 @@ def archive_member(archive, target):
 
 def probe(path, flag):
     return subprocess.check_output([str(path), flag], text=True, timeout=15).strip()
+
+
+def check_glibc(args):
+    floor = ".".join(map(str, GLIBC_FLOOR))
+    incompatible = []
+    for binary in args.binaries:
+        version_info = subprocess.check_output(
+            ["readelf", "--wide", "--version-info", "--", str(binary)],
+            env=dict(os.environ, LC_ALL="C"), text=True,
+        )
+        # In readelf's version needs entries, Name precedes Flags. Version
+        # definitions are exports, not requirements, and have Flags first.
+        versions = re.findall(r"^\s*0x[0-9a-f]+:\s+Name: GLIBC_([0-9]+(?:\.[0-9]+)+)\s+Flags:", version_info, re.M)
+        required = max((tuple(map(int, version.split("."))) for version in versions), default=None)
+        if required is None:
+            print(f"{binary}: no GLIBC version requirements")
+            continue
+        version = ".".join(map(str, required))
+        print(f"{binary}: requires GLIBC_{version} (limit GLIBC_{floor})")
+        if required > GLIBC_FLOOR:
+            incompatible.append(str(binary))
+    if incompatible:
+        raise ValueError(f"glibc requirement exceeds GLIBC_{floor}: {', '.join(incompatible)}")
 
 
 def check_binary(executable, version, revision, *, label=None):
@@ -161,6 +185,8 @@ def main():
     binary_check.add_argument("executable", type=Path)
     binary_check.add_argument("version")
     binary_check.add_argument("revision")
+    glibc_check = commands.add_parser("check-glibc")
+    glibc_check.add_argument("binaries", type=Path, nargs="+")
     verification = commands.add_parser("verify-target")
     verification.add_argument("directory", type=Path)
     verification.add_argument("target", choices=TARGETS)
@@ -180,6 +206,8 @@ def main():
             pack(args)
         elif args.command == "check-binary":
             check_binary(args.executable, args.version, args.revision)
+        elif args.command == "check-glibc":
+            check_glibc(args)
         elif args.command == "verify-target":
             verify_target(args)
         elif args.command == "assemble":

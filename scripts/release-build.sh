@@ -24,8 +24,19 @@ if [[ -z "$version" ]]; then
 fi
 
 echo "building at $revision"
+build=(build --release --locked)
+release_dir=target/release
+case "${1:-}" in
+  '') ;;
+  x86_64-unknown-linux-gnu|aarch64-unknown-linux-gnu)
+    # Link aws-lc-sys against glibc 2.28 so the release runs on older Linux distributions.
+    build=(zigbuild --release --locked --target "$1.2.28")
+    release_dir="target/$1/release"
+    ;;
+  *) die "unsupported Linux release target: $1" ;;
+esac
 # Entorhinal's build.rs reads Git directly; no external stamp override is needed.
-CARGO_TARGET_DIR=target cargo build --workspace --locked --release --bin ck-entorhinal
+CARGO_TARGET_DIR=target cargo "${build[@]}" --workspace --bin ck-entorhinal
 
 after_rev=$(git rev-parse HEAD)
 dirty=$(git status --porcelain --untracked-files=all)
@@ -33,4 +44,4 @@ if [[ "$after_rev" != "$revision" || -n "$dirty" ]]; then
   die "refusing to report provenance: checkout changed during the build (expected clean $revision; HEAD is $after_rev)"
 fi
 
-check_release_binaries target/release "$version" "$revision"
+check_release_binaries "$release_dir" "$version" "$revision"
