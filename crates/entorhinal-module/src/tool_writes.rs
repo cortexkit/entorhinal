@@ -132,39 +132,6 @@ impl ProjectsHandler {
             .as_deref()
             .expect("admit_agent_tool established a nonempty stamped caller agent id");
         let mut store = self.with_store(|s| Ok(s.clone()))?;
-        if !tool.writes {
-            // Read the caller's own hires by supervisor in SQL. Each entry also
-            // says whether any hiree follows it and which hiree precedes it,
-            // so the reply, its byte limit and its resume cursor match a walk
-            // over every live hiree one at a time.
-            let start = arguments.get("next").and_then(Value::as_str);
-            let mut hires = Vec::new();
-            for hire in store.agent_hires(caller, start, 50)? {
-                let next = hire.more.then_some(hire.agent_id);
-                hires.push(hire.agent);
-                let mut reply = json!({"agents":hires});
-                if let Some(next) = &next {
-                    reply["next"] = json!(next);
-                }
-                if cortexkit_role_tool_provider::result::legacy_model_visible_bytes(&reply)
-                    > cortexkit_role_tool_provider::result::MAX_MODEL_VISIBLE_BYTES
-                {
-                    hires.pop();
-                    if hires.is_empty() {
-                        return encode_tool_reply(reply);
-                    }
-                    // Resume before the row that did not fit, never after it.
-                    return encode_tool_reply(json!({"agents":hires,"next":hire.resume}));
-                }
-                let Some(next) = next else {
-                    break;
-                };
-                if hires.len() == 50 {
-                    return encode_tool_reply(json!({"agents":hires,"next":next}));
-                }
-            }
-            return encode_tool_reply(json!({"agents":hires}));
-        }
         let identity = RequestIdentity {
             agent_id: caller.into(),
             tool: tool.name.into(),
@@ -283,9 +250,7 @@ impl ProjectsHandler {
         };
         let mut attempt = None;
         let mut granted = None;
-        let authorization = if tool.name == "agents_retire_hire" {
-            Authorization::OwnHire
-        } else if let Some(grant) = grant {
+        let authorization = if let Some(grant) = grant {
             Authorization::Grant { id: grant.id }
         } else {
             let caller_name = store
@@ -440,7 +405,7 @@ impl ProjectsHandler {
         };
         // Exclude other calls on this request key until the database commits
         // its applied or refused outcome. Card calls hold that exclusion in
-        // the attempt; grant and retirement calls keep the original lease.
+        // the attempt; calls using a standing grant keep the original lease.
         let commit = ConsentCommit {
             request: row.clone(),
             authorization: authorization.clone(),
@@ -465,7 +430,6 @@ impl ProjectsHandler {
                     error.code.as_str(),
                     "consent_stale"
                         | "gone"
-                        | "not_your_hire"
                         | "project_exists"
                         | "workspace_exists"
                         | "invalid_reply"
@@ -474,7 +438,7 @@ impl ProjectsHandler {
             {
                 let error = if matches!(
                     error.code.as_str(),
-                    "gone" | "not_your_hire" | "consent_stale" | "invalid_reply" | "consent_lost"
+                    "gone" | "consent_stale" | "invalid_reply" | "consent_lost"
                 ) {
                     error
                 } else {

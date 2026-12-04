@@ -172,7 +172,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 29 | Machine-local, journal-derived workspace root approvals tied to the folder's filesystem identity. Existing roots remain unapproved. |
 | 34 | Backfills `delegated` on machine-local session bindings whose stored head role conflicts with a known delegated registration prefix. No journal row is written. |
 | 35 | Index `session_binding_session_id` on `session_binding(session_id)`, so `agent.retired_chats` finds the other bindings holding a session id without scanning. |
-| 39 | Drops the obsolete role cache and per-project limits on agent-requested hires. Removes requests, plans, grants and audit rows for the removed agent hiring and head-creation tools; other consent state stays. |
+| 39 | Drops the obsolete role cache and per-project limits on agent-requested hires. Removes requests, plans, grants and audit rows for the removed hiring, head-creation and hire-retirement tools; other consent state stays. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

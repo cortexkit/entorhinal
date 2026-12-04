@@ -5,9 +5,9 @@ tools are separate from management operations such as `agent.create`, which
 the operator or Prefrontal can call directly.
 Creating a workspace requires a consent card shown on the operator's phone;
 registering a project can also use a standing grant from an earlier
-"approve always" answer. Heads can list and retire their own hires. To add a
-hire, a head proposes it to Prefrontal, which obtains the person's approval
-before calling `agent.create`.
+"approve always" answer. Heads use Prefrontal to list hires and propose hiring
+or retirement. Creation requires the person's approval before `agent.create`;
+retirement requires approval through the operator's `ck agents retire` path.
 
 Code: `crates/entorhinal-module/src/tool_provider.rs` (tools and caller
 admission), `tool_writes.rs` (the write path), `consent.rs` and
@@ -25,8 +25,6 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 |---|---|---|---|
 | `projects_create_workspace` | `assistant` | yes | A card every time; no standing grant exists for it. |
 | `projects_register` | `assistant` | yes | A card, or a `workspace_projects` grant for the workspace. |
-| `agents_retire_hire` | `head` | yes | None: a head may retire its own live hire (`own_hire`). |
-| `agents_list_hires` | `head` | no | None. |
 
 ## 2. Caller admission
 
@@ -178,8 +176,7 @@ specific moment. Before the write commits, inside the same transaction:
    changed target or placement refuses `consent_stale`.
 3. A grant used for authorization must still be live and have the plan's
    class and scope.
-4. A retirement target must still be the caller's live hire (`not_your_hire`).
-5. A project or workspace found to exist at commit time is recorded as
+4. A project or workspace found to exist at commit time is recorded as
    `consent_stale`.
 
 The write, its audit row, any new grant and the request's terminal outcome
@@ -188,13 +185,12 @@ retry applies the write once.
 
 A tool write that changes shared state goes through the shared-log writer like
 any other ([hub-log-contract.md](hub-log-contract.md)). Its entry
-carries the authorization (card id and answer, grant id, or `own_hire`), so
+carries the authorization (such as a card id and answer or grant id), so
 `verify` and `rebuild` on any machine need no live card or grant.
 
 Tests: `assistant_role_and_grant_scope_are_rechecked_inside_commit`,
 `audit_failure_rolls_back_mutation_journal_grant_and_terminal_then_retry_applies`,
-`project_writes_export_authorization_and_rebuild_without_grants`,
-`own_hire_retirement_journal_carries_the_authorization`.
+`project_writes_export_authorization_and_rebuild_without_grants`.
 
 ## 7. Audit
 

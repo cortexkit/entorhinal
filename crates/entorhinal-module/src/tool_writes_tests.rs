@@ -32,23 +32,6 @@ fn register(f: &Fixture, key: &str, name: &str) -> Value {
     json!({"request_key":key,"workspace_id":"W","name":name,"dir":dir})
 }
 
-fn create_hire(f: &Fixture, key: &str, name: &str, tag: &str, labels: &[String]) -> String {
-    let store = store(f);
-    let reply: Value = serde_json::from_slice(&store.agent_mutation("agent.create", json!({
-        "role":"hiree","project_id":"P","supervisor_agent_id":f.agents[2],"name":name,"tag":tag,"request_key":key
-    }), 100).unwrap()).unwrap();
-    let id = reply["result"]["agent"]["agent_id"].as_str().unwrap();
-    if !labels.is_empty() {
-        store
-            .agent_mutation(
-                "agent.set_labels",
-                json!({"agent_id":id,"labels":labels,"request_key":format!("labels-{key}")}),
-                100,
-            )
-            .unwrap();
-    }
-    id.into()
-}
 fn sql(f: &Fixture, query: &str) {
     rusqlite::Connection::open(f.root.join("store.db"))
         .unwrap()
@@ -295,22 +278,6 @@ async fn tool_result_limits_register_maximum_reply() {
 }
 
 #[tokio::test]
-async fn tool_result_limits_retire_maximum_reply() {
-    let (f, fake) = fixture(2);
-    let id = create_hire(&f, "maximum-retire-hire", "Retire me", "worker", &[]);
-    assert_eq!(id.len(), 22);
-    let reply = tool_result(
-        f.call(
-            "agents_retire_hire",
-            json!({"agent_id":id,"request_key":"maximum-retire"}),
-        )
-        .await,
-    );
-    assert_write_reply_margin("agents_retire_hire", reply);
-    assert_eq!(fake.card_count(), 0);
-}
-
-#[tokio::test]
 async fn tool_result_limits_inputs_refuse_before_consent_and_writes() {
     use entorhinal_core::agent::limits::*;
     for (role, tool, arguments, code) in [
@@ -368,129 +335,6 @@ async fn tool_result_limits_inputs_refuse_before_consent_and_writes() {
     );
     assert_eq!(fake.card_count(), 0);
     assert_eq!(f.counts(), before);
-}
-
-#[tokio::test]
-async fn tool_result_limits_hire_pages_reach_end() {
-    use cortexkit_role_tool_provider::result::{
-        legacy_model_visible_bytes, MAX_MODEL_VISIBLE_BYTES,
-    };
-    let (f, _) = fixture(2);
-    let labels = (0..16)
-        .map(|i| {
-            format!(
-                "{}{}",
-                "🦊".repeat(31),
-                char::from_u32(0x1f400 + i).unwrap()
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut expected = Vec::new();
-    for i in 0..120 {
-        expected.push(create_hire(
-            &f,
-            &format!("large-{i}"),
-            &format!("{i:03}{}", "🦊".repeat(21)),
-            &"t".repeat(256),
-            &labels,
-        ));
-    }
-    let mut arguments = json!({});
-    let mut seen = Vec::new();
-    let mut pages = 0;
-    loop {
-        let page = tool_result(f.call("agents_list_hires", arguments).await);
-        let bytes = legacy_model_visible_bytes(&page);
-        println!("agents_list_hires page: {bytes} model-visible bytes");
-        assert!(bytes <= MAX_MODEL_VISIBLE_BYTES);
-        let agents = page["agents"].as_array().unwrap();
-        assert!(!agents.is_empty());
-        assert!(agents.len() <= 50);
-        seen.extend(
-            agents
-                .iter()
-                .map(|a| a["agent_id"].as_str().unwrap().to_owned()),
-        );
-        pages += 1;
-        assert!(pages < 120, "pagination must advance");
-        let Some(next) = page.get("next") else {
-            break;
-        };
-        assert!(next.is_string());
-        arguments = json!({"next":next});
-    }
-    assert!(pages > 1);
-    expected.sort();
-    seen.sort();
-    assert_eq!(seen, expected, "every hire appears exactly once");
-    let retired = tool_result(
-        f.call(
-            "agents_retire_hire",
-            json!({"agent_id":expected[0],"request_key":"retire-large"}),
-        )
-        .await,
-    );
-    let bytes = legacy_model_visible_bytes(&retired);
-    println!("agents_retire_hire: {bytes} model-visible bytes");
-    assert!(bytes <= MAX_MODEL_VISIBLE_BYTES);
-}
-
-/// Listing a head's hires selects that head's hirees in SQL and loads only
-/// their rows. Another head's hiree is never loaded, so even a row that cannot
-/// be decoded does not stop the listing, as it did when every candidate page
-/// loaded every agent row.
-#[tokio::test]
-async fn hire_listing_loads_only_the_callers_hire_rows() {
-    let (f, _) = fixture(2);
-    let mut expected = [("first", "First"), ("second", "Second")]
-        .map(|(key, name)| create_hire(&f, key, name, "worker", &[]))
-        .to_vec();
-    expected.sort();
-    sql(
-        &f,
-        &format!(
-            "INSERT INTO agent(agent_id,name,tag,labels_json,role,project_id,supervisor_agent_id,created_at_ms,updated_at_ms)
-             VALUES('agent_0000000000000000','Unreadable','t','not json','hiree','P','{}',1,1)",
-            f.agents[0]
-        ),
-    );
-    let page = tool_result(f.call("agents_list_hires", json!({})).await);
-    let listed = page["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|agent| agent["agent_id"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    assert_eq!(listed, expected);
-    assert!(page.get("next").is_none(), "{page}");
-}
-
-#[tokio::test]
-async fn heads_can_list_and_retire_their_own_hires_without_consent() {
-    let (f, fake) = fixture(2);
-    let id = create_hire(&f, "first", "Worker", "worker", &[]);
-    create_hire(&f, "second", "Other", "worker", &[]);
-    let listed = tool_result(f.call("agents_list_hires", json!({})).await);
-    assert_eq!(listed["agents"].as_array().unwrap().len(), 2);
-    let _retired = tool_result(
-        f.call(
-            "agents_retire_hire",
-            json!({"agent_id":id,"request_key":"retire"}),
-        )
-        .await,
-    );
-    assert_eq!(store(&f).agent_row(&id).unwrap().unwrap().status, "retired");
-    assert_eq!(fake.card_count(), 0);
-    let audit = store(&f).agent_audit_page(None, None, None).unwrap().rows;
-    assert_eq!(audit[0].authorization, Authorization::OwnHire);
-    let changes = store(&f).agent_changes(0, None).unwrap().entries;
-    assert_eq!(
-        changes.last().unwrap().authorization,
-        Some(Authorization::OwnHire)
-    );
-    assert!(store(&f).verify().unwrap().ok);
-    store(&f).rebuild().unwrap();
-    assert!(store(&f).verify().unwrap().ok);
 }
 
 #[tokio::test]
@@ -570,18 +414,6 @@ async fn validation_refusals_raise_no_cards_or_request_rows() {
     assert_eq!(f.counts(), after_register);
     assert_eq!(fake.card_count(), 0);
     assert_eq!(&f.counts()[2..], &before[2..]);
-    f.admit(Some(&f.stamp(2)));
-    assert_eq!(
-        error_code(
-            f.call(
-                "agents_retire_hire",
-                json!({"agent_id":f.agents[3],"request_key":"foreign"})
-            )
-            .await
-        ),
-        "not_your_hire"
-    );
-    assert_eq!(fake.card_count(), 0);
 }
 
 #[tokio::test]
@@ -734,85 +566,6 @@ async fn detached_approval_refuses_changed_workspace_label_after_restart() {
     assert_eq!(
         store(&f).agent_audit_page(None, None, None).unwrap().rows[0].outcome["error"]["code"],
         "consent_stale"
-    );
-}
-
-#[tokio::test]
-async fn commit_rechecks_head_role_liveness_and_own_hire() {
-    for (mutation, expected) in [
-        (
-            "UPDATE agent SET role='hiree' WHERE role='head'",
-            "consent_stale",
-        ),
-        (
-            "UPDATE agent SET terminal_reason='retired',terminal_at_ms=100 WHERE role='head'",
-            "gone",
-        ),
-    ] {
-        let (f, _) = fixture(2);
-        let id = create_hire(&f, "first", "Worker", "worker", &[]);
-        let plan = store(&f)
-            .precheck_consent_write(
-                &f.agents[2],
-                "agents_retire_hire",
-                json!({"agent_id":id}),
-                100,
-            )
-            .unwrap();
-        let commit = approved_commit(&f, &plan, "commit", 2, Authorization::OwnHire);
-        sql(&f, mutation);
-        let before = f.counts();
-        let error = f
-            .handler
-            .consent_write_wait(
-                plan,
-                commit,
-                Instant::now() + crate::consent_client::CALL_BUDGET,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, expected);
-        assert_eq!(f.counts(), before);
-    }
-    let (f, _) = fixture(2);
-    sql(
-        &f,
-        &format!(
-            "UPDATE agent SET supervisor_agent_id='{}' WHERE agent_id='{}'",
-            f.agents[2], f.agents[3]
-        ),
-    );
-    let plan = store(&f)
-        .precheck_consent_write(
-            &f.agents[2],
-            "agents_retire_hire",
-            json!({"agent_id":f.agents[3]}),
-            100,
-        )
-        .unwrap();
-    let commit = approved_commit(&f, &plan, "own", 2, Authorization::OwnHire);
-    sql(
-        &f,
-        &format!(
-            "UPDATE agent SET supervisor_agent_id=NULL WHERE agent_id='{}'",
-            f.agents[3]
-        ),
-    );
-    assert_eq!(
-        f.handler
-            .consent_write_wait(
-                plan,
-                commit,
-                Instant::now() + crate::consent_client::CALL_BUDGET
-            )
-            .await
-            .unwrap_err()
-            .code,
-        "not_your_hire"
-    );
-    assert_eq!(
-        store(&f).agent_row(&f.agents[3]).unwrap().unwrap().status,
-        "live"
     );
 }
 
@@ -1390,7 +1143,17 @@ fn malformed_terminal_outcomes_are_consent_lost() {
             100,
         )
         .unwrap();
-    let mut row = approved_commit(&f, &plan, "terminal", 2, Authorization::OwnHire).request;
+    let mut row = approved_commit(
+        &f,
+        &plan,
+        "terminal",
+        0,
+        Authorization::Card {
+            id: "card".into(),
+            answer: "approve_once".into(),
+        },
+    )
+    .request;
     row.state = RequestState::Applied;
     assert_eq!(terminal_outcome(&row).unwrap_err().code, "consent_lost");
     for outcome in [

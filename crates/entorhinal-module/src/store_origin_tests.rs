@@ -181,7 +181,6 @@ async fn foreign_store_refuses_every_write_class_before_decoding_or_confirmation
     for tool in [
         "projects_create_workspace",
         "projects_register",
-        "agents_retire_hire",
         "catalog_prepare",
         "catalog_install",
     ] {

@@ -11,12 +11,7 @@ use subc_client_rs::{ModuleHandler, RouteBindRequest, RouteHandle};
 use subc_protocol::{scope::ScopeStamp, BindIdentity, RouteTarget};
 
 const ROUTE: RouteKey = (80, 2);
-const TOOL_NAMES: &[&str] = &[
-    "projects_create_workspace",
-    "projects_register",
-    "agents_retire_hire",
-    "agents_list_hires",
-];
+const TOOL_NAMES: &[&str] = &["projects_create_workspace", "projects_register"];
 
 pub(crate) struct Fixture {
     pub(crate) root: PathBuf,
@@ -44,14 +39,6 @@ impl Fixture {
     async fn admitted(&self, tool: &str, args: Value) {
         let expected = match tool {
             "projects_register" => "root_not_found",
-            "agents_retire_hire" => "not_your_hire",
-            "agents_list_hires" => {
-                assert_eq!(
-                    tool_result(self.call(tool, args).await)["agents"],
-                    json!([])
-                );
-                return;
-            }
             _ => "consent_unavailable",
         };
         self.refusal(tool, args, expected).await;
@@ -180,8 +167,6 @@ fn arguments(name: &str) -> Value {
         "projects_register" => {
             json!({"name":"New project", "dir":"/project", "workspace_id":"W", "request_key":"key"})
         }
-        "agents_retire_hire" => json!({"agent_id":"agent_0000000000000001", "request_key":"key"}),
-        "agents_list_hires" => json!({}),
         _ => panic!("unexpected tool {name}"),
     }
 }
@@ -242,13 +227,10 @@ fn tool_result_limits_exact_legacy_boundary() {
 #[tokio::test]
 async fn tool_result_limits_refusal_messages() {
     let f = Fixture::new();
-    f.admit(Some(&f.stamp(2)));
-    let outcome = f
-        .call(
-            "agents_list_hires",
-            json!({"x".repeat(MAX_MODEL_VISIBLE_BYTES):""}),
-        )
-        .await;
+    f.admit(Some(&f.stamp(0)));
+    let mut args = arguments("projects_create_workspace");
+    args["x".repeat(MAX_MODEL_VISIBLE_BYTES)] = json!("");
+    let outcome = f.call("projects_create_workspace", args).await;
     match outcome {
         HandlerOutcome::Error { code, message, .. } => {
             assert_eq!(code, "tool_result_too_large");
@@ -266,9 +248,8 @@ async fn every_tool_admits_only_its_table_role_before_key_or_arguments() {
         .enumerate()
     {
         f.admit(Some(&f.stamp(role_index)));
-        for (index, tool) in TOOL_NAMES.iter().enumerate() {
-            let allowed = if index < 2 { "assistant" } else { "head" };
-            if *role == allowed {
+        for tool in TOOL_NAMES {
+            if *role == "assistant" {
                 f.admitted(tool, arguments(tool)).await;
             } else {
                 f.refusal(tool, json!(null), "role_forbidden").await;
@@ -324,7 +305,7 @@ async fn stamped_caller_is_required_and_body_identity_cannot_supply_it() {
         );
     }
     f.admit(Some(&f.stamp(3)));
-    let body = json!({"name":"agents_list_hires", "arguments":arguments("agents_list_hires"), "agent_id":f.agents[2], "scope":f.stamp(2)});
+    let body = json!({"name":"projects_register", "arguments":arguments("projects_register"), "agent_id":f.agents[0], "scope":f.stamp(0)});
     assert_eq!(
         error_code(
             f.handler
@@ -442,10 +423,14 @@ async fn agent_tools_enforce_confirmed_hub_residence_even_with_standing_grants()
 #[tokio::test]
 async fn hub_residence_archived_agent_tools_refuse() {
     let f = Fixture::new();
-    f.admit(Some(&f.stamp(2)));
-    f.admitted("agents_list_hires", json!({})).await;
-    crate::hub_residence::install_observed_archive(&f.handler, &f.agents[2]);
-    f.refusal("agents_list_hires", json!({}), "agent_archived")
+    f.admit(Some(&f.stamp(0)));
+    f.admitted(
+        "projects_create_workspace",
+        arguments("projects_create_workspace"),
+    )
+    .await;
+    crate::hub_residence::install_observed_archive(&f.handler, &f.agents[0]);
+    f.refusal("projects_create_workspace", Value::Null, "agent_archived")
         .await;
 }
 
@@ -468,8 +453,8 @@ async fn every_write_validates_printable_ascii_request_keys_before_other_argumen
         }
     }
     let printable: String = (0x20u8..=0x7e).map(char::from).collect();
-    for (index, tool) in TOOL_NAMES[..3].iter().enumerate() {
-        f.admit(Some(&f.stamp(if index < 2 { 0 } else { 2 })));
+    f.admit(Some(&f.stamp(0)));
+    for tool in TOOL_NAMES {
         f.refusal(tool, json!({}), "invalid_request_key").await;
         for key in &invalid {
             f.refusal(
@@ -490,17 +475,6 @@ async fn every_write_validates_printable_ascii_request_keys_before_other_argumen
             f.admitted(tool, args).await;
         }
     }
-    f.admit(Some(&f.stamp(2)));
-    assert_eq!(
-        tool_result(f.call("agents_list_hires", json!({})).await)["agents"],
-        json!([])
-    );
-    f.refusal(
-        "agents_list_hires",
-        json!({"request_key":"unexpected"}),
-        "invalid_request",
-    )
-    .await;
 }
 
 #[tokio::test]
@@ -541,8 +515,8 @@ async fn bind_captures_scope_epoch_and_mode_and_route_gone_drops_authority() {
 #[tokio::test]
 async fn tool_arguments_match_the_flat_schemas_without_caller_or_role_overrides() {
     let f = Fixture::new();
-    for (index, tool) in TOOL_NAMES.iter().enumerate() {
-        f.admit(Some(&f.stamp(if index < 2 { 0 } else { 2 })));
+    f.admit(Some(&f.stamp(0)));
+    for tool in TOOL_NAMES {
         let valid = arguments(tool);
         let fields: Vec<_> = valid.as_object().unwrap().keys().cloned().collect();
         for field in fields {
@@ -591,7 +565,7 @@ async fn schema_pins_and_call_modes_are_checked_after_agent_admission() {
     let mut changed_semantics = pin.clone();
     changed_semantics.semantics += 1;
     let mut wrong_tool = pin.clone();
-    wrong_tool.tool = "agents_retire_hire".into();
+    wrong_tool.tool = "projects_register".into();
     for (body, expected) in [
         (
             call(json!(pin.encode().unwrap()), json!("opaque-call")),
@@ -674,11 +648,11 @@ async fn schema_pins_and_call_modes_are_checked_after_agent_admission() {
 #[tokio::test]
 async fn shared_call_validation_rejects_malformed_unadvertised_inputs() {
     let f = Fixture::new();
-    f.admit(Some(&f.stamp(2)));
+    f.admit(Some(&f.stamp(0)));
     for body in [
         json!({"name":"user_command.invoke", "arguments":{}}),
-        json!({"name":"agents_list_hires", "arguments":arguments("agents_list_hires"), "output_refs":false}),
-        json!({"name":"agents_list_hires", "arguments":arguments("agents_list_hires"), "output_refs":{"ref":"x".repeat(4097)}}),
+        json!({"name":"projects_register", "arguments":arguments("projects_register"), "output_refs":false}),
+        json!({"name":"projects_register", "arguments":arguments("projects_register"), "output_refs":{"ref":"x".repeat(4097)}}),
     ] {
         let before = f.counts();
         assert_eq!(
@@ -707,8 +681,6 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
     for (name, tag) in [
         ("projects_create_workspace", "entorhinal:agents.create/v1"),
         ("projects_register", "entorhinal:agents.create/v1"),
-        ("agents_retire_hire", "entorhinal:agents.hire/v1"),
-        ("agents_list_hires", "entorhinal:agents.hire/v1"),
         ("catalog_prepare", "entorhinal:catalog.install/v1"),
         ("catalog_plan", "entorhinal:catalog.install/v1"),
         ("catalog_install", "entorhinal:catalog.install/v1"),
@@ -750,8 +722,6 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
     let expected_fields = [
         vec!["workspace_id", "name"],
         vec!["name", "dir", "workspace_id"],
-        vec!["agent_id"],
-        vec![],
         vec!["spec"],
         vec!["plan_id"],
         vec!["plan_id"],
@@ -769,7 +739,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
             }
         })
         .unwrap();
-    assert_eq!(hello_tools.len(), 8);
+    assert_eq!(hello_tools.len(), 6);
     for (index, (tool, fields)) in catalog.tools.iter().zip(expected_fields).enumerate() {
         let mut properties: Map<String, Value> = fields
             .iter()
@@ -779,13 +749,10 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
         if index == 1 {
             properties.insert("domain".into(),json!({"type":"string","description":"Optional canonical memory domain (@scope/name), included in consent."}));
         }
-        if index == 4 {
+        if index == 2 {
             properties.insert("spec".into(),json!({"type":"object","properties":{"operation":{"type":"string","enum":["install","upgrade"]},"target":{"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"],"additionalProperties":false},"package":{"type":"string"},"range":{"type":"string"}},"required":["operation","target","package","range"],"additionalProperties":false}));
         }
-        if index == 3 {
-            properties.insert("next".into(), json!({"type":"string", "description":"Opaque continuation from the previous page; omit on the first page."}));
-        }
-        if index < 3 || index == 4 {
+        if index < 3 {
             required.push("request_key");
             properties.insert("request_key".into(), json!({"type":"string", "minLength":1, "maxLength":128, "pattern":"^[ -~]+$", "not":{"pattern":"[^ -~]"},
                 "description":"A caller-chosen key for this write. Reuse it only with the same arguments."}));
@@ -810,7 +777,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
         assert_eq!(hello_tools[index].schema, tool.input_schema);
         assert_eq!(
             hello_tools[index].execution_mode,
-            if index < 3 || index == 4 || index == 6 {
+            if index < 3 || index == 4 {
                 ExecutionMode::Mutating
             } else {
                 ExecutionMode::Pure
@@ -826,7 +793,9 @@ async fn removed_hiring_tools_are_not_callable() {
     f.refusal("agents_create_head", json!({}), "unknown_tool")
         .await;
     f.admit(Some(&f.stamp(2)));
-    f.refusal("agents_hire", json!({}), "unknown_tool").await;
+    for tool in ["agents_hire", "agents_retire_hire", "agents_list_hires"] {
+        f.refusal(tool, json!({}), "unknown_tool").await;
+    }
 }
 
 #[tokio::test]

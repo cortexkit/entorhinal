@@ -2340,6 +2340,8 @@ mod tests {
                        ('head','agents_hire','hire','d','s',1,1,'awaiting'),
                        ('assistant','agents_create_head','head','d','s',1,1,'awaiting'),
                        ('assistant','projects_register','project','d','s',1,1,'awaiting');
+                     INSERT INTO consent_request(agent_id,tool,request_key,args_digest,scope_ref,scope_epoch,created_at_ms,state,outcome_json)
+                       VALUES ('head','agents_retire_hire','retire','d','s',1,1,'applied','{}');
                      INSERT INTO consent_write_plan VALUES
                        ('head','agents_hire','hire','{}'),
                        ('assistant','agents_create_head','head','{}'),
@@ -2347,7 +2349,8 @@ mod tests {
                      INSERT INTO agent_audit(time_ms,agent_id,action,target_json,authorization_json,outcome_json) VALUES
                        (1,'head','agents_hire','{}','{}','{}'),
                        (2,'assistant','agents_create_head','{}','{}','{}'),
-                       (3,'head','agents_retire_hire','{}','{}','{}');
+                       (3,'head','agents_retire_hire','{}','{}','{}'),
+                       (4,'assistant','projects_create_workspace','{}','{}','{}');
                      INSERT INTO consent_feed_cursor VALUES ('s',1,27);",
                 )
             })
@@ -2368,7 +2371,7 @@ mod tests {
                     ("SELECT group_concat(id) FROM consent_grant", "register-grant"),
                     ("SELECT group_concat(tool) FROM consent_request", "projects_register"),
                     ("SELECT group_concat(tool) FROM consent_write_plan", "projects_register"),
-                    ("SELECT group_concat(action) FROM agent_audit", "agents_retire_hire"),
+                    ("SELECT group_concat(action) FROM agent_audit", "projects_create_workspace"),
                 ] {
                     let value = conn.query_row(sql, [], |row| row.get::<_, String>(0))?;
                     assert_eq!(value, expected, "{sql}");

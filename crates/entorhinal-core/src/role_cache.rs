@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 pub(crate) const V39_REMOVE_ROLE_CACHE_AND_HIRING: &str = r#"
 DROP TABLE role_cache;
 DROP TABLE project_hire_cap;
-DELETE FROM consent_write_plan WHERE tool IN ('agents_hire','agents_create_head');
-DELETE FROM consent_request WHERE tool IN ('agents_hire','agents_create_head');
-DELETE FROM agent_audit WHERE action IN ('agents_hire','agents_create_head');
+DELETE FROM consent_write_plan WHERE tool IN ('agents_hire','agents_create_head','agents_retire_hire');
+DELETE FROM consent_request WHERE tool IN ('agents_hire','agents_create_head','agents_retire_hire');
+DELETE FROM agent_audit WHERE action IN ('agents_hire','agents_create_head','agents_retire_hire');
 
 CREATE TABLE consent_grant_keep (
     id TEXT PRIMARY KEY,

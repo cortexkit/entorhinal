@@ -9,7 +9,7 @@ It owns:
 - **Agent identity:** names, roles, tags, labels, avatars and placement. Agent identity moved here from prefrontal-core in a one-time import; core keeps a read replica fed from entorhinal.
 - **Residence:** which machine holds each agent or role, watched from the hub's `KV_residence` bucket. Agent claims are durable; roles are renewable leases. An idle agent moves only with its data.
 - **Sessions:** which agent each host session belongs to, which runner hosts it, when it ended, and its live state from prefrontal's session-liveness bus bucket.
-- **Agent tools and consent:** assistants can create workspaces and register projects with consent cards, standing grants for project registration and an audit. Heads can list and retire their own hires. Prefrontal handles hire proposals and calls `agent.create` after the person approves.
+- **Agent tools and consent:** assistants can create workspaces and register projects with consent cards, standing grants for project registration and an audit. Prefrontal handles the head's hire list and proposals. After the person approves, hire creation uses `agent.create` and retirements use the operator's retirement path.
 - **Packages:** the CortexKit package catalog on this machine (registries, verified package files, each agent's pinned packages) and publishing.
 - **The user profile:** the operator's name, form of address and expertise, shared to every machine.
 
@@ -103,7 +103,7 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 
 **An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. Then the daemon shows the presence prompt with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what the operator approved. One prompt can be outstanding at a time.
 
-**An agent tool call** (`tool_writes.rs`) names its caller only through the scope stamp. The write is validated, then authorized by a standing grant, the head's ownership of its own hire, or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
+**An agent tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp, not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
 
 **Session registration** binds a session reference to a host session for one agent. Registering an existing session again under a new reference, harness or runner updates the same row in place. A watch of prefrontal's session-liveness bucket updates an in-memory mirror; observed deletes from an authoritative mirror queue binding end stamps for a background task.
 

@@ -521,7 +521,7 @@ Tests: `agent_principal_matrix_precedes_decode_keys_and_cached_replies_before_an
 ## Agent tools and permissions
 
 The tools (`projects_create_workspace`, `projects_register`,
-`agents_retire_hire`, `agents_list_hires`, `catalog_prepare`, `catalog_plan`, `catalog_install`,
+`catalog_prepare`, `catalog_plan`, `catalog_install`,
 `catalog_generation`) are served through `tool-provider/v1`, with the caller
 taken from the daemon's scope stamp. Their rules are in
 [consent-contract.md](consent-contract.md).
@@ -552,13 +552,6 @@ identity validation codes still apply. `catalog_install` accepts a `plan_id` of
 Existing records and management reads are not shortened or rewritten.
 A cached outcome stored before these caps could in principle still exceed the
 limit on replay; the safety guard and tool-naming warning also cover that path.
-
-`agents_list_hires {next?}` returns `{agents, next?}`: at most 50 of the caller's
-live hires per page, fewer when needed to fit the byte limit. Pass the opaque
-`next` string unchanged to get the following page; its absence marks the end.
-Pagination follows agent id order and is not a snapshot: hires created or retired
-between calls can change later pages. A single record that cannot fit refuses
-`tool_result_too_large` instead of returning an empty, non-advancing page.
 
 Catalog plans and generations are complete, internally related records (package
 closures, checks, moves and consent previews). They are not split across pages.

@@ -503,10 +503,12 @@ async fn audit_wire_pages_tied_timestamps_once_with_inclusive_since() {
                 tx.append_audit(&AuditRow {
                     row_id: 0,
                     time_ms,
-                    agent_id: f.agents[1].clone(),
-                    action: "agents_retire_hire".into(),
-                    target: json!({"agent_id":"hire"}),
-                    authorization: Authorization::OwnHire,
+                    agent_id: f.agents[0].clone(),
+                    action: "projects_register".into(),
+                    target: json!({"workspace_id":"W"}),
+                    authorization: Authorization::Grant {
+                        id: "grant1".into(),
+                    },
                     outcome: json!({"result":{"ok":true}}),
                 })?;
             }
@@ -528,7 +530,7 @@ async fn audit_wire_pages_tied_timestamps_once_with_inclusive_since() {
             for row in rows {
                 ids.push(row["row_id"].as_i64().unwrap());
                 times.push(row["time_ms"].as_i64().unwrap());
-                assert_eq!(row["authorization"], json!({"kind":"own_hire"}));
+                assert_eq!(row["authorization"], json!({"kind":"grant","id":"grant1"}));
             }
             cursor = page["next_cursor"].as_str().map(str::to_owned);
             if cursor.is_none() {

@@ -25,7 +25,6 @@ use subc_protocol::{
 
 const REPLY_MAX_MS: u64 = 120_000;
 const ASSISTANT_CAPABILITY_TAG: &str = "entorhinal:agents.create/v1";
-const HEAD_CAPABILITY_TAG: &str = "entorhinal:agents.hire/v1";
 const CATALOG_INSTALL_CAPABILITY_TAG: &str = "entorhinal:catalog.install/v1";
 
 #[derive(Clone, Copy, Debug)]
@@ -44,11 +43,6 @@ const TOOLS: &[AgentTool] = &[
     AgentTool { name: "projects_register", role: "assistant", writes: true,
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"] },
-    AgentTool { name: "agents_retire_hire", role: "head", writes: true,
-        description: "Retire one of your own live hires immediately, without a consent card.",
-        fields: &["agent_id"] },
-    AgentTool { name: "agents_list_hires", role: "head", writes: false,
-        description: "List your live hires.", fields: &[] },
     AgentTool {name:"catalog_prepare",role:"*",writes:true,description:"Prepare a verified package closure for your own agent in the background; returns a local plan immediately.",fields:&["spec"]},
     AgentTool {name:"catalog_plan",role:"*",writes:false,description:"Read your catalog plan's state, exact package digests, consumer checks, moves and named refusal.",fields:&["plan_id"]},
     AgentTool {name:"catalog_install",role:"*",writes:true,description:"Approve and install your ready catalog plan; retrying the plan returns the same generation.",fields:&["plan_id"]},
@@ -68,9 +62,6 @@ impl AgentTool {
         }
         if self.name == "catalog_prepare" {
             properties.insert("spec".into(),json!({"type":"object","properties":{"operation":{"type":"string","enum":["install","upgrade"]},"target":{"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"],"additionalProperties":false},"package":{"type":"string"},"range":{"type":"string"}},"required":["operation","target","package","range"],"additionalProperties":false}));
-        }
-        if self.name == "agents_list_hires" {
-            properties.insert("next".into(), json!({"type":"string", "description":"Opaque continuation from the previous page; omit on the first page."}));
         }
         if self.writes && self.name != "catalog_install" {
             // Some regex engines let `$` precede a final newline. The negative
@@ -98,7 +89,6 @@ impl AgentTool {
         // checks the caller's role from the daemon's scope stamp.
         let capability = match self.name {
             "projects_create_workspace" | "projects_register" => Some(ASSISTANT_CAPABILITY_TAG),
-            "agents_retire_hire" | "agents_list_hires" => Some(HEAD_CAPABILITY_TAG),
             "catalog_prepare" | "catalog_plan" | "catalog_install" | "catalog_generation" => {
                 Some(CATALOG_INSTALL_CAPABILITY_TAG)
             }

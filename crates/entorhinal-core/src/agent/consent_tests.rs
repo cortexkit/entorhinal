@@ -1,5 +1,5 @@
 use super::consent::*;
-use super::reads::tests::{create, fixture, placed, result, Fixture};
+use super::reads::tests::{create, fixture, placed, Fixture};
 use crate::{RegistryStore, MIGRATIONS};
 use cortexkit_store::StorageDescriptor;
 use cortexkit_store_types::StorageBackend;
@@ -52,12 +52,6 @@ fn project_registration() -> (Fixture, String, ConsentWrite) {
         )
         .unwrap();
     (f, assistant, plan)
-}
-fn project_head() -> (Fixture, String) {
-    let f = fixture(true);
-    placed(&f, "P", "W");
-    let head = create(&f, "Head", "head", Some("P"), None);
-    (f, head)
 }
 fn count(f: &Fixture, table: &str) -> i64 {
     f.store
@@ -287,40 +281,6 @@ fn consent_state_is_local_persistent_and_not_rebuilt_or_exported() {
 }
 
 #[test]
-fn own_hire_retirement_journal_carries_the_authorization() {
-    let (f, head) = project_head();
-    enable(&f);
-    let target = result(&f.store.agent_mutation("agent.create",json!({"role":"hiree","name":"Worker","tag":"worker","project_id":"P","supervisor_agent_id":head,"request_key":"own-worker"}),100).unwrap())["agent"]["agent_id"].as_str().unwrap().to_owned();
-    let plan = f
-        .store
-        .precheck_consent_write(&head, "agents_retire_hire", json!({"agent_id":target}), 100)
-        .unwrap();
-    let done = commit(&head, &plan, "retire", Authorization::OwnHire);
-    f.store
-        .with_principal("head")
-        .with_consent_commit(done)
-        .apply_consent_write(&plan, 100)
-        .unwrap();
-    let entry = f
-        .store
-        .agent_changes(0, None)
-        .unwrap()
-        .entries
-        .pop()
-        .unwrap();
-    assert_eq!(entry.authorization, Some(Authorization::OwnHire));
-    f.store.rebuild().unwrap();
-    assert_eq!(
-        f.store.agent_row(&target).unwrap().unwrap().status,
-        "retired"
-    );
-    assert_eq!(
-        f.store.agent_audit_page(None, None, None).unwrap().rows[0].authorization,
-        Authorization::OwnHire
-    );
-}
-
-#[test]
 fn terminal_retry_is_atomic_does_not_remint_and_rejects_changed_digest() {
     let (f, assistant, plan) = project_registration();
     let mut done = commit(
@@ -418,10 +378,12 @@ fn audit_pages_visit_tied_timestamps_once_and_since_is_inclusive() {
                 tx.append_audit(&AuditRow {
                     row_id: 0,
                     time_ms: time,
-                    agent_id: "head".into(),
-                    action: "hire".into(),
+                    agent_id: "assistant".into(),
+                    action: "projects_register".into(),
                     target: json!("P"),
-                    authorization: Authorization::OwnHire,
+                    authorization: Authorization::Grant {
+                        id: "grant1".into(),
+                    },
                     outcome: json!({}),
                 })?;
             }

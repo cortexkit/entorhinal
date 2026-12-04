@@ -70,9 +70,17 @@ CREATE TABLE project_hire_cap (
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Authorization {
-    Card { id: String, answer: String },
-    Grant { id: String },
-    PublisherGrants { ids: Vec<String> },
+    Card {
+        id: String,
+        answer: String,
+    },
+    Grant {
+        id: String,
+    },
+    PublisherGrants {
+        ids: Vec<String>,
+    },
+    /// Evidence on historical journal entries, not an available authorization.
     OwnHire,
 }
 
@@ -539,7 +547,7 @@ pub(crate) fn admit_commit(
                 &plan.arguments,
             )
             .map_err(|e| match e.code.as_str() {
-                "gone" | "not_your_hire" => e,
+                "gone" => e,
                 _ => AgentMutationError::new("consent_stale", e.message),
             })?
         };
@@ -622,12 +630,10 @@ fn prepare_write(
     if caller.status != "live" {
         return Err(AgentMutationError::new("gone", "requesting agent is gone"));
     }
-    let role = match tool {
-        "projects_create_workspace" | "projects_register" => "assistant",
-        "agents_retire_hire" => "head",
-        _ => return Err(AgentMutationError::new("unknown_tool", tool)),
-    };
-    if caller.role != role {
+    if !matches!(tool, "projects_create_workspace" | "projects_register") {
+        return Err(AgentMutationError::new("unknown_tool", tool));
+    }
+    if caller.role != "assistant" {
         return Err(AgentMutationError::new(
             "role_forbidden",
             "stored role cannot perform this write",
@@ -721,25 +727,6 @@ fn prepare_write(
                 Some(id),
             )
         }
-        "agents_retire_hire" => {
-            let hire = load_row(conn, text("agent_id")?)?
-                .filter(|hire| {
-                    hire.status == "live"
-                        && hire.role == "hiree"
-                        && hire.supervisor_agent_id.as_deref() == Some(caller_id)
-                })
-                .ok_or_else(|| {
-                    AgentMutationError::new(
-                        "not_your_hire",
-                        "target must be the caller's live hire",
-                    )
-                })?;
-            (
-                json!({"kind":"agent","label":hire.name,"agent_id":hire.agent_id,"project_id":hire.project_id,"supervisor_agent_id":hire.supervisor_agent_id}),
-                None,
-                None,
-            )
-        }
         _ => unreachable!(),
     };
     let folder_checkout = target["dir"]
@@ -802,7 +789,11 @@ impl RegistryStore {
             create_avatar: None,
             consent: Some(ConsentCommit {
                 request,
-                authorization: Authorization::OwnHire,
+                // Prechecking registration must not simulate an approved folder.
+                authorization: Authorization::Card {
+                    id: String::new(),
+                    answer: "deny".into(),
+                },
                 action: tool.into(),
                 target: json!(plan),
                 granted: None,
@@ -843,38 +834,61 @@ impl JournalWriter<'_> {
             })
         };
         let result = match plan.tool.as_str() {
-            "projects_create_workspace" => self.create_workspace_at(crate::CreateWorkspaceRequest { workspace_id:text(&plan.target,"workspace_id")?, name:text(args,"name")? }, now).map_err(Into::into),
+            "projects_create_workspace" => self
+                .create_workspace_at(
+                    crate::CreateWorkspaceRequest {
+                        workspace_id: text(&plan.target, "workspace_id")?,
+                        name: text(args, "name")?,
+                    },
+                    now,
+                )
+                .map_err(Into::into),
             "projects_register" => {
-                let root = text(&plan.target,"dir")?;
-                let mut request = crate::RegisterRequest { name:text(args,"name")?, roots:vec![root.clone()], workspace_id:plan.scope_id.clone(), domain:args.get("domain").and_then(Value::as_str).map(str::to_owned), ..Default::default() };
+                let root = text(&plan.target, "dir")?;
+                let mut request = crate::RegisterRequest {
+                    name: text(args, "name")?,
+                    roots: vec![root.clone()],
+                    workspace_id: plan.scope_id.clone(),
+                    domain: args
+                        .get("domain")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    ..Default::default()
+                };
                 let checkout = plan.folder_checkout.as_ref().filter(|_| matches!(&commit.authorization,
                     Authorization::Card { answer, .. } if matches!(answer.as_str(), "approve_once" | "approve_always_workspace")));
                 if let Some(checkout) = checkout {
                     request.normalize()?;
                     if request.roots[0] != root {
-                        return Err(AgentMutationError::new("consent_stale", "the approved folder moved"));
+                        return Err(AgentMutationError::new(
+                            "consent_stale",
+                            "the approved folder moved",
+                        ));
                     }
                     self.mutation("register", None, |tx| {
                         let mut action = self.register_in(tx, &request, now, None)?;
-                        crate::folder_approval::approve_registered(self, tx, &mut action, [(root.as_str(), checkout)], "module", now)?;
+                        crate::folder_approval::approve_registered(
+                            self,
+                            tx,
+                            &mut action,
+                            [(root.as_str(), checkout)],
+                            "module",
+                            now,
+                        )?;
                         Ok(action)
-                    }).map_err(Into::into)
+                    })
+                    .map_err(Into::into)
                 } else {
                     self.register_at(request, now).map_err(Into::into)
                 }
             }
-            "agents_retire_hire" => self.agent_mutation("agent.dispose", json!({"agent_id":args["agent_id"],"request_key":commit.request.identity.request_key}), now),
             _ => Err(AgentMutationError::new("unknown_tool", &plan.tool)),
         };
         result.map_err(|e| {
             if self.probe.is_none()
                 && !matches!(
                     e.code.as_str(),
-                    "gone"
-                        | "not_your_hire"
-                        | "consent_stale"
-                        | "request_key_conflict"
-                        | "storage_error"
+                    "gone" | "consent_stale" | "request_key_conflict" | "storage_error"
                 )
             {
                 AgentMutationError::new("consent_stale", e.message)
