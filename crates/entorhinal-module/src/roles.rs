@@ -1,16 +1,37 @@
 //! Served role reads, fences and operator takes. Only the hub handles takes.
 
-use super::{encode_result, role_leases::Backend as _, HandlerError, ProjectsHandler, RouteKey};
-use entorhinal_core::role_cache::{valid_role, RoleTakeInput};
+use super::{
+    encode_result, hub_residence, role_leases, role_leases::Backend as _, HandlerError,
+    HealthGauges, ProjectsHandler, RouteKey,
+};
+use entorhinal_core::{
+    role_cache::{valid_role, RoleFence, RoleRead, RoleTakeInput},
+    RegistryStore,
+};
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::{Arc, Mutex, Weak};
 use tokio::time::Instant;
 
 pub(crate) const READ: &str = "role.read";
 pub(crate) const FENCE: &str = "role.fence";
 pub(crate) const TAKE: &str = "role.take";
 
+pub(super) struct RoleReader {
+    health: Arc<HealthGauges>,
+    residence: Weak<Mutex<Option<hub_residence::Running>>>,
+    leases: Arc<role_leases::Leases>,
+}
+
 impl ProjectsHandler {
+    pub(super) fn role_reader(&self) -> RoleReader {
+        RoleReader {
+            health: self.health.clone(),
+            residence: Arc::downgrade(&self.hub_residence),
+            leases: self.role_leases.clone(),
+        }
+    }
+
     pub(super) fn admit_role_take(&self, key: RouteKey) -> Result<(), HandlerError> {
         let admission = self.admission_for(key);
         super::refuse_flow_write(TAKE, admission.flow_id.as_deref())?;
@@ -34,12 +55,10 @@ impl ProjectsHandler {
         if !super::role_leases::valid_role(&request.role) {
             return Err(HandlerError::new("invalid_request", "invalid role"));
         }
-        if self.hub_backend_selected() {
-            let (result, _) = self.hub_role_read(&request.role)?;
-            return encode_result(result);
-        }
-        let store = self.with_store(|s| Ok(s.clone()))?;
-        encode_result(store.role_read(&request.role)?)
+        let result = self
+            .role_reader()
+            .read(&request.role, || self.with_store(|s| Ok(s.clone())))?;
+        encode_result(result)
     }
 
     pub(super) fn role_fence(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
@@ -65,52 +84,25 @@ impl ProjectsHandler {
                 role: read.role,
             });
         }
-        encode_result(
-            self.with_store(|s| Ok(s.clone()))?
-                .role_fence(&request.role)?,
-        )
+        let store = self.with_store(|s| Ok(s.clone()))?;
+        let read = self.role_reader().local_role_read(&request.role, &store)?;
+        encode_result(RoleFence {
+            subject: format!("role:{}", read.role),
+            version: read.epoch,
+            epoch: read.epoch,
+            held_here: read.held_here,
+            holder: read.holder,
+            stale: read.stale,
+            role: read.role,
+        })
     }
 
     fn hub_role_read(
         &self,
         role: &str,
     ) -> Result<(entorhinal_core::role_cache::RoleRead, i64), HandlerError> {
-        let mut read = entorhinal_core::role_cache::RoleRead {
-            role: role.into(),
-            stale: true,
-            known: false,
-            held_here: false,
-            epoch: 0,
-            holder: None,
-            holder_name: None,
-            source: None,
-        };
-        let Some(service) = self.residence() else {
-            return Ok((read, 0));
-        };
-        let store = self.with_store(|s| Ok(s.clone()))?;
-        let observed = service.role_on_blocking(&store, role)?;
-        read.stale = !observed.ready;
-        read.known = observed.ready || observed.record.is_some();
-        if let Some(record) = observed.record {
-            read.epoch = record.gen;
-            read.held_here = observed.ready
-                && observed.holder_current
-                && record.holder.as_deref() == Some(service.local_box())
-                && self.role_leases.holding(role, record.gen);
-            read.holder = record.holder;
-            read.source = Some("hub".into());
-            if let Some(holder) = read.holder.as_deref() {
-                read.holder_name = store
-                    .resolve_move_member(holder)
-                    .ok()
-                    .filter(|(id, _)| id == holder)
-                    .map(|(_, name)| name);
-            }
-        }
-        let revision = i64::try_from(observed.revision)
-            .map_err(|_| HandlerError::new("record_invalid", "role revision is out of range"))?;
-        Ok((read, revision))
+        self.role_reader()
+            .hub_role_read(role, || self.with_store(|s| Ok(s.clone())))
     }
 
     pub(super) async fn take_role(
@@ -157,6 +149,97 @@ impl ProjectsHandler {
             "hub role backend is not selected",
         ))
     }
+}
+
+impl RoleReader {
+    pub(super) fn read(
+        &self,
+        role: &str,
+        store: impl FnOnce() -> Result<RegistryStore, HandlerError>,
+    ) -> Result<RoleRead, HandlerError> {
+        if hub_residence::hub_backend_selected(&self.health) {
+            let (read, _) = self.hub_role_read(role, store)?;
+            Ok(read)
+        } else {
+            self.local_role_read(role, &store()?)
+        }
+    }
+
+    fn local_role_read(&self, role: &str, store: &RegistryStore) -> Result<RoleRead, HandlerError> {
+        if store.is_foreign() {
+            return Ok(unknown_role(role));
+        }
+        let epoch = store.role_gen_high_water(role)?;
+        let holder = if epoch == 0 {
+            None
+        } else {
+            self.health.origin.daemon_id().map(str::to_owned)
+        };
+        Ok(RoleRead {
+            role: role.into(),
+            known: true,
+            held_here: self.leases.holding(role, epoch),
+            epoch,
+            holder_name: resolve_holder_name(store, holder.as_deref()),
+            holder,
+            source: Some("local".into()),
+            stale: false,
+        })
+    }
+
+    fn hub_role_read(
+        &self,
+        role: &str,
+        store: impl FnOnce() -> Result<RegistryStore, HandlerError>,
+    ) -> Result<(RoleRead, i64), HandlerError> {
+        let mut read = unknown_role(role);
+        let Some(service) = self
+            .residence
+            .upgrade()
+            .and_then(|slot| hub_residence::running_service(&slot))
+        else {
+            return Ok((read, 0));
+        };
+        let store = store()?;
+        let observed = service.role_on_blocking(&store, role)?;
+        read.stale = !observed.ready;
+        read.known = observed.ready || observed.record.is_some();
+        if let Some(record) = observed.record {
+            read.epoch = record.gen;
+            read.held_here = observed.ready
+                && observed.holder_current
+                && record.holder.as_deref() == Some(service.local_box())
+                && self.leases.holding(role, record.gen);
+            read.holder = record.holder;
+            read.source = Some("hub".into());
+            read.holder_name = resolve_holder_name(&store, read.holder.as_deref());
+        }
+        let revision = i64::try_from(observed.revision)
+            .map_err(|_| HandlerError::new("record_invalid", "role revision is out of range"))?;
+        Ok((read, revision))
+    }
+}
+
+fn unknown_role(role: &str) -> RoleRead {
+    RoleRead {
+        role: role.into(),
+        stale: true,
+        known: false,
+        held_here: false,
+        epoch: 0,
+        holder: None,
+        holder_name: None,
+        source: None,
+    }
+}
+
+fn resolve_holder_name(store: &RegistryStore, holder: Option<&str>) -> Option<String> {
+    let holder = holder?;
+    store
+        .resolve_move_member(holder)
+        .ok()
+        .filter(|(id, _)| id == holder)
+        .map(|(_, name)| name)
 }
 
 #[cfg(test)]
@@ -344,9 +427,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn role_read_bytes_keep_unknown_null_fields_without_record_calls() {
+    async fn role_read_bytes_keep_null_fields_for_never_granted_role() {
         let f = Fixture::new();
-        assert_eq!(f.handler.role_read(json!({"role":"x"})).unwrap(), br#"{"result":{"epoch":0,"held_here":false,"holder":null,"holder_name":null,"known":false,"role":"x","source":null,"stale":true}}"#);
+        assert_eq!(f.handler.role_read(json!({"role":"x"})).unwrap(), br#"{"result":{"epoch":0,"held_here":false,"holder":null,"holder_name":null,"known":true,"role":"x","source":"local","stale":false}}"#);
         assert_eq!(
             f.handler
                 .role_read(json!({"role":"x","extra":true}))
@@ -356,17 +439,17 @@ mod tests {
         );
         assert_eq!(
             result(f.call(MODULE, READ, json!({"role":"x"})).await)["known"],
-            false
+            true
         );
         f.close().await;
     }
 
     #[tokio::test]
-    async fn role_fence_of_an_unread_role_is_version_zero_and_stale() {
+    async fn role_fence_of_a_never_granted_role_is_version_zero_and_fresh() {
         let f = Fixture::new();
         assert_eq!(
             result(f.call(DIRECT, FENCE, json!({"role":"x"})).await),
-            json!({"role":"x","subject":"role:x","version":0,"epoch":0,"held_here":false,"holder":null,"stale":true})
+            json!({"role":"x","subject":"role:x","version":0,"epoch":0,"held_here":false,"holder":null,"stale":false})
         );
         for bad in [json!({"role":"X"}), json!({"role":"x","extra":true})] {
             assert_eq!(

@@ -793,7 +793,6 @@ mod tests {
                     "session_binding",
                     "session_network",
                     "session_registration_clock",
-                    "role_cache",
                     "role_gen_high_water",
                     "self_identity",
                     "store_origin",

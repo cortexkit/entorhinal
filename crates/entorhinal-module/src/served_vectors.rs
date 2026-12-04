@@ -6180,6 +6180,13 @@ async fn role_claims_v1_records_match_published_files() {
     let mut records = Vec::new();
 
     let f = RoleFixture::new();
+    f.handler.catalog_sql.wait().await;
+    let store = f.handler.with_store(|s| Ok(s.clone())).unwrap();
+    let recorded = "aa".repeat(16);
+    let other = "bb".repeat(16);
+    store.check_store_origin(Some(&recorded), 700).unwrap();
+    store.check_store_origin(Some(&other), 700).unwrap();
+    assert!(store.is_foreign());
     let unknown = f
         .record(
             &mut records,
@@ -6192,6 +6199,7 @@ async fn role_claims_v1_records_match_published_files() {
         .await;
     assert_eq!(unknown["result"]["known"], false);
 
+    store.check_store_origin(Some(&recorded), 700).unwrap();
     let denied = f
         .record(
             &mut records,
@@ -6210,6 +6218,124 @@ async fn role_claims_v1_records_match_published_files() {
     assert_eq!(denied["code"], "caller_forbidden");
 
     published_file("role-claims-v1", "records.json", records);
+}
+
+struct RoleNotice(tokio::sync::mpsc::UnboundedSender<Vec<u8>>);
+
+#[async_trait::async_trait]
+impl crate::watches::WatchTransport for RoleNotice {
+    async fn emit(&self, body: Vec<u8>) -> Result<(), crate::HandlerError> {
+        self.0.send(body).unwrap();
+        Ok(())
+    }
+
+    async fn ended(&self) {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn role_claims_v1_local_lease_read_and_fence_match_published_file() {
+    let f = RoleFixture::new();
+    let handler = &f.handler;
+    handler.catalog_sql.wait().await;
+    let role = "connector_home";
+    let box_id = "cd".repeat(16);
+    handler.health.origin.set_daemon(Some(box_id.clone()));
+    let params = json!({"role":role});
+    let admitted = handler
+        .admit_role_lease_watch(params.clone(), ROLE_PLEXUS)
+        .unwrap();
+    let (send, mut recv) = tokio::sync::mpsc::unbounded_channel();
+    let sink = RoleNotice(send);
+    let watch = handler.serve_role_lease(&sink, admitted, ROLE_PLEXUS);
+    tokio::pin!(watch);
+    let notice: Value = tokio::select! {
+        result = &mut watch => panic!("lease ended before first notice: {result:?}"),
+        notice = tokio::time::timeout(std::time::Duration::from_secs(5), recv.recv()) => {
+            serde_json::from_slice(&notice.unwrap().unwrap()).unwrap()
+        }
+    };
+    assert_eq!(notice["holding"], true);
+    assert_eq!(notice["gen"], 1);
+    handler
+        .ack_role_lease(json!({"role":role,"seq":notice["seq"]}), ROLE_PLEXUS)
+        .unwrap();
+
+    let plexus = json!({"kind":"reserved","moduleId":"plexus"});
+    let node = handler
+        .handle_served_request(br#"{"method":"node.self","params":{}}"#, ROLE_PLEXUS)
+        .await;
+    let HandlerOutcome::Response(node) = node else {
+        panic!("expected node.self response, got {node:?}");
+    };
+    let node: Value = serde_json::from_slice(&node).unwrap();
+    assert_eq!(node["result"]["box_id"], box_id);
+
+    let mut records = Vec::new();
+    for (state, name, epoch, holding) in [
+        ("held", role, 1, true),
+        ("released", role, 1, false),
+        ("never_granted", ROLE, 0, false),
+    ] {
+        if state == "released" {
+            let request = serde_json::to_vec(
+                &json!({"method":"role.lease.release","params":{"role":role,"gen":1}}),
+            )
+            .unwrap();
+            let (response, ended) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    tokio::join!(
+                        handler.handle_served_request(&request, ROLE_PLEXUS),
+                        &mut watch
+                    )
+                })
+                .await
+                .unwrap();
+            ended.unwrap();
+            let HandlerOutcome::Response(body) = response else {
+                panic!("expected lease release response, got {response:?}");
+            };
+            assert_eq!(body, br#"{"result":{"released":true}}"#);
+        }
+
+        let holder = (epoch > 0).then_some(&box_id);
+        let read = f
+            .record(
+                &mut records,
+                &format!("{state}_read"),
+                "role.read",
+                json!({"role":name}),
+                ROLE_PLEXUS,
+                plexus.clone(),
+            )
+            .await;
+        assert_eq!(
+            read["result"]["held_here"], holding,
+            "role.read must reflect the live local lease"
+        );
+        assert_eq!(
+            read["result"],
+            json!({"role":name,"known":true,"held_here":holding,
+            "epoch":epoch,"holder":holder,"holder_name":null,"source":"local","stale":false})
+        );
+        let fence = f
+            .record(
+                &mut records,
+                &format!("{state}_fence"),
+                "role.fence",
+                json!({"role":name}),
+                ROLE_PLEXUS,
+                plexus.clone(),
+            )
+            .await;
+        assert_eq!(
+            fence["result"],
+            json!({"role":name,"subject":format!("role:{name}"),
+            "version":epoch,"epoch":epoch,"held_here":holding,"holder":holder,"stale":false})
+        );
+    }
+    published_file("role-claims-v1", "local-read-fence.json", records);
 }
 
 #[tokio::test]

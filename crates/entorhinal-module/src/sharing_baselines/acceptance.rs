@@ -81,11 +81,11 @@ async fn sharing_baseline_migrated_stores_serve_sharing_off_and_before_selection
             let params = json!({"role":role});
             assert_eq!(
                 result(call(&handler, "role.read", params.clone()).await),
-                unobserved_role(role)
+                local_role(role)
             );
             assert_eq!(
                 result(call(&handler, "role.fence", params).await),
-                unobserved_fence(role)
+                local_fence(role)
             );
         }
         assert_take_refuses(&handler, &file, refusal).await;

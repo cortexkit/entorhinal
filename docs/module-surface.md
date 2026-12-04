@@ -107,7 +107,7 @@ owning operation for data.
 | `registry` | `{"generation":N,"incarnation":"…"}` | `enumerate`: journal head and process incarnation. Also re-published on a change to `hub.join_status`, even if the journal did not advance. |
 | `agents` | `{"generation":N,"incarnation":"…"}` | `agent.changes`: newest identity-change journal sequence, excluding project-only writes. |
 | `profile` | `{"token":"…"}` | Unscoped `user.get`: exactly its content-derived change token. |
-| `role.connector_home` | `{"epoch":0}` | Compatibility marker. It does not track hub role epochs; read `role.read` for the role's current view. |
+| `role.connector_home` | `{"epoch":13}` | The `connector_home` generation returned by `role.read`: the hub record's generation when selected, otherwise the local generation. |
 | `catalog.status` | `{"generation":N}` | `catalog.status_watch`: the process-local pinned-version status generation. |
 | `fleet_epoch` | `{"generation":N,"incarnation":"…"}` | `fleet.epoch_current`: advances when the verified committed hub epoch or highest committed epoch held here changes. |
 
@@ -719,8 +719,8 @@ stay on the computer that launched them and do not block a move.
 | `agent.where_watch` | watch | any | Stream of whereabouts invalidations. Opens with `{agentIds?, cursor?}` and sends cursor-only `resync` notices; on `resync`, read `agent.where_many` once for the location rows. |
 | `catalog.status_watch` | watch | any | Pinned package status invalidations. Opens with `{token?}`; `changes` lists `{name, version}` identities whose state, blocking judgement or stale marker changed. `resync` requires rereading generation or context status. Tokens bind the process incarnation and local status generation. Shares the 16-watch cap and 192 KiB notice limit. |
 | `agent.refresh_claims` | mutate | Direct | Compatibility operation. Refuses `identity_log_disabled` when sharing is not enabled and `hub_claims_watched` when the hub backend is selected. While enabled but waiting for selection, returns empty refresh counts. |
-| `role.read` | query | any | Which machine holds a role, from the cached claim. |
-| `role.fence` | query | any | Cached fence for curation; on the hub the fence version is the KV revision of `role.<name>`. |
+| `role.read` | query | any | The current role view from the selected hub record or local lease state. |
+| `role.fence` | query | any | Fence for curation; the version is the hub KV revision of `role.<name>` or, without a hub, the local generation. |
 | `role.take` | mutate | Direct, with operator confirmation | Take a role or request handback on the hub. Setting the preferred machine while another current member holds the role replies `{epoch, held_here: false, handback_requested: true}`; a retry replays that outcome, not current possession. Without a selected hub, refuses `identity_log_disabled` if sharing is not enabled or `hub_not_ready` if it is. |
 | `agent.take` | mutate | Direct, with operator confirmation | On a ready hub, take an agent whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims agents carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
 
@@ -773,6 +773,9 @@ agent id. Plexus and Magic Context can pin the hub
 [role read](../test-vectors/role-claims-v1/read-hub.json),
 [handback reply](../test-vectors/role-claims-v1/handback-requested.json), and
 [fence](../test-vectors/role-claims-v1/fence-hub.json) examples.
+Without a selected hub, the [local examples](../test-vectors/role-claims-v1/local-read-fence.json)
+show how `held_here` becomes false on release while the holder and generation
+remain known. A role with no recorded generation has epoch zero and no holder.
 
 On the hub, service modules hold a `role.lease {role}` watch to be candidates.
 The holder renews every 20 s; act only within the confirmed monotonic window

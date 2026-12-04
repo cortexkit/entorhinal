@@ -2,14 +2,16 @@ use super::*;
 
 const CACHED_HOLDER: &str = "11111111111111111111111111111111";
 
-pub(super) fn unobserved_role(role: &str) -> Value {
-    json!({"epoch":0,"held_here":false,"holder":null,"holder_name":null,
-        "known":false,"role":role,"source":null,"stale":true})
+pub(super) fn local_role(role: &str) -> Value {
+    let gen = if role == "connector_home" { 13 } else { 0 };
+    json!({"epoch":gen,"held_here":false,"holder":null,"holder_name":null,
+        "known":true,"role":role,"source":"local","stale":false})
 }
 
-pub(super) fn unobserved_fence(role: &str) -> Value {
-    json!({"epoch":0,"held_here":false,"holder":null,"role":role,
-        "stale":true,"subject":format!("role:{role}"),"version":0})
+pub(super) fn local_fence(role: &str) -> Value {
+    let gen = if role == "connector_home" { 13 } else { 0 };
+    json!({"epoch":gen,"held_here":false,"holder":null,"role":role,
+        "stale":false,"subject":format!("role:{role}"),"version":gen})
 }
 
 fn replace(path: &Path, method: &str, expected: &mut String, old: Value, new: Value) {
@@ -60,10 +62,18 @@ pub(super) fn apply(path: &Path, name: &str, disabled: bool, expected: &mut Stri
     );
 
     for (role, source, holder, here, epoch, version) in [
-        ("connector_home", "cloud", CACHED_HOLDER, false, 3, 5),
-        ("local_role", "local", BOX_A, true, 1, 1),
+        (
+            "connector_home",
+            Some("cloud"),
+            Some(CACHED_HOLDER),
+            false,
+            3,
+            5,
+        ),
+        ("enrolled", None, None, false, 0, 0),
+        ("local_role", Some("local"), Some(BOX_A), true, 1, 1),
     ] {
-        if source == "local" && !disabled {
+        if role == "local_role" && !disabled {
             continue;
         }
         replace(
@@ -71,8 +81,8 @@ pub(super) fn apply(path: &Path, name: &str, disabled: bool, expected: &mut Stri
             "role.read",
             expected,
             json!({"epoch":epoch,"held_here":here,"holder":holder,"holder_name":null,
-                "known":true,"role":role,"source":source,"stale":true}),
-            unobserved_role(role),
+                "known":holder.is_some(),"role":role,"source":source,"stale":true}),
+            local_role(role),
         );
         replace(
             path,
@@ -80,7 +90,7 @@ pub(super) fn apply(path: &Path, name: &str, disabled: bool, expected: &mut Stri
             expected,
             json!({"epoch":epoch,"held_here":here,"holder":holder,"role":role,
                 "stale":true,"subject":format!("role:{role}"),"version":version}),
-            unobserved_fence(role),
+            local_fence(role),
         );
     }
 }

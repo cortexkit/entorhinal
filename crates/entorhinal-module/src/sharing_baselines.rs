@@ -383,7 +383,11 @@ pub(crate) fn check_store(file: &StoreFile, store: &RegistryStore, state: &str, 
         rows(&conn, "SELECT COUNT(*) FROM identity_log_state"),
         vec![vec![json!(1)]]
     );
-    assert!(rows(&conn, "SELECT role FROM role_cache").is_empty());
+    assert!(rows(
+        &conn,
+        "SELECT name FROM sqlite_schema WHERE name IN ('role_cache','role_take_request')"
+    )
+    .is_empty());
     assert_eq!(store.role_gen_high_water("connector_home").unwrap(), 13);
 }
 
@@ -558,8 +562,12 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         WHERE key='epoch' AND value IS NOT NULL AND json_extract(body,'$.state')='committed'",
     );
     let mut expected_schema = before_schema.clone();
-    expected_schema
-        .retain(|item| !matches!(item[2].as_str(), Some("role_take_request" | "claim_cache")));
+    expected_schema.retain(|item| {
+        !matches!(
+            item[2].as_str(),
+            Some("role_cache" | "role_take_request" | "claim_cache")
+        )
+    });
     let mut before = BTreeMap::new();
     for item in &expected_schema {
         if item[0] != "table" {
@@ -584,7 +592,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         }
         let data = match table {
             // Opening a writer advances the lease fence independently of migrations.
-            "cortexkit_fence" | "role_cache" => Vec::new(),
+            "cortexkit_fence" => Vec::new(),
             _ => projection(&conn, table, &columns),
         };
         before.insert(table.to_owned(), (columns, data));

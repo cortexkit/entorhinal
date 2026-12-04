@@ -284,7 +284,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 38] = [
+const MIGRATIONS: [Migration; 39] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -436,6 +436,10 @@ const MIGRATIONS: [Migration; 38] = [
     Migration {
         version: 38,
         statements: V38_SCHEMA,
+    },
+    Migration {
+        version: 39,
+        statements: role_cache::V39_REMOVE_ROLE_CACHE,
     },
 ];
 
@@ -2318,6 +2322,38 @@ mod tests {
     }
 
     #[test]
+    fn role_cache_migration_drops_legacy_tables_and_preserves_role_generations() {
+        let scratch = TestStore::new("role-cache-upgrade");
+        let descriptor = legacy_descriptor(&scratch, "before-role-cache-drop.db");
+        let (_, before_drop) = MIGRATIONS.split_last().unwrap();
+        let old = RegistryStore::open_with_migrations(&descriptor, before_drop).unwrap();
+        old.db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO role_cache(role,epoch,source) VALUES('connector_home',3,'cloud')",
+                    [],
+                )
+            })
+            .unwrap();
+        old.observe_role_gen("connector_home", 13).unwrap();
+        drop(old);
+
+        let store = RegistryStore::open(&descriptor).unwrap();
+        store
+            .read(|conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('role_cache','role_take_request')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 0);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.role_gen_high_water("connector_home").unwrap(), 13);
+    }
+
+    #[test]
     fn opening_released_v37_store_migrates_session_and_pack_seed_state() {
         let scratch = TestStore::new("v38-upgrade");
         let descriptor = legacy_descriptor(&scratch, "v37.db");
@@ -2346,8 +2382,13 @@ mod tests {
         assert_eq!(MIGRATIONS[36].statements, released[36].statements);
         store
             .read(|conn| {
+                let version: u32 = conn.query_row(
+                    "SELECT MAX(version) FROM cortexkit_schema_version WHERE namespace='projects'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(version, SCHEMA_VERSION);
                 for (sql, expected) in [
-                    ("SELECT COUNT(*) FROM cortexkit_schema_version WHERE namespace='projects' AND version=38", 1),
                     ("SELECT COUNT(*) FROM pragma_table_info('workspace_root_approval') WHERE name='volume_uuid'", 1),
                     ("SELECT revision FROM session_registration_clock WHERE id=1", 0),
                     ("SELECT COUNT(*) FROM pack_seed_attempt", 0),
@@ -2471,19 +2512,7 @@ mod tests {
                     "registration_revision",
                 ],
             ),
-            (
-                "role_cache",
-                &[
-                    "role",
-                    "holder",
-                    "epoch",
-                    "source",
-                    "stale",
-                    "version",
-                    "read_at_ms",
-                    "integrity_failed",
-                ],
-            ),
+            ("role_gen_high_water", &["role", "gen"]),
             ("self_identity", &["id", "self_author", "learned_at_ms"]),
             ("member_name", &["author", "display_name"]),
             ("member_box", &["author", "box_id"]),

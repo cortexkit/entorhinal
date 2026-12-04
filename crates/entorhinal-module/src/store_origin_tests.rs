@@ -35,11 +35,8 @@ impl Fixture {
         let conn = Connection::open(path).unwrap();
         conn.execute("INSERT INTO self_identity VALUES(1,?1,1)", [OLD])
             .unwrap();
-        conn.execute(
-            "INSERT INTO role_cache VALUES('leader',?1,1,'cloud',0,1,1,0)",
-            [OLD],
-        )
-        .unwrap();
+        conn.execute("INSERT INTO role_gen_high_water VALUES('leader',1)", [])
+            .unwrap();
         drop(conn);
         let handler = ProjectsHandler::with_runtime("origin".into(), || 3);
         for (route, principal) in [
@@ -276,19 +273,15 @@ async fn foreign_store_where_many_watch_and_role_never_hold_here() {
     assert_eq!(many["agents"][0]["known"], false);
     assert_ne!(many["agents"][0]["status"], "held_here");
     let role = result(f.call("role.read", json!({"role":"leader"}), DIRECT).await);
-    assert_eq!(role["known"], false);
-    assert_eq!(role["held_here"], false);
-    result(
-        f.call("role.read", json!({"role":"new_role"}), DIRECT)
-            .await,
+    assert_eq!(
+        role,
+        json!({"role":"leader","known":false,"held_here":false,"epoch":0,"holder":null,
+            "holder_name":null,"source":null,"stale":true})
     );
     assert_eq!(
-        f.conn()
-            .query_row("SELECT count(*) FROM role_cache", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
-        1,
-        "foreign reads must not enroll roles"
+        result(f.call("role.fence", json!({"role":"leader"}), DIRECT).await),
+        json!({"role":"leader","subject":"role:leader","version":0,"epoch":0,
+            "held_here":false,"holder":null,"stale":true})
     );
     f.handler.watches.resync_all();
     let watch = Watch::default();

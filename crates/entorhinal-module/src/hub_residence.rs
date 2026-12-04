@@ -3,7 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{atomic::Ordering, Arc, RwLock, Weak},
+    sync::{atomic::Ordering, Arc, Mutex, RwLock, Weak},
     time::Duration,
 };
 
@@ -341,12 +341,16 @@ impl Drop for Running {
     }
 }
 
+pub(super) fn hub_backend_selected(health: &HealthGauges) -> bool {
+    health
+        .hub_membership
+        .load(std::sync::atomic::Ordering::Acquire)
+        != 0
+}
+
 impl ProjectsHandler {
     pub(super) fn hub_backend_selected(&self) -> bool {
-        self.health
-            .hub_membership
-            .load(std::sync::atomic::Ordering::Acquire)
-            != 0
+        hub_backend_selected(&self.health)
     }
 
     /// Install the residence consumer on the activated hub backend. The caller
@@ -449,6 +453,13 @@ impl Runtime {
     }
 }
 
+pub(super) fn running_service(slot: &Mutex<Option<Running>>) -> Option<Arc<Residence>> {
+    slot.lock()
+        .unwrap()
+        .as_ref()
+        .map(|running| running.service.clone())
+}
+
 impl ProjectsHandler {
     pub(super) async fn hub_device_removed(
         &self,
@@ -466,11 +477,7 @@ impl ProjectsHandler {
     }
 
     pub(super) fn residence(&self) -> Option<Arc<Residence>> {
-        self.hub_residence
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|running| running.service.clone())
+        running_service(&self.hub_residence)
     }
 
     pub(super) async fn stop_hub_residence(&self) {
@@ -869,6 +876,12 @@ impl Residence {
         // Notify only the affected role. Renewal events must not wake every
         // candidate on the machine.
         self.role_changed(&key);
+        // Wake the bus publisher for the `role.connector_home` marker only
+        // after the record settles. Signaling a commit for a held delivery
+        // would also wake this watch and immediately retry the delivery.
+        if settled && key == "role.connector_home" {
+            self.commits.notify_waiters();
+        }
         if key.starts_with("move.") || key.starts_with("residence.") {
             if let Some(wake) = self.move_wake.upgrade() {
                 wake.hub_changed();

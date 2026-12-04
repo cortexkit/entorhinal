@@ -864,15 +864,15 @@ async fn hub_membership_reconnect_resets_the_barrier_until_the_observed_head_is_
 }
 
 #[tokio::test]
-async fn hub_membership_never_serves_legacy_holder_after_activation() {
+async fn hub_membership_never_serves_local_role_generation_after_activation() {
     let (_scratch, tail) = tail(0).await;
     let handler = ProjectsHandler::with_runtime("membership-read".into(), || 700);
     *handler.store.lock().unwrap() = Some(tail.sql.test_store());
     tail.sql.test_store().apply_entry("agent.cutover", "{}", "test", None, |tx| {
         tx.execute("INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms) VALUES('agent_16013c86','Test','','assistant',1,1)", [])?;
-        tx.execute("INSERT INTO role_cache(role,holder,epoch,source,version,stale,integrity_failed,read_at_ms) VALUES('test','legacy-author',7,'cloud',8,0,0,1)", [])?;
         Ok(())
     }).unwrap();
+    tail.sql.test_store().observe_role_gen("test", 7).unwrap();
     let read = || {
         let location = handler
             .agent_where(json!({"agent_id":"agent_16013c86"}))
@@ -881,13 +881,14 @@ async fn hub_membership_never_serves_legacy_holder_after_activation() {
         [location, role]
             .map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone())
     };
-    // The local role cache is visible before hub selection, but hub reads
-    // must not fall back to it while hub membership is loading or ready.
+    // Hub reads must not fall back to the local generation while membership
+    // is loading or ready.
     let unclaimed = json!({"known":false,"status":"unclaimed","holder":null,
         "holder_name":null,"epoch":0,"cut_id":null,"read_at_ms":null,"stale":true});
     let [location, role] = read();
     assert_eq!(location, unclaimed);
-    assert_eq!(role["holder"], "legacy-author");
+    assert_eq!(role["epoch"], 7);
+    assert_eq!(role["source"], "local");
     for state in [1, 2] {
         handler
             .health
@@ -896,6 +897,7 @@ async fn hub_membership_never_serves_legacy_holder_after_activation() {
         let [location, role] = read();
         assert_eq!(location, unclaimed);
         assert_eq!(role["stale"], true);
+        assert_eq!(role["epoch"], 0);
         assert!(role["holder"].is_null());
     }
 }

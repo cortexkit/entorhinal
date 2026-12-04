@@ -117,7 +117,6 @@ The operation travels in the shared identity log but is excluded from
 | `hub_attempt`, `hub_attempt_send`, `hub_local_reply` | Hub write attempts, durable send bodies and stored local replies. |
 | `hub_held_epoch`, `role_gen_high_water` | Held fleet epochs and the role-generation floor used by the lease service. |
 | `session_binding` | Session reference to host session bindings. |
-| `role_cache` | Local role enrollment for reads without a selected hub. It does not establish role possession. |
 | `user_request` | Original user.set bodies and replies, including no-ops; request-key reuse is checked locally and receipts survive rebuild. |
 | `self_identity` | This machine's own author pseudonym, once learned. |
 | `agent_move`, `move_setting` | Move checkpoints and the lid-close setting. |

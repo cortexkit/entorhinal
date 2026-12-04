@@ -349,7 +349,6 @@ fn repo(path: &Path, remotes: &[(&str, &str)]) {
 #[tokio::test(start_paused = true)]
 async fn hub_cutover_restart_never_calls_engram() {
     let mut m = Machine::new("hub-cutover-restart");
-    m.store().role_read("connector_home").unwrap();
     m.store().apply_entry("fixture.cutover", "{}", "test", None, |tx| {
         tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=17,hub_ready=1,last_applied_position=17,last_seen_head=17", [])?;
         tx.execute("INSERT INTO self_identity VALUES(1,?1,1)", ["ab".repeat(16)])?;

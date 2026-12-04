@@ -317,7 +317,6 @@ fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
          DELETE FROM hub_epoch_requeue;
          DELETE FROM hub_epoch_status;
          DELETE FROM hub_held_epoch;
-         DELETE FROM role_cache;
          UPDATE identity_log_state SET state='disabled',last_applied_position=0,last_seen_head=0,
              hub_log_base=NULL,hub_ready=0,installed_hub_id=NULL,hub_move_hold_until_ms=NULL,
              enable_id=NULL,enable_snapshot_digest=NULL,enable_parts=NULL

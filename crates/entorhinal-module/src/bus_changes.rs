@@ -226,6 +226,7 @@ impl Sink for BusSink {
 struct Worker {
     store: Weak<Mutex<Option<RegistryStore>>>,
     health: Arc<HealthGauges>,
+    roles: Arc<super::roles::RoleReader>,
     incarnation: String,
     commits: Arc<Notify>,
     watches: Arc<super::watches::Watches>,
@@ -242,6 +243,7 @@ impl ProjectsHandler {
         Worker {
             store: Arc::downgrade(&self.store),
             health: self.health.clone(),
+            roles: Arc::new(self.role_reader()),
             incarnation: self.incarnation.clone(),
             commits: self.commits.clone(),
             watches: self.watches.clone(),
@@ -346,6 +348,7 @@ impl Worker {
     async fn snapshot(&self) -> Result<Option<Values>, String> {
         let slot = self.store.clone();
         let incarnation = self.incarnation.clone();
+        let roles = self.roles.clone();
         let values = tokio::task::spawn_blocking(self.sql.tracked(move || {
             let Some(slot) = slot.upgrade() else {
                 return Ok(None);
@@ -380,9 +383,9 @@ impl Worker {
             values.insert(
                 "role.connector_home",
                 encode(&Role {
-                    epoch: store
-                        .role_read("connector_home")
-                        .map_err(|e| e.to_string())?
+                    epoch: roles
+                        .read("connector_home", || Ok(store))
+                        .map_err(|e| e.message)?
                         .epoch,
                 })?,
             );
@@ -569,7 +572,7 @@ pub(super) mod tests {
     use tokio::time::{timeout, Instant};
 
     #[tokio::test]
-    async fn connector_home_marker_uses_core_role_epoch_and_skips_foreign_stores() {
+    async fn connector_home_marker_uses_served_role_epoch_and_skips_foreign_stores() {
         let handler = ProjectsHandler::with_runtime("bus-role".into(), || 700);
         let worker = handler.bus_changes_worker();
         assert!(worker.snapshot().await.unwrap().is_none());
@@ -578,6 +581,10 @@ pub(super) mod tests {
         let store = file.open();
         store.observe_role_gen("connector_home", 13).unwrap();
         *handler.store.lock().unwrap() = Some(store.clone());
+        let values = worker.snapshot().await.unwrap().unwrap();
+        assert_eq!(values["role.connector_home"], br#"{"epoch":13}"#);
+
+        handler.health.hub_membership.store(1, Ordering::Release);
         let values = worker.snapshot().await.unwrap().unwrap();
         assert_eq!(values["role.connector_home"], br#"{"epoch":0}"#);
 

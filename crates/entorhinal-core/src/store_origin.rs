@@ -34,7 +34,6 @@ pub(crate) fn clear_local_projections(
 /// precede their parents. Shared catalog pins are deliberately not included.
 pub(crate) const LOCAL_TABLES: &[&str] = &[
     "self_identity",
-    "role_cache",
     "agent_move",
     "move_setting",
     "session_network",
