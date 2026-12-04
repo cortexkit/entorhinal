@@ -10,7 +10,7 @@ use std::sync::Arc;
 use subc_client_rs::{ModuleHandler, RouteBindRequest, RouteHandle};
 use subc_protocol::{scope::ScopeStamp, BindIdentity, RouteTarget};
 
-const ROUTE: RouteKey = (80, 2);
+pub(super) const ROUTE: RouteKey = (80, 2);
 const TOOL_NAMES: &[&str] = &["projects_create_workspace", "projects_register"];
 
 pub(crate) struct Fixture {
