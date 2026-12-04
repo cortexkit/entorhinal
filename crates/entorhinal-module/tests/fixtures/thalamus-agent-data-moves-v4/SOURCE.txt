@@ -1,0 +1,8 @@
+Byte-for-byte copy of Thalamus's recorded agent-data move samples v4
+(registered session names) from:
+/Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-ento-readers/agent-data-moves-v4-1204/
+SHA256SUMS has SHA-256 5156de8ec78fdc5877b1afa64031baf9b5150d33ee0b4af09d19cb6fa3c414f7
+and covers the 30 JSON bodies; README.md has SHA-256
+190d8c8983a0be53c935fedbe101ca040cb2babd8c29b2498bd6e48ce8e87a44
+(SHA256SUMS does not cover the README). Replace the folder only with a newer
+published copy; never edit a sample here.
