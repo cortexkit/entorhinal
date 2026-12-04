@@ -468,7 +468,7 @@ fn project_writes_export_authorization_and_rebuild_without_grants() {
         std::fs::create_dir(&dir).unwrap();
         let mut args = plan.arguments.clone();
         args["name"] = json!(format!("New project {index}"));
-        args["dir"] = json!(dir.canonicalize().unwrap());
+        args["dir"] = json!(RegistryStore::canonical_mutation_root(dir.to_str().unwrap()).unwrap());
         let plan = f
             .store
             .precheck_consent_write(&assistant, "projects_register", args, 100)
