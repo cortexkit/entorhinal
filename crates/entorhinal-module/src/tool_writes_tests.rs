@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     fake_cingulate::{Effect, FakeCingulate},
-    tool_provider::tests::{error_code, module_result as result, tool_result, Fixture},
+    tool_provider::tests::{error_code, module_result as result, tool_result, Fixture, ROUTE},
 };
 use entorhinal_core::agent::consent::ConsentWrite;
 use std::sync::Arc;
@@ -340,6 +340,7 @@ async fn tool_result_limits_inputs_refuse_before_consent_and_writes() {
 #[tokio::test]
 async fn janitor_workspace_and_register_each_apply_only_the_named_write() {
     let (f, fake) = fixture(0);
+    let before = store(&f).enumerate(None).unwrap();
     for _ in 0..2 {
         fake.script("consent.await", Effect::Answer("approve_once"));
     }
@@ -351,9 +352,32 @@ async fn janitor_workspace_and_register_each_apply_only_the_named_write() {
         .await,
     );
     assert_eq!(workspace["workspaceId"], "New");
+    let after_workspace = store(&f).enumerate(None).unwrap();
+    assert_eq!(
+        after_workspace.workspaces.len(),
+        before.workspaces.len() + 1
+    );
+    assert_eq!(after_workspace.projects.len(), before.projects.len());
     std::fs::create_dir_all(f.root.join("new-project")).unwrap();
     let project = tool_result(f.call("projects_register", json!({"workspace_id":"New","name":"New project","dir":f.root.join("new-project"),"request_key":"register"})).await);
-    assert_eq!(project["workspaceId"], "New");
+    let project_id = project["projectId"]
+        .as_str()
+        .expect("registered project ID");
+    let after_register = store(&f).enumerate(None).unwrap();
+    assert_eq!(
+        after_register.workspaces.len(),
+        after_workspace.workspaces.len()
+    );
+    assert_eq!(
+        after_register.projects.len(),
+        after_workspace.projects.len() + 1
+    );
+    let registered = after_register
+        .projects
+        .iter()
+        .find(|p| p.project_id == project_id)
+        .unwrap();
+    assert_eq!(registered.workspace_id.as_deref(), Some("New"));
     assert_eq!(fake.card_count(), 2);
     assert_eq!(
         store(&f)
@@ -645,13 +669,17 @@ async fn same_key_concurrency_uses_one_card_and_a_single_terminal_commit() {
     restarted.consent_connector = Arc::new(fake.clone());
     restarted
         .route_admissions()
-        .insert((80, 0), f.handler.admission_for((80, 0)));
+        .insert(ROUTE, f.handler.admission_for(ROUTE));
     let body =
         json!({"name":"projects_create_workspace","arguments":workspace("concurrent","Worker")});
     let reply = restarted
-        .handle_served_request(&serde_json::to_vec(&body).unwrap(), (80, 0))
+        .handle_served_request(&serde_json::to_vec(&body).unwrap(), ROUTE)
         .await;
-    tool_result(reply);
+    assert_eq!(tool_result(reply)["workspaceId"], "concurrent");
+    assert_eq!(
+        request(&f, "projects_create_workspace", "concurrent", 0).state,
+        RequestState::Applied
+    );
     assert_eq!(f.counts()[3], 1);
     assert_eq!(fake.card_count(), 1);
 }
@@ -831,6 +859,8 @@ async fn ambiguous_raise_and_epoch_loss_use_the_saved_request_and_plan() {
         ),
         "consent_pending"
     );
+    let cards = fake.card_count();
+    assert_eq!(cards, 2);
     let mut stamp = f.stamp(0);
     stamp.scope_epoch += 1;
     f.admit(Some(&stamp));
@@ -845,7 +875,17 @@ async fn ambiguous_raise_and_epoch_loss_use_the_saved_request_and_plan() {
         request(&f, "projects_create_workspace", "epoch", 0).state,
         RequestState::Refused
     );
-    assert_eq!(fake.card_count(), 0);
+    assert_eq!(
+        fake.card_count(),
+        cards,
+        "scope loss must not raise a new card"
+    );
+    assert!(!store(&f)
+        .enumerate(None)
+        .unwrap()
+        .workspaces
+        .iter()
+        .any(|w| w.workspace_id == "epoch"));
     let calls = fake.calls().len();
     assert_eq!(
         error_code(
