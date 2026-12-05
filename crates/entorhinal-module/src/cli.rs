@@ -1333,11 +1333,19 @@ impl CallFailure {
             Self::Refused { code, message } => {
                 let explanation = match code.as_str() {
                     "operator_declined" => "the operator declined this write at the prompt",
-                    "operator_presence_unavailable" => "operator confirmation is unavailable; use a daemon and machine that support it",
-                    "operator_confirmation_busy" => "another operator confirmation is outstanding; wait for it to finish",
-                    "operator_approval_stale" => "the identity changed after approval; review it and try again",
+                    "operator_presence_unavailable" => {
+                        crate::agent_ops::CONFIRMATION_UNAVAILABLE_MESSAGE
+                    }
+                    "operator_confirmation_busy" => {
+                        "another operator confirmation is outstanding; wait for it to finish"
+                    }
+                    "operator_approval_stale" => {
+                        "the identity changed after approval; review it and try again"
+                    }
                     "operator_summary_too_long" => "shorten the tag, name or label set",
-                    "authority_not_cut_over" => "agent identity authority has not been cut over to this registry",
+                    "authority_not_cut_over" => {
+                        "agent identity authority has not been cut over to this registry"
+                    }
                     _ => "",
                 };
                 let message = if message.is_empty() {
@@ -4999,6 +5007,22 @@ mod agent_tests {
             assert_eq!(message.lines().count(), 1);
             assert!(message.len() > code.len() + 2);
         }
+    }
+
+    #[test]
+    fn cli_confirmation_unavailable_fallback_covers_no_answer() {
+        assert_eq!(
+            CallFailure::Refused {
+                code: "operator_presence_unavailable".into(),
+                message: String::new(),
+            }
+            .display(),
+            (
+                EXIT_REFUSED,
+                "operator_presence_unavailable: The confirmation prompt got no answer or couldn't be shown."
+                    .into(),
+            )
+        );
     }
 }
 

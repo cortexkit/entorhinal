@@ -40,8 +40,12 @@ pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
 pub(super) enum OperatorConfirmError {
     Declined,
     PresenceUnavailable,
+    PresenceUnsupportedPlatform,
     Unsupported,
 }
+
+pub(super) const CONFIRMATION_UNAVAILABLE_MESSAGE: &str =
+    "The confirmation prompt got no answer or couldn't be shown.";
 
 #[async_trait]
 pub(super) trait OperatorConfirmer: Send + Sync {
@@ -50,6 +54,16 @@ pub(super) trait OperatorConfirmer: Send + Sync {
         summary: &str,
         route: RouteKey,
     ) -> Result<(), OperatorConfirmError>;
+
+    // Test confirmers can answer named operations like a plain confirmation.
+    async fn confirm_operation(
+        &self,
+        summary: &str,
+        route: RouteKey,
+        _operation: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        self.confirm_operator(summary, route).await
+    }
 }
 
 /// Uses the serving connection and the caller's live bind handle. The channel
@@ -72,14 +86,12 @@ impl DaemonConfirmer {
     pub(super) fn set_module_handle(&self, handle: ModuleHandle) {
         assert!(self.module.set(handle).is_ok(), "module handle already set");
     }
-}
 
-#[async_trait]
-impl OperatorConfirmer for DaemonConfirmer {
-    async fn confirm_operator(
+    async fn confirm(
         &self,
         summary: &str,
         route: RouteKey,
+        operation: Option<&str>,
     ) -> Result<(), OperatorConfirmError> {
         let module = self.module.get().ok_or(OperatorConfirmError::Unsupported)?;
         let handle = self
@@ -91,7 +103,30 @@ impl OperatorConfirmer for DaemonConfirmer {
             .ok_or(OperatorConfirmError::Declined)?;
         // Await directly: the outer deadline or route closure must drop the
         // SDK future, which withdraws the daemon's outstanding prompt.
-        map_operator_confirmation(module.confirm_operator(summary, &handle).await)
+        map_operator_confirmation(match operation {
+            Some(operation) => module.confirm_operation(summary, &handle, operation).await,
+            None => module.confirm_operator(summary, &handle).await,
+        })
+    }
+}
+
+#[async_trait]
+impl OperatorConfirmer for DaemonConfirmer {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        route: RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        self.confirm(summary, route, None).await
+    }
+
+    async fn confirm_operation(
+        &self,
+        summary: &str,
+        route: RouteKey,
+        operation: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        self.confirm(summary, route, Some(operation)).await
     }
 }
 
@@ -102,6 +137,9 @@ fn map_operator_confirmation(
         Ok(()) => Ok(()),
         Err(SdkConfirmError::Declined) => Err(OperatorConfirmError::Declined),
         Err(SdkConfirmError::Unsupported) => Err(OperatorConfirmError::Unsupported),
+        Err(SdkConfirmError::PresenceUnsupportedPlatform) => {
+            Err(OperatorConfirmError::PresenceUnsupportedPlatform)
+        }
         // The SDK folds transport failures, connection loss and malformed replies
         // into PresenceUnavailable. Unknown future variants must also refuse.
         Err(_) => Err(OperatorConfirmError::PresenceUnavailable),
@@ -115,16 +153,21 @@ impl From<OperatorConfirmError> for HandlerError {
                 "operator_declined",
                 "the operator declined this write at the prompt",
             ),
-            OperatorConfirmError::PresenceUnavailable => (
+            OperatorConfirmError::PresenceUnavailable
+            | OperatorConfirmError::PresenceUnsupportedPlatform => (
                 "operator_presence_unavailable",
-                "operator confirmation is unavailable on this machine",
+                CONFIRMATION_UNAVAILABLE_MESSAGE,
             ),
             OperatorConfirmError::Unsupported => (
                 "operator_presence_unavailable",
                 "this daemon does not support operator confirmation",
             ),
         };
-        HandlerError::new(code, message)
+        let mut refusal = HandlerError::new(code, message);
+        if error == OperatorConfirmError::PresenceUnsupportedPlatform {
+            refusal.detail = Some(serde_json::json!({"reason": "unsupported_platform"}));
+        }
+        refusal
     }
 }
 

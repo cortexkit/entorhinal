@@ -1317,6 +1317,7 @@ mod tests {
                 BindIdentity, Frame, FrameType, ModuleHarness, OperatorAnswer, OperatorRefusal,
                 RouteTarget,
             };
+            use subc_protocol::session::OperatorConfirmKind;
 
             /// The stand-in's HELLO_ACK carries no storage descriptor, and the
             /// real `on_hello_ack` refuses to open a store without one.
@@ -1411,14 +1412,23 @@ mod tests {
                 crate::tests::stop_store_tasks(served).await;
             }
 
-            async fn create(module: &mut ModuleHarness, route: RouteHandle) -> Frame {
-                let body = json!({"method":"agent.create","params":new_request("served")});
+            async fn call(
+                module: &mut ModuleHarness,
+                route: RouteHandle,
+                method: &str,
+                params: Value,
+            ) -> Frame {
+                let body = json!({"method":method,"params":params});
                 let corr = module
                     .send_request(route, serde_json::to_vec(&body).unwrap())
                     .await;
                 tokio::time::timeout(Duration::from_secs(30), module.read_reply(route, corr))
                     .await
                     .expect("the served handler never replied")
+            }
+
+            async fn create(module: &mut ModuleHarness, route: RouteHandle) -> Frame {
+                call(module, route, "agent.create", new_request("served")).await
             }
 
             /// The one confirm request the module sent, checked against the
@@ -1432,6 +1442,10 @@ mod tests {
                     "create assistant agent \"Ada\" with tag \"helper\""
                 );
                 assert_eq!((request.route_channel, request.route_epoch), DIRECT);
+                assert_eq!(
+                    (request.kind.as_ref(), request.operation.as_deref()),
+                    (None, None)
+                );
                 *corr
             }
 
@@ -1495,6 +1509,89 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn folder_writes_send_named_operation_confirms_on_the_incoming_route() {
+                let mut f = Fixture::new("served-folder-confirms");
+                let (mut module, route, served) =
+                    start(&mut f, std::iter::repeat_n(OperatorAnswer::Confirmed, 8)).await;
+                let checkout = |name| {
+                    let path = f.dir.join(name);
+                    std::fs::create_dir_all(path.join(".git")).unwrap();
+                    std::fs::write(path.join(".git/config"), "[core]\n").unwrap();
+                    crate::tests::canonical_test_path(path)
+                };
+                let root = checkout("checkout");
+                let added = checkout("added");
+                let attached = checkout("attached");
+                let workspace = f.dir.join("workspace");
+                std::fs::create_dir(&workspace).unwrap();
+                let workspace = crate::tests::canonical_test_path(workspace);
+                let mut confirms = 0;
+                for (method, params) in [
+                    (
+                        "register",
+                        json!({"projectId":"P","name":"Project","roots":[root],"workspaceId":"W"}),
+                    ),
+                    ("unapprove_root", json!({"root":root})),
+                    ("approve_root", json!({"root":root})),
+                    ("unapprove_project", json!({"canonicalRoot":root})),
+                    ("approve_project", json!({"canonicalRoot":root})),
+                    ("unapprove_project", json!({"canonicalRoot":root})),
+                    (
+                        "approve_projects",
+                        json!({"canonicalRoots":[root],"expected":[{"projectId":"P","root":root}]}),
+                    ),
+                    ("add_root", json!({"projectId":"P","root":added})),
+                    (
+                        "set_workspace_root",
+                        json!({"workspaceId":"W","root":workspace}),
+                    ),
+                    ("unapprove_workspace_root", json!({"workspaceId":"W"})),
+                    ("approve_workspace_root", json!({"workspaceId":"W"})),
+                    (
+                        "attach_root",
+                        json!({"projectId":"P","path":attached,"label":"extra"}),
+                    ),
+                ] {
+                    if method == "attach_root" {
+                        // Attach can only match a root key from a shared project.
+                        state(&f, "enabled");
+                        f.store().apply_entry("fixture.root_key", "{}", "test", None, |tx| {
+                            tx.execute("INSERT INTO project_root_key (project_id,kind,root_key,created_at) VALUES ('P','label','extra',1)", [])?;
+                            Ok(())
+                        }).unwrap();
+                    }
+                    let reply = call(&mut module, route, method, params).await;
+                    assert_eq!(
+                        reply.header.ty,
+                        FrameType::Response,
+                        "{method}: {}",
+                        String::from_utf8_lossy(&reply.body)
+                    );
+                    let requests: Vec<_> = module.confirm_requests().skip(confirms).collect();
+                    if method.starts_with("unapprove_") {
+                        assert!(requests.is_empty(), "{method}: {requests:?}");
+                    } else {
+                        assert_eq!(requests.len(), 1, "{method}: {requests:?}");
+                        let (_, request) = &requests[0];
+                        assert_eq!(
+                            request.kind,
+                            Some(OperatorConfirmKind::Operation),
+                            "{method}"
+                        );
+                        assert_eq!(request.operation.as_deref(), Some(method));
+                        assert_eq!(
+                            (request.route_channel, request.route_epoch),
+                            DIRECT,
+                            "{method}"
+                        );
+                        confirms += 1;
+                    }
+                }
+                assert_eq!(confirms, 8);
+                finish(&mut module, &served).await;
+            }
+
+            #[tokio::test]
             async fn every_scripted_refusal_maps_to_its_code_and_writes_nothing() {
                 let declined = (
                     "operator_declined",
@@ -1502,7 +1599,7 @@ mod tests {
                 );
                 let unavailable = (
                     "operator_presence_unavailable",
-                    "operator confirmation is unavailable on this machine",
+                    "The confirmation prompt got no answer or couldn't be shown.",
                 );
                 let refused = |refusal| OperatorAnswer::Refused {
                     refusal,
@@ -1514,6 +1611,13 @@ mod tests {
                     (refused(OperatorRefusal::SummaryInvalid), unavailable),
                     (refused(OperatorRefusal::NotPermitted), unavailable),
                     (
+                        OperatorAnswer::Refused {
+                            refusal: OperatorRefusal::PresenceUnavailable,
+                            reason: "unsupported_platform".into(),
+                        },
+                        unavailable,
+                    ),
+                    (
                         OperatorAnswer::UnknownOp,
                         (
                             "operator_presence_unavailable",
@@ -1522,6 +1626,14 @@ mod tests {
                     ),
                 ] {
                     let label = format!("{answer:?}");
+                    let expected_reason = match &answer {
+                        OperatorAnswer::Refused { reason, .. }
+                            if reason == "unsupported_platform" =>
+                        {
+                            Some("unsupported_platform")
+                        }
+                        _ => None,
+                    };
                     let mut f = Fixture::new("served-refused");
                     let (mut module, route, served) = start(&mut f, [answer]).await;
                     let before = image(&f);
@@ -1529,6 +1641,11 @@ mod tests {
                     assert_eq!(
                         (body["code"].as_str(), body["message"].as_str()),
                         (Some(code), Some(message)),
+                        "{label}"
+                    );
+                    assert_eq!(
+                        body["detail"]["reason"].as_str(),
+                        expected_reason,
                         "{label}"
                     );
                     one_confirm(&module);
@@ -2542,10 +2659,20 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
+                let confirm = if requires_folder_confirmation(&request.method, &request.params) {
+                    self.operator_confirmer.confirm_operation(
+                        checked.summary(),
+                        key,
+                        &request.method,
+                    )
+                } else {
+                    self.operator_confirmer
+                        .confirm_operator(checked.summary(), key)
+                };
                 tokio::select! {
                     biased;
                     _ = guard.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
-                    result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(checked.summary(), key)) => {
+                    result = timeout_at(received + OPERATOR_BOUND, confirm) => {
                         result.map_err(|_| HandlerError::from(agent_ops::OperatorConfirmError::Declined))??;
                     }
                 }
