@@ -642,6 +642,64 @@ async fn recorder_waits_for_hub_residence_catch_up() {
 }
 
 #[tokio::test]
+async fn recorder_wakes_when_membership_retry_confirms_a_node() {
+    // Another delivery could wake the recorder and hide the missing node wake.
+    let world = World::unseeded();
+    let b = world.machine(B, TARGET);
+    b.publish_node().await;
+
+    let (log_head, resume_log) = world.broker.log_head.hold(A);
+    let a = world.machine(A, SOURCE);
+    let health = &a.machine.handler.health;
+    health
+        .park_residence_periodic_retry
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let apply = &health.hub.movement.residence_apply;
+    let delivery = apply.try_lock().unwrap();
+    let head = world.broker.head();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        // Get the tail to the head gate before the KV verifier can read the head.
+        log_head.await.unwrap();
+        drop(delivery);
+        a.progress
+            .clone()
+            .wait_for(|seen| *seen == Some(head))
+            .await
+            .unwrap();
+        assert!(!a.hub.ready());
+        assert!(a.hub.kv_delivery_held(&hub_moves::node_key(B)));
+
+        // Let membership become ready but hold the node retry until the lookup
+        // needs a new notification. There will be no further broker deliveries.
+        let retry = apply.lock().await;
+        resume_log.send(()).unwrap();
+        a.residence_caught_up().await;
+        let (waiting, resume_lookup) = a.gates.hold("move.catch_up");
+        let mut lookup = Box::pin(a.watched_node(B));
+        tokio::select! {
+            _ = &mut lookup => panic!("node lookup returned before its retry"),
+            result = waiting => result.unwrap(),
+        }
+        resume_lookup.send(()).unwrap();
+        assert!(futures_util::poll!(&mut lookup).is_pending());
+        drop(retry);
+        lookup.await
+    })
+    .await;
+
+    let confirmed = a.hub.watched_node(B).await;
+    ArchiveMachine::close_all([a, b]).await;
+    assert_eq!(confirmed.unwrap().unwrap().box_id, B);
+    assert_eq!(
+        result
+            .expect("node retry confirmed B without waking the recorder")
+            .unwrap()
+            .box_id,
+        B
+    );
+}
+
+#[tokio::test]
 async fn recorder_waits_for_the_node_watch_after_residence_is_ready() {
     let world = World::new().await;
     let a = world.machine(A, SOURCE);

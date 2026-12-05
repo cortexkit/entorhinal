@@ -882,7 +882,12 @@ impl Residence {
         if settled && key == "role.connector_home" {
             self.commits.notify_waiters();
         }
-        if key.starts_with("move.") || key.starts_with("residence.") {
+        // A node deferred during replay can settle after the feed has drained.
+        // Wake readers after the held state clears, not just at KV catch-up.
+        if key.starts_with("move.")
+            || key.starts_with("residence.")
+            || (settled && key.starts_with("node."))
+        {
             if let Some(wake) = self.move_wake.upgrade() {
                 wake.hub_changed();
             }
