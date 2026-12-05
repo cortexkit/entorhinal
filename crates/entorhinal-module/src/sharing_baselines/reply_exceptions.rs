@@ -4,7 +4,7 @@ const CACHED_HOLDER: &str = "11111111111111111111111111111111";
 
 pub(super) fn local_role(role: &str) -> Value {
     let gen = if role == "connector_home" { 13 } else { 0 };
-    json!({"epoch":gen,"held_here":false,"holder":null,"holder_name":null,
+    json!({"epoch":gen,"held_elsewhere":false,"held_here":false,"holder":null,"holder_name":null,
         "known":true,"role":role,"source":"local","stale":false})
 }
 
@@ -28,6 +28,25 @@ fn replace(path: &Path, method: &str, expected: &mut String, old: Value, new: Va
         "{}: {method}: {old} -> {new}",
         path.file_name().unwrap().display()
     );
+}
+
+pub(crate) fn add_held_elsewhere(path: &Path, expected: &mut String, peer_role: Option<&str>) {
+    let reads: Vec<Value> = expected
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["method"] == "role.read")
+        .collect();
+    assert!(
+        !reads.is_empty(),
+        "{}: no role.read replies",
+        path.display()
+    );
+    for read in reads {
+        let old = read["reply"]["result"].clone();
+        let mut new = old.clone();
+        new["held_elsewhere"] = json!(peer_role.is_some_and(|role| read["params"]["role"] == role));
+        replace(path, "role.read", expected, old, new);
+    }
 }
 
 pub(super) fn apply(path: &Path, name: &str, disabled: bool, expected: &mut String) {

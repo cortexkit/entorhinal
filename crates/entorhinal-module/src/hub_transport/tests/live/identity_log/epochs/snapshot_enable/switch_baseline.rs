@@ -389,12 +389,9 @@ async fn fixture() {
         ("readmitted", readmitted),
     ] {
         let path = baseline::artifacts().join(format!("switch-observer.{name}.jsonl"));
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            bytes,
-            "{}",
-            path.display()
-        );
+        let mut expected = fs::read_to_string(&path).unwrap();
+        baseline::add_held_elsewhere(&path, &mut expected, (name != "member").then_some(HUB_ROLE));
+        assert_eq!(expected, bytes, "{}", path.display());
     }
     stop(&b).await;
     stop(&a).await;

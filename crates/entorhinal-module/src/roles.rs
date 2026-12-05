@@ -179,6 +179,7 @@ impl RoleReader {
             role: role.into(),
             known: true,
             held_here: self.leases.holding(role, epoch),
+            held_elsewhere: false,
             epoch,
             holder_name: resolve_holder_name(store, holder.as_deref()),
             holder,
@@ -210,6 +211,13 @@ impl RoleReader {
                 && observed.holder_current
                 && record.holder.as_deref() == Some(service.local_box())
                 && self.leases.holding(role, record.gen);
+            read.held_elsewhere = observed.ready
+                && observed.holder_current
+                && record
+                    .holder
+                    .as_deref()
+                    .is_some_and(|holder| holder != service.local_box())
+                && service.role_lease_is_live(role, observed.revision);
             read.holder = record.holder;
             read.source = Some("hub".into());
             read.holder_name = resolve_holder_name(&store, read.holder.as_deref());
@@ -226,6 +234,7 @@ fn unknown_role(role: &str) -> RoleRead {
         stale: true,
         known: false,
         held_here: false,
+        held_elsewhere: false,
         epoch: 0,
         holder: None,
         holder_name: None,
@@ -429,7 +438,7 @@ mod tests {
     #[tokio::test]
     async fn role_read_bytes_keep_null_fields_for_never_granted_role() {
         let f = Fixture::new();
-        assert_eq!(f.handler.role_read(json!({"role":"x"})).unwrap(), br#"{"result":{"epoch":0,"held_here":false,"holder":null,"holder_name":null,"known":true,"role":"x","source":"local","stale":false}}"#);
+        assert_eq!(f.handler.role_read(json!({"role":"x"})).unwrap(), br#"{"result":{"epoch":0,"held_elsewhere":false,"held_here":false,"holder":null,"holder_name":null,"known":true,"role":"x","source":"local","stale":false}}"#);
         assert_eq!(
             f.handler
                 .role_read(json!({"role":"x","extra":true}))

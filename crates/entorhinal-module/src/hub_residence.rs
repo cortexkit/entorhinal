@@ -1356,6 +1356,24 @@ impl Residence {
             .map_or_else(role_leases::monotonic_ms, |leases| leases.now())
     }
 
+    pub(super) fn role_lease_is_live(&self, role: &str, revision: u64) -> bool {
+        // A read must not start a new expiry window or change takeover timing.
+        let now = self.role_clock_ms();
+        self.watched
+            .read()
+            .unwrap()
+            .role_seen
+            .get(&format!("role.{role}"))
+            .is_some_and(|&(seen_revision, seen_at)| {
+                seen_revision == revision && seen_at.saturating_add(role_leases::LEASE_MS) > now
+            })
+    }
+
+    #[cfg(test)]
+    pub(super) fn role_seen_snapshot(&self) -> HashMap<String, (u64, u64)> {
+        self.watched.read().unwrap().role_seen.clone()
+    }
+
     fn role_lease_deadline(&self, key: &str, revision: Option<u64>) -> Option<u64> {
         let now = self.role_clock_ms();
         let mut watched = self.watched.write().unwrap();

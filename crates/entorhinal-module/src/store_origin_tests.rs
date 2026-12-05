@@ -272,7 +272,7 @@ async fn foreign_store_where_many_watch_and_role_never_hold_here() {
     let role = result(f.call("role.read", json!({"role":"leader"}), DIRECT).await);
     assert_eq!(
         role,
-        json!({"role":"leader","known":false,"held_here":false,"epoch":0,"holder":null,
+        json!({"role":"leader","known":false,"held_here":false,"held_elsewhere":false,"epoch":0,"holder":null,
             "holder_name":null,"source":null,"stale":true})
     );
     assert_eq!(

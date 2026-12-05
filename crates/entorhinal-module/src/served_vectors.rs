@@ -6198,6 +6198,7 @@ async fn role_claims_v1_records_match_published_files() {
         )
         .await;
     assert_eq!(unknown["result"]["known"], false);
+    assert_eq!(unknown["result"]["held_elsewhere"], false);
 
     store.check_store_origin(Some(&recorded), 700).unwrap();
     let denied = f
@@ -6316,7 +6317,7 @@ async fn role_claims_v1_local_lease_read_and_fence_match_published_file() {
         );
         assert_eq!(
             read["result"],
-            json!({"role":name,"known":true,"held_here":holding,
+            json!({"role":name,"known":true,"held_here":holding,"held_elsewhere":false,
             "epoch":epoch,"holder":holder,"holder_name":null,"source":"local","stale":false})
         );
         let fence = f

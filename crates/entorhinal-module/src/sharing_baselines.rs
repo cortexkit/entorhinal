@@ -10,6 +10,7 @@ mod acceptance;
 pub(crate) mod record;
 #[path = "sharing_baselines/reply_exceptions.rs"]
 mod reply_exceptions;
+pub(crate) use reply_exceptions::add_held_elsewhere;
 
 pub(crate) const NOW: i64 = 700;
 pub(crate) const BOX_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -995,6 +996,8 @@ async fn sharing_baseline_history_replies_and_prefixes() {
             let mut expected = fs::read_to_string(&path).unwrap();
             if kind == "unselected.jsonl" || (kind == "default.jsonl" && base.is_none()) {
                 reply_exceptions::apply(&path, name, *state == "disabled", &mut expected);
+            } else if kind == "default.jsonl" {
+                add_held_elsewhere(&path, &mut expected, None);
             }
             assert_eq!(expected, actual, "{}", path.display());
         }

@@ -7,7 +7,10 @@ use crate::{
     served_vectors::published_file,
     RouteAdmission, RouteKey,
 };
-use std::{collections::HashMap, sync::atomic::AtomicUsize};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, AtomicUsize},
+};
 use subc_client_rs::test_support::{BindIdentity, Frame, FrameType, ModuleHarness, RouteTarget};
 use subc_client_rs::{BindDecision, ModuleHandler, RequestCtx, RouteBindRequest, RouteHandle};
 
@@ -56,6 +59,8 @@ async fn hub_cutover_holder_samples() {
     let handler = &mut rig.b.handler;
     handler.operator_confirmer = Arc::new(RoleConfirm::default());
     bind(handler, subc_protocol::Principal::Direct);
+    bind(&rig.a.handler, subc_protocol::Principal::Direct);
+    residence(&rig.a, Arc::new(Image::default()));
     migrate_identity(&rig.b, MIGRATED, "Engram held");
     migrate_identity(&rig.b, OTHER, "Hub held");
     let image = Arc::new(Image(HashMap::from([
@@ -130,17 +135,120 @@ async fn hub_cutover_holder_samples() {
         read["holder"] == SAMPLE_SENTINEL && read["stale"] == false
     })
     .await;
-    for (op, file) in [
-        ("role.read", "read-hub.json"),
-        ("role.fence", "fence-hub.json"),
-    ] {
-        let mut records = Vec::new();
-        for name in [role, legacy_role] {
-            records.push(cutover_sample(handler, op, json!({"role":name})).await);
-        }
-        published_file("role-claims-v1", file, records);
+    let owner = &rig.a.handler;
+    until(|| {
+        let read = role_read(owner, role);
+        read["holder"] == A && read["stale"] == false
+    })
+    .await;
+    // The hub record names A, but A has no live local lease watch.
+    published_file(
+        "role-claims-v1",
+        "read-hub.json",
+        vec![
+            cutover_sample(owner, "role.read", json!({"role":role})).await,
+            cutover_sample(handler, "role.read", json!({"role":legacy_role})).await,
+        ],
+    );
+    let mut fences = Vec::new();
+    for name in [role, legacy_role] {
+        fences.push(cutover_sample(handler, "role.fence", json!({"role":name})).await);
     }
+    published_file("role-claims-v1", "fence-hub.json", fences);
     published_file("role-claims-v1", "handback-requested.json", vec![cutover_sample(handler, "role.take", json!({"role":role,"expected_epoch":1,"request_id":"23".repeat(16),"reason":"switch computers"})).await]);
+}
+
+#[tokio::test]
+async fn role_claims_v1_hub_read_reports_only_live_peer_holder() {
+    let Some(mut rig) = IdentityRig::new().await else {
+        return;
+    };
+    let clock = Arc::new(AtomicU64::new(700));
+    let read_clock = clock.clone();
+    Arc::get_mut(&mut rig.b.handler.role_leases)
+        .unwrap()
+        .sample_clock(move || read_clock.load(Ordering::Relaxed));
+    for node in [&rig.a, &rig.b] {
+        bind(&node.handler, subc_protocol::Principal::Direct);
+        residence(node, Arc::new(Image::default()));
+    }
+
+    let role = "connector_home";
+    let key = format!("role.{role}");
+    let handler = &rig.b.handler;
+    let service = handler.residence().unwrap();
+    let publish = async |previous| {
+        let signed = fleet_record::prepare(
+            &ClaustrumCredentialResolver::with_target(rig.keys.clone(), 0),
+            rig.keys.as_ref(),
+            &Header {
+                kind: "role".into(),
+                key: key.clone(),
+                writer: A.into(),
+                writer_ep: 0,
+                entry_id: hub_write::new_op_id().unwrap(),
+            },
+            &json!({"v":1,"holder":A,"holder_ep":0,"writer":A,"gen":1,"lease_ms":60000}),
+        )
+        .await
+        .unwrap();
+        let revision = rig
+            .kv
+            .update(&key, signed.into_bytes().into(), previous)
+            .await
+            .unwrap();
+        until(|| {
+            service.ready()
+                && service
+                    .role_seen_snapshot()
+                    .get(&key)
+                    .is_some_and(|&(seen, _)| seen == revision)
+        })
+        .await;
+        revision
+    };
+    let revision = publish(0).await;
+    let before = service.role_seen_snapshot();
+    let read = role_read(handler, role);
+    assert_eq!(read["held_elsewhere"], true, "{read}");
+    assert_eq!(read["held_here"], false);
+    assert_eq!(service.role_seen_snapshot(), before);
+
+    clock.fetch_add(crate::role_leases::LEASE_MS + 1, Ordering::Relaxed);
+    let expired = role_read(handler, role);
+    assert_eq!(expired["held_elsewhere"], false);
+    assert_eq!(expired["stale"], false);
+    assert_eq!(expired["holder"], A);
+    assert_eq!(service.role_seen_snapshot(), before);
+
+    publish(revision).await;
+    let before = service.role_seen_snapshot();
+    let renewed = role_read(handler, role);
+    assert_eq!(renewed["held_elsewhere"], true);
+    assert_eq!(renewed["held_here"], false);
+    published_file(
+        "role-claims-v1",
+        "read-hub-peer-held.json",
+        vec![cutover_sample(handler, "role.read", json!({"role":role})).await],
+    );
+    assert_eq!(service.role_seen_snapshot(), before);
+
+    let owner = &rig.a.handler;
+    until(|| {
+        let read = role_read(owner, role);
+        read["holder"] == A && read["stale"] == false
+    })
+    .await;
+    let _lease = owner.role_leases.baseline_lease(role, 1);
+    let own = role_read(owner, role);
+    assert_eq!(own["held_here"], true);
+    assert_eq!(own["held_elsewhere"], false);
+
+    handler.health.hub.mark_bucket_reset();
+    let stale = role_read(handler, role);
+    assert_eq!(stale["stale"], true);
+    assert_eq!(stale["holder"], A);
+    assert_eq!(stale["held_elsewhere"], false);
 }
 
 fn record_display_name(node: &Node, author: &str, box_id: &str, name: &str) {

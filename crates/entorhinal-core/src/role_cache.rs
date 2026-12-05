@@ -33,6 +33,7 @@ pub struct RoleRead {
     pub role: String,
     pub known: bool,
     pub held_here: bool,
+    pub held_elsewhere: bool,
     pub epoch: i64,
     pub holder: Option<String>,
     pub holder_name: Option<String>,
