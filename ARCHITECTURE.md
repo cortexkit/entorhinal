@@ -76,8 +76,8 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | Operation | Admitted from |
 |---|---|
 | Identity, project, session, location and context reads | any principal |
-| `register`, `attach_root`, `add_root`, `approve_root`, `approve_project`, `approve_projects` | `Direct` after an operator presence prompt |
-| `set_workspace_root`, `approve_workspace_root` | `Direct` after an operator presence prompt; clearing a workspace root does not prompt |
+| `register`, `attach_root`, `add_root`, `approve_root`, `approve_project`, `approve_projects` | `Direct` with operator confirmation: trusted Alfonso Desktop skips the prompt; `ck` still prompts |
+| `set_workspace_root`, `approve_workspace_root` | Same as project folder approval; clearing a workspace root does not require confirmation |
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |
 | Other project and workspace writes, including `attach_derived_parent` | Generally `Direct` (the `ck` commands) or `reserved:prefrontal`; see [the module surface](docs/module-surface.md#projects) for exceptions |
 | Agent identity writes | `reserved:prefrontal`, or `Direct` after an operator presence prompt |
@@ -101,7 +101,7 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 
 **A shared write** (sharing enabled) goes through `shared_write.rs`. The writer records the attempt and appends at the expected hub head. It applies only after the append is confirmed directly or settled from the log.
 
-**An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. Then the daemon shows the presence prompt with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what the operator approved. One prompt can be outstanding at a time.
+**An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. The module asks the daemon to confirm with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what was approved. For the named folder operations above, the daemon can confirm without a prompt on a route it opened for a trusted Alfonso Desktop build. Other confirmations still prompt. One confirmation can be outstanding at a time.
 
 **An agent tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp (the agent id and role the daemon attests for the route), not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
 

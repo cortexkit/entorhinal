@@ -3089,6 +3089,16 @@ fn manifest() -> ModuleManifest {
         requires: Vec::new(),
         must_never_reach: Vec::new(),
     }))
+    // Only folder approvals may be confirmed by the daemon without a prompt
+    // on a route from a trusted Alfonso Desktop build.
+    .confirm_operations(Some(
+        CONFIRMED_FOLDER_WRITES
+            .iter()
+            .copied()
+            .chain(["set_workspace_root"])
+            .map(str::to_owned)
+            .collect(),
+    ))
     // Watch queries hold their route open and stream changes until
     // cancelled or drained. Declaring them as watches lets the daemon and its
     // clients subscribe to them instead of treating them as one-shot queries.
@@ -5624,6 +5634,27 @@ mod tests {
             subc_protocol::config::ConfigStatus::from("active".to_string()),
         );
         assert!(ModuleHandler::config_apply(&handler, view).await.is_ok());
+    }
+
+    #[test]
+    fn manifest_confirms_exactly_the_project_and_workspace_folder_operations() {
+        let value = serde_json::to_value(manifest()).unwrap();
+        let decoded: ModuleManifest = serde_json::from_value(value).unwrap();
+        let mut operations = decoded.confirm_operations.unwrap();
+        operations.sort_unstable();
+        assert_eq!(
+            operations,
+            [
+                "add_root",
+                "approve_project",
+                "approve_projects",
+                "approve_root",
+                "approve_workspace_root",
+                "attach_root",
+                "register",
+                "set_workspace_root",
+            ]
+        );
     }
 
     #[test]

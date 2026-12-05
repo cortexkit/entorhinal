@@ -35,17 +35,24 @@ refusal code), 64 usage error. Directories may be relative; they are made
 canonical before they are sent, and writes refuse a directory that does not
 exist.
 
+Trusted Alfonso Desktop skips the confirmation prompt when registering a
+project, attaching or adding a root, approving project folders (including in a
+batch), or setting or approving a workspace root. The registry still validates
+the change before asking the daemon to confirm and checks it again before
+committing. The `ck` commands below still prompt when confirmation is needed.
+
 ## Register a project
 
 ```sh
 ck projects register my-app ~/src/my-app
 ```
 
-The registry validates the registration before showing a presence prompt that
-names the project and folder. On confirmation the project gets its id, and
-the registry binds and approves the checkout for agents on this computer in
-the same transaction. A folder that cannot be bound (for example, it is not a
-Git checkout) is still registered; the reply reports `left unapproved` and why.
+When you register from `ck`, the registry validates the registration before the
+daemon shows a presence prompt naming the project and folder. On confirmation
+the project gets its id, and the registry binds and approves the checkout for
+agents on this computer in the same transaction. A folder that cannot be bound
+(for example, it is not a Git checkout) is still registered; the reply reports
+`left unapproved` and why.
 An agent's registration tool also approves a bindable checkout when the person
 answers this call's consent card. A standing grant does not approve the folder.
 
@@ -74,7 +81,7 @@ has live agents bound to it is refused.
 ck projects approve ~/src/my-app
 ```
 
-One presence prompt names the project and all of its roots. Approval is
+In `ck`, one presence prompt names the project and all of its roots. Approval is
 refused before prompting unless every root is identified (`bound`);
 `root_not_bound` names the root that needs repair. The text reply names each
 folder and project (`approved <root> (project <name>, <id>)`); already approved
@@ -94,11 +101,11 @@ approved. If a folder cannot be approved, the command reports why and no folders
 are approved; for an unbound checkout, run `ck projects rebind <dir>` first.
 Use `--json` for the reply as JSON.
 
-For confirmation-required writes, `operator_declined` means the prompt was
-declined or expired, and `operator_presence_unavailable` means the machine or
-route cannot show the prompt. `operator_approval_stale` means the project or
-checkout changed while confirmation was pending. None of these refusals
-grants folder approval.
+For confirmation-required writes, `operator_declined` means the operator
+declined or the registry withdrew the prompt. `operator_presence_unavailable`
+means the prompt got no answer or couldn't be shown. `operator_approval_stale`
+means the project or checkout changed while confirmation was pending. None of
+these refusals grants folder approval.
 
 When a project or workspace folder prompt would otherwise exceed 200
 characters, it shows the home directory as `~` and, if needed, replaces
@@ -116,8 +123,8 @@ Reverse: `ck projects unapprove ~/src/my-app`.
 ck projects add-root <project-id> ~/src/my-app-docs
 ```
 
-`add-root` requests operator confirmation and approves the new root in the same
-transaction if it can be bound. Reverse:
+`ck projects add-root` prompts for confirmation and approves the new root in
+the same transaction if it can be bound. Reverse:
 `ck projects remove-root <project-id> ~/src/my-app-docs`, which retires its
 binding and any worker containers attached to it. Removing a project's last
 root is refused (`last_root`); remove the project instead.
@@ -222,13 +229,14 @@ that change needs operator confirmation, and it is refused if a moving name is t
 target workspace. A workspace root is only what the operator sets; when none is
 set, none is reported.
 
-Setting a root shows a presence prompt and approves the folder if its filesystem
-identity can be read. `approve` prompts for an existing root; roots recorded
-before workspace approval was introduced start unapproved. A replacement folder
-at the same path must be approved again. Approval stays on this machine.
+Setting a root approves the folder if its filesystem identity can be read.
+From `ck`, setting a root or running `approve` for an existing root prompts;
+trusted Alfonso Desktop does not. Roots recorded before workspace approval was
+introduced start unapproved. A replacement folder at the same path must be
+approved again. Approval stays on this machine.
 `unapprove` revokes it without removing the path; `clear-root` removes both.
-Neither prompts. On a machine without operator presence support, setting or
-approving a workspace root is refused.
+Neither prompts. When `ck` cannot show a prompt, setting or approving a
+workspace root is refused.
 
 When a stable volume UUID is available, a workspace root keeps its approval
 across device renumbering only if its path, volume UUID, and inode still

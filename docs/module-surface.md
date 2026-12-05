@@ -135,13 +135,17 @@ applies these checks, in order, before decoding a request
    principal never passes a write rule.
 
 Except for the permission and user-profile queries, queries are open to every caller,
-including flow-scoped and unverified routes. A mutation that needs operator
-confirmation shows a prompt through the daemon, naming
-the exact change. One prompt is open at a time (a second request refuses
-`operator_confirmation_busy`); it is withdrawn when the caller's route closes;
-the request gives up after 270 seconds. A decline or timeout refuses
-`operator_declined`; a daemon or machine that cannot show the prompt refuses
-`operator_presence_unavailable`. The daemon chooses the prompt: Touch ID or the
+including flow-scoped and unverified routes.
+
+When a mutation needs operator confirmation, the daemon normally shows a prompt
+naming the exact change. The folder operations below skip the prompt on a
+trusted Alfonso Desktop route;
+`ck` still prompts. One confirmation is outstanding at a time (a second request
+refuses `operator_confirmation_busy`); it is withdrawn when the caller's route
+closes or entorhinal's 270-second deadline expires. Entorhinal reports those
+cases and an explicit decline as `operator_declined`. If the daemon can't get an
+answer or show the prompt, it refuses `operator_presence_unavailable`.
+The daemon chooses the prompt: Touch ID or the
 account password on macOS, Windows Hello on Windows, and a polkit password
 dialog on Linux once `ck setup` has installed its polkit action. Without that
 action, or without a running polkit agent, the mutation refuses that way.
@@ -184,10 +188,13 @@ trimming or longer than 512 UTF-8 bytes refuses with `invalid_workspace_id`
 before the write. Journal replay uses the IDs already recorded, even if a new
 request would refuse them.
 
-`register`, `attach_root`, `add_root`, `approve_root`, and `approve_project`
-require one presence prompt naming the project and folders. Validation comes
-first; if the checked target changes before committing (including checkout
-replacement at the same path), the request refuses `operator_approval_stale`.
+`register`, `attach_root`, `add_root`, `approve_root`, `approve_project`,
+`approve_projects`, non-null `set_workspace_root`, and `approve_workspace_root`
+use named operator confirmation. The daemon skips the prompt for a route from
+trusted Alfonso Desktop. With `ck`, the daemon still shows a prompt naming the
+change. Validation comes first; if the checked target changes before committing
+(including checkout replacement at the same path), the request refuses
+`operator_approval_stale`.
 The registration and root additions approve bound checkouts in the same local
 transaction. Neither folder approval nor checkout identity is sent to other
 machines. The replies
@@ -200,20 +207,21 @@ and resolves those paths to distinct projects. `expected` is the exact set of
 folders shown in the client's preview as awaiting approval. If it differs from
 the server's set, the batch refuses `operator_approval_stale` before prompting.
 It also refuses before prompting if any root to be approved is unbound or
-unverifiable, naming all such folders. It prompts
-only if there are roots to approve. The reply is
+unverifiable, naming all such folders. It requests confirmation only if there
+are roots to approve. The reply is
 `{approved: [{projectId, name, roots}], alreadyApproved: [{projectId, name}], generation}`.
 `roots` lists only the folders newly approved on this machine. If any checked
-project or folder changes while the prompt is open, the entire batch refuses
+project or folder changes before the confirmed write commits, the entire batch refuses
 `operator_approval_stale`. Retrying a batch that wrote approvals with the same
 `requestKey` returns the original reply without prompting again.
 
-Setting or approving a workspace root prompts once, naming the workspace and
-folder. Unlike a project checkout, a workspace root is approved for its current
-`fileId`; a replacement at the same path reads as unapproved. A change during
-the prompt refuses `operator_approval_stale`. When setting a root whose file
-identity cannot be read, the write records the path without approving it, and
-the reply includes `unapprovedReason: "file_id_unavailable"`. The three workspace
+Setting or approving a workspace root requests one confirmation, naming the
+workspace and folder. Unlike a project checkout, a workspace root is approved
+for its current `fileId`; a replacement at the same path reads as unapproved.
+A change between validation and commit refuses `operator_approval_stale`.
+When setting a root whose file identity cannot be read, the write records the
+path without approving it, and the reply includes
+`unapprovedReason: "file_id_unavailable"`. The three workspace
 root mutations return the resulting `approval` when a root remains set.
 
 Setting or clearing a project's memory pack requires operator presence. A set
@@ -283,7 +291,7 @@ prints “nothing to seed” and does not prompt.
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |
 | `approve_project`, `unapprove_project` | mutate | The same for every root of the project a path belongs to; approval refuses unless every root is identified. |
-| `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together, locally, with one presence prompt and one transaction. |
+| `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one local transaction, with one prompt from `ck` and none from trusted Alfonso Desktop. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
 
@@ -441,7 +449,9 @@ workspace documents, coherent reads, digest encodings and fleet upgrade order.
 
 Direct `register` also asks for operator confirmation when a supplied domain differs from
 the stored value (including a new project's first domain). Omission or the same
-domain needs no domain confirmation. When registration also carries name claims, one combined prompt covers both changes.
+domain needs no domain confirmation. When registration also moves agents' name
+claims between workspaces, one confirmation covers both changes, without a
+prompt on a trusted Alfonso Desktop route.
 
 ## Agents
 
