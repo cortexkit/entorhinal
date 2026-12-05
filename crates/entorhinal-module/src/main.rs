@@ -2723,6 +2723,36 @@ fn printed_manifest() -> serde_json::Result<String> {
     serde_json::to_string(&printed)
 }
 
+/// Management operations a paired phone (`phone`) or a desktop app paired to
+/// another computer (`app`) may call. Each name must be an operation this
+/// module serves.
+const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
+    ("agent.avatar_read", &["phone"]),
+    ("agent.fleet_identity", &["phone"]),
+    ("agent.fleet_identity_watch", &["phone"]),
+    ("agent.for_session", &["app"]),
+    ("agent.session_for_harness", &["app", "phone"]),
+    ("agent.sessions", &["app", "phone"]),
+    ("agent.sessions_watch", &["app"]),
+    ("agent.where", &["phone"]),
+    ("agent.where_many", &["phone"]),
+    ("agent.where_watch", &["phone"]),
+    ("enumerate", &["phone"]),
+    ("user.get", &["phone"]),
+    ("user.set", &["phone"]),
+];
+
+fn phone_declarations() -> subc_protocol::provider_declarations::ProviderDeclarations {
+    let operations: Vec<_> = PHONE_OPERATIONS
+        .iter()
+        .map(|(name, audience)| serde_json::json!({"surface": "management", "name": name, "audience": audience}))
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "callosum": {"version": 1, "phone_operations": operations}
+    }))
+    .expect("the phone declaration is a JSON object keyed by module id")
+}
+
 fn manifest() -> ModuleManifest {
     ModuleManifest::builder(MODULE_ID, env!("CARGO_PKG_VERSION"))
     // The name `ck`, the desktop and the phone show for this module.
@@ -2736,6 +2766,12 @@ fn manifest() -> ModuleManifest {
     // module, and entorhinal names no consumer identity on its own calls, so
     // a settings-protected install can admit it.
     .registration_channel(true)
+    // Entorhinal runs only its own code in this process, so the daemon can
+    // publish the operations declared below without a per-install approval.
+    .hosts_third_party_code(false)
+    // The operations the phone and a remotely paired desktop call. Connected
+    // Devices grants exactly these, with no hand-made access list.
+    .provider_declarations(Some(phone_declarations()))
     .provides(vec![ProviderRole::ManagementSurface {
             operations: vec![
                 management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct requires operator confirmation, executive may relay."),
@@ -5506,6 +5542,40 @@ mod tests {
             Some("Agents and Projects")
         );
         assert_eq!(manifest.module_name.as_deref(), Some("Entorhinal"));
+    }
+
+    #[test]
+    fn manifest_declares_the_phone_operations_it_serves() {
+        let value = serde_json::to_value(manifest()).expect("manifest serializes");
+        assert_eq!(value["hosts_third_party_code"], json!(false));
+        let declared = &value["provider_declarations"]["callosum"];
+        assert_eq!(declared["version"], json!(1));
+        let served: std::collections::BTreeSet<_> = value["provides"][0]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|operation| operation["name"].as_str().unwrap().to_owned())
+            .collect();
+        let phone = declared["phone_operations"].as_array().unwrap();
+        assert_eq!(phone.len(), PHONE_OPERATIONS.len());
+        for entry in phone {
+            let name = entry["name"].as_str().unwrap();
+            assert_eq!(entry["surface"], "management", "{name}");
+            let audience = entry["audience"].as_array().unwrap();
+            assert!(!audience.is_empty(), "{name}");
+            assert!(
+                audience.iter().all(|who| who == "app" || who == "phone"),
+                "{name}"
+            );
+            // Connected Devices grants exactly what is declared, so a typo
+            // would leave the phone without an operation it calls.
+            assert!(served.contains(name), "{name} is not a served operation");
+        }
+        // The daemon validates declarations at HELLO; this one must pass there.
+        subc_protocol::provider_declarations::validate_hello_provider_declarations(
+            &json!({"manifest": value}),
+        )
+        .expect("the daemon accepts the declaration");
     }
 
     #[test]
