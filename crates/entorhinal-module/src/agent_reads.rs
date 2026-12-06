@@ -1880,6 +1880,7 @@ mod tests {
             "workspace.document",
             "catalog.registry_list",
             "catalog.defaults",
+            "catalog.installed",
             "catalog.read_blob",
             crate::catalog_publish::PREVIEW_RELEASE,
             "catalog.agent_generation",

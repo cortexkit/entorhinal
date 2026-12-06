@@ -1,0 +1,3 @@
+[
+  {"op":"catalog.installed","request":{},"principal":{"kind":"reserved","moduleId":"phone"},"reply":{"result":{"packages":[{"kind":"flow","name":"@cortexkit/flow","publisher":{"scope":"@cortexkit"},"used_by":{"agents":["agent_0000000000000003"],"projects":[]},"version":"1.0.0"},{"kind":"memory-profile","name":"@example/memory","publisher":{"scope":"@example"},"used_by":{"agents":["agent_0000000000000002","agent_0000000000000003"],"projects":["another-project","served-project"]},"version":"1.0.0"}]}}}
+]
