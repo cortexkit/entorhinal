@@ -308,6 +308,40 @@ export function claimScope(input: string): ClaimResult {
   return { ok: true }
 }
 
+const KIND_PREFIXES = { persona: "persona-", role: "role-", skill: "skill-", flow: "flow-", "memory-profile": "memory-" } as const
+type PrefixedKind = keyof typeof KIND_PREFIXES
+
+function kindPrefixVectors() {
+  type Case = { name: string; publish: string; kind: PrefixedKind; first_publish: boolean; expect: VerifyResult }
+  const ok = { ok: true } as const
+  const mismatch = { ok: false, code: "name_kind_mismatch", field: "name" } as const
+  const cases: Case[] = [
+    { name: "persona_prefix", publish: "@cortexkit/persona-engineer", kind: "persona", first_publish: true, expect: ok },
+    { name: "persona_wrong_prefix", publish: "@cortexkit/role-engineer", kind: "persona", first_publish: true, expect: mismatch },
+    { name: "role_prefix", publish: "@cortexkit/role-mason", kind: "role", first_publish: true, expect: ok },
+    { name: "role_wrong_prefix", publish: "@cortexkit/persona-mason", kind: "role", first_publish: true, expect: mismatch },
+    { name: "skill_prefix", publish: "@cortexkit/skill-work-tool", kind: "skill", first_publish: true, expect: ok },
+    { name: "skill_wrong_prefix", publish: "@cortexkit/flow-work-tool", kind: "skill", first_publish: true, expect: mismatch },
+    { name: "flow_prefix", publish: "@cortexkit/flow-board-tidy", kind: "flow", first_publish: true, expect: ok },
+    { name: "flow_wrong_prefix", publish: "@cortexkit/skill-board-tidy", kind: "flow", first_publish: true, expect: mismatch },
+    { name: "memory_profile_prefix", publish: "@cortexkit/memory-swe", kind: "memory-profile", first_publish: true, expect: ok },
+    { name: "memory_profile_wrong_prefix", publish: "@cortexkit/skill-swe", kind: "memory-profile", first_publish: true, expect: mismatch },
+    { name: "bare_kind_without_suffix", publish: "@cortexkit/persona", kind: "persona", first_publish: true, expect: mismatch },
+    { name: "unprefixed_skill_first_publish", publish: "@cortexkit/mutation-proof", kind: "skill", first_publish: true, expect: mismatch },
+    { name: "legacy_skill_later_publish", publish: "@cortexkit/mutation-proof", kind: "skill", first_publish: false, expect: ok },
+  ]
+  for (const kind of Object.keys(KIND_PREFIXES) as PrefixedKind[]) {
+    cases.push({ name: `plugin_prefix_reserved_for_${kind.replace("-", "_")}`, publish: "@cortexkit/plugin-notion", kind, first_publish: true, expect: mismatch })
+  }
+  for (const c of cases) {
+    const mapped = mapName(c.publish)
+    if (!mapped.ok || mapped.canonical !== c.publish) throw new Error(`${c.name}: prefix tests require a canonical package name`)
+    const matches = mapped.name.startsWith(KIND_PREFIXES[c.kind])
+    expectSame(c.name, !c.first_publish || matches ? { ok: true } : { ok: false, code: "name_kind_mismatch", field: "name" }, c.expect)
+  }
+  return cases
+}
+
 function namesVectors() {
   const long35 = "abcdefghij-klmnopqrst-uvwxyz-012345" // 35 bytes: "cortexkit--" + 35 = 46
   const scope39 = "abcdefghij-klmnopqrst-uvwxyz-0123456789"
@@ -471,11 +505,13 @@ function namesVectors() {
       short_form: "<scope>--<name>",
       basal_id_max_bytes: BASAL_ID_MAX,
       hashed_form: "first 29 bytes of the short form, '_', first 16 lowercase hex chars of SHA-256(UTF-8 of canonical '@scope/name')",
+      kind_prefix_publish: "The registry checks the kind prefix only on a name's first publish. Names published before the rule keep their names; plugin- is reserved.",
     },
     valid: validOut,
     refused: refusedOut,
     binding: bindingCases,
     scope_claims: claimCases,
+    kind_prefix: kindPrefixVectors(),
   }
 }
 
@@ -834,6 +870,219 @@ function personaBodyVectors() {
     expectSame(name, got, expect)
     return { name, body, requires: { capabilities: [], packages }, expect }
   })
+}
+
+// ─────────────────── Amendment 1 manifest cases ───────────────────
+
+const TOOL_CAPABILITY = /^([a-z0-9]+(-[a-z0-9]+)*:)?[a-z0-9_]+(\.[a-z0-9_]+)*\/v[1-9][0-9]*$/
+const WORKER_CONTRACT = /^[a-z0-9-]+\/[a-z0-9.-]+@[1-9][0-9]*$/
+
+const isToolCapability = (value: unknown): value is string => typeof value === "string" && value.length <= 128 && TOOL_CAPABILITY.test(value)
+const isContract = (value: unknown): value is string => typeof value === "string" && WORKER_CONTRACT.test(value)
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+
+function isCanonicalName(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const mapped = mapName(value)
+  return mapped.ok && mapped.canonical === value
+}
+
+function closedObjectField(object: Record<string, unknown>, required: string[], optional: string[] = []) {
+  return required.find((key) => !Object.hasOwn(object, key)) ?? Object.keys(object).find((key) => !required.includes(key) && !optional.includes(key))
+}
+
+function amendedManifestField(
+  kind: "persona" | "role",
+  body: Record<string, unknown>,
+  packages: PackageRanges,
+  files: { path: string }[],
+): string | undefined {
+  const closed = kind === "role"
+    ? closedObjectField(body, ["prompt", "implements", "capabilities"])
+    : closedObjectField(body, ["prompt", "capabilities", "flows", "skills"], ["extends", "memory_profile", "implements", "delegates_to", "routing", "activation"])
+  if (closed) return `body.${closed}`
+  if (typeof body.prompt !== "string" || !checkPath(body.prompt).ok || !files.some((file) => file.path === body.prompt)) return "body.prompt"
+  if (kind === "role") {
+    if (!isContract(body.implements)) return "body.implements"
+    if (!Array.isArray(body.capabilities)) return "body.capabilities"
+    if (!body.capabilities.every(isToolCapability)) return "body.capabilities[]"
+    if (new Set(body.capabilities).size !== body.capabilities.length) return "body.capabilities"
+    if (Object.keys(packages).length > 0) return "requires.packages"
+    return
+  }
+
+  for (const field of ["extends", "memory_profile"] as const) {
+    const ref = body[field]
+    if (Object.hasOwn(body, field) && (!isCanonicalName(ref) || !Object.hasOwn(packages, ref))) return `body.${field}`
+  }
+  const { implements: contracts, delegates_to: delegates, routing, activation } = body
+  if (Object.hasOwn(body, "implements")) {
+    if (!Array.isArray(contracts) || new Set(contracts).size !== contracts.length) return "body.implements"
+    if (!contracts.every(isContract)) return "body.implements[]"
+  }
+  if (Object.hasOwn(body, "delegates_to") && (!isObject(delegates) || Object.entries(delegates).some(([contract, ref]) =>
+    !isContract(contract) || (ref !== null && (!isCanonicalName(ref) || !Object.hasOwn(packages, ref)))))) return "body.delegates_to"
+  if (Object.hasOwn(body, "routing") && !isObject(routing)) return "body.routing"
+  if (Object.hasOwn(body, "activation")) {
+    if (!Array.isArray(activation)) return "body.activation"
+    if (!activation.every(isObject)) return "body.activation[]"
+  }
+
+  for (const [field, key, deliveries] of [
+    ["capabilities", "capability", ["direct", "pinned", "search"]],
+    ["flows", "flow", []],
+    ["skills", "skill", ["pinned", "search"]],
+  ] as const) {
+    const items = body[field]
+    if (!Array.isArray(items)) return `body.${field}`
+    const seen = new Set<string>()
+    const member = `body.${field}[]`
+    for (const item of items) {
+      if (!isObject(item)) return member
+      const badKey = closedObjectField(item, [key, "need"], deliveries.length > 0 ? ["delivery"] : [])
+      if (badKey) return `${member}.${badKey}`
+      const target = item[key]
+      if (typeof target !== "string" || (field === "capabilities" ? !isToolCapability(target) : !isCanonicalName(target) || !Object.hasOwn(packages, target))) return `${member}.${key}`
+      const { need, delivery } = item
+      if (need !== "mandatory" && need !== "recommended" && need !== "optional") return `${member}.need`
+      if (deliveries.length > 0 && (need === "mandatory" ? Object.hasOwn(item, "delivery") : !deliveries.some((mode) => mode === delivery))) return `${member}.delivery`
+      if (seen.has(target)) return `body.${field}`
+      seen.add(target)
+    }
+  }
+}
+
+function amendedManifestCase(
+  kind: "persona" | "role",
+  name: string,
+  body: Record<string, unknown>,
+  expect: VerifyResult,
+  packages: PackageRanges = {},
+) {
+  const pkg = makePackage(name, {
+    schema: "ck-package/v1",
+    name: kind === "persona" ? (Object.hasOwn(body, "extends") ? "@cortexkit/persona-engineer" : "@cortexkit/persona-base") : "@cortexkit/role-mason",
+    version: "1.0.0",
+    kind,
+    summary: `Test-vector ${kind} prompt`,
+    license: "MIT",
+    source: `https://example.invalid/${kind}`,
+    requires: { capabilities: [], packages },
+    body,
+  }, [{ path: "PROMPT.md", content: `# Test-vector ${kind} prompt\n` }])
+  const manifest = parseStrictJson(pkg.manifestText) as { body: Record<string, unknown>; requires: { packages: PackageRanges }; files: { path: string }[] }
+  const field = amendedManifestField(kind, manifest.body, manifest.requires.packages, manifest.files)
+  expectSame(name, field === undefined ? { ok: true } : { ok: false, code: "manifest_invalid", field }, expect)
+  return { name, manifest_text: pkg.manifestText, expect }
+}
+
+const manifestInvalid = (field: string): VerifyResult => ({ ok: false, code: "manifest_invalid", field })
+
+function personaV2Vectors() {
+  const root = { prompt: "PROMPT.md", capabilities: [], flows: [], skills: [] }
+  const base = "@cortexkit/persona-base"
+  const memory = "@cortexkit/memory-swe"
+  const worker = "@cortexkit/role-mason"
+  const contract = "prefrontal/worker.swe@1"
+  const capability = { capability: "code.edit/v1", need: "mandatory" }
+  const flow = { flow: "@cortexkit/flow-board-tidy", need: "mandatory" }
+  const skill = { skill: "@cortexkit/skill-work-tool", need: "mandatory" }
+  const withSkill = { [skill.skill]: "^1" }
+  const withFlow = { [flow.flow]: "^1" }
+  const layeredPackages = { [base]: "^1", [memory]: "^1", [worker]: "^1", ...withFlow, ...withSkill, "@cortexkit/skill-notes": "^1" }
+  const accept = (name: string, body: Record<string, unknown>, packages?: PackageRanges) => amendedManifestCase("persona", name, body, { ok: true }, packages)
+  const refuse = (name: string, body: Record<string, unknown>, field: string, packages?: PackageRanges) => amendedManifestCase("persona", name, body, manifestInvalid(field), packages)
+  const withTag = (tag: string) => ({ ...root, capabilities: [{ ...capability, capability: tag }] })
+
+  const cases = [
+    accept("persona_v2_minimal_root", root),
+    accept("persona_v2_layered", {
+      ...root,
+      extends: base,
+      memory_profile: memory,
+      implements: ["prefrontal/persona@1"],
+      delegates_to: { [contract]: worker, "prefrontal/reader@1": null },
+      routing: {},
+      activation: [],
+      capabilities: [
+        capability,
+        { capability: "shell.exec/v1", need: "recommended", delivery: "direct" },
+        { capability: "web.search/v1", need: "optional", delivery: "search" },
+        { capability: "magic-context:context.reduce/v1", need: "recommended", delivery: "pinned" },
+      ],
+      flows: [flow],
+      skills: [skill, { skill: "@cortexkit/skill-notes", need: "recommended", delivery: "search" }],
+    }, layeredPackages),
+    accept("persona_v2_provider_capability_tag", withTag("aft:code.ast_grep/v1")),
+    accept("persona_v2_tag_at_length_limit", withTag(`${"a".repeat(125)}/v1`)),
+    ...Object.keys(root).map((field) => refuse(`persona_v2_missing_${field}`, Object.fromEntries(Object.entries(root).filter(([key]) => key !== field)), `body.${field}`)),
+    refuse("persona_v2_prompt_invalid_path", { ...root, prompt: "../PROMPT.md" }, "body.prompt"),
+    refuse("persona_v2_prompt_not_in_files", { ...root, prompt: "OTHER.md" }, "body.prompt"),
+    refuse("persona_v2_unknown_field", { ...root, memory_scope: "project" }, "body.memory_scope"),
+    refuse("persona_v2_legacy_capabilities_object", { ...root, capabilities: { required: [], optional: [] } }, "body.capabilities"),
+    refuse("persona_v2_capability_missing_tag", { ...root, capabilities: [{ need: "mandatory" }] }, "body.capabilities[].capability"),
+    refuse("persona_v2_capability_missing_need", { ...root, capabilities: [{ capability: "code.edit/v1" }] }, "body.capabilities[].need"),
+    refuse("persona_v2_need_invalid", { ...root, capabilities: [{ ...capability, need: "required" }] }, "body.capabilities[].need"),
+    refuse("persona_v2_mandatory_capability_with_delivery", { ...root, capabilities: [{ ...capability, delivery: "direct" }] }, "body.capabilities[].delivery"),
+    refuse("persona_v2_recommended_capability_without_delivery", { ...root, capabilities: [{ ...capability, need: "recommended" }] }, "body.capabilities[].delivery"),
+    refuse("persona_v2_optional_capability_without_delivery", { ...root, capabilities: [{ ...capability, need: "optional" }] }, "body.capabilities[].delivery"),
+    refuse("persona_v2_capability_invalid_delivery", { ...root, capabilities: [{ ...capability, need: "optional", delivery: "inline" }] }, "body.capabilities[].delivery"),
+    refuse("persona_v2_duplicate_capability", { ...root, capabilities: [capability, { ...capability, need: "optional", delivery: "direct" }] }, "body.capabilities"),
+    refuse("persona_v2_unlisted_flow", { ...root, flows: [flow] }, "body.flows[].flow"),
+    refuse("persona_v2_flow_string", { ...root, flows: [flow.flow] }, "body.flows[]", withFlow),
+    refuse("persona_v2_flow_delivery", { ...root, flows: [{ ...flow, delivery: "pinned" }] }, "body.flows[].delivery", withFlow),
+    refuse("persona_v2_duplicate_flow", { ...root, flows: [flow, { ...flow, need: "recommended" }] }, "body.flows", withFlow),
+    refuse("persona_v2_unlisted_skill", { ...root, skills: [skill] }, "body.skills[].skill"),
+    refuse("persona_v2_skill_string", { ...root, skills: [skill.skill] }, "body.skills[]", withSkill),
+    refuse("persona_v2_skill_direct", { ...root, skills: [{ ...skill, need: "recommended", delivery: "direct" }] }, "body.skills[].delivery", withSkill),
+    refuse("persona_v2_mandatory_skill_with_delivery", { ...root, skills: [{ ...skill, delivery: "pinned" }] }, "body.skills[].delivery", withSkill),
+    refuse("persona_v2_recommended_skill_without_delivery", { ...root, skills: [{ ...skill, need: "recommended" }] }, "body.skills[].delivery", withSkill),
+    refuse("persona_v2_optional_skill_without_delivery", { ...root, skills: [{ ...skill, need: "optional" }] }, "body.skills[].delivery", withSkill),
+    refuse("persona_v2_duplicate_skill", { ...root, skills: [skill, { ...skill, need: "optional", delivery: "pinned" }] }, "body.skills", withSkill),
+    refuse("persona_v2_extends_builtin_alfonso", { ...root, extends: "builtin:alfonso" }, "body.extends"),
+    refuse("persona_v2_unlisted_base", { ...root, extends: base }, "body.extends"),
+    refuse("persona_v2_unlisted_memory_profile", { ...root, memory_profile: memory }, "body.memory_profile"),
+    refuse("persona_v2_unlisted_delegate", { ...root, delegates_to: { [contract]: worker } }, "body.delegates_to"),
+    refuse("persona_v2_implements_not_array", { ...root, implements: contract }, "body.implements"),
+    refuse("persona_v2_duplicate_contract", { ...root, implements: [contract, contract] }, "body.implements"),
+    refuse("persona_v2_delegate_invalid_contract", { ...root, delegates_to: { "worker.swe": worker } }, "body.delegates_to", { [worker]: "^1" }),
+    refuse("persona_v2_routing_not_object", { ...root, routing: [] }, "body.routing"),
+    refuse("persona_v2_activation_item_not_object", { ...root, activation: ["when"] }, "body.activation[]"),
+    refuse("persona_v2_tag_with_hyphen", withTag("web-search/v1"), "body.capabilities[].capability"),
+    refuse("persona_v2_tag_with_uppercase", withTag("Code.edit/v1"), "body.capabilities[].capability"),
+    refuse("persona_v2_tag_without_version", withTag("code.edit"), "body.capabilities[].capability"),
+    refuse("persona_v2_tag_zero_version", withTag("code.edit/v0"), "body.capabilities[].capability"),
+    refuse("persona_v2_tag_over_length_limit", withTag(`${"a".repeat(126)}/v1`), "body.capabilities[].capability"),
+    refuse("persona_v2_tag_is_flow_capability_token", withTag("cap/code.edit@1"), "body.capabilities[].capability"),
+  ]
+  return { schema: "ck-catalog-v1/persona-v2", cases }
+}
+
+function roleVectors() {
+  const prompt = "PROMPT.md"
+  const contract = "prefrontal/worker.swe@1"
+  const capabilities = ["code.edit/v1", "aft:code.ast_grep/v1"]
+  const body = { prompt, implements: contract, capabilities }
+  const accept = (name: string, candidate: Record<string, unknown>) => amendedManifestCase("role", name, candidate, { ok: true })
+  const refuse = (name: string, candidate: Record<string, unknown>, field: string, packages?: PackageRanges) => amendedManifestCase("role", name, candidate, manifestInvalid(field), packages)
+  return {
+    schema: "ck-catalog-v1/role",
+    cases: [
+      accept("role_valid", body),
+      accept("role_empty_capabilities", { ...body, capabilities: [] }),
+      refuse("role_missing_prompt", { implements: contract, capabilities }, "body.prompt"),
+      refuse("role_missing_implements", { prompt, capabilities }, "body.implements"),
+      refuse("role_missing_capabilities", { prompt, implements: contract }, "body.capabilities"),
+      refuse("role_implements_array", { ...body, implements: [contract] }, "body.implements"),
+      refuse("role_implements_invalid_contract", { ...body, implements: "prefrontal/worker.swe" }, "body.implements"),
+      refuse("role_requires_packages", body, "requires.packages", { "@cortexkit/skill-work-tool": "^1" }),
+      refuse("role_prompt_not_in_files", { ...body, prompt: "OTHER.md" }, "body.prompt"),
+      refuse("role_duplicate_capability", { ...body, capabilities: ["code.edit/v1", "code.edit/v1"] }, "body.capabilities"),
+      refuse("role_capability_with_need", { ...body, capabilities: [{ capability: "code.edit/v1", need: "mandatory" }] }, "body.capabilities[]"),
+      refuse("role_invalid_capability_tag", { ...body, capabilities: ["web-search/v1"] }, "body.capabilities[]"),
+      refuse("role_unknown_field", { ...body, extends: "@cortexkit/role-base" }, "body.extends"),
+    ],
+  }
 }
 
 // ───────────────────────────── ck-record/v1 ─────────────────────────────
@@ -3575,7 +3824,7 @@ function resolverVectors() {
 
 // ───────────────────────────── files ─────────────────────────────
 
-export const JSON_FILES = ["names.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "defaults/existing-project-keeps-record.json"] as const
+export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "defaults/existing-project-keeps-record.json"] as const
 export const IMPORTED_SHA256 = {
   "defaults/defaults.json": "21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96",
   "refusals/refusals.json": "7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a",
@@ -3609,6 +3858,8 @@ function existingProjectDefaultsVector() {
 export function generateFiles(readmeText: string): Record<string, string> {
   const files: Record<string, string> = {
     "names.json": asJson(namesVectors()),
+    "persona-v2.json": asJson(personaV2Vectors()),
+    "role.json": asJson(roleVectors()),
     "record.json": asJson(recordVectors()),
     "archive.json": asJson(archiveVectors()),
     "status.json": asJson(statusVectors()),

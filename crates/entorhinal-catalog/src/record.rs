@@ -6,7 +6,7 @@ use crate::{
     Kind, Refusal, RefusalCode,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -292,11 +292,6 @@ fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
 }
 /// Parse authenticated manifest bytes using the same rules as record verification.
 /// Authentication of the exact bytes remains the caller's responsibility.
-/// The prefix of a persona `extends` that names a host built-in persona.
-pub const BUILTIN_PREFIX: &str = "builtin:";
-/// The built-in personas a catalog persona may extend.
-pub const BUILTIN_PERSONAS: &[&str] = &["alfonso"];
-
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
     validate_manifest(manifest_value(bytes)?)
 }
@@ -337,27 +332,31 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
     if m.version.parse::<crate::semver::Version>().is_err() {
         return Err(err("version"));
     }
-    if !m
-        .requires
-        .capabilities
-        .iter()
-        .all(|c| crate::resolver::capability_token(c))
+    if (m.kind == Kind::Role && !m.requires.capabilities.is_empty())
+        || !m
+            .requires
+            .capabilities
+            .iter()
+            .all(|c| crate::resolver::capability_token(c))
     {
         return Err(err("requires.capabilities"));
     }
-    for (p, r) in &m.requires.packages {
-        // A persona that also lists its built-in base as a dependency is
-        // refused on `body.extends`, the field the ck-catalog-v1 vectors name,
-        // before the generic package-name check below refuses the dependency.
-        if m.kind == Kind::Persona
-            && p.starts_with(BUILTIN_PREFIX)
-            && m.body.get("extends").and_then(Value::as_str) == Some(p.as_str())
-        {
-            return Err(err("body.extends"));
-        }
-        if !names::canonical(p) || r.parse::<crate::semver::Range>().is_err() {
-            return Err(err("requires.packages"));
-        }
+    // Report an invalid base on the persona field even if the same name was
+    // also entered in the dependency map.
+    if m.kind == Kind::Persona
+        && m.body
+            .get("extends")
+            .is_some_and(|v| !v.as_str().is_some_and(names::canonical))
+    {
+        return Err(err("body.extends"));
+    }
+    if (m.kind == Kind::Role && !m.requires.packages.is_empty())
+        || m.requires
+            .packages
+            .iter()
+            .any(|(p, r)| !names::canonical(p) || r.parse::<crate::semver::Range>().is_err())
+    {
+        return Err(err("requires.packages"));
     }
     let mut paths = BTreeSet::new();
     let mut lower = BTreeSet::new();
@@ -395,13 +394,18 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             "flows",
             "memory_profile",
         ],
+        Kind::Role => &["prompt", "implements", "capabilities"],
         Kind::MemoryProfile => {
             m.memory_profile()?;
             return Ok(m);
         }
     };
-    if body.keys().any(|k| !allowed.contains(&k.as_str())) {
-        return Err(err("body"));
+    if let Some(key) = body.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(if matches!(m.kind, Kind::Persona | Kind::Role) {
+            manifest_invalid(format!("body.{key}"))
+        } else {
+            err("body")
+        });
     }
     match m.kind {
         Kind::Skill => {
@@ -429,104 +433,176 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             };
             check_file(executable)?;
         }
-        Kind::Persona => {
-            check_file(&m.body["prompt"])?;
-            let unique_strings = |v: &Value, check: fn(&str) -> bool| {
-                v.as_array().is_some_and(|a| {
-                    a.iter().all(|v| v.as_str().is_some_and(check))
-                        && a.iter()
-                            .filter_map(Value::as_str)
-                            .collect::<BTreeSet<_>>()
-                            .len()
-                            == a.len()
-                })
-            };
-            if !unique_strings(&m.body["implements"], contract_id) {
-                return Err(err("body.implements"));
-            }
-            for f in ["skills", "flows"] {
-                if !unique_strings(&m.body[f], names::canonical) {
-                    return Err(err(&format!("body.{f}")));
-                }
-            }
-            let caps = m.body["capabilities"]
-                .as_object()
-                .ok_or_else(|| err("body.capabilities"))?;
-            if caps.len() != 2
-                || !unique_strings(
-                    &m.body["capabilities"]["required"],
-                    crate::resolver::capability_token,
-                )
-                || !unique_strings(
-                    &m.body["capabilities"]["optional"],
-                    crate::resolver::capability_token,
-                )
-            {
-                return Err(err("body.capabilities"));
-            }
-            if m.body.get("routing").is_some_and(|v| !v.is_object())
-                || m.body.get("activation").is_some_and(|v| {
-                    v.as_array()
-                        .is_none_or(|a| a.iter().any(|v| !v.is_object()))
-                })
-            {
-                return Err(err("body.routing/activation"));
-            }
-            let check_ref = |v: &Value, f: &str| -> Result<(), Refusal> {
-                let p = v
-                    .as_str()
-                    .filter(|p| names::canonical(p))
-                    .ok_or_else(|| err(&format!("body.{f}")))?;
-                if !m.requires.packages.contains_key(p) {
-                    return Err(Refusal::field(
-                        RefusalCode::BodyRefMissing,
-                        format!("body.{f}"),
-                    ));
-                }
-                Ok(())
-            };
-            // A persona may extend one of the host's built-in personas instead
-            // of a published one. A built-in is never a package: it is not
-            // listed in `requires`, fetched, or handed to the resolver, and the
-            // list is closed so an older host never accepts a role it cannot map.
-            match m.body.get("extends").and_then(Value::as_str) {
-                Some(v) if v.starts_with(BUILTIN_PREFIX) => {
-                    if !BUILTIN_PERSONAS.contains(&&v[BUILTIN_PREFIX.len()..])
-                        || m.requires.packages.contains_key(v)
-                    {
-                        return Err(err("body.extends"));
-                    }
-                }
-                _ => {
-                    if let Some(v) = m.body.get("extends") {
-                        check_ref(v, "extends")?;
-                    }
-                }
-            }
-            if let Some(v) = m.body.get("memory_profile") {
-                check_ref(v, "memory_profile")?;
-            }
-            for f in ["skills", "flows"] {
-                for v in m.body[f].as_array().ok_or_else(|| err(f))? {
-                    check_ref(v, f)?;
-                }
-            }
-            let delegates = m.body["delegates_to"]
-                .as_object()
-                .ok_or_else(|| err("body.delegates_to"))?;
-            for (id, v) in delegates {
-                if !contract_id(id) {
-                    return Err(err("body.delegates_to"));
-                }
-                if !v.is_null() {
-                    check_ref(v, "delegates_to")?;
-                }
+        Kind::Persona | Kind::Role => {
+            check_file(&m.body["prompt"]).map_err(|_| err("body.prompt"))?;
+            if m.kind == Kind::Persona {
+                validate_persona(body, &m.requires.packages)?;
+            } else {
+                validate_role(body)?;
             }
         }
         Kind::MemoryProfile => {}
     }
     Ok(m)
 }
+
+fn manifest_invalid(field: impl Into<String>) -> Refusal {
+    Refusal::field(RefusalCode::ManifestInvalid, field)
+}
+
+fn validate_persona(
+    body: &Map<String, Value>,
+    packages: &BTreeMap<String, String>,
+) -> Result<(), Refusal> {
+    // The dependency map has already been checked for canonical package names.
+    let package_ref = |name: &str| packages.contains_key(name);
+    for (array, key, check, deliveries) in [
+        (
+            "capabilities",
+            "capability",
+            &tool_capability as &dyn Fn(&str) -> bool,
+            &["direct", "pinned", "search"][..],
+        ),
+        ("flows", "flow", &package_ref, &[][..]),
+        ("skills", "skill", &package_ref, &["pinned", "search"][..]),
+    ] {
+        let field = format!("body.{array}");
+        let entries = body
+            .get(array)
+            .and_then(Value::as_array)
+            .ok_or_else(|| manifest_invalid(&field))?;
+        let mut seen = BTreeSet::new();
+        for entry in entries {
+            let entry = entry
+                .as_object()
+                .ok_or_else(|| manifest_invalid(format!("{field}[]")))?;
+            let name = entry
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|name| check(name))
+                .ok_or_else(|| manifest_invalid(format!("{field}[].{key}")))?;
+            let mandatory = match entry.get("need").and_then(Value::as_str) {
+                Some("mandatory") => true,
+                Some("recommended" | "optional") => false,
+                _ => return Err(manifest_invalid(format!("{field}[].need"))),
+            };
+            let delivery = entry.get("delivery");
+            let valid_delivery = if mandatory || deliveries.is_empty() {
+                delivery.is_none()
+            } else {
+                delivery
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| deliveries.contains(&v))
+            };
+            if !valid_delivery {
+                return Err(manifest_invalid(format!("{field}[].delivery")));
+            }
+            if let Some(extra) = entry
+                .keys()
+                .find(|k| ![key, "need", "delivery"].contains(&k.as_str()))
+            {
+                return Err(manifest_invalid(format!("{field}[].{extra}")));
+            }
+            if !seen.insert(name) {
+                return Err(manifest_invalid(&field));
+            }
+        }
+    }
+    for key in ["extends", "memory_profile"] {
+        if body
+            .get(key)
+            .is_some_and(|v| !v.as_str().is_some_and(package_ref))
+        {
+            return Err(manifest_invalid(format!("body.{key}")));
+        }
+    }
+    if let Some(contracts) = body.get("implements") {
+        validate_unique_strings(contracts, "body.implements", "body.implements", contract_id)?;
+    }
+    if let Some(delegates) = body.get("delegates_to") {
+        let delegates = delegates
+            .as_object()
+            .ok_or_else(|| manifest_invalid("body.delegates_to"))?;
+        for (id, value) in delegates {
+            if !contract_id(id) || !(value.is_null() || value.as_str().is_some_and(package_ref)) {
+                return Err(manifest_invalid("body.delegates_to"));
+            }
+        }
+    }
+    if body.get("routing").is_some_and(|v| !v.is_object()) {
+        return Err(manifest_invalid("body.routing"));
+    }
+    if let Some(activation) = body.get("activation") {
+        let entries = activation
+            .as_array()
+            .ok_or_else(|| manifest_invalid("body.activation"))?;
+        if entries.iter().any(|v| !v.is_object()) {
+            return Err(manifest_invalid("body.activation[]"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_role(body: &Map<String, Value>) -> Result<(), Refusal> {
+    if !body
+        .get("implements")
+        .and_then(Value::as_str)
+        .is_some_and(contract_id)
+    {
+        return Err(manifest_invalid("body.implements"));
+    }
+    let field = "body.capabilities";
+    let capabilities = body
+        .get("capabilities")
+        .ok_or_else(|| manifest_invalid(field))?;
+    validate_unique_strings(capabilities, field, "body.capabilities[]", tool_capability)
+}
+
+fn validate_unique_strings(
+    value: &Value,
+    field: &str,
+    item_field: &str,
+    check: fn(&str) -> bool,
+) -> Result<(), Refusal> {
+    let values = value.as_array().ok_or_else(|| manifest_invalid(field))?;
+    let mut seen = BTreeSet::new();
+    for value in values {
+        let value = value
+            .as_str()
+            .filter(|s| check(s))
+            .ok_or_else(|| manifest_invalid(item_field))?;
+        if !seen.insert(value) {
+            return Err(manifest_invalid(field));
+        }
+    }
+    Ok(())
+}
+
+fn tool_capability(tag: &str) -> bool {
+    if tag.len() > 128 {
+        return false;
+    }
+    let Some((name, version)) = tag.split_once("/v") else {
+        return false;
+    };
+    let name = if let Some((namespace, name)) = name.split_once(':') {
+        if !names::part(namespace) {
+            return false;
+        }
+        name
+    } else {
+        name
+    };
+    matches!(version.as_bytes().first(), Some(b'1'..=b'9'))
+        && version.bytes().all(|b| b.is_ascii_digit())
+        && name.split('.').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+}
+
 pub fn record_fingerprint(record: &Record) -> Option<String> {
     key_fingerprint(&record.public_key)
 }

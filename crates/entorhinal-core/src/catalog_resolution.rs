@@ -1,8 +1,8 @@
 //! Adapt local pins and verified manifests to the unchanged catalog resolver.
 use crate::catalog_agent::{read_pins, CatalogPin, CatalogSpec};
 use crate::{RegistryError, RegistryStore};
-use entorhinal_catalog::record::VerifiedPackage;
-use entorhinal_catalog::resolver::{self, RegistryVersion, Resolution};
+use entorhinal_catalog::record::{Manifest, VerifiedPackage};
+use entorhinal_catalog::resolver::{self, BodyRef, RefField, RegistryVersion, Resolution};
 use entorhinal_catalog::status::StatusRecord;
 use entorhinal_catalog::{key_fingerprint, Kind};
 use rusqlite::{params, OptionalExtension};
@@ -35,6 +35,32 @@ impl std::error::Error for CatalogResolveError {}
 fn refusal(code: &str) -> CatalogResolveError {
     CatalogResolveError::Refusal(json!({"code":code}))
 }
+
+fn persona_refs(manifest: &Manifest) -> Vec<BodyRef> {
+    if manifest.kind != Kind::Persona {
+        return vec![];
+    }
+    let mut refs = Vec::new();
+    if let Some(name) = manifest.body["memory_profile"].as_str() {
+        refs.push(BodyRef {
+            field: RefField::MemoryProfile,
+            package: name.into(),
+        });
+    }
+    if let Some(delegates) = manifest.body["delegates_to"].as_object() {
+        refs.extend(
+            delegates
+                .values()
+                .filter_map(Value::as_str)
+                .map(|name| BodyRef {
+                    field: RefField::DelegatesTo,
+                    package: name.into(),
+                }),
+        );
+    }
+    refs
+}
+
 impl RegistryStore {
     /// Candidates must come from record/archive verification. Held status is the
     /// authoritative eligibility overlay; an unheld candidate is not eligible.
@@ -121,14 +147,6 @@ impl RegistryStore {
                         let role = m.memory_profile()
                             .map_err(|e| CatalogResolveError::Refusal(serde_json::to_value(e).unwrap()))?
                             .map(|profile| profile.role);
-                        let refs = if m.kind == Kind::Persona {
-                            m.body["memory_profile"].as_str().map(|name| resolver::BodyRef {
-                                field: resolver::RefField::MemoryProfile,
-                                package: name.into(),
-                            }).into_iter().collect()
-                        } else {
-                            vec![]
-                        };
                         registry
                             .entry(r.name.clone())
                             .or_default()
@@ -138,7 +156,7 @@ impl RegistryStore {
                                 role,
                                 status: if held.state == entorhinal_catalog::status::State::Revoked && !crate::catalog_agent::status_blocks(&serde_json::to_value(&held).unwrap()) { entorhinal_catalog::status::State::Available } else { held.state },
                                 requires: m.requires.clone(),
-                                refs,
+                                refs: persona_refs(m),
                             });
                     }
                     if pins.iter().any(|p| !dependencies.contains_key(&p.name)) {
@@ -212,11 +230,9 @@ impl RegistryStore {
                             json!({"code":"kind_slot_taken","detail":conflict}),
                         ));
                     }
-                    // Only skills and flows have a consumer module (one declaring
-                    // `ck-catalog-consumer-<kind>/v1`) today, so persona and
-                    // memory-profile packages are refused. Root slots are checked
-                    // first, so slot conflicts keep their own refusal.
-                    if let Some(pin) = closure.iter().find(|pin| !matches!(pin.kind, Kind::Skill | Kind::Flow)) {
+                    // Standalone memory profiles are not resolved for agent roots;
+                    // a persona may still bring its agent profile as a dependency.
+                    if let Some(pin) = closure.iter().find(|pin| pin.root && pin.kind == Kind::MemoryProfile) {
                         return Err(CatalogResolveError::Refusal(
                             json!({"code":"kind_not_yet_supported","package":pin.name}),
                         ));
@@ -240,7 +256,7 @@ mod kind_slot_tests {
     use super::*;
     use crate::catalog_agent::{CatalogPin, PinWriteRequest};
     use crate::mutations::tests::Fixture;
-    use entorhinal_catalog::record::{Manifest, Record, Requires};
+    use entorhinal_catalog::record::{Record, Requires};
     use entorhinal_catalog::status::State;
 
     fn candidate(name: &str, kind: Kind) -> VerifiedPackage {
@@ -270,10 +286,15 @@ mod kind_slot_tests {
                     packages: BTreeMap::new(),
                 },
                 files: vec![],
-                body: if kind == Kind::MemoryProfile {
-                    json!({"role":"agent"})
-                } else {
-                    json!({})
+                body: match kind {
+                    Kind::MemoryProfile => json!({"role":"agent"}),
+                    Kind::Persona => {
+                        json!({"prompt":"PROMPT.md","capabilities":[],"skills":[],"flows":[]})
+                    }
+                    Kind::Role => {
+                        json!({"prompt":"PROMPT.md","implements":"prefrontal/worker.swe@1","capabilities":[]})
+                    }
+                    _ => json!({}),
                 },
             },
             canonical_record: String::new(),
@@ -338,8 +359,88 @@ mod kind_slot_tests {
             .unwrap();
     }
 
+    fn persona_with_dependencies() -> VerifiedPackage {
+        let mut persona = candidate("head", Kind::Persona);
+        persona.manifest.body["delegates_to"] = json!({
+            "prefrontal/worker.swe@1":"@example/worker",
+            "prefrontal/reader@1":null
+        });
+        persona.manifest.body["memory_profile"] = json!("@example/profile");
+        persona.manifest.requires.packages = BTreeMap::from([
+            ("@example/worker".into(), "^1".into()),
+            ("@example/profile".into(), "^1".into()),
+        ]);
+        persona
+    }
+
     #[test]
-    fn catalog_prepare_refuses_second_root_before_non_skill_gate() {
+    fn catalog_resolve_persona_role_and_memory_closure() {
+        let fixture = Fixture::new("catalog-persona-role-closure");
+        let agent = crate::catalog_agent::tests::agent(&fixture.store);
+        let persona = persona_with_dependencies();
+        let role = candidate("worker", Kind::Role);
+        let profile = candidate("profile", Kind::MemoryProfile);
+        let packages = [persona, role, profile];
+        setup(&fixture.store, &agent, vec![], &packages);
+
+        let resolved = fixture
+            .store
+            .catalog_resolve(
+                &agent,
+                CatalogSubject::Install(CatalogSpec {
+                    package: "@example/head".into(),
+                    range: "^1".into(),
+                }),
+                &packages,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            resolved
+                .closure
+                .iter()
+                .map(|pin| (pin.name.as_str(), pin.kind, pin.root))
+                .collect::<Vec<_>>(),
+            vec![
+                ("@example/head", Kind::Persona, true),
+                ("@example/profile", Kind::MemoryProfile, false),
+                ("@example/worker", Kind::Role, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_resolve_persona_delegation_requires_role_kind() {
+        let fixture = Fixture::new("catalog-persona-delegate-kind");
+        let agent = crate::catalog_agent::tests::agent(&fixture.store);
+        let packages = [
+            persona_with_dependencies(),
+            candidate("worker", Kind::Persona),
+            candidate("profile", Kind::MemoryProfile),
+        ];
+        setup(&fixture.store, &agent, vec![], &packages);
+
+        let error = fixture
+            .store
+            .catalog_resolve(
+                &agent,
+                CatalogSubject::Install(CatalogSpec {
+                    package: "@example/head".into(),
+                    range: "^1".into(),
+                }),
+                &packages,
+                &[],
+            )
+            .unwrap_err();
+        let CatalogResolveError::Refusal(error) = error else {
+            panic!("expected a refusal for a delegate that isn't a role");
+        };
+        assert_eq!(error["code"], "kind_mismatch");
+        assert_eq!(error["field"], "body.delegates_to");
+    }
+
+    #[test]
+    fn catalog_resolve_refuses_second_root_in_kind_slot() {
         for kind in [Kind::MemoryProfile, Kind::Persona] {
             let fixture = Fixture::new("catalog-kind-slot-prepare");
             let agent = crate::catalog_agent::tests::agent(&fixture.store);

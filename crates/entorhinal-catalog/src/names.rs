@@ -1,5 +1,5 @@
 //! ASCII package identity and authoritative binding checks.
-use crate::{sha256_hex, Refusal, RefusalCode};
+use crate::{sha256_hex, Kind, Refusal, RefusalCode};
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub const SCOPE_MAX: usize = 39;
@@ -88,6 +88,26 @@ pub fn map_name(input: &str) -> Result<MappedName, NameError> {
 }
 pub(crate) fn canonical(s: &str) -> bool {
     map_name(s).is_ok_and(|n| n.canonical == s)
+}
+
+/// Registry publish check, after validating and mapping the package name.
+/// Clients use the authenticated manifest kind, not this prefix.
+pub fn check_publish_kind_prefix(
+    name: &MappedName,
+    kind: Kind,
+    first_publish: bool,
+) -> Result<(), Refusal> {
+    let prefix = match kind {
+        Kind::Persona => "persona-",
+        Kind::Role => "role-",
+        Kind::Skill => "skill-",
+        Kind::Flow => "flow-",
+        Kind::MemoryProfile => "memory-",
+    };
+    if first_publish && !name.name.starts_with(prefix) {
+        return Err(Refusal::field(RefusalCode::NameKindMismatch, "name"));
+    }
+    Ok(())
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Binding {

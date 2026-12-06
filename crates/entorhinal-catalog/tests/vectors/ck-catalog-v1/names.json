@@ -15,7 +15,8 @@
     "input_folding": "ASCII A-Z to a-z only, before validation; nothing else is normalized or trimmed",
     "short_form": "<scope>--<name>",
     "basal_id_max_bytes": 46,
-    "hashed_form": "first 29 bytes of the short form, '_', first 16 lowercase hex chars of SHA-256(UTF-8 of canonical '@scope/name')"
+    "hashed_form": "first 29 bytes of the short form, '_', first 16 lowercase hex chars of SHA-256(UTF-8 of canonical '@scope/name')",
+    "kind_prefix_publish": "The registry checks the kind prefix only on a name's first publish. Names published before the rule keep their names; plugin- is reserved for plugin packages."
   },
   "valid": [
     {
@@ -500,6 +501,214 @@
       "expect": {
         "ok": false,
         "code": "name_not_canonical"
+      }
+    }
+  ],
+  "kind_prefix": [
+    {
+      "name": "persona_prefix",
+      "publish": "@cortexkit/persona-engineer",
+      "kind": "persona",
+      "first_publish": true,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_wrong_prefix",
+      "publish": "@cortexkit/role-engineer",
+      "kind": "persona",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "role_prefix",
+      "publish": "@cortexkit/role-mason",
+      "kind": "role",
+      "first_publish": true,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_wrong_prefix",
+      "publish": "@cortexkit/persona-mason",
+      "kind": "role",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "skill_prefix",
+      "publish": "@cortexkit/skill-work-tool",
+      "kind": "skill",
+      "first_publish": true,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "skill_wrong_prefix",
+      "publish": "@cortexkit/flow-work-tool",
+      "kind": "skill",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "flow_prefix",
+      "publish": "@cortexkit/flow-board-tidy",
+      "kind": "flow",
+      "first_publish": true,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "flow_wrong_prefix",
+      "publish": "@cortexkit/skill-board-tidy",
+      "kind": "flow",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "memory_profile_prefix",
+      "publish": "@cortexkit/memory-swe",
+      "kind": "memory-profile",
+      "first_publish": true,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "memory_profile_wrong_prefix",
+      "publish": "@cortexkit/skill-swe",
+      "kind": "memory-profile",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "plugin_prefix",
+      "publish": "@cortexkit/plugin-linear-issues",
+      "kind": "plugin",
+      "first_publish": true,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "plugin_wrong_prefix",
+      "publish": "@cortexkit/skill-linear-issues",
+      "kind": "plugin",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "bare_kind_without_suffix",
+      "publish": "@cortexkit/persona",
+      "kind": "persona",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "unprefixed_skill_first_publish",
+      "publish": "@cortexkit/mutation-proof",
+      "kind": "skill",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "legacy_skill_later_publish",
+      "publish": "@cortexkit/mutation-proof",
+      "kind": "skill",
+      "first_publish": false,
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "plugin_prefix_reserved_for_persona",
+      "publish": "@cortexkit/plugin-notion",
+      "kind": "persona",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "plugin_prefix_reserved_for_role",
+      "publish": "@cortexkit/plugin-notion",
+      "kind": "role",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "plugin_prefix_reserved_for_skill",
+      "publish": "@cortexkit/plugin-notion",
+      "kind": "skill",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "plugin_prefix_reserved_for_flow",
+      "publish": "@cortexkit/plugin-notion",
+      "kind": "flow",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "plugin_prefix_reserved_for_memory_profile",
+      "publish": "@cortexkit/plugin-notion",
+      "kind": "memory-profile",
+      "first_publish": true,
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
       }
     }
   ]

@@ -800,7 +800,7 @@
     },
     {
       "name": "persona_closure",
-      "note": "every body reference is in requires.packages and resolves to the kind its field expects",
+      "note": "every body reference is in requires.packages and resolves to the expected kind; the delegate keeps its legacy name because prefixes are checked only on first publish",
       "local_capabilities": [],
       "registry": {
         "@x/head": [
@@ -905,7 +905,7 @@
         "@x/mason": [
           {
             "version": "1.0.0",
-            "kind": "persona",
+            "kind": "role",
             "status": "available",
             "requires": {
               "capabilities": [],
@@ -943,7 +943,7 @@
     },
     {
       "name": "persona_extends_builtin",
-      "note": "built-in inheritance adds no resolver reference or package dependency",
+      "note": "a v2 root persona has no extends, so it adds no resolver reference or package dependency",
       "local_capabilities": [],
       "registry": {
         "@x/head": [
@@ -956,7 +956,10 @@
               "packages": {}
             },
             "body": {
-              "extends": "builtin:alfonso"
+              "prompt": "PROMPT.md",
+              "capabilities": [],
+              "flows": [],
+              "skills": []
             }
           }
         ]
