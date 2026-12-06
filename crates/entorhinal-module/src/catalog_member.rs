@@ -58,8 +58,10 @@ fn verified_member<'a>(archive: &'a [u8], path: &str) -> Result<&'a [u8], Handle
     // Package verification authenticates the embedded manifest before storing
     // the archive. Its digest binds those same bytes during consumer checks,
     // even before the plan records which packages it will install.
-    let manifest = record::parse_manifest(members["ck.json"])
-        .map_err(|_| CatalogError::new("blob_corrupt", "stored package manifest is invalid"))?;
+    let manifest = members
+        .get("ck.json")
+        .and_then(|bytes| record::parse_manifest(bytes).ok())
+        .ok_or_else(|| CatalogError::new("blob_corrupt", "stored package manifest is invalid"))?;
     let entry = manifest
         .files
         .iter()
