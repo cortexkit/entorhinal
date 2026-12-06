@@ -21,7 +21,9 @@ pub const DEFAULTS: &str = "catalog.defaults";
 pub const READ_BLOB: &str = "catalog.read_blob";
 pub const PUBLISHER_TRUST: &str = "catalog.publisher_trust";
 pub const WRITES: &[&str] = &[ADD, REPIN, REMOVE, PUBLISHER_TRUST];
+pub(super) const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(25);
 const CONFIRM_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
+const PLUGIN_CONSUMER: &str = "ck-catalog-consumer-plugin/v1";
 
 impl From<CatalogError> for HandlerError {
     fn from(error: CatalogError) -> Self {
@@ -83,6 +85,23 @@ struct ReadBlob {
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, HandlerError> {
     serde_json::from_value(params).map_err(super::invalid_params)
 }
+
+pub(super) fn refuse_tombstoned_blob(
+    store: &entorhinal_core::RegistryStore,
+    digest: &str,
+) -> Result<(), HandlerError> {
+    if let Some(status) = store.catalog_blob_tombstone(digest)? {
+        return Err(HandlerError {
+            code: "version_tombstoned".into(),
+            message: "blob is bound only to tombstoned versions".into(),
+            detail: Some(
+                json!({"name":status["name"],"version":status["version"],"reason":status["reason"]}),
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn canonical_url(text: &str) -> Result<String, HandlerError> {
     Ok(registry_url(text)?
         .as_str()
@@ -306,14 +325,13 @@ impl ProjectsHandler {
         })
         .await
     }
-    pub(super) async fn catalog_read_blob(
+    pub(super) async fn admit_catalog_consumer(
         &self,
-        params: Value,
+        method: &str,
         key: RouteKey,
-        received: Instant,
-    ) -> Result<Vec<u8>, HandlerError> {
-        let deadline = received + std::time::Duration::from_secs(25);
-        let admission = self.admit(READ_BLOB, key)?;
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let admission = self.admit(method, key)?;
         let Some(Principal::Reserved { module_id }) = admission.principal else {
             return Err(HandlerError::new(
                 "catalog_consumer_required",
@@ -322,16 +340,17 @@ impl ProjectsHandler {
         };
         let catalog = timeout_at(deadline, self.participant_discovery.catalog_list())
             .await
-            .map_err(|_| crate::catalog_sql::expired("catalog.read_blob discovery"))?
+            .map_err(|_| crate::catalog_sql::expired(&format!("{method} discovery")))?
             .map_err(|_| {
                 HandlerError::new("catalog_consumer_required", "daemon catalog unavailable")
             })?;
         let admitted = catalog.modules.iter().any(|entry| {
             entry.module_id == module_id
                 && entry.capabilities.as_ref().is_some_and(|c| {
-                    c.provides
-                        .iter()
-                        .any(|name| crate::catalog_consumer::parse_kind(name).is_some())
+                    c.provides.iter().any(|name| {
+                        name == PLUGIN_CONSUMER
+                            || crate::catalog_consumer::parse_kind(name).is_some()
+                    })
                 })
         });
         if !admitted {
@@ -340,17 +359,25 @@ impl ProjectsHandler {
                 "module does not declare a catalog consumer kind capability",
             ));
         }
+        Ok(())
+    }
+
+    pub(super) async fn catalog_read_blob(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let deadline = received + READ_BOUND;
+        self.admit_catalog_consumer(READ_BLOB, key, deadline)
+            .await?;
         let p: ReadBlob = parse(params)?;
         let store = self.with_store(|s| Ok(s.clone()))?;
-        crate::catalog_sql::until(deadline, "catalog.read_blob", move || {
-            if let Some(status) = store.catalog_blob_tombstone(&p.sha256)? {
-                return Err(HandlerError {
-                    code: "version_tombstoned".into(),
-                    message: "blob is bound only to tombstoned versions".into(),
-                    detail: Some(json!({"name":status["name"],"version":status["version"],"reason":status["reason"]})),
-                });
-            }
-            encode_result(BlobStore::new(store.store_folder())?.read_chunk(&p.sha256, p.offset, p.length)?)
+        crate::catalog_sql::until(deadline, READ_BLOB, move || {
+            refuse_tombstoned_blob(&store, &p.sha256)?;
+            encode_result(
+                BlobStore::new(store.store_folder())?.read_chunk(&p.sha256, p.offset, p.length)?,
+            )
         })
         .await
     }

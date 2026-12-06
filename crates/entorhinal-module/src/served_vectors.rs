@@ -275,7 +275,7 @@ impl Drop for RoleFixture {
     }
 }
 
-fn refusal(outcome: HandlerOutcome) -> Value {
+pub(super) fn refusal(outcome: HandlerOutcome) -> Value {
     match outcome {
         HandlerOutcome::Error { code, message } => {
             json!({"code":code,"message":message,"detail":null})

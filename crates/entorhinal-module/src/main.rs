@@ -65,6 +65,7 @@ mod catalog_blob;
 mod catalog_builtin;
 mod catalog_consumer;
 mod catalog_grants;
+mod catalog_member;
 mod catalog_move;
 mod catalog_network;
 mod catalog_ops;
@@ -1834,6 +1835,15 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_member::READ_MEMBER {
+            return match self
+                .catalog_read_member(request.params, key, received)
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == project_pack::PREVIEW_SEED {
             return match self.preview_pack_seed(request.params, key, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -2057,7 +2067,8 @@ impl ProjectsHandler {
             | catalog_ops::PUBLISHER_TRUST
             | catalog_publish::PUBLISH
             | catalog_seed::SEED
-            | catalog_ops::READ_BLOB => Err(HandlerError::new(
+            | catalog_ops::READ_BLOB
+            | catalog_member::READ_MEMBER => Err(HandlerError::new(
                 "served_path_required",
                 "catalog writes and blob reads require the asynchronous served path",
             )),
@@ -2802,6 +2813,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
                 management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
+                management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Core-only acknowledgement that a ready package generation was rendered at a session boundary."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),

@@ -1878,6 +1878,7 @@ mod tests {
             "catalog.registry_list",
             "catalog.defaults",
             "catalog.read_blob",
+            "catalog.read_member",
             "catalog.agent_generation",
             "permissions.list",
             "agent.audit_list",

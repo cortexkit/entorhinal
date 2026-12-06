@@ -547,8 +547,7 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   with exact pin identities, publisher fingerprint/trust and verified capabilities.
   It returns `{ok:true, card_section:"human text"}` or
   `{ok:false, refusals:[{package, version, code, message}]}`. A non-string or blank
-  section is `consumer_contract_violation`, naming the module. Consumers read bytes
-  through `catalog.read_blob` and independently verify them.
+  section is `consumer_contract_violation`, naming the module.
 - `catalog.read_blob {sha256, offset, length}` is available only to a daemon-stamped
   module that declares a catalog-consumer kind capability. It returns
   `{bytes, offset, total}`, where `bytes` is standard base64; requested `length` is
@@ -556,8 +555,16 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   returned only when `offset` is exactly the blob length. Refusals include
   `catalog_consumer_required`, `blob_request_invalid`, `blob_unknown`, `blob_corrupt`
   and `blob_io` (malformed request fields are `invalid_params`). Fetch `ck.json` by
-  its `manifest_sha256` and the archive by its `archive_sha256`; consumers must
-  verify the returned bytes independently.
+  its `manifest_sha256` and verify the returned bytes independently.
+- Consumers read member files through `catalog.read_member {archive_sha256, path,
+  offset?, length?}` and never unpack archives themselves. The same admission,
+  archive tombstone refusal, and chunk format apply; `offset` defaults to `0` and
+  `length` defaults to `1,048,576`. The archive must already be in the verified
+  blob store, but no plan or pin is required, so consumers can read it during
+  `catalog_consumer.check`. The member must be listed in its embedded `ck.json`
+  inventory and match the listed SHA-256. An absent archive is `blob_not_found`;
+  an unlisted path is `member_not_found` with `detail.field: "path"`; a corrupted
+  archive or mismatched member is `blob_corrupt`.
 - `catalog_consumer.prefetch {generation_id, packages}` returns `{ready:true}` only
   after durable caching and verification. Every checked consumer must still be
   present with its checked kinds, and every current covering consumer must report
