@@ -8,10 +8,12 @@
         "external": false,
         "formats": {
           "reads": [
-            "prefrontal-agent/1"
+            "prefrontal-agent/1",
+            "prefrontal-agent/2",
+            "prefrontal-agent/3"
           ],
           "writes": {
-            "agent": "prefrontal-agent/1"
+            "agent": "prefrontal-agent/2"
           }
         },
         "ref_kinds": [
@@ -166,9 +168,9 @@
         "external": [],
         "items": [
           {
-            "digest": "7f5a0bedaae96e2355b1ad292e6105b970038d939fd8e44bbcf58c22cb3412c6",
+            "digest": "e6b3efa742b47a2f1405a1cd49b9ca756627793d8cff8c98e545d0550e6923f3",
             "endOffset": 2219,
-            "format": "prefrontal-agent/1",
+            "format": "prefrontal-agent/2",
             "frozen": true,
             "ref": "head",
             "ref_kind": "agent",
@@ -239,9 +241,9 @@
         "external": [],
         "items": [
           {
-            "digest": "d16fb54896fa3cfc24b0f4c49e5effc0ae3dc02ef1a6b8dcd88fd1f442645b06",
+            "digest": "9b627f5a87f5ffe6aea167f7602d4ae368d04d87d0a625d0c772463f82d6170d",
             "endOffset": 2219,
-            "format": "prefrontal-agent/1",
+            "format": "prefrontal-agent/2",
             "frozen": true,
             "ref": "head",
             "ref_kind": "agent",
@@ -343,7 +345,7 @@
       "result": {
         "items": [
           {
-            "digest": "d16fb54896fa3cfc24b0f4c49e5effc0ae3dc02ef1a6b8dcd88fd1f442645b06",
+            "digest": "9b627f5a87f5ffe6aea167f7602d4ae368d04d87d0a625d0c772463f82d6170d",
             "endOffset": 2219,
             "sessionRef": "f76687d84c4d615535ad3848e9e9754b"
           }
