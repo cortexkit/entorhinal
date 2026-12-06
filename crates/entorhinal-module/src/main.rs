@@ -65,6 +65,7 @@ mod catalog_blob;
 mod catalog_builtin;
 mod catalog_consumer;
 mod catalog_grants;
+mod catalog_installed;
 mod catalog_move;
 mod catalog_network;
 mod catalog_ops;
@@ -2048,6 +2049,7 @@ impl ProjectsHandler {
             "preview_attach_root" => self.preview_attach_root(request.params),
             catalog_ops::LIST => self.catalog_registry_list(request.params),
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
+            catalog_installed::METHOD => self.catalog_installed(request.params),
             catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION => {
                 self.catalog_activation(&request.method, request.params, key)
             }
@@ -2801,6 +2803,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::REMOVE, ManagementOperationKind::Mutate, "Remove a registry, mappings and held state (Direct only, operator confirmation)."),
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
                 management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
+                management_operation(catalog_installed::METHOD, ManagementOperationKind::Query, "List recorded catalog packages used by live agents or project memory packs without contacting the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Core-only acknowledgement that a ready package generation was rendered at a session boundary."),

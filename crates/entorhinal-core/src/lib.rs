@@ -27,6 +27,7 @@ pub mod catalog_blob;
 pub mod catalog_defaults;
 pub mod catalog_freshness;
 pub mod catalog_grants;
+pub mod catalog_installed;
 pub mod catalog_resolution;
 pub mod catalog_trust;
 pub mod claim_cache;
