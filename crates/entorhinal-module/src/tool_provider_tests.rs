@@ -675,7 +675,10 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
     assert_eq!(role.majors.len(), 1);
     assert_eq!(role.majors[0].version, "tool-provider/v1");
     assert_eq!(role.majors[0].ops, vec!["role.describe", "tool.catalog"]);
-    assert!(role.capabilities.is_empty());
+    assert_eq!(
+        role.capabilities,
+        ["tool-catalog-tools/v1", "tool-catalog-direct/v1"]
+    );
     let catalog_body = response_body(f.call("tool.catalog", json!({})).await);
     let catalog: CatalogAnswer = serde_json::from_slice(&catalog_body).unwrap();
     for (name, tag) in [
@@ -719,6 +722,25 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
             .collect::<Vec<_>>()
     );
     assert!(catalog.capabilities.is_empty());
+    cortexkit_role_tool_provider::catalog::check_capability_guides(&catalog).unwrap();
+    assert_eq!(catalog.capability_guides.len(), 2);
+    for (tag, title, summary) in [
+        (
+            "entorhinal:agents.create/v1",
+            "Projects and workspaces",
+            "Ask the person to create a workspace or register a project folder.",
+        ),
+        (
+            "entorhinal:catalog.install/v1",
+            "Package installs",
+            "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+        ),
+    ] {
+        let guide = &catalog.capability_guides[tag];
+        assert_eq!(guide.title.as_deref(), Some(title));
+        assert_eq!(guide.summary.as_deref(), Some(summary));
+        assert_eq!(guide.guide, summary);
+    }
     let expected_fields = [
         vec!["workspace_id", "name"],
         vec!["name", "dir", "workspace_id"],
@@ -822,7 +844,7 @@ async fn catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_r
     assert!(full.get("composition_digest").is_none());
     assert!(composed["composition_digest"].is_string());
     for input in [
-        json!({"params":{"unknown":true}}),
+        json!({"params":{"tools":["projects_register"], "unknown":true}}),
         json!({"params":null}),
         json!({"digest_only":1}),
         json!({"preset":"default"}),
@@ -838,4 +860,110 @@ async fn catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_r
         .await;
     f.refusal("tool.withdraw", json!({}), "unknown_tool").await;
     f.refusal("late_results", json!({}), "unknown_tool").await;
+}
+
+#[tokio::test]
+async fn catalog_selectors_match_contract_vectors() {
+    let f = Fixture::new();
+    let full = tool_result(f.call("tool.catalog", json!({})).await);
+    let ordinary = tool_result(f.call("tool.catalog", json!({"params":{}})).await);
+    assert_eq!(ordinary, full);
+
+    // Use real tool names for the crate's catalog-tools.json and catalog-direct.json cases.
+    let register = "projects_register";
+    let prepare = "catalog_prepare";
+    let plan = "catalog_plan";
+    let accepts: &[(Value, &[&str])] = &[
+        (json!({"tools":[plan]}), &[plan]),
+        (json!({"tools":[plan, register]}), &[register, plan]),
+        (
+            json!({"tools":[plan, prepare, register], "direct":[plan, register]}),
+            &[register, plan],
+        ),
+        (json!({"tools":[prepare], "direct":[]}), &[]),
+        (
+            json!({"tools":[plan, prepare], "direct":[plan, prepare]}),
+            &[prepare, plan],
+        ),
+    ];
+    for (params, names) in accepts {
+        let request = json!({"params":params});
+        let selected = tool_result(f.call("tool.catalog", request.clone()).await);
+        let expected_tools: Vec<_> = names
+            .iter()
+            .map(|&name| {
+                full["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|tool| tool["name"] == name)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(selected["tools"], json!(expected_tools), "{params}");
+        let answer: CatalogAnswer = serde_json::from_value(selected.clone()).unwrap();
+        cortexkit_role_tool_provider::catalog::check_capability_guides(&answer).unwrap();
+        if names.is_empty() {
+            assert!(selected.get("capability_guides").is_none());
+        } else if !names.contains(&register) {
+            assert_eq!(answer.capability_guides.len(), 1);
+            assert!(answer
+                .capability_guides
+                .contains_key("entorhinal:catalog.install/v1"));
+        }
+        assert_ne!(selected["catalog_digest"], full["catalog_digest"]);
+        let same_tools_request = if names.is_empty() {
+            json!({"params":{"tools":[register], "direct":[]}})
+        } else {
+            json!({"params":{"tools":names}})
+        };
+        let same_tools = tool_result(f.call("tool.catalog", same_tools_request).await);
+        assert_eq!(selected, same_tools, "same served content for {params}");
+        let mut digest_only = request;
+        digest_only["digest_only"] = json!(true);
+        assert_eq!(
+            tool_result(f.call("tool.catalog", digest_only).await),
+            json!({"generation":answer.generation, "catalog_digest":answer.catalog_digest}),
+            "{params}"
+        );
+    }
+
+    let unserved = "unserved_tool";
+    for (params, field) in [
+        (json!({"tools":register}), "params.tools"),
+        (json!({"tools":[]}), "params.tools"),
+        (json!({"tools":[register, false, ""]}), "params.tools[1]"),
+        (json!({"tools":[register, ""]}), "params.tools[1]"),
+        (json!({"tools":[register, register]}), "params.tools[1]"),
+        (json!({"tools":[unserved]}), "params.tools[0]"),
+        (json!({"tools":[unserved, false]}), "params.tools[0]"),
+        (
+            json!({"tools":[register], "direct":register}),
+            "params.direct",
+        ),
+        (json!({"direct":[]}), "params.direct"),
+        (
+            json!({"tools":[register], "direct":[register, false, ""]}),
+            "params.direct[1]",
+        ),
+        (
+            json!({"tools":[register], "direct":[register, ""]}),
+            "params.direct[1]",
+        ),
+        (
+            json!({"tools":[register], "direct":[register, register]}),
+            "params.direct[1]",
+        ),
+        (
+            json!({"tools":[register], "direct":[prepare, false]}),
+            "params.direct[0]",
+        ),
+    ] {
+        let outcome = f.call("tool.catalog", json!({"params":params})).await;
+        let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+            panic!("expected a refusal with field detail for {params}");
+        };
+        assert_eq!(code, "invalid_request", "{params}");
+        assert_eq!(detail["field"], field, "{params}");
+    }
 }

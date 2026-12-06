@@ -535,6 +535,7 @@ The tools (`projects_create_workspace`, `projects_register`,
 `catalog_generation`) are served through `tool-provider/v1`, with the caller
 taken from the daemon's scope stamp. Their rules are in
 [consent-contract.md](consent-contract.md).
+`tool.catalog` accepts `params.tools` to select enabled tools and `params.direct` to limit which of those tools are offered directly to the model.
 Catalog tools are available to all live agent roles, and only for the calling agent:
 `catalog_prepare` must target the caller, and `catalog_plan`, `catalog_install` and
 `catalog_generation` act only on the caller's own plans and generations. Preparation

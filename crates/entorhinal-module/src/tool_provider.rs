@@ -8,15 +8,17 @@ use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
 use cortexkit_role_tool_provider::{
     call::{check_call, ToolCallRequest},
     catalog::{
-        composition_digest, schema_digest, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
+        check_direct_param, composition_digest, schema_digest, select_direct, select_tools,
+        CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
     },
     describe::{Major, RoleDescribe},
     errors, ops,
     result::{legacy_model_visible_bytes, MAX_MODEL_VISIBLE_BYTES},
-    CallMode, PROVIDES, REQUIRED_OPS,
+    CallMode, CATALOG_DIRECT, CATALOG_TOOLS, PROVIDES, REQUIRED_OPS,
 };
 use entorhinal_core::agent::AgentRow;
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use subc_client_rs::HandlerOutcome;
 use subc_protocol::{
     manifest::{Concurrency, ExecutionMode, ProviderRole, Tool},
@@ -133,15 +135,46 @@ fn role_describe(arguments: &Map<String, Value>) -> Result<Value, HandlerError> 
             "role.describe takes no arguments",
         ));
     }
-    Ok(serde_json::to_value(RoleDescribe::new(
-        vec![Major {
-            version: PROVIDES.into(),
-            ops: REQUIRED_OPS.iter().map(|op| (*op).into()).collect(),
-            stability: "alpha".into(),
-        }],
-        env!("CARGO_PKG_VERSION"),
-    ))
+    Ok(serde_json::to_value(
+        RoleDescribe::new(
+            vec![Major {
+                version: PROVIDES.into(),
+                ops: REQUIRED_OPS.iter().map(|op| (*op).into()).collect(),
+                stability: "alpha".into(),
+            }],
+            env!("CARGO_PKG_VERSION"),
+        )
+        .with_capabilities(vec![CATALOG_TOOLS.into(), CATALOG_DIRECT.into()]),
+    )
     .expect("role description serializes"))
+}
+
+fn capability_guides(tools: &[CatalogTool]) -> BTreeMap<String, CapabilityGuide> {
+    [
+        (
+            ASSISTANT_CAPABILITY_TAG,
+            "Projects and workspaces",
+            "Ask the person to create a workspace or register a project folder.",
+        ),
+        (
+            CATALOG_INSTALL_CAPABILITY_TAG,
+            "Package installs",
+            "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+        ),
+    ]
+    .into_iter()
+    .filter(|(tag, _, _)| {
+        tools
+            .iter()
+            .any(|tool| tool.capabilities.iter().any(|capability| capability == tag))
+    })
+    .map(|(tag, title, summary)| {
+        let mut guide = CapabilityGuide::new(summary);
+        guide.title = Some(title.into());
+        guide.summary = Some(summary.into());
+        (tag.into(), guide)
+    })
+    .collect()
 }
 
 fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
@@ -160,14 +193,22 @@ fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
     }
     let request: CatalogRequest = serde_json::from_value(Value::Object(arguments))
         .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
-    if !request.params.is_empty() {
+    if request
+        .params
+        .keys()
+        .any(|param| !matches!(param.as_str(), "tools" | "direct"))
+    {
         return Err(HandlerError::new(
             "invalid_request",
-            "no catalog params are defined",
+            "unsupported catalog params member",
         ));
     }
-    let mut answer =
-        CatalogAnswer::new("", "").with_tools(TOOLS.iter().map(|tool| tool.catalog()).collect());
+    let tools: Vec<_> = TOOLS.iter().map(|tool| tool.catalog()).collect();
+    let selected = select_tools(&request.params, &tools).map_err(provider_error)?;
+    check_direct_param(&request.params).map_err(provider_error)?;
+    let direct = select_direct(&request.params, &selected).map_err(provider_error)?;
+    let mut answer = CatalogAnswer::new("", "").with_tools(direct.into_iter().cloned().collect());
+    answer.capability_guides = capability_guides(&answer.tools);
     if let Some(composition) = request.composition {
         answer.composition_digest = Some(
             composition_digest(&Value::Object(composition))
