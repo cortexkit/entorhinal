@@ -256,12 +256,13 @@ impl ProjectsHandler {
             return self.attach_incarnation(super::encode_result(report)?);
         }
         let summary = plan.summary()?;
+        let digest = plan.digest()?;
         let guard = self.confirm_agent_batch(&summary, key, received).await?;
         // AvatarBatchApproval authorizes the individual avatar writes below;
         // create it only after the operator has approved the complete plan.
         let approval = Arc::new(AvatarBatchApproval {
             plan,
-            approval: OperatorApproval::new(summary),
+            approval: OperatorApproval::for_avatar_manifest(summary, digest),
         });
         for index in pending {
             let cancelled =
@@ -714,8 +715,15 @@ pub(crate) mod tests {
             1,
             "one prompt for a batch, none for retry"
         );
-        assert!(confirmer.0.lock().unwrap()[0].contains("2 agents (creature.wild)"));
-        assert!(confirmer.0.lock().unwrap()[0].chars().count() <= 200);
+        let names = if a < b {
+            "Ada and Grace"
+        } else {
+            "Grace and Ada"
+        };
+        assert_eq!(
+            confirmer.0.lock().unwrap()[0],
+            format!("Change the avatars of 2 Alfonsos ({names}) to Wild version 1")
+        );
         let mut single = f.params("agent.set_avatar", Some("unconfirmed-single"));
         single["agentId"] = json!(a);
         f.refusal(

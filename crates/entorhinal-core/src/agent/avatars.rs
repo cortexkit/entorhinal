@@ -180,25 +180,77 @@ impl AvatarManifestPlan {
     }
 
     pub fn summary(&self) -> Result<String, AgentMutationError> {
-        // Bind complete before-images and supplied genomes, not just count/type.
-        let bytes = serde_json::to_vec(self)
-            .map_err(|e| AgentMutationError::new("encode_failed", e.to_string()))?;
-        let text = format!(
-            "Apply avatars to {} agents ({}); plan {}",
-            self.pending().len(),
-            self.rows
-                .first()
-                .map(|p| p.entry.avatar_type.as_str())
-                .unwrap_or("none"),
-            blake3::hash(&bytes).to_hex()
-        );
-        if text.chars().count() > OPERATOR_SUMMARY_LIMIT {
+        let pending: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|p| matches!(p.state, State::Pending))
+            .collect();
+        let Some(first) = pending.first() else {
+            return Ok("No avatar changes".into());
+        };
+        let avatar_type = avatar_type_label(&first.entry.avatar_type);
+        let version = first.entry.avatar_version;
+        let target = if pending.iter().all(|p| p.entry.avatar_version == version) {
+            format!("{avatar_type} version {version}")
+        } else {
+            format!("{avatar_type} (mixed versions)")
+        };
+        let fits = |text: &str| text.chars().count() <= OPERATOR_SUMMARY_LIMIT;
+        let count = pending.len();
+        let text = if count == 1 {
+            let row = first.row.as_ref().expect("pending agent row");
+            let text = format!(
+                "Change the avatar of {} to {target}",
+                prompt_name(&row.name)
+            );
+            if fits(&text) {
+                text
+            } else {
+                // Escaping an unusual name can make it too long even on its own.
+                format!("Change the avatar of {:?} to {target}", row.agent_id)
+            }
+        } else {
+            let prefix = format!("Change the avatars of {count} Alfonsos");
+            let mut best = format!("{prefix} to {target}");
+            let mut names = String::new();
+            for (i, p) in pending.iter().enumerate() {
+                let more = count - i - 1;
+                if i > 0 {
+                    names.push_str(if more == 0 { " and " } else { ", " });
+                }
+                names.push_str(&prompt_name(
+                    &p.row.as_ref().expect("pending agent row").name,
+                ));
+                let without_omission = format!("{prefix} ({names}) to {target}");
+                if !fits(&without_omission) {
+                    break;
+                }
+                // Reserve room for the omission count unless all names fit.
+                let candidate = if more == 0 {
+                    without_omission
+                } else {
+                    format!("{prefix} ({names} and {more} more) to {target}")
+                };
+                if fits(&candidate) {
+                    best = candidate;
+                }
+            }
+            best
+        };
+        if !fits(&text) {
             return Err(AgentMutationError::new(
                 "operator_summary_too_long",
                 "avatar batch summary exceeds 200 characters",
             ));
         }
         Ok(text)
+    }
+
+    /// Bind the whole plan, including the saved agent rows and the new genomes.
+    pub fn digest(&self) -> Result<blake3::Hash, AgentMutationError> {
+        let bytes = serde_json::to_vec(self)
+            .map_err(|e| AgentMutationError::new("encode_failed", e.to_string()))?;
+        Ok(blake3::hash(&bytes))
     }
 
     pub fn report(&self) -> Value {
@@ -233,6 +285,35 @@ impl AvatarManifestPlan {
         index: usize,
     ) -> Result<Option<Vec<u8>>, AgentMutationError> {
         Ok(store.shared_request_cache(SET_AVATAR, self.entry_key(index))?)
+    }
+}
+
+fn avatar_type_label(avatar_type: &str) -> String {
+    match avatar_type.strip_prefix("creature.") {
+        Some(kind) => kind
+            .split('-')
+            .map(|word| {
+                let mut word = word.to_owned();
+                if let Some(first) = word.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                word
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        None => avatar_type.into(),
+    }
+}
+
+fn prompt_name(name: &str) -> String {
+    if name
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        name.into()
+    } else {
+        // Keep list separators and control characters in names out of the prompt's wording.
+        format!("{name:?}")
     }
 }
 
@@ -424,7 +505,7 @@ impl JournalWriter<'_> {
         let key = plan.entry_key(index);
         self.mutation_with_error(SET_AVATAR, key, |tx| {
             require_cutover(tx)?;
-            if !approval.approves(&plan.summary()?) {
+            if !approval.approves_avatar_manifest(&plan.summary()?, &plan.digest()?) {
                 return Err(stale());
             }
             for expected in &plan.rows {
@@ -489,7 +570,7 @@ mod tests {
 
     fn apply(f: &Fixture, params: Value) -> Value {
         let plan = f.store.plan_avatar_manifest(params.clone()).unwrap();
-        let approval = OperatorApproval::new(plan.summary().unwrap());
+        let approval = approval_for(&plan);
         for index in plan.pending() {
             f.store
                 .with_principal("direct")
@@ -497,6 +578,10 @@ mod tests {
                 .unwrap();
         }
         f.store.plan_avatar_manifest(params).unwrap().report()
+    }
+
+    fn approval_for(plan: &AvatarManifestPlan) -> OperatorApproval {
+        OperatorApproval::for_avatar_manifest(plan.summary().unwrap(), plan.digest().unwrap())
     }
 
     fn classic(f: &Fixture, id: &str) {
@@ -780,26 +865,35 @@ mod tests {
     }
 
     #[test]
-    fn avatar_manifest_approval_binds_full_plan_and_rechecks_under_write_lock() {
+    fn avatar_manifest_approval_rejects_changed_plan_with_same_summary() {
+        let f = fixture(true);
+        let id = create(&f, "Ada", "assistant", None, None);
+        let params = request(json!([entry(&id, "b")]), false);
+        let plan = f.store.plan_avatar_manifest(params.clone()).unwrap();
+        let approval = approval_for(&plan);
+        let mut changed_manifest = params;
+        changed_manifest["entries"][0]["avatar_genome"] = json!("c".repeat(32_768));
+        let changed = f.store.plan_avatar_manifest(changed_manifest).unwrap();
+        assert_eq!(plan.summary().unwrap(), changed.summary().unwrap());
+        let head = f.store.generation().unwrap();
+        let mismatch = f
+            .store
+            .with_principal("direct")
+            .apply_avatar_manifest_entry(&changed, 0, &approval, 200)
+            .expect_err("a matching prompt must not approve a different genome");
+        assert_eq!(mismatch.code, "operator_approval_stale");
+        assert_eq!(f.store.generation().unwrap(), head);
+        assert!(f.store.agent_row(&id).unwrap().unwrap().avatar.is_none());
+    }
+
+    #[test]
+    fn avatar_manifest_approval_rechecks_before_images_under_write_lock() {
         let f = fixture(true);
         let id = create(&f, "Ada", "assistant", None, None);
         let other = create(&f, "Grace", "assistant", None, None);
         let params = request(json!([entry(&id, "b"), entry(&other, "c")]), false);
         let plan = f.store.plan_avatar_manifest(params.clone()).unwrap();
-        let summary = plan.summary().unwrap();
-        assert!(summary.contains("2 agents (creature.wild)"));
-        assert!(summary.chars().count() <= 200);
-        let approval = OperatorApproval::new(summary);
-        let mut changed_manifest = params.clone();
-        changed_manifest["entries"][0]["avatar_genome"] = json!("c".repeat(32_768));
-        let changed = f.store.plan_avatar_manifest(changed_manifest).unwrap();
-        let mismatch = f
-            .store
-            .with_principal("direct")
-            .apply_avatar_manifest_entry(&changed, 0, &approval, 200)
-            .err()
-            .unwrap();
-        assert_eq!(mismatch.code, "operator_approval_stale");
+        let approval = approval_for(&plan);
         call(
             &f,
             "agent.update_tag",
@@ -851,6 +945,75 @@ mod tests {
         assert_eq!(f.store.generation().unwrap(), head);
         assert!(f.store.agent_row(&a).unwrap().unwrap().avatar.is_none());
         assert!(f.store.agent_row(&b).unwrap().unwrap().avatar.is_none());
+    }
+
+    #[test]
+    fn avatar_manifest_summary_names_one_alfonso_and_ignores_skipped_rows() {
+        let f = fixture(true);
+        let skipped = create(&f, "Other", "assistant", None, None);
+        classic(&f, &skipped);
+        let id = create(&f, "CKCRED", "assistant", None, None);
+        let mut unchanged = entry(&skipped, "b");
+        unchanged["avatar_type"] = json!("creature.small-robots");
+        let mut pending = entry(&id, "c");
+        pending["avatar_type"] = json!("creature.small-robots");
+        pending["avatar_version"] = json!(2);
+        let plan = f
+            .store
+            .plan_avatar_manifest(request(json!([unchanged, pending]), false))
+            .unwrap();
+        assert_eq!(plan.pending().len(), 1);
+        assert_eq!(
+            plan.summary().unwrap(),
+            "Change the avatar of CKCRED to Small Robots version 2"
+        );
+    }
+
+    #[test]
+    fn avatar_manifest_summary_lists_as_many_names_as_fit_in_plan_order() {
+        let f = fixture(true);
+        let mut agents: Vec<_> = (0..12)
+            .map(|i| {
+                let name = format!("ALF-{i:02}-Étoile-Commander");
+                (create(&f, &name, "assistant", None, None), name)
+            })
+            .collect();
+        agents.sort();
+        let entries: Vec<_> = agents.iter().rev().map(|(id, _)| entry(id, "c")).collect();
+        let plan = f
+            .store
+            .plan_avatar_manifest(request(json!(entries), false))
+            .unwrap();
+        let summary = plan.summary().unwrap();
+        let first_five = agents[..5]
+            .iter()
+            .map(|(_, name)| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_eq!(
+            summary,
+            format!(
+                "Change the avatars of 12 Alfonsos ({first_five} and 7 more) to Wild version 1"
+            )
+        );
+        assert!(summary.chars().count() < OPERATOR_SUMMARY_LIMIT);
+    }
+
+    #[test]
+    fn avatar_manifest_summary_does_not_claim_one_version_for_mixed_versions() {
+        let f = fixture(true);
+        let id = create(&f, "Ada", "assistant", None, None);
+        let other = create(&f, "Grace", "assistant", None, None);
+        let mut second = entry(&other, "c");
+        second["avatar_version"] = json!(2);
+        let plan = f
+            .store
+            .plan_avatar_manifest(request(json!([entry(&id, "b"), second]), false))
+            .unwrap();
+        assert!(plan
+            .summary()
+            .unwrap()
+            .ends_with("to Wild (mixed versions)"));
     }
 
     #[test]

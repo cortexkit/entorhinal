@@ -525,7 +525,7 @@ fn validate_create(
     Ok((row, edit))
 }
 
-/// The macOS operator prompt clips longer descriptions. Count the escaped
+/// The operator prompt clips longer descriptions. Count the escaped
 /// description's Unicode scalars, not bytes or the unescaped request text.
 pub const OPERATOR_SUMMARY_LIMIT: usize = 200;
 
@@ -533,6 +533,7 @@ pub const OPERATOR_SUMMARY_LIMIT: usize = 200;
 pub struct OperatorApproval {
     summary: String,
     avatar_generation: Option<i64>,
+    avatar_manifest_digest: Option<blake3::Hash>,
     placement_fingerprint: Option<String>,
 }
 impl OperatorApproval {
@@ -540,6 +541,7 @@ impl OperatorApproval {
         Self {
             summary,
             avatar_generation: None,
+            avatar_manifest_digest: None,
             placement_fingerprint: None,
         }
     }
@@ -548,7 +550,15 @@ impl OperatorApproval {
         Self {
             summary,
             avatar_generation: Some(agent_generation),
+            avatar_manifest_digest: None,
             placement_fingerprint: None,
+        }
+    }
+
+    pub fn for_avatar_manifest(summary: String, digest: blake3::Hash) -> Self {
+        Self {
+            avatar_manifest_digest: Some(digest),
+            ..Self::new(summary)
         }
     }
 
@@ -556,6 +566,7 @@ impl OperatorApproval {
         Self {
             summary: plan.summary,
             avatar_generation: None,
+            avatar_manifest_digest: None,
             placement_fingerprint: Some(plan.fingerprint),
         }
     }
@@ -570,6 +581,10 @@ impl OperatorApproval {
 
     pub(crate) fn approves(&self, summary: &str) -> bool {
         self.summary == summary
+    }
+
+    pub(super) fn approves_avatar_manifest(&self, summary: &str, digest: &blake3::Hash) -> bool {
+        self.approves(summary) && self.avatar_manifest_digest.as_ref() == Some(digest)
     }
 }
 
