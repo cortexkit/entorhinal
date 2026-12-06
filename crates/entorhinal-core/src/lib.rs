@@ -33,6 +33,7 @@ pub mod claim_cache;
 pub mod context;
 pub mod folder_approval;
 mod memory;
+pub mod project_kind;
 pub mod project_pack;
 pub mod workspace_approval;
 pub use memory::{

@@ -688,17 +688,10 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
         let [project, value] = command.args.as_slice() else {
             return Err("domain needs <project-id> <@scope/name> or <project-id> --clear".into());
         };
-        let domain = if value == "--clear" {
-            Value::Null
-        } else {
-            json!(value)
-        };
-        let mut bytes = [0; 16];
-        getrandom::getrandom(&mut bytes).map_err(|e| e.to_string())?;
-        return Ok((
-            "project.set_domain".into(),
-            json!({"project_id":project,"domain":domain,"request_key":crate::log_client::encode_hex(&bytes)}),
-        ));
+        return build_set_project_domain(project, (value != "--clear").then_some(value.as_str()));
+    }
+    if command.face == Face::Projects && command.verb == "kind" {
+        return build_project_kind(&command.args);
     }
     if command.face == Face::Projects && command.verb == "pack" {
         return build_project_pack(&command.args);
@@ -1026,11 +1019,43 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
     })
 }
 
+fn build_project_kind(args: &[String]) -> Result<(String, Value), String> {
+    use super::project_kind::{GET, LIST, SEED};
+    match args {
+        [verb] if verb == "list" => Ok((LIST.into(), json!({}))),
+        [verb, project] if verb == "show" => Ok((GET.into(), json!({"project_id":project}))),
+        [verb, project, domain] if verb == "set" => build_set_project_domain(project, Some(domain)),
+        [verb, project] if verb == "clear" => build_set_project_domain(project, None),
+        [verb, domain] if verb == "seed" => {
+            entorhinal_core::project_kind::validate_domain(domain)
+                .map_err(|error| error.to_string())?;
+            Ok((
+                SEED.into(),
+                json!({"request_key":project_request_key()?,"domain":domain}),
+            ))
+        }
+        _ => Err(
+            "kind needs show|clear <project-id>, set <project-id> <domain>, list, or seed <domain>"
+                .into(),
+        ),
+    }
+}
+
+fn build_set_project_domain(
+    project: &str,
+    domain: Option<&str>,
+) -> Result<(String, Value), String> {
+    Ok((
+        "project.set_domain".into(),
+        json!({"project_id":project,"domain":domain,"request_key":project_request_key()?}),
+    ))
+}
+
 fn build_project_pack(args: &[String]) -> Result<(String, Value), String> {
     match args {
         [verb] if verb == "seed" => Ok((
             super::project_pack::SEED.into(),
-            json!({"request_key":project_pack_request_key()?}),
+            json!({"request_key":project_request_key()?}),
         )),
         [verb, project_id] if verb == "show" => {
             Ok(("project.get_pack".into(), json!({"project_id": project_id})))
@@ -1065,10 +1090,10 @@ fn build_project_pack(args: &[String]) -> Result<(String, Value), String> {
 }
 
 fn project_pack_write_params(project_id: &str) -> Result<Value, String> {
-    Ok(json!({"project_id": project_id, "request_key": project_pack_request_key()?}))
+    Ok(json!({"project_id": project_id, "request_key": project_request_key()?}))
 }
 
-fn project_pack_request_key() -> Result<String, String> {
+fn project_request_key() -> Result<String, String> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes).map_err(|error| error.to_string())?;
     Ok(super::log_client::encode_hex(&bytes))
@@ -1655,6 +1680,52 @@ async fn execute_pack_seed(
         .map_err(CallFailure::display)
 }
 
+async fn execute_kind_seed(
+    caller: &impl CliCaller,
+    mut params: Value,
+    stderr: &mut impl std::io::Write,
+) -> Result<Value, (u8, String)> {
+    use super::project_kind::{PREVIEW_SEED, SEED};
+    let preview = caller
+        .call(
+            PREVIEW_SEED,
+            json!({}),
+            placement_call_options(PREVIEW_SEED),
+        )
+        .await
+        .map_err(CallFailure::display)?;
+    let invalid = || (EXIT_TRANSPORT, "invalid project kind seed preview".into());
+    let projects = preview["projects"].as_array().ok_or_else(invalid)?;
+    let digest = preview["plan_digest"].as_str().ok_or_else(invalid)?;
+    let output = |error| {
+        (
+            EXIT_TRANSPORT,
+            format!("print project kind seed preview: {error}"),
+        )
+    };
+    if projects.is_empty() {
+        writeln!(stderr, "nothing to seed").map_err(output)?;
+        return Ok(json!({"domain":params["domain"],"projects":[]}));
+    }
+    for row in projects {
+        let name = quote_folder(row["project_name"].as_str().ok_or_else(invalid)?);
+        let id = quote_folder(row["project_id"].as_str().ok_or_else(invalid)?);
+        writeln!(
+            stderr,
+            "to be seeded {name} ({id}): {}",
+            text(&params["domain"])
+        )
+        .map_err(output)?;
+    }
+    writeln!(stderr, "{AGENT_WRITE_NOTICE}").map_err(output)?;
+    stderr.flush().map_err(output)?;
+    params["plan_digest"] = json!(digest);
+    caller
+        .call(SEED, params, placement_call_options(SEED))
+        .await
+        .map_err(CallFailure::display)
+}
+
 async fn execute_move_root(
     caller: &impl CliCaller,
     mut params: Value,
@@ -1999,6 +2070,15 @@ fn call(
                 &mut std::io::stderr(),
             )
             .await
+        } else if method == super::project_kind::SEED {
+            execute_kind_seed(
+                &ConsumerCaller {
+                    consumer: &consumer,
+                },
+                params,
+                &mut std::io::stderr(),
+            )
+            .await
         } else if method == "move_root_to_new_project" {
             execute_move_root(
                 &ConsumerCaller {
@@ -2106,7 +2186,10 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             | "set_workspace_root"
     ) || matches!(
         method,
-        super::project_pack::PREVIEW_SEED | super::project_pack::SEED
+        super::project_pack::PREVIEW_SEED
+            | super::project_pack::SEED
+            | super::project_kind::PREVIEW_SEED
+            | super::project_kind::SEED
     ) || super::CONFIRMED_FOLDER_WRITES.contains(&method)
     {
         return subc_client_rs::CallOptions {
@@ -2199,6 +2282,49 @@ fn render(command: &Command, value: &Value) {
     }
     match (command.face, command.verb.as_str()) {
         (Face::Projects, "refresh-key") => println!("{}", format_refresh_key(value)),
+        (Face::Projects, "kind") => match command.args.first().map(String::as_str) {
+            Some("list") => {
+                let kinds = value["kinds"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                if kinds.is_empty() {
+                    println!("no project kinds");
+                }
+                for kind in kinds {
+                    let sources = kind["sources"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if let Some(pack) = kind["default_pack"]["name"].as_str() {
+                        println!(
+                            "{} ({sources}; default pack: {pack})",
+                            text(&kind["domain"])
+                        );
+                    } else {
+                        println!("{} ({sources})", text(&kind["domain"]));
+                    }
+                }
+            }
+            Some("seed") => {
+                for row in value["projects"].as_array().into_iter().flatten() {
+                    let name = quote_folder(&text(&row["project_name"]));
+                    if row["status"] == "set" {
+                        println!("set {name}: {}", text(&value["domain"]));
+                    } else {
+                        println!("skipped {name}: {}", text(&row["reason"]));
+                    }
+                }
+            }
+            _ => println!(
+                "{}: {}",
+                text(&value["project_id"]),
+                value["domain"].as_str().unwrap_or("no kind")
+            ),
+        },
         (Face::Projects, "pack") if command.args.first().is_some_and(|arg| arg == "seed") => {
             let count = value["projects"]
                 .as_array()
@@ -3142,6 +3268,38 @@ mod tests {
             Duration::from_secs(300)
         );
         assert!(request(&["pack", "set", "project", "@team/pack@"]).is_err());
+    }
+
+    #[test]
+    fn project_kind_cli_builds_reads_and_confirmed_writes() {
+        let request = |args: &[&str]| {
+            let Invocation::Command(command) = parse_as(Face::Projects, args) else {
+                panic!("expected project command");
+            };
+            build_at(&command, "/")
+        };
+        assert_eq!(
+            request(&["kind", "show", "p"]).unwrap(),
+            ("project.get_domain".into(), json!({"project_id":"p"}))
+        );
+        assert_eq!(
+            request(&["kind", "list"]).unwrap(),
+            ("project.kinds".into(), json!({}))
+        );
+        for (args, domain) in [
+            (
+                &["kind", "set", "p", "@example/design"][..],
+                json!("@example/design"),
+            ),
+            (&["kind", "clear", "p"][..], Value::Null),
+        ] {
+            let (method, params) = request(args).unwrap();
+            assert_eq!(method, "project.set_domain");
+            assert_eq!(params["project_id"], "p");
+            assert_eq!(params.get("domain"), Some(&domain));
+            assert_eq!(params["request_key"].as_str().unwrap().len(), 32);
+        }
+        assert!(request(&["kind", "seed", "@example/Bad"]).is_err());
     }
 
     #[test]
@@ -4092,6 +4250,58 @@ mod agent_tests {
         assert!(String::from_utf8(terminal)
             .unwrap()
             .ends_with("nothing to seed\n"));
+    }
+
+    #[tokio::test]
+    async fn project_kind_cli_seed_prints_preview_and_only_sends_nonempty_plan() {
+        let Invocation::Command(command) = parse(
+            Face::Projects,
+            &["kind".into(), "seed".into(), "@example/design".into()],
+        ) else {
+            panic!("kind seed must parse");
+        };
+        let (method, params) = build_at(&command, "/").unwrap();
+        assert_eq!(method, "project.seed_kinds");
+        assert_eq!(params["request_key"].as_str().unwrap().len(), 32);
+        let project = json!({"project_name":"Project A","project_id":"A"});
+        let outcome = json!({"projects":[]});
+        let script = Script::new(vec![
+            Ok(json!({"projects":[project],"plan_digest":"plan-a"})),
+            Ok(outcome.clone()),
+        ]);
+        let mut output = Vec::new();
+        assert_eq!(
+            execute_kind_seed(&script, params.clone(), &mut output)
+                .await
+                .unwrap(),
+            outcome
+        );
+        assert_eq!(
+            script.calls(),
+            [
+                (
+                    "project.preview_kind_seed".into(),
+                    json!({}),
+                    Duration::from_secs(300)
+                ),
+                (
+                    "project.seed_kinds".into(),
+                    json!({"request_key":params["request_key"],"domain":"@example/design","plan_digest":"plan-a"}),
+                    Duration::from_secs(300)
+                ),
+            ]
+        );
+        assert!(String::from_utf8(output)
+            .unwrap()
+            .contains("to be seeded \"Project A\" (\"A\"): @example/design"));
+
+        let script = Script::new(vec![Ok(json!({"projects":[],"plan_digest":"plan-b"}))]);
+        let mut output = Vec::new();
+        execute_kind_seed(&script, params, &mut output)
+            .await
+            .unwrap();
+        assert_eq!(script.calls().len(), 1);
+        assert_eq!(output, b"nothing to seed\n");
     }
 
     #[tokio::test]

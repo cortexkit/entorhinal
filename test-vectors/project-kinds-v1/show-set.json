@@ -1,0 +1,3 @@
+[
+  {"op":"project.get_domain","request":{"project_id":"served-project"},"principal":{"kind":"reserved","moduleId":"phone"},"reply":{"result":{"domain":"@cortexkit/domain-software","project_id":"served-project"}}}
+]

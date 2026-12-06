@@ -21,7 +21,7 @@ pub(super) fn defaults_vectors() -> Value {
     .unwrap()
 }
 
-fn vector_reply(fake: &FakeRegistry, name: &str) {
+pub(super) fn vector_reply(fake: &FakeRegistry, name: &str) {
     let vectors = defaults_vectors();
     let http = &vectors["cases"][name]["http"];
     fake.serve(
@@ -144,7 +144,7 @@ pub(super) fn serve_cortexkit_pack(fake: &FakeRegistry, name: &str, template: &V
     expected
 }
 
-async fn poll(
+pub(super) async fn poll(
     f: &Fixture,
     store: &RegistryStore,
 ) -> Result<(), crate::catalog_network::NetworkError> {
@@ -154,7 +154,7 @@ async fn poll(
         .await
 }
 
-async fn domain(f: &Fixture, project: &str, value: &str) {
+pub(super) async fn domain(f: &Fixture, project: &str, value: &str) {
     f.success(
         CORE,
         "project.set_domain",
@@ -163,7 +163,7 @@ async fn domain(f: &Fixture, project: &str, value: &str) {
     .await;
 }
 
-fn add_project(f: &Fixture, id: &str, name: &str) {
+pub(super) fn add_project(f: &Fixture, id: &str, name: &str) {
     f.handler
         .seed_project(
             json!({"projectId":id,"name":name,"roots":[],"workspaceId":"served-workspace"}),
