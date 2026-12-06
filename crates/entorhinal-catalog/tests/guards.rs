@@ -501,7 +501,11 @@ fn verifies_all_package_kinds_and_checks_manifest_files() {
         ),
         (
             "persona",
-            json!({"prompt":"body.txt","implements":[],"delegates_to":{},"capabilities":{"required":[],"optional":[]},"skills":[],"flows":[]}),
+            json!({"prompt":"body.txt","capabilities":[],"skills":[],"flows":[]}),
+        ),
+        (
+            "role",
+            json!({"prompt":"body.txt","implements":"prefrontal/worker.swe@1","capabilities":[]}),
         ),
         (
             "memory-profile",

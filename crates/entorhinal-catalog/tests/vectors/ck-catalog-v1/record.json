@@ -685,6 +685,10 @@
     {
       "name": "persona_extends_package",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "extends": "@example/base"
       },
       "requires": {
@@ -700,6 +704,10 @@
     {
       "name": "persona_extends_package_not_in_requires",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "extends": "@example/base"
       },
       "requires": {
@@ -708,14 +716,36 @@
       },
       "expect": {
         "ok": false,
-        "code": "body_ref_missing",
+        "code": "manifest_invalid",
         "field": "body.extends"
       }
     },
     {
       "name": "persona_extends_builtin_alfonso",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "extends": "builtin:alfonso"
+      },
+      "requires": {
+        "capabilities": [],
+        "packages": {}
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.extends"
+      }
+    },
+    {
+      "name": "persona_root",
+      "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": []
       },
       "requires": {
         "capabilities": [],
@@ -728,6 +758,10 @@
     {
       "name": "persona_extends_builtin_in_requires",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "extends": "builtin:alfonso"
       },
       "requires": {
@@ -745,6 +779,10 @@
     {
       "name": "persona_extends_builtin_unknown_role",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "extends": "builtin:mason"
       },
       "requires": {
@@ -760,6 +798,10 @@
     {
       "name": "persona_builtin_memory_profile",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "memory_profile": "builtin:alfonso"
       },
       "requires": {
@@ -775,8 +817,14 @@
     {
       "name": "persona_builtin_skills",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
         "skills": [
-          "builtin:alfonso"
+          {
+            "skill": "builtin:alfonso",
+            "need": "mandatory"
+          }
         ]
       },
       "requires": {
@@ -786,15 +834,21 @@
       "expect": {
         "ok": false,
         "code": "manifest_invalid",
-        "field": "body.skills"
+        "field": "body.skills[].skill"
       }
     },
     {
       "name": "persona_builtin_flows",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
         "flows": [
-          "builtin:alfonso"
-        ]
+          {
+            "flow": "builtin:alfonso",
+            "need": "mandatory"
+          }
+        ],
+        "skills": []
       },
       "requires": {
         "capabilities": [],
@@ -803,14 +857,18 @@
       "expect": {
         "ok": false,
         "code": "manifest_invalid",
-        "field": "body.flows"
+        "field": "body.flows[].flow"
       }
     },
     {
       "name": "persona_builtin_delegates_to",
       "body": {
+        "prompt": "PROMPT.md",
+        "capabilities": [],
+        "flows": [],
+        "skills": [],
         "delegates_to": {
-          "cap/code.read@1": "builtin:alfonso"
+          "prefrontal/worker.swe@1": "builtin:alfonso"
         }
       },
       "requires": {

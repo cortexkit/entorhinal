@@ -5,7 +5,7 @@ package-name to Basal-id mapping and scope claims, the signed `ck-record/v1`,
 the strict ustar archive reader, the signed `ck-status/v1` and the status
 feed, the signed key and status statements, the resolver, the signed
 `ck-starter-bundle/v1` and the signed `ck-catalog-defaults/v1`. The CK registry
-(TypeScript, in cortexkit-cloud) and Entorhinal (Rust) MUST both reproduce
+(the TypeScript registry producer) and Entorhinal (Rust) MUST both reproduce
 these bytes and outcomes exactly, and each pins this directory at a named
 prefrontal commit.
 
@@ -25,8 +25,12 @@ prefrontal commit.
 
 | File | What it pins |
 | --- | --- |
-| `names.json` | The pure name-to-Basal-id function: valid names (short form, exactly 46 bytes, hashed form, two names sharing a 29-byte prefix, prefixes ending on a hyphen or on the separator, ASCII case folding, a 39-byte scope and a 64-byte package name at their limits), refused names with the part that failed (including the R1 boundary-hyphen cases `@a-/b` and `@a/-b` and the 40-byte scope and 65-byte name), the registry's binding check (`id_bound`, `name_not_canonical`), and scope claims (`scope_reserved` for `cortexkit`, `ck`, `catalog`, `registry`). |
-| `record.json` | JCS (RFC 8785) cases, three real packages (a skill with a script, a script flow and a module flow) as members, `ck.json` text and ustar archive bytes, their `ck-record/v1` records with canonical JCS text, SHA-256, the exact signing input and the Ed25519 signature, then verification cases with expected outcomes. Standalone `flow_body_cases` pin the exactly-one script/module rule; `memory_profile_body_cases` pin memory-profile roles, `default_for` and pass-through keys. |
+| `names.json` | The pure name-to-Basal-id function: valid names (short form, exactly 46 bytes, hashed form, two names sharing a 29-byte prefix, prefixes ending on a hyphen or on the separator, ASCII case folding, a 39-byte scope and a 64-byte package name at their limits), refused names with the part that failed (including boundary hyphens in `@a-/b` and `@a/-b` and the 40-byte scope and 65-byte name), the registry's binding check (`id_bound`, `name_not_canonical`), scope claims (`scope_reserved` for `cortexkit`, `ck`, `catalog`, `registry`), and first-publish `kind_prefix` checks. |
+| `persona-v2.json` | Amendment 1: complete `ck.json` texts pin persona v2 body shape, capability tags, needs and deliveries, uniqueness, and declared dependencies. |
+| `role.json` | Amendment 1: complete `ck.json` texts pin the `@cortexkit` publisher restriction, the role's single worker contract, tool tags, listed prompt, and empty package dependencies. |
+| `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth and action count shapes, listed files, and skill and flow dependencies. |
+| `card-proof.json` | Amendment 2: unsigned method-result samples pin flow `card_facts` pass-through, the 4 KiB limit, and the five `catalog.card_status` answer shapes. |
+| `record.json` | JCS (RFC 8785) cases, three real packages (a skill with a script, a script flow and a module flow) as members, `ck.json` text and ustar archive bytes, their `ck-record/v1` records with canonical JCS text, SHA-256, the exact signing input and the Ed25519 signature, then verification cases with expected outcomes. Standalone body cases pin flow script/module exclusivity, memory-profile roles and `default_for`, and persona v2 roots and package references. |
 | `archive.json` | The strict ustar reader: one valid skill archive with its SHA-256 and members, then one case per refusal (bad header checksum, wrong magic or version, base-256 size, missing terminator, non-zero bytes after the terminator, pax and GNU headers, links, directory entries, `..` and other bad paths, a path over 255 bytes, duplicates and case collisions, a truncated member, a missing `ck.json`, more than 1,000 members), each with its expected `archive_invalid` rule and offset; valid script-flow and module-flow archive cases; and the pure path rules (`path_invalid`, `path_too_long`, `path_not_ustar`). |
 | `status.json` | Signed `ck-status/v1` records for one skill version (published, withdrawn, withdrawal reversed, tombstoned, plus a conflicting second record) and one flow version (published, revoked by key compromise, tombstoned), the client's apply cases (sequence order, `feed_rollback` for a lower sequence or the same sequence with other bytes, terminal states, signature and domain, a publisher-signed record, unknown registry key), the status feed (`feed_seq`, `?after=` replies including `feed_after_unavailable`, and the client's poll outcomes including `feed_rollback` and the full-feed fallback), the compromise-from time rule and the per-kind effect table. |
 | `statements.json` | The signed statements: `ck-registry-key/v1` (the registry status key chain), `ck-key-rotation/v1` (both signatures), `ck-key-cert/v1` (signed by the TEST-ONLY root, with key-window cases) and `ck-status-request/v1` (withdraw and unwithdraw with `after_sequence`), each with valid and negative cases. |
@@ -123,12 +127,22 @@ recorded a pack. `pack_case` names the supplied pack evidence, used here for
 the kind that the pack *does* list. `expect.default` names the eligible
 default, and `expect.project_pack` is the unchanged project record.
 
-## Persona inheritance
+## Amendment 1 manifest checks
 
-A persona's `extends` may name a canonical `@scope/name` listed in
+The registry checks the kind prefix only on a name's first publish. The
+`plugin-` prefix is reserved, and later versions of the legacy
+`@cortexkit/mutation-proof` skill can keep its unprefixed name.
+
+Consumer checks, not in these vectors: `persona_layer_lowers_mandatory`,
+`persona_chain_too_deep`, `persona_reference_kind`, and
+`persona_delegate_mismatch` require a resolved package graph.
+
+## Persona v1 inheritance
+
+A v1 persona's `extends` may name a canonical `@scope/name` listed in
 `requires.packages`, or it may be `builtin:alfonso`. Alfonso is the only
 supported built-in role. A built-in is not listed in `requires`, fetched,
-or treated as a resolver reference.
+or treated as a resolver reference. The v2 body refuses `builtin:alfonso`.
 
 Only `extends` accepts a `builtin:` value. `memory_profile`, `skills`,
 `flows`, and `delegates_to` refuse it.
@@ -171,6 +185,27 @@ so every reply is a 422 `manifest_invalid` naming the defective field:
 
 `refusals/refusals.test.ts` pins these six spellings against the recorded
 replies.
+
+## Publish history and card proof
+
+The `kind_prefix` fixtures in `names.json` check single publishes, not a
+sequence that can establish a binding. A first publish with the wrong prefix
+refuses `name_kind_mismatch` on `name`. After a skill is first published as
+`@cortexkit/skill-work-tool` at `1.0.0`, publishing `1.1.0` of that name with
+`kind: "flow"` refuses `name_kind_mismatch` on `kind` instead.
+
+`plugin.json` also checks individual manifests. If
+`@cortexkit/plugin-linear-issues` first publishes `1.0.0` with
+`plugin:cortexkit.linear_issues/v2`, a subsequent publish of `1.1.0` with
+`plugin:cortexkit.linear_issues/v1` refuses `capability_version_lowered` on
+`body.capability.tag`. The connector manifest and guide formats, and whether
+the action counts match the manifest, are Plexus install checks, not registry
+manifest checks.
+
+In `card-proof.json`, the oversized reply shows what the flow consumer sends,
+and `expect` shows Entorhinal's refusal. Entorhinal files no card for that
+reply. The status examples show stored facts under `facts.prefrontal` when
+Entorhinal knows the card; an unknown card returns only `state`.
 
 ## How they were generated
 
@@ -226,13 +261,17 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 <!-- sha256:begin (generated by generate.ts) -->
 | File | sha256 |
 | --- | --- |
-| names.json | `4b69ce59ed5de553d490ff61fe7b1b3c7868dc665e4700eb6c43b77813ecccdc` |
-| record.json | `0035453e905b3c870949b64f223c2687da18a146be88c09539dbc34baf598562` |
+| names.json | `28114b9ad491cb17626cefab98d6ded35ec090979493c5aa50cf429e8a8fa48f` |
+| persona-v2.json | `6751daee985143c1fdb719587ac3bc2dd3a599485cb72dc30fd36e20a7284e11` |
+| role.json | `22c88a18d175f36157aaefe6e46c42649c538936d41d7aa6c9c8a43c6b9c669e` |
+| plugin.json | `386c5c2970111dea297dba2c9f0e4de3753c033b1360203c301ce3d0077b0113` |
+| card-proof.json | `98ee8ad71ae90611d6d90879b53f4ed8623065fbca4ef1f668a8ccd8c969bd08` |
+| record.json | `42ba4cffaec95c070f0bf14f4992571d08378fa0f3f9dfdfaa0a4ba022d1ef9b` |
 | archive.json | `c5f094673fb42bd3b2793bd15459a4cc19f624ab154378ef6e17aa927c45be40` |
 | status.json | `6e07ced5fe7178ccd76cca415644f8bf36ef44e532f0155a70345de939d6644b` |
 | statements.json | `378800f2f608175e8d4d96cf8c1f82d2451ac3887d63e6d211b33f921ce2d4b6` |
-| resolver.json | `160473e11ee229d7760cdb934c2dcc43b8d4f21681f3202983f82132b4134fc2` |
-| starter-bundle.json | `d8ad7a8e1036d642a56ad2fd84db08d6a229b4106fbb5bf27e4675578af39108` |
+| resolver.json | `7249687e29060f7374e91b8ee3e9fc5e8bac2bf4d9091ab4dcf2c051a2a9a3eb` |
+| starter-bundle.json | `0a7360f1440f6b0c1d60d971aabc5f7255e1cfa7a4bdc17702d67f61a175a0b2` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
 | defaults/defaults.json | `21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96` |
 | refusals/refusals.json | `7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a` |

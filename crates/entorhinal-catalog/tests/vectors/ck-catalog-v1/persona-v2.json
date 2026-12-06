@@ -1,0 +1,411 @@
+{
+  "schema": "ck-catalog-v1/persona-v2",
+  "cases": [
+    {
+      "name": "persona_v2_minimal_root",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_layered",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-engineer\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/persona-base\": \"^1\",\n      \"@cortexkit/memory-swe\": \"^1\",\n      \"@cortexkit/role-mason\": \"^1\",\n      \"@cortexkit/flow-board-tidy\": \"^1\",\n      \"@cortexkit/skill-work-tool\": \"^1\",\n      \"@cortexkit/skill-notes\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"capability\": \"shell.exec/v1\",\n        \"need\": \"recommended\",\n        \"delivery\": \"direct\"\n      },\n      {\n        \"capability\": \"web.search/v1\",\n        \"need\": \"optional\",\n        \"delivery\": \"search\"\n      },\n      {\n        \"capability\": \"magic-context:context.reduce/v1\",\n        \"need\": \"recommended\",\n        \"delivery\": \"pinned\"\n      }\n    ],\n    \"flows\": [\n      {\n        \"flow\": \"@cortexkit/flow-board-tidy\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"skill\": \"@cortexkit/skill-notes\",\n        \"need\": \"recommended\",\n        \"delivery\": \"search\"\n      }\n    ],\n    \"extends\": \"@cortexkit/persona-base\",\n    \"memory_profile\": \"@cortexkit/memory-swe\",\n    \"implements\": [\n      \"prefrontal/persona@1\"\n    ],\n    \"delegates_to\": {\n      \"prefrontal/worker.swe@1\": \"@cortexkit/role-mason\",\n      \"prefrontal/reader@1\": null\n    },\n    \"routing\": {},\n    \"activation\": []\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_provider_capability_tag",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"aft:code.ast_grep/v1\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_tag_at_length_limit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/v1\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_missing_prompt",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.prompt"
+      }
+    },
+    {
+      "name": "persona_v2_missing_capabilities",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities"
+      }
+    },
+    {
+      "name": "persona_v2_missing_flows",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.flows"
+      }
+    },
+    {
+      "name": "persona_v2_missing_skills",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills"
+      }
+    },
+    {
+      "name": "persona_v2_prompt_invalid_path",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"../PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.prompt"
+      }
+    },
+    {
+      "name": "persona_v2_prompt_not_in_files",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"OTHER.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.prompt"
+      }
+    },
+    {
+      "name": "persona_v2_unknown_field",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"memory_scope\": \"project\"\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.memory_scope"
+      }
+    },
+    {
+      "name": "persona_v2_legacy_capabilities_object",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": {\n      \"required\": [],\n      \"optional\": []\n    },\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities"
+      }
+    },
+    {
+      "name": "persona_v2_capability_missing_tag",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    },
+    {
+      "name": "persona_v2_capability_missing_need",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].need"
+      }
+    },
+    {
+      "name": "persona_v2_need_invalid",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"required\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].need"
+      }
+    },
+    {
+      "name": "persona_v2_mandatory_capability_with_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"mandatory\",\n        \"delivery\": \"direct\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_recommended_capability_without_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"recommended\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_optional_capability_without_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"optional\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_capability_invalid_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"optional\",\n        \"delivery\": \"inline\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_duplicate_capability",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"capability\": \"code.edit/v1\",\n        \"need\": \"optional\",\n        \"delivery\": \"direct\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities"
+      }
+    },
+    {
+      "name": "persona_v2_unlisted_flow",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [\n      {\n        \"flow\": \"@cortexkit/flow-board-tidy\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.flows[].flow"
+      }
+    },
+    {
+      "name": "persona_v2_flow_string",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/flow-board-tidy\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [\n      \"@cortexkit/flow-board-tidy\"\n    ],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.flows[]"
+      }
+    },
+    {
+      "name": "persona_v2_flow_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/flow-board-tidy\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [\n      {\n        \"flow\": \"@cortexkit/flow-board-tidy\",\n        \"need\": \"mandatory\",\n        \"delivery\": \"pinned\"\n      }\n    ],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.flows[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_duplicate_flow",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/flow-board-tidy\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [\n      {\n        \"flow\": \"@cortexkit/flow-board-tidy\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"flow\": \"@cortexkit/flow-board-tidy\",\n        \"need\": \"recommended\"\n      }\n    ],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.flows"
+      }
+    },
+    {
+      "name": "persona_v2_unlisted_skill",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills[].skill"
+      }
+    },
+    {
+      "name": "persona_v2_skill_string",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/skill-work-tool\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      \"@cortexkit/skill-work-tool\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills[]"
+      }
+    },
+    {
+      "name": "persona_v2_skill_direct",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/skill-work-tool\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"recommended\",\n        \"delivery\": \"direct\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_mandatory_skill_with_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/skill-work-tool\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"mandatory\",\n        \"delivery\": \"pinned\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_recommended_skill_without_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/skill-work-tool\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"recommended\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_optional_skill_without_delivery",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/skill-work-tool\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"optional\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills[].delivery"
+      }
+    },
+    {
+      "name": "persona_v2_duplicate_skill",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/skill-work-tool\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"skill\": \"@cortexkit/skill-work-tool\",\n        \"need\": \"optional\",\n        \"delivery\": \"pinned\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.skills"
+      }
+    },
+    {
+      "name": "persona_v2_extends_builtin_alfonso",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-engineer\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"extends\": \"builtin:alfonso\"\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.extends"
+      }
+    },
+    {
+      "name": "persona_v2_unlisted_base",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-engineer\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"extends\": \"@cortexkit/persona-base\"\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.extends"
+      }
+    },
+    {
+      "name": "persona_v2_unlisted_memory_profile",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"memory_profile\": \"@cortexkit/memory-swe\"\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.memory_profile"
+      }
+    },
+    {
+      "name": "persona_v2_unlisted_delegate",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"delegates_to\": {\n      \"prefrontal/worker.swe@1\": \"@cortexkit/role-mason\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.delegates_to"
+      }
+    },
+    {
+      "name": "persona_v2_implements_not_array",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"implements\": \"prefrontal/worker.swe@1\"\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.implements"
+      }
+    },
+    {
+      "name": "persona_v2_duplicate_contract",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"implements\": [\n      \"prefrontal/worker.swe@1\",\n      \"prefrontal/worker.swe@1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.implements"
+      }
+    },
+    {
+      "name": "persona_v2_delegate_invalid_contract",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@cortexkit/role-mason\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"delegates_to\": {\n      \"worker.swe\": \"@cortexkit/role-mason\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.delegates_to"
+      }
+    },
+    {
+      "name": "persona_v2_routing_not_object",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"routing\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.routing"
+      }
+    },
+    {
+      "name": "persona_v2_activation_item_not_object",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"activation\": [\n      \"when\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.activation[]"
+      }
+    },
+    {
+      "name": "persona_v2_tag_with_hyphen",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"web-search/v1\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    },
+    {
+      "name": "persona_v2_tag_with_uppercase",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"Code.edit/v1\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    },
+    {
+      "name": "persona_v2_tag_without_version",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    },
+    {
+      "name": "persona_v2_tag_zero_version",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"code.edit/v0\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    },
+    {
+      "name": "persona_v2_tag_over_length_limit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/v1\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    },
+    {
+      "name": "persona_v2_tag_is_flow_capability_token",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [\n      {\n        \"capability\": \"cap/code.edit@1\",\n        \"need\": \"mandatory\"\n      }\n    ],\n    \"flows\": [],\n    \"skills\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capabilities[].capability"
+      }
+    }
+  ]
+}

@@ -179,18 +179,24 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "e51c0e4f5db8a302cb6ae426ac4487b0884a683bcb3267a2894c81de1e34e618"
+        "b34fd239034c1b20ce3faf39855bd595bedc6f77978d98b40f251854db26022d"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
+    let mut skipped = 0;
     for line in text
         .lines()
         .filter(|l| l.starts_with("| ") && l.contains(".json |"))
     {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
+            let path = dir().join(cols[1]);
+            if matches!(cols[1], "plugin.json" | "card-proof.json") && !path.exists() {
+                skipped += 1;
+                continue;
+            }
             assert_eq!(
-                c::sha256_hex(fs::read(dir().join(cols[1])).unwrap()),
+                c::sha256_hex(fs::read(path).unwrap()),
                 cols[2].trim_matches('`'),
                 "{}",
                 cols[1]
@@ -198,25 +204,29 @@ fn reproduce_readme() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 10);
+    assert_eq!(checked + skipped, 14);
 }
 #[test]
 fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "c7d372f22cec9ef500d2b866a468f916bb48fbff264fdf869a1115e17275c8da"
+        "574a1bb4d9eafd744bab070ea89f8e4cba2803696b3418e873e2611b60578b27"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
     assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
     assert!(text.contains("ck-catalog-v1-publish-refusals"));
+    assert!(text.contains("6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268"));
+    assert!(text.contains("ck-catalog-v1-persona-v2"));
+    assert!(text.contains("06cdaff97893207e28a6ad196e74020b70524a8a"));
+    assert!(text.contains("ck-catalog-v1-plugin"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "fb6568decb4fd1f7b11da17d57dc1d04c289f40f17e94cea6d51ab033afd768f"
+        "67d2e34d047a44c8a1d6d018143bcd79aaf875e663cf5872c899ff44e230322c"
     );
 }
 #[test]
@@ -268,6 +278,33 @@ fn reproduce_names() {
             case["expect"]
         );
     }
+}
+#[test]
+fn reproduce_first_publish_kind_prefixes() {
+    let vectors = load("names.json");
+    let cases = a(&vectors["kind_prefix"]);
+    assert_eq!(cases.len(), 20);
+    let mut checked = 0;
+    for case in cases {
+        // Plugin packages are not yet a supported kind in this reader.
+        if matches!(s(&case["name"]), "plugin_prefix" | "plugin_wrong_prefix") {
+            continue;
+        }
+        let name = c::names::map_name(s(&case["publish"])).unwrap();
+        assert_eq!(json!(name.canonical), case["publish"]);
+        assert_eq!(
+            success(c::names::check_publish_kind_prefix(
+                &name,
+                serde_json::from_value(case["kind"].clone()).unwrap(),
+                case["first_publish"].as_bool().unwrap(),
+            )),
+            case["expect"],
+            "{}",
+            case["name"]
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 18);
 }
 #[test]
 fn reproduce_record() {
@@ -906,37 +943,58 @@ fn reproduce_memory_profile_body_cases() {
     }
 }
 
-/// Each case gives only the body fields and `requires` under test. They are laid
-/// over an otherwise valid persona whose prompt is the flow package's manifest
-/// file, so only the rules for `extends`, `memory_profile`, `skills`, `flows` and
-/// `delegates_to` decide the result.
+/// Each case supplies a complete persona body and its dependencies. Use the
+/// flow fixture's envelope with its manifest file relabeled as the prompt.
 #[test]
 fn reproduce_persona_body_cases() {
     let v = load("record.json");
     let mut manifest: Value =
         serde_json::from_str(s(&v["packages"]["flow"]["manifest_text"])).unwrap();
     manifest["kind"] = json!("persona");
-    let prompt = manifest["body"]["manifest"].clone();
-    let base = json!({
-        "prompt": prompt,
-        "implements": [],
-        "delegates_to": {},
-        "capabilities": {"required": [], "optional": []},
-        "skills": [],
-        "flows": [],
-    });
+    manifest["files"][0]["path"] = json!("PROMPT.md");
     let cases = a(&v["persona_body_cases"]);
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 10);
     for case in cases {
-        let mut body = base.clone();
-        for (k, value) in case["body"].as_object().unwrap() {
-            body[k] = value.clone();
-        }
-        manifest["body"] = body;
+        manifest["body"] = case["body"].clone();
         manifest["requires"] = case["requires"].clone();
         let result = record::parse_manifest(manifest.to_string().as_bytes());
         assert_eq!(success(result), case["expect"], "{}", case["name"]);
     }
+}
+
+fn reproduce_manifest_cases(file: &str, count: usize, kind: c::Kind, registry_only: Option<&str>) {
+    let vectors = load(file);
+    let cases = a(&vectors["cases"]);
+    assert_eq!(cases.len(), count);
+    let mut checked = 0;
+    for case in cases {
+        if registry_only == Some(s(&case["name"])) {
+            continue;
+        }
+        let result = record::parse_manifest(s(&case["manifest_text"]).as_bytes());
+        if let Ok(manifest) = &result {
+            assert_eq!(manifest.kind, kind, "{}", case["name"]);
+        }
+        assert_eq!(success(result), case["expect"], "{}", case["name"]);
+        checked += 1;
+    }
+    assert_eq!(checked, count - usize::from(registry_only.is_some()));
+}
+
+#[test]
+fn reproduce_persona_v2() {
+    reproduce_manifest_cases("persona-v2.json", 46, c::Kind::Persona, None);
+}
+
+#[test]
+fn reproduce_role() {
+    // Restricting which scopes may publish roles is a registry policy.
+    reproduce_manifest_cases(
+        "role.json",
+        14,
+        c::Kind::Role,
+        Some("role_third_party_publisher"),
+    );
 }
 
 #[test]

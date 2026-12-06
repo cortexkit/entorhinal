@@ -119,7 +119,8 @@ pub enum RefField {
 impl RefField {
     fn kind(self) -> Kind {
         match self {
-            Self::Extends | Self::DelegatesTo => Kind::Persona,
+            Self::Extends => Kind::Persona,
+            Self::DelegatesTo => Kind::Role,
             Self::Skills => Kind::Skill,
             Self::Flows => Kind::Flow,
             Self::MemoryProfile => Kind::MemoryProfile,

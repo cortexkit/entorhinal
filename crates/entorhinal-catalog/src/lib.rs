@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 pub enum RefusalCode {
     NameInvalid,
     NameNotCanonical,
+    NameKindMismatch,
     ScopeReserved,
     IdBound,
     RecordInvalid,
@@ -56,6 +57,7 @@ impl RefusalCode {
         match self {
             Self::NameInvalid => "name_invalid",
             Self::NameNotCanonical => "name_not_canonical",
+            Self::NameKindMismatch => "name_kind_mismatch",
             Self::ScopeReserved => "scope_reserved",
             Self::IdBound => "id_bound",
             Self::RecordInvalid => "record_invalid",
@@ -235,6 +237,7 @@ fn signed_numbers(v: &serde_json::Value) -> bool {
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Persona,
+    Role,
     Skill,
     Flow,
     MemoryProfile,
