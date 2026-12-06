@@ -951,6 +951,15 @@ const CONFIRMED_FOLDER_WRITES: &[&str] = &[
     workspace_approval::APPROVE,
 ];
 
+const ROUTINE_CONFIRM_OPERATIONS: &[&str] = &[
+    "agent.create",
+    "agent.rename",
+    "agent.update_tag",
+    "agent.set_labels",
+    "agent.set_avatar",
+    user_profile::SET,
+];
+
 fn requires_folder_confirmation(method: &str, params: &Value) -> bool {
     CONFIRMED_FOLDER_WRITES.contains(&method)
         || (method == "set_workspace_root"
@@ -2817,7 +2826,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(user_profile::GET, ManagementOperationKind::Query,
                     "Read the shared user profile, scoped expertise and an opaque change token (profile renderers or Direct only)."),
                 management_operation(user_profile::SET, ManagementOperationKind::Mutate,
-                    "Set or clear one shared user profile field (core or callosum; Direct requires operator confirmation)."),
+                    "Set or clear one shared user profile field. Core, callosum and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt."),
                 management_operation(
                     "resolve_remote",
                     ManagementOperationKind::Query,
@@ -3089,13 +3098,14 @@ fn manifest() -> ModuleManifest {
         requires: Vec::new(),
         must_never_reach: Vec::new(),
     }))
-    // Only folder approvals may be confirmed by the daemon without a prompt
-    // on a route from a trusted Alfonso Desktop build.
+    // The daemon may confirm folder approvals and routine agent and profile
+    // edits without prompting on a route from a trusted Alfonso Desktop build.
     .confirm_operations(Some(
         CONFIRMED_FOLDER_WRITES
             .iter()
             .copied()
             .chain(["set_workspace_root"])
+            .chain(ROUTINE_CONFIRM_OPERATIONS.iter().copied())
             .map(str::to_owned)
             .collect(),
     ))
@@ -3227,11 +3237,11 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.fleet_identity" => "List live agents with their project and workspace placement for the fleet view.",
         "agent.snapshot" => "Read every agent and name claim at one generation, to seed a copy.",
         "agent.changes" => "Read identity changes after a cursor, optionally waiting up to 25 s for the next one.",
-        "agent.create" => "Create an agent through the executive, or Direct with operator confirmation.",
-        "agent.rename" => "Rename an agent through the executive, or Direct with operator confirmation.",
-        "agent.update_tag" => "Change an agent's tag through the executive, or Direct with operator confirmation.",
-        "agent.set_labels" => "Replace an agent's labels through the executive, or Direct with operator confirmation.",
-        "agent.set_avatar" => "Set an agent's avatar through the executive, or Direct with operator confirmation.",
+        "agent.create" => "Create an agent. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
+        "agent.rename" => "Rename an agent. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
+        "agent.update_tag" => "Change an agent's tag. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
+        "agent.set_labels" => "Replace an agent's labels. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
+        "agent.set_avatar" => "Set an agent's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
         "agent.set_github_identity" => "Bind or clear an agent's GitHub identity. Accepted only from the executive.",
         "agent.dispose" => "Retire an agent; its id stays reserved. Executive or Direct with operator confirmation.",
         "agent.dispose_many" => "Retire up to 50 agents with one operator confirmation. Direct only. Already retired or merged agents are reported without writing; live agents write separate agent.dispose entries.",
@@ -5637,7 +5647,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_confirms_exactly_the_project_and_workspace_folder_operations() {
+    fn manifest_confirms_exactly_folder_operations_and_routine_agent_and_profile_edits() {
         let value = serde_json::to_value(manifest()).unwrap();
         let decoded: ModuleManifest = serde_json::from_value(value).unwrap();
         let mut operations = decoded.confirm_operations.unwrap();
@@ -5646,6 +5656,11 @@ mod tests {
             operations,
             [
                 "add_root",
+                "agent.create",
+                "agent.rename",
+                "agent.set_avatar",
+                "agent.set_labels",
+                "agent.update_tag",
                 "approve_project",
                 "approve_projects",
                 "approve_root",
@@ -5653,6 +5668,7 @@ mod tests {
                 "attach_root",
                 "register",
                 "set_workspace_root",
+                "user.set",
             ]
         );
     }

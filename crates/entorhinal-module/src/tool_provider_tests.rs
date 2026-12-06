@@ -722,25 +722,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
             .collect::<Vec<_>>()
     );
     assert!(catalog.capabilities.is_empty());
-    cortexkit_role_tool_provider::catalog::check_capability_guides(&catalog).unwrap();
-    assert_eq!(catalog.capability_guides.len(), 2);
-    for (tag, title, summary) in [
-        (
-            "entorhinal:agents.create/v1",
-            "Projects and workspaces",
-            "Ask the person to create a workspace or register a project folder.",
-        ),
-        (
-            "entorhinal:catalog.install/v1",
-            "Package installs",
-            "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
-        ),
-    ] {
-        let guide = &catalog.capability_guides[tag];
-        assert_eq!(guide.title.as_deref(), Some(title));
-        assert_eq!(guide.summary.as_deref(), Some(summary));
-        assert_eq!(guide.guide, summary);
-    }
+    assert!(catalog.capability_guides.is_empty());
     let expected_fields = [
         vec!["workspace_id", "name"],
         vec!["name", "dir", "workspace_id"],
@@ -863,6 +845,24 @@ async fn catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_r
 }
 
 #[tokio::test]
+async fn catalog_preset_only_matches_v0_1_120_on_the_wire() {
+    let f = Fixture::new();
+    let body = response_body(f.call("tool.catalog", json!({})).await);
+    let answer: CatalogAnswer = serde_json::from_slice(&body).unwrap();
+
+    // In a scratch copy of v0.1.120, instrumented
+    // catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_refuse
+    // to print the returned digest and SHA-256 of the raw tool.catalog {} reply.
+    let release_digest = "5e9ebbf881cc1adce810473635d1ed27f18ec2d289e92f588a37a6d4e78b3ad6";
+    assert_eq!(answer.catalog_digest, release_digest);
+    assert_eq!(answer.generation, release_digest);
+    assert_eq!(
+        entorhinal_catalog::sha256_hex(&body),
+        "0a48b4357ff16e48cbf7af632c001cee91e2f4bc3fc3d7564361a9c75c0ea215"
+    );
+}
+
+#[tokio::test]
 async fn catalog_selectors_match_contract_vectors() {
     let f = Fixture::new();
     let full = tool_result(f.call("tool.catalog", json!({})).await);
@@ -901,16 +901,8 @@ async fn catalog_selectors_match_contract_vectors() {
             })
             .collect();
         assert_eq!(selected["tools"], json!(expected_tools), "{params}");
+        assert!(selected.get("capability_guides").is_none(), "{params}");
         let answer: CatalogAnswer = serde_json::from_value(selected.clone()).unwrap();
-        cortexkit_role_tool_provider::catalog::check_capability_guides(&answer).unwrap();
-        if names.is_empty() {
-            assert!(selected.get("capability_guides").is_none());
-        } else if !names.contains(&register) {
-            assert_eq!(answer.capability_guides.len(), 1);
-            assert!(answer
-                .capability_guides
-                .contains_key("entorhinal:catalog.install/v1"));
-        }
         assert_ne!(selected["catalog_digest"], full["catalog_digest"]);
         let same_tools_request = if names.is_empty() {
             json!({"params":{"tools":[register], "direct":[]}})

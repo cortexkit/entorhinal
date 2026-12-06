@@ -9,7 +9,7 @@ use cortexkit_role_tool_provider::{
     call::{check_call, ToolCallRequest},
     catalog::{
         check_direct_param, composition_digest, schema_digest, select_direct, select_tools,
-        CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
+        CatalogAnswer, CatalogRequest, CatalogTool, Reply,
     },
     describe::{Major, RoleDescribe},
     errors, ops,
@@ -18,7 +18,6 @@ use cortexkit_role_tool_provider::{
 };
 use entorhinal_core::agent::AgentRow;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 use subc_client_rs::HandlerOutcome;
 use subc_protocol::{
     manifest::{Concurrency, ExecutionMode, ProviderRole, Tool},
@@ -149,7 +148,11 @@ fn role_describe(arguments: &Map<String, Value>) -> Result<Value, HandlerError> 
     .expect("role description serializes"))
 }
 
-fn capability_guides(tools: &[CatalogTool]) -> BTreeMap<String, CapabilityGuide> {
+// Wait until catalog readers accept tool-provider 0.15.29's
+// CapabilityGuide::titled entries, which have a title and summary but no guide
+// text. Then emit the entries only for requests with params.tools.
+#[allow(dead_code)]
+fn capability_guides() -> [(&'static str, &'static str, &'static str); 2] {
     [
         (
             ASSISTANT_CAPABILITY_TAG,
@@ -162,19 +165,6 @@ fn capability_guides(tools: &[CatalogTool]) -> BTreeMap<String, CapabilityGuide>
             "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
         ),
     ]
-    .into_iter()
-    .filter(|(tag, _, _)| {
-        tools
-            .iter()
-            .any(|tool| tool.capabilities.iter().any(|capability| capability == tag))
-    })
-    .map(|(tag, title, summary)| {
-        let mut guide = CapabilityGuide::new(summary);
-        guide.title = Some(title.into());
-        guide.summary = Some(summary.into());
-        (tag.into(), guide)
-    })
-    .collect()
 }
 
 fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
@@ -208,7 +198,6 @@ fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
     check_direct_param(&request.params).map_err(provider_error)?;
     let direct = select_direct(&request.params, &selected).map_err(provider_error)?;
     let mut answer = CatalogAnswer::new("", "").with_tools(direct.into_iter().cloned().collect());
-    answer.capability_guides = capability_guides(&answer.tools);
     if let Some(composition) = request.composition {
         answer.composition_digest = Some(
             composition_digest(&Value::Object(composition))

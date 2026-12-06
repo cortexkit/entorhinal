@@ -295,6 +295,15 @@ impl crate::agent_ops::OperatorConfirmer for OutsideChange {
             .unwrap();
         Ok(())
     }
+
+    async fn confirm_operation(
+        &self,
+        _: &str,
+        _: RouteKey,
+        operation: &str,
+    ) -> Result<(), crate::agent_ops::OperatorConfirmError> {
+        panic!("setting a project pack must use plain confirmation, got {operation}");
+    }
 }
 
 #[tokio::test]

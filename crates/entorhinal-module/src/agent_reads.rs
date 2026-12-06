@@ -2032,7 +2032,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             avatar["description"],
-            "Set an agent's avatar through the executive, or Direct with operator confirmation."
+            "Set an agent's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt."
         );
         assert_eq!(
             manifest["capabilities"]["provides"],

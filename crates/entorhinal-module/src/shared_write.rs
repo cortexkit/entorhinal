@@ -1444,7 +1444,7 @@ mod tests {
                 assert_eq!((request.route_channel, request.route_epoch), DIRECT);
                 assert_eq!(
                     (request.kind.as_ref(), request.operation.as_deref()),
-                    (None, None)
+                    (Some(&OperatorConfirmKind::Operation), Some("agent.create"))
                 );
                 *corr
             }
@@ -1506,6 +1506,52 @@ mod tests {
                 assert!(serde_json::to_string(&f.store().agent_snapshot().unwrap())
                     .unwrap()
                     .contains(&agent));
+            }
+
+            #[tokio::test]
+            async fn routine_edits_confirm_by_name_but_agent_dispose_uses_plain_confirmation() {
+                let mut f = Fixture::new("served-routine-confirms");
+                let (mut module, route, served) =
+                    start(&mut f, std::iter::repeat_n(OperatorAnswer::Confirmed, 8)).await;
+                let reply = create(&mut module, route).await;
+                assert_eq!(reply.header.ty, FrameType::Response);
+                let agent = id(&reply.body);
+                one_confirm(&module);
+
+                let profile = (
+                    "user.set",
+                    json!({"field":"name","value":"Mira","request_key":"set-user-name"}),
+                );
+                for (prior, (method, params)) in
+                    (1..).zip(methods(&agent).into_iter().chain([profile]))
+                {
+                    let reply = call(&mut module, route, method, params).await;
+                    assert_eq!(
+                        reply.header.ty,
+                        FrameType::Response,
+                        "{method}: {}",
+                        String::from_utf8_lossy(&reply.body)
+                    );
+                    let requests: Vec<_> = module.confirm_requests().skip(prior).collect();
+                    assert_eq!(requests.len(), 1, "{method}: {requests:?}");
+                    let (_, request) = &requests[0];
+                    let expected = if method == "agent.dispose" {
+                        (None, None)
+                    } else {
+                        (Some(&OperatorConfirmKind::Operation), Some(method))
+                    };
+                    assert_eq!(
+                        (request.kind.as_ref(), request.operation.as_deref()),
+                        expected,
+                        "{method}"
+                    );
+                    assert_eq!(
+                        (request.route_channel, request.route_epoch),
+                        DIRECT,
+                        "{method}"
+                    );
+                }
+                finish(&mut module, &served).await;
             }
 
             #[tokio::test]
@@ -2659,7 +2705,9 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
-                let confirm = if requires_folder_confirmation(&request.method, &request.params) {
+                let confirm = if ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
+                    || requires_folder_confirmation(&request.method, &request.params)
+                {
                     self.operator_confirmer.confirm_operation(
                         checked.summary(),
                         key,

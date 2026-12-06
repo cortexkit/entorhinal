@@ -371,7 +371,7 @@ Test: `projects_enumerate_control_op_matches_routed_enumerate`.
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
 | `user.get` | query | Direct, `reserved:prefrontal`, `reserved:callosum` | Read the fleet profile, all scoped expertise, and optionally a project's effective expertise. |
-| `user.set` | mutate | Core and callosum without a prompt; Direct with operator confirmation | Set or clear one field, idempotently by request key. |
+| `user.set` | mutate | Core, callosum and trusted Alfonso Desktop without a prompt; terminal and agent shells with operator confirmation | Set or clear one field, idempotently by request key. |
 
 Both operations refuse flows and all other principals with `caller_forbidden`;
 request fields cannot grant access. Callosum excludes `user.set` from its simulator
@@ -417,9 +417,9 @@ same body returns the original reply; another body refuses `request_key_reused`.
 A no-op leaves the token unchanged. Bad shapes, unknown fields or global-field
 scopes refuse `invalid_request`; bad values refuse `invalid_value`.
 
-Direct writes validate before prompting, hold no store/writer lock during
-confirmation, then revalidate and apply. The summary names the field, exact
-scope and new value or `clear`; summaries over 200 characters refuse
+Direct writes validate before asking the daemon to confirm, hold no store/writer
+lock during confirmation, then revalidate and apply. The summary names the field,
+exact scope and new value or `clear`; summaries over 200 characters refuse
 `operator_summary_too_long`, never truncate. The usual operator confirmation
 refusals apply. Longer values can be relayed
 through core or callosum.
@@ -460,12 +460,14 @@ Agent identity begins in the executive and is imported once
 refuses `authority_not_cut_over`, before any prompt. After that:
 
 - `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels`,
-  `agent.set_avatar` and `agent.dispose` are admitted from the executive without
-  a prompt, or from Direct after Touch ID. A Direct write that would fail anyway
-  is refused before the prompt. The avatar prompt reads `Change the avatar of
-  "<name>" to <type>?` and uses the agent ID if the name does not fit. If the
-  agent changes while the prompt is open, the write refuses with
-  `operator_approval_stale`; try again.
+  and `agent.set_avatar` are admitted from the executive and trusted Alfonso
+  Desktop without a prompt. The terminal (`ck`) and agent shells still prompt.
+  A Direct write that would fail anyway is refused before confirmation. The avatar
+  prompt reads `Change the avatar of "<name>" to <type>?` and uses the agent ID if
+  the name does not fit. If the agent changes while the prompt is open, the write
+  refuses with `operator_approval_stale`; try again.
+- `agent.dispose` is admitted from the executive without a prompt, or from
+  Direct with operator confirmation, including on trusted Alfonso Desktop.
 - `agent.set_github_identity`, `agent.merge` and `agent.import` are admitted
   from the executive only. Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.

@@ -80,13 +80,13 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `set_workspace_root`, `approve_workspace_root` | Same as project folder approval; clearing a workspace root does not require confirmation |
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |
 | Other project and workspace writes, including `attach_derived_parent` | Generally `Direct` (the `ck` commands) or `reserved:prefrontal`; see [the module surface](docs/module-surface.md#projects) for exceptions |
-| Agent identity writes | `reserved:prefrontal`, or `Direct` after an operator presence prompt |
+| Agent identity writes | `reserved:prefrontal`, or `Direct` where admitted. Trusted Alfonso Desktop skips the prompt for `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and `agent.set_avatar`; `ck` and agent shells still prompt, as does retirement from any `Direct` route. |
 | Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes) | `Direct`, most after a presence prompt |
 | `agent.move` | `Direct` after a presence prompt, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
 | `agent.register_session` | the provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved from the daemon per route and cached |
 | `agent.end_session`, `agent.set_session_network` | the provider of `agent-orchestrator/v1` |
 | `user.get` | `reserved:prefrontal`, `reserved:callosum` or `Direct` |
-| `user.set` | `reserved:prefrontal`, `reserved:callosum`, or `Direct` after a presence prompt |
+| `user.set` | `reserved:prefrontal`, `reserved:callosum`, or `Direct`; trusted Alfonso Desktop skips the prompt, while `ck` and agent shells still prompt |
 | `permissions.list`, `permissions.revoke` | `Direct` or `reserved:cingulate` |
 | `agent.audit_list` | `Direct` or `reserved:callosum` |
 | `catalog.read_blob` | a module that declares a catalog consumer capability |
@@ -101,7 +101,7 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 
 **A shared write** (sharing enabled) goes through `shared_write.rs`. The writer records the attempt and appends at the expected hub head. It applies only after the append is confirmed directly or settled from the log.
 
-**An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. The module asks the daemon to confirm with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what was approved. For the named folder operations above, the daemon can confirm without a prompt on a route it opened for a trusted Alfonso Desktop build. Other confirmations still prompt. One confirmation can be outstanding at a time.
+**An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. The module asks the daemon to confirm with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what was approved. For the named folder operations and routine agent and profile edits above, the daemon can confirm without a prompt on a route it opened for a trusted Alfonso Desktop build. Other confirmations still prompt. One confirmation can be outstanding at a time.
 
 **An agent tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp (the agent id and role the daemon attests for the route), not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
 
@@ -135,7 +135,7 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 3. **The journal is the truth for derived tables.** Anything `rebuild` would reproduce is written through a journal row carrying the exact values. Even a machine-local change that clears derived state is recorded as a journal op (`store.adopt`), so the journal alone still reproduces every derived table.
 4. **Paths and authority never travel.** Only the shared tables go to the identity log. Root paths, approvals, standing grants and catalog trust stay on their machine, and nothing received from another machine authorizes a write here.
 5. **Core decodes strictly.** prefrontal refuses an unknown identity op in `agent.changes` and an unknown `via` on `resolve`. Before entorhinal emits a new value core reads, core must already accept it, tested against a sample entorhinal publishes under `test-vectors/`. Release 0.1.28 broke every worker launch by emitting `via: "worktree"` too early.
-6. **`Direct` is not the operator.** Every local process connects as `Direct`, agent shells included. Agent identity writes, profile writes and operator-only actions from `Direct` therefore need a presence prompt, and refuse `operator_presence_unavailable` where the computer can't show one (for example Linux without the polkit action `ck setup` installs).
+6. **`Direct` is not the operator.** Every local process connects as `Direct`, agent shells included. Operator-confirmed writes need a presence prompt unless the daemon opened the route for trusted Alfonso Desktop and the operation permits confirmation without a prompt. When a prompt is needed but the computer can't show one (for example Linux without the polkit action `ck setup` installs), the write refuses with `operator_presence_unavailable`.
 7. **A store from another machine is read-only.** The store records the daemon's machine id at first start. A store restored onto a different machine refuses every write (`store_from_another_machine`) and starts no background task acting as this machine until the operator adopts it with `ck projects adopt-store`.
 8. **Identity is not residence.** The identity log does not grant residence. Agent residence comes from its verified claim; role possession also needs a live lease notice. With sharing `disabled`, every live agent reads as unclaimed at epoch 0.
 9. **Session liveness is volatile.** It lives in memory and trusts only a live bucket watch with a finished initial replay and a valid `_reconciled` marker. Until all three hold, session keys answer `unknown`. Moves treat `unknown` as busy. Only an observed DEL in an authoritative mirror may queue an end stamp, never absence alone.
