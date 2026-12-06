@@ -190,7 +190,7 @@ pub(super) fn face_rows(verbs: &[Verb]) -> String {
 }
 
 pub(super) fn catalog_usage(include_publish: bool) -> String {
-    let [registry, seed, publisher, publish] = CATALOG;
+    let [registry, seed, publisher, publish, publish_release] = CATALOG;
     let mut out = "ck packages — machine-local package registries\n\nusage: ck packages registry <verb> [--subc <connection file>] [--json]\n\n".to_owned();
     out.push_str(&face_rows(registry.children));
     out.push_str("\nRegistry writes require operator confirmation. Repin retains earlier keys; remove clears mappings and held state.\n\n");
@@ -200,6 +200,7 @@ pub(super) fn catalog_usage(include_publish: bool) -> String {
     if include_publish {
         out.push('\n');
         publish.face_rows(&mut out, "ck packages ");
+        publish_release.face_rows(&mut out, "ck packages ");
     }
     out
 }
@@ -334,7 +335,7 @@ pub(super) const ROLES: &[Verb] = &[
     ),
 ];
 
-pub(super) const CATALOG: &[Verb; 4] = &[
+pub(super) const CATALOG: &[Verb; 5] = &[
     group("registry", "manage the machine's package registries", &[
         verb("add", "<url> (--scope <@scope>... | --default) --key-id <id> --public-key <64 hex>", "", "add a registry and pin its key after operator confirmation"),
         verb("repin", "<url> --key-id <id> --public-key <64 hex> [--valid-from <RFC 3339 Z>]", "", "pin a new registry key after operator confirmation, retaining earlier keys"),
@@ -346,4 +347,5 @@ pub(super) const CATALOG: &[Verb; 4] = &[
         verb("trust", "<fingerprint> --agent <agent_id>", "\n\n", "Publisher trust grants install only, using authenticated pins. It refuses manifest_unavailable until the pin source is supplied."),
     ]),
     verb("publish", "<package dir> --registry <url> --scope <scope>", "", "publish a package to a registry after operator confirmation").without_json(),
+    verb("publish-release", "<release-dir> --registry <url> --scope <scope>", "", "preview a release and publish its packages with one operator confirmation").without_json(),
 ];

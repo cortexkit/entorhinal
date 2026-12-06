@@ -1,0 +1,27 @@
+[
+{
+  "result": {
+    "packages": [
+      {
+        "archive_sha256": "2f4680843c65c9819dd7d09b8efa0a8627ef8c048277a247d03f0816b6d287f4",
+        "kind": "skill",
+        "name": "@example/skill-alpha",
+        "version": "1.0.0"
+      },
+      {
+        "archive_sha256": "2c55cca2805f19ca1a0427e9ff5863853eacbbe96e31b932f030854444f92837",
+        "kind": "skill",
+        "name": "@example/skill-bravo",
+        "version": "1.0.0"
+      },
+      {
+        "archive_sha256": "8b6c354fe67de43c604bbe327598cfe9deecdcf6cdc47c2e4c076bfde73adb91",
+        "kind": "skill",
+        "name": "@example/skill-zulu",
+        "version": "1.0.0"
+      }
+    ],
+    "release_digest": "e328bd7456a462f1f4bc3117e34e901c6cd3324f7b99967fb730829e07ae454d"
+  }
+}
+]

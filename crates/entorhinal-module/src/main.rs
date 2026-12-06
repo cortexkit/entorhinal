@@ -869,6 +869,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_ops::REMOVE,
     catalog_ops::PUBLISHER_TRUST,
     catalog_publish::PUBLISH,
+    catalog_publish::PUBLISH_RELEASE,
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
     "remove_root",
@@ -1010,7 +1011,12 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || hub_move::WRITES.contains(&method)
         || hub_join::WRITES.contains(&method)
         || catalog_ops::WRITES.contains(&method)
-        || method == catalog_publish::PUBLISH
+        || matches!(
+            method,
+            catalog_publish::PUBLISH
+                | catalog_publish::PREVIEW_RELEASE
+                | catalog_publish::PUBLISH_RELEASE
+        )
         || method == catalog_seed::SEED
         || matches!(method, project_pack::PREVIEW_SEED | project_pack::SEED)
     {
@@ -1301,6 +1307,12 @@ impl ProjectsHandler {
             user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
         permissions::admit(method, admission.principal.as_ref())?;
+        if method == catalog_publish::PREVIEW_RELEASE && admission.flow_id.is_some() {
+            return Err(HandlerError::new(
+                "flow_scope_not_admitted",
+                "catalog.preview_release is not accepted on a flow-scoped route",
+            ));
+        }
         refuse_flow_write(method, admission.flow_id.as_deref())?;
         authorize_write(method, admission.principal.as_ref())?;
         if self
@@ -1848,6 +1860,15 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_publish::PREVIEW_RELEASE {
+            return match self
+                .catalog_preview_release(request.params, key, received)
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == project_pack::PREVIEW {
             return match self
                 .preview_project_pack(request.params, key, received)
@@ -1871,6 +1892,9 @@ impl ProjectsHandler {
             self.seed_kinds(request.params, key, received).await
         } else if request.method == catalog_publish::PUBLISH {
             self.catalog_publish(request.params, key, received).await
+        } else if request.method == catalog_publish::PUBLISH_RELEASE {
+            self.catalog_publish_release(request.params, key, received)
+                .await
         } else if request.method == catalog_seed::SEED {
             self.catalog_seed(request.params, key, received).await
         } else if request.method == catalog_ops::PUBLISHER_TRUST {
@@ -2072,10 +2096,12 @@ impl ProjectsHandler {
             | catalog_ops::REMOVE
             | catalog_ops::PUBLISHER_TRUST
             | catalog_publish::PUBLISH
+            | catalog_publish::PREVIEW_RELEASE
+            | catalog_publish::PUBLISH_RELEASE
             | catalog_seed::SEED
             | catalog_ops::READ_BLOB => Err(HandlerError::new(
                 "served_path_required",
-                "catalog writes and blob reads require the asynchronous served path",
+                "catalog writes, release preview and blob reads require the asynchronous served path",
             )),
             "identity_log.status" => self.identity_log_status(),
             fleet_epoch_current::METHOD => self.fleet_epoch_current(request.params),
@@ -2826,6 +2852,8 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Core-only acknowledgement that a ready package generation was rendered at a session boundary."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
+                management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check the package folders in a local release, returning a sorted package list and its digest (Direct only)."),
+                management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm publication of a previewed release with one presence prompt, then sign and upload its packages and report each outcome (Direct only)."),
                 management_operation(catalog_seed::SEED, ManagementOperationKind::Mutate, "Verify an offline starter bundle and seed content and initial status only (Direct only, no confirmation)."),
                 management_operation(
                     "resolve",
@@ -3973,6 +4001,7 @@ mod tests {
                 || *method == "placement.backfill"
                 || catalog_ops::WRITES.contains(method)
                 || *method == catalog_publish::PUBLISH
+                || *method == catalog_publish::PUBLISH_RELEASE
                 || *method == catalog_seed::SEED
                 || *method == project_pack::SEED
             {

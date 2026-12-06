@@ -1,14 +1,36 @@
 //! Publish uses the read client's admission, TLS, redirect and response limits.
 use super::*;
-use crate::catalog_publish::{PublishReply, Signed};
+use crate::catalog_publish::{Publication, PublishReply, Signed};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
 impl RegistryClient {
+    pub(crate) async fn publish_name_exists(&self, name: &str) -> Option<bool> {
+        let mapped = entorhinal_catalog::names::map_name(name).ok()?;
+        let bytes = match self
+            .fetch_json(&format!("v1/packages/{}/{}", mapped.scope, mapped.name))
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(NetworkError::Failed(e))
+                if e.code == "registry_http_error"
+                    && e.message == format!("HTTP {}", reqwest::StatusCode::NOT_FOUND) =>
+            {
+                return Some(false);
+            }
+            Err(_) => return None,
+        };
+        let reply =
+            entorhinal_catalog::jcs::parse_signed(std::str::from_utf8(&bytes).ok()?).ok()?;
+        let versions = reply.get("versions")?.as_array()?;
+        (reply["name"] == name && versions.iter().all(|v| v["version"].is_string()))
+            .then_some(!versions.is_empty())
+    }
+
     pub(crate) async fn publish(
         &self,
         signed: &Signed,
         archive: &[u8],
-    ) -> Result<PublishReply, NetworkError> {
+    ) -> Result<(PublishReply, Publication), NetworkError> {
         tokio::time::timeout(self.limits.archive_timeout, self.upload(signed, archive))
             .await
             .map_err(|_| {
@@ -19,7 +41,11 @@ impl RegistryClient {
             })?
     }
 
-    async fn upload(&self, signed: &Signed, archive: &[u8]) -> Result<PublishReply, NetworkError> {
+    async fn upload(
+        &self,
+        signed: &Signed,
+        archive: &[u8],
+    ) -> Result<(PublishReply, Publication), NetworkError> {
         let mapped = entorhinal_catalog::names::map_name(&signed.record.name)
             .map_err(|e| NetworkError::new(e.code.as_str(), "invalid publish name"))?;
         let mut base = self.registry.clone();
@@ -83,6 +109,15 @@ impl RegistryClient {
             if !matches!(status.as_u16(), 200 | 201) {
                 let value = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
                 let error = value.as_ref().and_then(|v| v.get("error"));
+                if status.as_u16() == 400
+                    && error.and_then(|e| e.as_str()) == Some("name_kind_mismatch")
+                {
+                    return Err(NetworkError::Failed(crate::catalog_blob::CatalogError {
+                        code: "name_kind_mismatch",
+                        message: "package name does not start with its kind prefix".into(),
+                        detail: Some(serde_json::json!({"field": "name"})),
+                    }));
+                }
                 let code = error.and_then(|e| e.get("code")).and_then(|c| c.as_str());
                 if status.as_u16() == 503 && code == Some("publish_unavailable") {
                     return Err(NetworkError::Retryable {
@@ -102,6 +137,7 @@ impl RegistryClient {
                     Some("record_invalid") => "record_invalid",
                     Some("name_invalid") => "name_invalid",
                     Some("name_not_canonical") => "name_not_canonical",
+                    Some("name_kind_mismatch") => "name_kind_mismatch",
                     Some("record_mismatch") => "record_mismatch",
                     Some("archive_invalid") => "archive_invalid",
                     Some("manifest_invalid") => "manifest_invalid",
@@ -145,7 +181,12 @@ impl RegistryClient {
                     "publish outcome unknown: registry reply does not bind to request",
                 ));
             }
-            return Ok(reply);
+            let publication = if status == reqwest::StatusCode::CREATED {
+                Publication::Published
+            } else {
+                Publication::AlreadyPublished
+            };
+            return Ok((reply, publication));
         }
         Err(NetworkError::new(
             "registry_redirect_limit",

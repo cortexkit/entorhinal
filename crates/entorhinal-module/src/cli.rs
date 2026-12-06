@@ -706,29 +706,8 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
                 json!({"bundle_file": cli_path(&command.args[0], cwd, true)?}),
             ));
         }
-        if command.verb == "publish" {
-            if command.args.len() != 5 {
-                return Err("publish needs <package dir> --registry <url> --scope <scope>".into());
-            }
-            let mut registry = None;
-            let mut scope = None;
-            for pair in command.args[1..].as_chunks::<2>().0 {
-                match pair[0].as_str() {
-                    "--registry" if registry.is_none() => registry = Some(pair[1].clone()),
-                    "--scope" if scope.is_none() => scope = Some(pair[1].clone()),
-                    _ => {
-                        return Err("publish accepts only --registry and --scope, once each".into())
-                    }
-                }
-            }
-            return Ok((
-                super::catalog_publish::PUBLISH.into(),
-                json!({
-                    "package_dir": cli_path(&command.args[0], cwd, true)?,
-                    "registry": registry.ok_or("publish needs --registry")?,
-                    "scope": scope.ok_or("publish needs --scope")?,
-                }),
-            ));
+        if matches!(command.verb.as_str(), "publish" | "publish-release") {
+            return catalog::build_publish(command, cwd);
         }
         return catalog::build(command);
     }
@@ -2072,6 +2051,15 @@ fn call(
             .await
         } else if method == super::project_kind::SEED {
             execute_kind_seed(
+                &ConsumerCaller {
+                    consumer: &consumer,
+                },
+                params,
+                &mut std::io::stderr(),
+            )
+            .await
+        } else if method == super::catalog_publish::PUBLISH_RELEASE {
+            catalog::execute_release(
                 &ConsumerCaller {
                     consumer: &consumer,
                 },

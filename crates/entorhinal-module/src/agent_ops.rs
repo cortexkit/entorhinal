@@ -1653,6 +1653,7 @@ pub(crate) mod tests {
                         || crate::catalog_ops::WRITES
                             .iter()
                             .chain(std::iter::once(&crate::catalog_publish::PUBLISH))
+                            .chain(std::iter::once(&crate::catalog_publish::PUBLISH_RELEASE))
                             .chain(std::iter::once(&crate::catalog_seed::SEED))
                             .any(|candidate| candidate == method);
                     if operator_confirmed && principal == Some(Principal::Direct) {

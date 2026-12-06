@@ -9,7 +9,7 @@ pub(super) fn path(folder: &Path, registry: &str, scope: &str, archive_sha256: &
         .join("publishes")
         .join(format!("{}.json", catalog::sha256_hex(&identity)))
 }
-pub(super) fn load(path: &Path) -> Result<Option<Signed>, HandlerError> {
+pub(super) fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, HandlerError> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -27,7 +27,7 @@ pub(super) fn load(path: &Path) -> Result<Option<Signed>, HandlerError> {
         .map(Some)
         .map_err(|e| error("record_invalid", e.to_string()))
 }
-pub(super) fn save(path: &Path, signed: &Signed) -> Result<(), HandlerError> {
+pub(super) fn save(path: &Path, value: &impl Serialize) -> Result<(), HandlerError> {
     let folder = path
         .parent()
         .ok_or_else(|| storage("missing publish folder"))?;
@@ -41,7 +41,7 @@ pub(super) fn save(path: &Path, signed: &Signed) -> Result<(), HandlerError> {
             .create_new(true)
             .open(&temp)
             .map_err(storage)?;
-        file.write_all(&serde_json::to_vec(signed).map_err(storage)?)
+        file.write_all(&serde_json::to_vec(value).map_err(storage)?)
             .map_err(storage)?;
         file.sync_all().map_err(storage)?;
         std::fs::rename(&temp, path).map_err(storage)?;
