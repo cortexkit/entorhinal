@@ -39,6 +39,8 @@ struct FakeVault {
     attempts: AtomicUsize,
     audited: Mutex<Vec<Vec<u8>>>,
     errors: AtomicUsize,
+    pause_after_first: std::sync::atomic::AtomicBool,
+    paused: tokio::sync::Notify,
     bad_signature: bool,
     bad_id: bool,
 }
@@ -54,6 +56,8 @@ impl FakeVault {
             attempts: AtomicUsize::new(0),
             audited: Mutex::new(vec![]),
             errors: AtomicUsize::new(0),
+            pause_after_first: std::sync::atomic::AtomicBool::new(false),
+            paused: tokio::sync::Notify::new(),
             bad_signature: false,
             bad_id: false,
         }
@@ -103,6 +107,12 @@ impl CredentialGetTarget for FakeVault {
                     CredentialErrorClass::Permanent,
                     "payload exceeds 1 MiB",
                 ));
+            }
+            if self.attempts.load(Ordering::SeqCst) == 1
+                && self.pause_after_first.swap(false, Ordering::SeqCst)
+            {
+                self.paused.notify_one();
+                std::future::pending::<()>().await;
             }
             self.attempts.fetch_add(1, Ordering::SeqCst);
             if self
@@ -213,7 +223,10 @@ impl Fixture {
         assert_eq!(self.vault.attempts.load(Ordering::SeqCst), 0);
     }
     async fn registry(&mut self, responses: Vec<Response>) -> Registry {
-        let registry = Registry::new(responses).await;
+        self.registry_with_lookup(responses, Lookup::Existing).await
+    }
+    async fn registry_with_lookup(&mut self, responses: Vec<Response>, lookup: Lookup) -> Registry {
+        let registry = Registry::with_lookup(responses, lookup).await;
         self.handler.catalog_publish.client =
             Some(Arc::new(crate::catalog_network::RegistryClient::loopback(
                 &registry.url,
@@ -232,6 +245,7 @@ impl Drop for Fixture {
 #[derive(Clone)]
 enum Response {
     Success,
+    AlreadyPublished,
     Unavailable,
     Lost,
     VersionTaken,
@@ -240,6 +254,12 @@ enum Response {
     WrongReply,
     Redirect(String),
     Refused(String),
+}
+#[derive(Clone, Copy)]
+enum Lookup {
+    Existing,
+    Missing,
+    Unavailable,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Upload {
@@ -252,19 +272,50 @@ struct Upload {
 struct Registry {
     url: String,
     uploads: Arc<Mutex<Vec<Upload>>>,
+    lookups: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Registry {
     async fn new(responses: Vec<Response>) -> Self {
+        Self::with_lookup(responses, Lookup::Existing).await
+    }
+    async fn with_lookup(responses: Vec<Response>, lookup: Lookup) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let uploads = Arc::new(Mutex::new(vec![]));
         let seen = uploads.clone();
+        let lookups = Arc::new(Mutex::new(vec![]));
+        let looked_up = lookups.clone();
         let task = tokio::spawn(async move {
-            for response in responses {
+            let mut responses = responses.into_iter();
+            loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let upload = read_upload(&mut socket).await;
+                let header = read_headers(&mut socket).await;
+                let request = header.lines().next().unwrap();
+                if let Some(path) = request
+                    .strip_prefix("GET ")
+                    .and_then(|r| r.split_once(' '))
+                    .map(|(path, _)| path)
+                {
+                    looked_up.lock().unwrap().push(path.into());
+                    let name = format!("@{}", path.split_once("/v1/packages/").unwrap().1);
+                    let (status, body) = match lookup {
+                        Lookup::Existing => (
+                            200,
+                            json!({"name":name,"versions":[{"version":"0.9.0"}]}).to_string(),
+                        ),
+                        Lookup::Missing => (404, "{}".into()),
+                        Lookup::Unavailable => (503, "{}".into()),
+                    };
+                    write_reply(&mut socket, status, "", &body).await;
+                    continue;
+                }
+                let upload = read_upload(&mut socket, &header).await;
                 seen.lock().unwrap().push(upload.clone());
+                let Some(response) = responses.next() else {
+                    write_reply(&mut socket, 500, "", "unexpected upload").await;
+                    continue;
+                };
                 let (status, headers, body) = match response {
                     Response::Lost => continue,
                     Response::Unavailable => (503, "Retry-After: 0\r\n".into(), json!({"error":{"code":"publish_unavailable", "message":"busy", "detail":{}}}).to_string()),
@@ -285,11 +336,17 @@ impl Registry {
                         body,
                     ),
                     Response::Success => (201, "".into(), success(&upload).to_string()),
+                    Response::AlreadyPublished => (200, "".into(), success(&upload).to_string()),
                 };
-                socket.write_all(format!("HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                write_reply(&mut socket, status, &headers, &body).await;
             }
         });
-        Self { url, uploads, task }
+        Self {
+            url,
+            uploads,
+            lookups,
+            task,
+        }
     }
 }
 impl Drop for Registry {
@@ -297,17 +354,23 @@ impl Drop for Registry {
         self.task.abort();
     }
 }
-async fn read_upload(socket: &mut TcpStream) -> Upload {
+async fn write_reply(socket: &mut TcpStream, status: u16, headers: &str, body: &str) {
+    socket.write_all(format!("HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}", body.len()).as_bytes()).await.unwrap();
+}
+
+async fn read_headers(socket: &mut TcpStream) -> String {
     let mut bytes = vec![];
-    let end = loop {
+    loop {
         let mut byte = [0];
         socket.read_exact(&mut byte).await.unwrap();
         bytes.push(byte[0]);
         if bytes.ends_with(b"\r\n\r\n") {
-            break bytes.len();
+            return String::from_utf8(bytes).unwrap();
         }
-    };
-    let header = String::from_utf8(bytes[..end].to_vec()).unwrap();
+    }
+}
+
+async fn read_upload(socket: &mut TcpStream, header: &str) -> Upload {
     let field = |name: &str| {
         header
             .lines()
@@ -327,6 +390,9 @@ async fn read_upload(socket: &mut TcpStream) -> Upload {
         body,
     }
 }
+
+#[path = "release_tests.rs"]
+mod release_tests;
 fn success(upload: &Upload) -> Value {
     let record: Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&upload.record).unwrap()).unwrap();
@@ -394,11 +460,12 @@ async fn publish_vectors_exact_vault_bytes() {
             .decode(v["packages"][package]["archive_base64"].as_str().unwrap())
             .unwrap();
         let checked = catalog::publish::check(&archive, "@example").unwrap();
+        let path = storage::path(&f.root, REGISTRY, "@example", &checked.archive_sha256);
+        let cached = storage::load(&path).unwrap();
         let signed = prepare(
             f.vault.resolver().as_ref(),
-            &f.root,
-            REGISTRY,
-            "@example",
+            path,
+            cached,
             &checked,
             &f.handler.catalog_sql,
         )
@@ -692,7 +759,7 @@ async fn publish_cached_tamper_refused() {
         "@example",
         &catalog::sha256_hex(pack::pack(&f.package).unwrap()),
     );
-    let mut signed = storage::load(&path).unwrap().unwrap();
+    let mut signed: Signed = storage::load(&path).unwrap().unwrap();
     signed.record.archive_sha256 = "00".repeat(32);
     storage::save(&path, &signed).unwrap();
     assert_eq!(f.call().await.unwrap_err().code, "signature_invalid");

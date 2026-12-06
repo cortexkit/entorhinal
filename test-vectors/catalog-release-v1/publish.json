@@ -1,0 +1,47 @@
+[
+{
+  "result": {
+    "packages": [
+      {
+        "name": "@example/skill-alpha",
+        "status": "published",
+        "version": "1.0.0"
+      },
+      {
+        "code": "storage_limit",
+        "field": "archive",
+        "message": "registry storage limit; repeat the identical publish to retry",
+        "name": "@example/skill-bravo",
+        "status": "refused",
+        "version": "1.0.0"
+      },
+      {
+        "name": "@example/skill-zulu",
+        "status": "already_published",
+        "version": "1.0.0"
+      }
+    ]
+  }
+},
+{
+  "result": {
+    "packages": [
+      {
+        "name": "@example/skill-alpha",
+        "status": "published",
+        "version": "1.0.0"
+      },
+      {
+        "name": "@example/skill-bravo",
+        "status": "published",
+        "version": "1.0.0"
+      },
+      {
+        "name": "@example/skill-zulu",
+        "status": "already_published",
+        "version": "1.0.0"
+      }
+    ]
+  }
+}
+]

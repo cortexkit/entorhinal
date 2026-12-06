@@ -134,8 +134,8 @@ applies these checks, in order, before decoding a request
 3. **Write rule.** By group, as the tables below say. A route with no recorded
    principal never passes a write rule.
 
-Except for the permission and user-profile queries, queries are open to every caller,
-including flow-scoped and unverified routes.
+Except for the permission and user-profile queries and `catalog.preview_release`,
+queries are open to every caller, including flow-scoped and unverified routes.
 
 When a mutation needs operator confirmation, the daemon normally shows a prompt
 naming the exact change. The folder operations below skip the prompt on a
@@ -166,6 +166,13 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 `the_handler_refuses_a_write_on_a_bound_flow_route`,
 `every_declared_mutation_is_write_checked`,
 `route_closure_wins_ready_prompt_and_lock_and_admission_slot_gap`.
+
+## Catalog releases
+
+| Operation | Mode | Admission and result |
+|---|---|---|
+| `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct only. Checks the immediate package directories and returns the package list and its `release_digest`. |
+| `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Unscoped Direct only. Requires one presence approval for a new request with a matching digest, then returns an outcome for each package. |
 
 ## Projects
 

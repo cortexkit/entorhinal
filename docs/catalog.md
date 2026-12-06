@@ -25,6 +25,7 @@ ck packages registry list [--json]
 ck packages registry remove https://registry.example
 ck packages publisher trust <fingerprint> --agent <agent_id>
 ck packages publish <package dir> --registry <url> --scope <scope>
+ck packages publish-release <release dir> --registry <url> --scope <scope>
 ```
 
 The CortexKit registry at `https://catalog.cortexkit.io` is built in: startup
@@ -98,6 +99,11 @@ flow identity are checked before the operator prompt or any vault call. Checks
 requiring registry state (scope grants, version reservations and quotas) remain
 the registry's responsibility.
 
+New package names must start with their kind prefix, such as `skill-` or
+`memory-`. A successful versions read distinguishes a new name from a legacy
+one such as `@cortexkit/mutation-proof`. If that read is unavailable, the module
+leaves the check to the registry.
+
 The presence prompt names the package, version, kind and complete archive SHA-256.
 A summary over 200 characters is refused, never truncated. Approval gates signing,
 not just upload. The published `cortexkit-claustrum-client` opens the vault route
@@ -131,6 +137,25 @@ status-key chain.
 resend the durable bytes (there is no internal upload retry or real sleep).
 An existing version with different bytes is reported as `version_exists`.
 Registry-identical publication is idempotent and returns its original reply.
+
+### Publishing a release
+
+Put each package in its own immediate subfolder of the release directory (up to
+32 packages). Files alongside those subfolders are refused. `ck packages
+publish-release` previews the release using the same checks as single-package
+publish and prints its packages and release digest. The digest covers the sorted
+list of package names, versions, kinds and archive hashes. If that list changes
+after preview, publication refuses before asking for approval.
+
+One presence prompt authorizes signing every archive in the preview. The module
+saves the signed records before uploading, then reports an outcome for each
+package. A failed upload does not undo successful ones. Rerunning the same CLI
+command with the same preview (or retrying with the same API request key) reuses
+saved signatures and skips acknowledged uploads without prompting again. If
+signing was interrupted, signing any missing statements requires fresh presence.
+Both release operations require an unscoped Direct route.
+
+### Registry mappings
 
 A scope maps to exactly one registry. An explicit `@scope` mapping wins over the
 single optional default; otherwise an unmapped scope is refused. Remapping means

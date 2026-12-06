@@ -1,0 +1,474 @@
+use super::*;
+
+fn release(fixture: &Fixture) -> PathBuf {
+    let path = fixture.package.parent().unwrap().join("release");
+    std::fs::create_dir(&path).unwrap();
+    path
+}
+
+fn add_package(path: &Path, subfolder: &str, name: &str) -> PathBuf {
+    let path = path.join(subfolder);
+    for member in vectors()["packages"]["skill"]["members"]
+        .as_array()
+        .unwrap()
+    {
+        let filename = member["path"].as_str().unwrap();
+        let target = path.join(filename);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        let content = member["content"].as_str().unwrap();
+        if filename == "ck.json" {
+            let mut manifest: Value = serde_json::from_str(content).unwrap();
+            manifest["name"] = json!(name);
+            std::fs::write(target, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        } else {
+            std::fs::write(target, content).unwrap();
+        }
+    }
+    path
+}
+
+async fn served(fixture: &Fixture, method: &str, params: Value) -> Result<Value, HandlerError> {
+    let body = serde_json::to_vec(&json!({"method": method, "params": params})).unwrap();
+    match fixture.handler.handle_served_request(&body, ROUTE).await {
+        crate::HandlerOutcome::Response(body) => Ok(serde_json::from_slice(&body).unwrap()),
+        crate::HandlerOutcome::Error { code, message } => Err(HandlerError {
+            code,
+            message,
+            detail: None,
+        }),
+        crate::HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } => Err(HandlerError {
+            code,
+            message,
+            detail: Some(detail),
+        }),
+        _ => panic!("expected a release handler reply"),
+    }
+}
+
+fn preview_params(path: &Path) -> Value {
+    json!({"release_dir": path, "scope": "@example"})
+}
+
+fn publish_params(path: &Path, preview: &Value) -> Value {
+    json!({"release_dir": path, "scope": "@example", "registry": REGISTRY,
+        "request_key": "release-1", "release_digest": preview["result"]["release_digest"]})
+}
+
+fn statuses(reply: &Value) -> Vec<&str> {
+    reply["result"]["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["status"].as_str().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn publish_release_partial_upload_resumes_and_records_served_vectors() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![
+        Response::Success,
+        Response::Refused(json!({"error":{"code":"storage_limit","message":"registry storage limit", "detail":{"field":"archive"}}}).to_string()),
+        Response::AlreadyPublished,
+        Response::Success,
+    ]).await;
+    let path = release(&f);
+    add_package(&path, "01-last", "@example/skill-zulu");
+    add_package(&path, "02-first", "@example/skill-alpha");
+    add_package(&path, "03-middle", "@example/skill-bravo");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let entries = preview["result"]["packages"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    let names = [
+        "@example/skill-alpha",
+        "@example/skill-bravo",
+        "@example/skill-zulu",
+    ];
+    let canonical = entries
+        .iter()
+        .zip(names)
+        .map(|(entry, name)| {
+            assert_eq!(entry["name"], name);
+            assert_eq!(entry["version"], "1.0.0");
+            assert_eq!(entry["kind"], "skill");
+            format!(
+                r#"{{"archive_sha256":{},"kind":"skill","name":"{name}","version":"1.0.0"}}"#,
+                entry["archive_sha256"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        preview["result"]["release_digest"],
+        catalog::sha256_hex(format!("[{canonical}]").as_bytes())
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+
+    let params = publish_params(&path, &preview);
+    let first = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(
+        statuses(&first),
+        ["published", "refused", "already_published"]
+    );
+    assert_eq!(
+        first["result"]["packages"][1],
+        json!({
+            "name": "@example/skill-bravo", "version":"1.0.0", "status":"refused",
+            "code":"storage_limit", "field":"archive", "message":"registry storage limit; repeat the identical publish to retry"
+        })
+    );
+    assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [
+        "Publish 3 packages to @example: skill-alpha 1.0.0, skill-bravo 1.0.0, skill-zulu 1.0.0"
+    ]);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 3);
+    assert!(registry.lookups.lock().unwrap().is_empty());
+
+    f.handler.catalog_publish = Publisher {
+        vault: Some(f.vault.resolver()),
+        client: f.handler.catalog_publish.client.clone(),
+        ..Default::default()
+    };
+    let repeat = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(
+        statuses(&repeat),
+        ["published", "published", "already_published"]
+    );
+    let final_repeat = served(&f, PUBLISH_RELEASE, params).await.unwrap();
+    assert_eq!(repeat, final_repeat);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    let uploads = registry.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 4);
+    for (upload, entry) in uploads.iter().zip(entries) {
+        assert_eq!(entry["archive_sha256"], catalog::sha256_hex(&upload.body));
+    }
+    assert_eq!(uploads[1], uploads[3]);
+
+    crate::served_vectors::published_file(
+        "catalog-release-v1",
+        "preview.json",
+        vec![serde_json::to_string_pretty(&preview).unwrap()],
+    );
+    crate::served_vectors::published_file(
+        "catalog-release-v1",
+        "publish.json",
+        vec![
+            serde_json::to_string_pretty(&first).unwrap(),
+            serde_json::to_string_pretty(&repeat).unwrap(),
+        ],
+    );
+}
+
+#[tokio::test]
+async fn publish_release_truncates_prompt_between_whole_packages() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let _registry = f.registry(vec![Response::Success; 5]).await;
+    let path = release(&f);
+    let mut names = Vec::new();
+    for index in 0..5 {
+        let name = format!("skill-{index}-{}", "a".repeat(50));
+        add_package(&path, &index.to_string(), &format!("@example/{name}"));
+        names.push(name);
+    }
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let reply = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap();
+    assert_eq!(statuses(&reply), ["published"; 5]);
+    let calls = f.prompt.calls.lock().unwrap();
+    assert_eq!(
+        calls.as_slice(),
+        [format!(
+            "Publish 5 packages to @example: {} 1.0.0, {} 1.0.0 … and 3 more",
+            names[0], names[1]
+        )]
+    );
+    assert!(calls[0].chars().count() <= 200);
+}
+
+#[tokio::test]
+async fn publish_release_stale_digest_refuses_before_prompt_or_vault() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![]).await;
+    let path = release(&f);
+    add_package(&path, "initial", "@example/skill-initial");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    add_package(&path, "new", "@example/skill-new");
+    let error = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "operator_approval_stale");
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(registry.uploads.lock().unwrap().is_empty());
+    f.no_sign();
+}
+
+#[tokio::test]
+async fn publish_release_decline_never_signs_uploads_or_authorizes_retry() {
+    let mut f = Fixture::new(FakeVault::new(), Err(OperatorConfirmError::Declined));
+    let registry = f.registry(vec![]).await;
+    let path = release(&f);
+    add_package(&path, "one", "@example/skill-one");
+    add_package(&path, "two", "@example/skill-two");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+                .await
+                .unwrap_err()
+                .code,
+            "operator_declined"
+        );
+    }
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 2);
+    assert!(registry.uploads.lock().unwrap().is_empty());
+    f.no_sign();
+}
+
+#[tokio::test]
+async fn publish_release_interrupted_signing_requires_new_presence_for_missing_signatures() {
+    use crate::{ModuleHandler, RouteHandle};
+
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    f.vault.pause_after_first.store(true, Ordering::SeqCst);
+    let registry = f.registry(vec![Response::Success; 3]).await;
+    let path = release(&f);
+    for (subfolder, name) in [
+        ("a", "skill-alpha"),
+        ("b", "skill-bravo"),
+        ("c", "skill-charlie"),
+    ] {
+        add_package(&path, subfolder, &format!("@example/{name}"));
+    }
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let params = publish_params(&path, &preview);
+    let first = served(&f, PUBLISH_RELEASE, params.clone());
+    tokio::pin!(first);
+    tokio::select! {
+        result = &mut first => panic!("expected signing to pause, got {result:?}"),
+        () = f.vault.paused.notified() => {},
+    }
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 1);
+    assert!(registry.uploads.lock().unwrap().is_empty());
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    f.handler
+        .on_route_gone(&RouteHandle::detached(ROUTE.0, ROUTE.1))
+        .await;
+    assert_eq!(first.await.unwrap_err().code, "operator_declined");
+    f.handler.route_admissions().insert(
+        ROUTE,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+
+    let reply = served(&f, PUBLISH_RELEASE, params).await.unwrap();
+    assert_eq!(statuses(&reply), ["published"; 3]);
+    let calls = f.prompt.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0], calls[1]);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 3);
+    let audit = f.vault.audited.lock().unwrap();
+    for (input, package) in audit
+        .iter()
+        .zip(preview["result"]["packages"].as_array().unwrap())
+    {
+        assert!(std::str::from_utf8(input)
+            .unwrap()
+            .contains(package["name"].as_str().unwrap()));
+    }
+}
+
+#[tokio::test]
+async fn publish_release_rejects_stray_and_duplicate_entries_and_names_invalid_subfolder() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    add_package(&path, "valid", "@example/skill-same");
+    let stray = path.join("stray.txt");
+    std::fs::write(&stray, "not a package directory").unwrap();
+    let e = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_params");
+    assert!(e.message.contains("stray.txt"));
+    std::fs::remove_file(stray).unwrap();
+
+    let duplicate = add_package(&path, "second", "@example/skill-same");
+    let e = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_params");
+    assert!(e
+        .message
+        .contains("duplicate package name @example/skill-same"));
+    std::fs::remove_dir_all(duplicate).unwrap();
+
+    let bad = add_package(&path, "broken-folder", "@example/skill-broken");
+    std::fs::write(bad.join("unchecked"), "not listed in the manifest").unwrap();
+    let e = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "files_mismatch");
+    assert!(e.message.contains("broken-folder"));
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+}
+
+#[tokio::test]
+async fn publish_release_rejects_more_than_32_subfolders() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    for i in 0..33 {
+        std::fs::create_dir(path.join(i.to_string())).unwrap();
+    }
+    let e = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "invalid_params");
+    assert!(e.message.contains("at most 32 packages"));
+}
+
+#[tokio::test]
+async fn publish_release_refuses_request_key_with_different_directory() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Success]).await;
+    let path = release(&f);
+    add_package(&path, "one", "@example/skill-one");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let params = publish_params(&path, &preview);
+    served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+
+    let moved = path.with_file_name("moved-release");
+    std::fs::rename(path, &moved).unwrap();
+    let mut wrong_scope = params.clone();
+    wrong_scope["scope"] = json!("@wrong-scope");
+    assert_eq!(
+        served(&f, PUBLISH_RELEASE, wrong_scope)
+            .await
+            .unwrap_err()
+            .code,
+        "request_key_conflict"
+    );
+
+    let mut changed = params;
+    changed["release_dir"] = json!(moved);
+    assert_eq!(
+        served(&f, PUBLISH_RELEASE, changed).await.unwrap_err().code,
+        "request_key_conflict"
+    );
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn publish_release_both_methods_require_unscoped_direct() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    for method in [PREVIEW_RELEASE, PUBLISH_RELEASE] {
+        f.handler.route_admissions().insert(
+            ROUTE,
+            RouteAdmission::from_bind(Some(Principal::Unverified), None),
+        );
+        assert_eq!(
+            served(&f, method, json!({})).await.unwrap_err().code,
+            "write_not_permitted"
+        );
+        f.handler.route_admissions().insert(
+            ROUTE,
+            RouteAdmission::from_bind(Some(Principal::Direct), Some(&flow_stamp(Some("flow_1")))),
+        );
+        assert_eq!(
+            served(&f, method, json!({})).await.unwrap_err().code,
+            "flow_scope_not_admitted"
+        );
+    }
+}
+
+#[tokio::test]
+async fn publish_release_checks_kind_prefix_for_new_names_before_prompt_or_vault() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry_with_lookup(vec![], Lookup::Missing).await;
+    let path = release(&f);
+    add_package(&path, "valid", "@example/skill-one");
+    add_package(&path, "wrong-kind", "@example/plugin-one");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let error = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "name_kind_mismatch");
+    assert_eq!(error.detail.unwrap()["field"], "name");
+    assert!(error.message.contains("wrong-kind"));
+    assert_eq!(
+        *registry.lookups.lock().unwrap(),
+        ["/v1/packages/example/plugin-one"]
+    );
+    assert!(registry.uploads.lock().unwrap().is_empty());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+}
+
+#[tokio::test]
+async fn publish_single_checks_kind_prefix_for_new_names_only() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry_with_lookup(vec![], Lookup::Missing).await;
+    let e = f.call().await.unwrap_err();
+    assert_eq!(e.code, "name_kind_mismatch");
+    assert_eq!(e.detail.unwrap()["field"], "name");
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(registry.uploads.lock().unwrap().is_empty());
+    f.no_sign();
+
+    let path = release(&f);
+    let package_dir = add_package(&path, "legacy", "@cortexkit/mutation-proof");
+    let existing = f
+        .registry_with_lookup(vec![Response::Success], Lookup::Existing)
+        .await;
+    let reply = served(
+        &f,
+        PUBLISH,
+        json!({"package_dir": package_dir, "registry": REGISTRY,"scope":"@cortexkit"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply["result"]["record"]["name"],
+        "@cortexkit/mutation-proof"
+    );
+    assert_eq!(
+        *existing.lookups.lock().unwrap(),
+        ["/v1/packages/cortexkit/mutation-proof"]
+    );
+    assert_eq!(existing.uploads.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn publish_single_defers_prefix_rule_when_versions_read_is_unavailable() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f
+        .registry_with_lookup(vec![Response::Success], Lookup::Unavailable)
+        .await;
+    f.call().await.unwrap();
+    assert_eq!(
+        *registry.lookups.lock().unwrap(),
+        ["/v1/packages/example/hello-skill"]
+    );
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+}

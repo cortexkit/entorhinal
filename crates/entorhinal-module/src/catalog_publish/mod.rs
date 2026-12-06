@@ -16,11 +16,16 @@ use std::{
 use tokio::time::{timeout_at, Instant};
 
 mod pack;
+mod release;
 mod storage;
 #[cfg(test)]
 mod tests;
 
 pub const PUBLISH: &str = "catalog.publish";
+pub const PREVIEW_RELEASE: &str = "catalog.preview_release";
+pub const PUBLISH_RELEASE: &str = "catalog.publish_release";
+pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) use release::MAX_PACKAGES;
 // This vault record id is used to read the public key and sign; scoped read/sign
 // grants authorize those operations.
 const CREDENTIAL_ID: &str = "signing:cortexkit-publish:1";
@@ -84,6 +89,13 @@ impl PublishReply {
             && crate::catalog_ops::whole_second(&r.changed_at).is_ok()
             && catalog::is_hex(&self.status.signature, 128)
     }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Publication {
+    Published,
+    AlreadyPublished,
 }
 fn error(code: &str, message: impl Into<String>) -> HandlerError {
     HandlerError::new(code, message)
@@ -158,7 +170,64 @@ fn verify(
     Ok(())
 }
 
+fn absolute_directory(path: &str, field: &str) -> Result<(), HandlerError> {
+    if !Path::new(path).is_absolute() {
+        return Err(error(
+            "not_canonical",
+            format!("{field} must be an absolute canonical directory"),
+        ));
+    }
+    Ok(())
+}
+
+fn canonical_directory(path: &str, field: &str) -> Result<PathBuf, HandlerError> {
+    let canonical = entorhinal_core::RegistryStore::canonical_mutation_root(path)
+        .map_err(|e| error("path_refused", e.to_string()))?;
+    if canonical != path {
+        return Err(error("not_canonical", format!("{field} must be canonical")));
+    }
+    Ok(PathBuf::from(canonical))
+}
+
+fn check_package(
+    directory: &Path,
+    scope: &str,
+) -> Result<(Vec<u8>, catalog::publish::CheckedArchive), HandlerError> {
+    let archive = pack::pack(directory)?;
+    let checked = catalog::publish::check(&archive, scope).map_err(refused)?;
+    Ok((archive, checked))
+}
+
+async fn authorization_step<T>(
+    guard: &mut ConfirmationGuard,
+    deadline: Instant,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, HandlerError> {
+    if Instant::now() >= deadline {
+        return Err(OperatorConfirmError::Declined.into());
+    }
+    tokio::select! {
+        biased;
+        _ = guard.cancelled.wait_for(|closed| *closed) => Err(OperatorConfirmError::Declined.into()),
+        result = timeout_at(deadline, work) => result.map_err(|_| OperatorConfirmError::Declined.into()),
+    }
+}
+
 impl ProjectsHandler {
+    async fn publish_slot(
+        &self,
+        key: RouteKey,
+        deadline: Instant,
+    ) -> Result<(ConfirmationGuard, tokio::sync::MutexGuard<'_, ()>), HandlerError> {
+        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        if !self.route_admissions().contains_key(&key) {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        let serial =
+            authorization_step(&mut guard, deadline, self.catalog_publish.serial.lock()).await?;
+        Ok((guard, serial))
+    }
+
     pub(super) async fn catalog_publish(
         &self,
         params: Value,
@@ -166,14 +235,9 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(PUBLISH, key)?;
-        let deadline = received + std::time::Duration::from_secs(60);
+        let deadline = received + APPROVAL_BUDGET;
         let request: Request = serde_json::from_value(params).map_err(crate::invalid_params)?;
-        if !Path::new(&request.package_dir).is_absolute() {
-            return Err(error(
-                "not_canonical",
-                "package_dir must be an absolute canonical directory",
-            ));
-        }
+        absolute_directory(&request.package_dir, "package_dir")?;
         let store = self.with_store(|s| Ok(s.clone()))?;
         let package_dir = request.package_dir.clone();
         let scope = request.scope.clone();
@@ -181,14 +245,8 @@ impl ProjectsHandler {
             deadline,
             "catalog publish preparation",
             self.catalog_sql.tracked(move || {
-                let canonical =
-                    entorhinal_core::RegistryStore::canonical_mutation_root(&package_dir)
-                        .map_err(|e| error("path_refused", e.to_string()))?;
-                if canonical != package_dir {
-                    return Err(error("not_canonical", "package_dir must be canonical"));
-                }
-                let archive = pack::pack(Path::new(&canonical))?;
-                let checked = catalog::publish::check(&archive, &scope).map_err(refused)?;
+                let canonical = canonical_directory(&package_dir, "package_dir")?;
+                let (archive, checked) = check_package(&canonical, &scope)?;
                 let registries = store.catalog_registries()?;
                 Ok((
                     archive,
@@ -200,7 +258,55 @@ impl ProjectsHandler {
         )
         .await?;
         let summary = summary(&checked)?;
-        let registry = crate::catalog_network::registry_url(&request.registry)?;
+        let destination = self
+            .catalog_publish
+            .destination(&request.registry, &registries)?;
+        let (mut guard, _serial) = self.publish_slot(key, deadline).await?;
+        authorization_step(&mut guard, deadline, destination.check_name(&checked)).await??;
+        authorization_step(
+            &mut guard,
+            deadline,
+            self.operator_confirmer.confirm_operator(&summary, key),
+        )
+        .await??;
+        let vault = self.catalog_publish.resolver()?;
+        let path = storage::path(
+            &folder,
+            &destination.registry,
+            &request.scope,
+            &checked.archive_sha256,
+        );
+        let held_path = path.clone();
+        let cached = authorization_step(
+            &mut guard,
+            deadline,
+            crate::catalog_sql::run(self.catalog_sql.tracked(move || storage::load(&held_path))),
+        )
+        .await??;
+        let signed = authorization_step(
+            &mut guard,
+            deadline,
+            prepare(vault.as_ref(), path, cached, &checked, &self.catalog_sql),
+        )
+        .await??;
+        let (reply, _) = destination.upload(&signed, &archive).await?;
+        crate::encode_result(reply)
+    }
+}
+
+struct Destination {
+    registry: String,
+    client: Arc<crate::catalog_network::RegistryClient>,
+    keys: Vec<catalog::status::StatusKey>,
+}
+
+impl Publisher {
+    fn destination(
+        &self,
+        registry: &str,
+        registries: &[entorhinal_core::catalog::CatalogRegistry],
+    ) -> Result<Destination, HandlerError> {
+        let registry = crate::catalog_network::registry_url(registry)?;
         let registry = registry.as_str().trim_end_matches('/').to_string();
         let allowlist = registries.iter().map(|r| r.url.clone()).collect::<Vec<_>>();
         let client = Arc::new(crate::catalog_network::RegistryClient::new(
@@ -221,34 +327,50 @@ impl ProjectsHandler {
             })
             .collect::<Vec<_>>();
         #[cfg(test)]
-        let client = self.catalog_publish.client.clone().unwrap_or(client);
-        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
-        if !self.route_admissions().contains_key(&key) {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        let _serial = tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(deadline, self.catalog_publish.serial.lock()) => result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))?,
+        let client = self.client.clone().unwrap_or(client);
+        Ok(Destination {
+            registry,
+            client,
+            keys,
+        })
+    }
+}
+
+impl Destination {
+    async fn check_name(
+        &self,
+        checked: &catalog::publish::CheckedArchive,
+    ) -> Result<(), HandlerError> {
+        let name = &checked.manifest.name;
+        let kind = serde_json::to_value(checked.manifest.kind).map_err(storage)?;
+        let kind = kind.as_str().unwrap_or_default();
+        let prefix = if kind == "memory-profile" {
+            "memory"
+        } else {
+            kind
         };
-        tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(deadline, self.operator_confirmer.confirm_operator(&summary, key)) => {
-                result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
-            }
+        let matches = name
+            .split_once('/')
+            .and_then(|(_, tail)| tail.strip_prefix(prefix)?.strip_prefix('-'))
+            .is_some_and(|tail| !tail.is_empty());
+        // A successful absence check distinguishes a new name from a legacy one.
+        // If the versions read is unavailable, the registry remains authoritative.
+        if !matches && self.client.publish_name_exists(name).await == Some(false) {
+            return Err(HandlerError {
+                code: "name_kind_mismatch".into(),
+                message: format!("{name} must start with {prefix}- for kind {kind}"),
+                detail: Some(json!({"field": "name"})),
+            });
         }
-        if *guard.cancelled.borrow() || Instant::now() >= deadline {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        let vault = self.catalog_publish.resolver()?;
-        let signed = tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(deadline, prepare(vault.as_ref(), &folder, &registry, &request.scope, &checked, &self.catalog_sql)) => result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??,
-        };
-        // The authorization guard covers signing and durable storage; upload can be retried.
-        let reply = client.publish(&signed, &archive).await.map_err(|e| {
+        Ok(())
+    }
+
+    async fn upload(
+        &self,
+        signed: &Signed,
+        archive: &[u8],
+    ) -> Result<(PublishReply, Publication), HandlerError> {
+        let (reply, publication) = self.client.publish(signed, archive).await.map_err(|e| {
             let message = match &e {
                 crate::catalog_network::NetworkError::Failed(error) => error.message.clone(),
                 crate::catalog_network::NetworkError::Retryable { retry_after, .. } => {
@@ -270,14 +392,14 @@ impl ProjectsHandler {
             version: signed.record.version.clone(),
             archive_sha256: signed.record.archive_sha256.clone(),
         };
-        catalog::status::apply_status(None, &status, &reply.status.signature, &keys, &pin)
+        catalog::status::apply_status(None, &status, &reply.status.signature, &self.keys, &pin)
             .map_err(|e| {
                 error(
                     e.code.as_str(),
                     format!("publish outcome unknown: unauthenticated registry status: {e}"),
                 )
             })?;
-        crate::encode_result(reply)
+        Ok((reply, publication))
     }
 }
 impl Publisher {
@@ -296,18 +418,13 @@ impl Publisher {
 }
 async fn prepare(
     vault: &dyn CredentialResolver,
-    folder: &Path,
-    registry: &str,
-    scope: &str,
+    path: PathBuf,
+    cached: Option<Signed>,
     checked: &catalog::publish::CheckedArchive,
     sql: &Arc<crate::move_driver::SqlOperations>,
 ) -> Result<Signed, HandlerError> {
     let public = vault.public_key(CREDENTIAL_ID).await.map_err(vault_error)?;
-    let path = storage::path(folder, registry, scope, &checked.archive_sha256);
-    let held_path = path.clone();
-    if let Some(signed) =
-        crate::catalog_sql::run(sql.tracked(move || storage::load(&held_path))).await?
-    {
+    if let Some(signed) = cached {
         verify(&signed, checked, &public)?;
         return Ok(signed);
     }

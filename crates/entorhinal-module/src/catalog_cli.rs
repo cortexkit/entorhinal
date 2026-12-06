@@ -1,5 +1,106 @@
-use super::{cli_usage, Command, Value};
+use super::{
+    cli_path, cli_usage, CallFailure, CliCaller, Command, Value, AGENT_WRITE_NOTICE, EXIT_TRANSPORT,
+};
+use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE};
 use serde_json::json;
+
+pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Value), String> {
+    let (method, directory, field) = if command.verb == "publish-release" {
+        (PUBLISH_RELEASE, "release-dir", "release_dir")
+    } else {
+        (PUBLISH, "package dir", "package_dir")
+    };
+    let verb = &command.verb;
+    if command.args.len() != 5 {
+        return Err(format!(
+            "{verb} needs <{directory}> --registry <url> --scope <scope>"
+        ));
+    }
+    let mut registry = None;
+    let mut scope = None;
+    for pair in command.args[1..].as_chunks::<2>().0 {
+        match pair[0].as_str() {
+            "--registry" if registry.is_none() => registry = Some(&pair[1]),
+            "--scope" if scope.is_none() => scope = Some(&pair[1]),
+            _ => {
+                return Err(format!(
+                    "{verb} accepts only --registry and --scope, once each"
+                ))
+            }
+        }
+    }
+    Ok((
+        method.into(),
+        json!({
+            (field): cli_path(&command.args[0], cwd, true)?,
+            "registry": registry.ok_or_else(|| format!("{verb} needs --registry"))?,
+            "scope": scope.ok_or_else(|| format!("{verb} needs --scope"))?,
+        }),
+    ))
+}
+
+pub(super) async fn execute_release(
+    caller: &impl CliCaller,
+    mut params: Value,
+    output: &mut impl std::io::Write,
+) -> Result<Value, (u8, String)> {
+    use crate::{
+        catalog_network::Limits,
+        catalog_publish::{APPROVAL_BUDGET, MAX_PACKAGES},
+    };
+    use std::time::Duration;
+    let preview = caller
+        .call(
+            PREVIEW_RELEASE,
+            json!({"release_dir": params["release_dir"], "scope": params["scope"]}),
+            subc_client_rs::CallOptions {
+                timeout: APPROVAL_BUDGET + Duration::from_secs(5),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(CallFailure::display)?;
+    let invalid = || (EXIT_TRANSPORT, "invalid catalog release preview".into());
+    let packages = preview["packages"].as_array().ok_or_else(invalid)?;
+    let digest = preview["release_digest"]
+        .as_str()
+        .filter(|s| entorhinal_catalog::is_hex(s, 64))
+        .ok_or_else(invalid)?;
+    let print_error = |e| {
+        (
+            EXIT_TRANSPORT,
+            format!("print catalog release preview: {e}"),
+        )
+    };
+    for package in packages {
+        let name = package["name"].as_str().ok_or_else(invalid)?;
+        let version = package["version"].as_str().ok_or_else(invalid)?;
+        let kind = package["kind"].as_str().ok_or_else(invalid)?;
+        let sha = package["archive_sha256"].as_str().ok_or_else(invalid)?;
+        writeln!(output, "{name} {version} ({kind}) SHA256 {sha}").map_err(print_error)?;
+    }
+    writeln!(output, "Release digest: {digest}\n{AGENT_WRITE_NOTICE}").map_err(print_error)?;
+    output.flush().map_err(print_error)?;
+
+    params["release_digest"] = json!(digest);
+    // The command has no request-key flag. The same canonical directory and
+    // preview can resume a partial release when the operator reruns the command.
+    let bytes = serde_json::to_vec(&params).expect("CLI publish parameters serialize");
+    params["request_key"] = json!(entorhinal_catalog::sha256_hex(&bytes));
+    caller
+        .call(
+            PUBLISH_RELEASE,
+            params,
+            subc_client_rs::CallOptions {
+                timeout: APPROVAL_BUDGET
+                    + Limits::MODULE.archive_timeout * MAX_PACKAGES as u32
+                    + Duration::from_secs(30),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(CallFailure::display)
+}
 
 pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let fail = || cli_usage::catalog_usage(false);
@@ -76,6 +177,7 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
 mod tests {
     use super::*;
     use crate::cli::{face_from_argv0, parse, Face, Invocation};
+    use std::{io::Write, sync::Mutex};
     fn command(args: &[&str]) -> Result<(String, Value), String> {
         match parse(
             Face::Catalog,
@@ -85,6 +187,105 @@ mod tests {
             _ => Err("not a command".into()),
         }
     }
+
+    struct ReleaseCaller {
+        output: Mutex<Vec<u8>>,
+        calls: Mutex<Vec<(String, Value)>>,
+        digest: String,
+    }
+
+    struct CapturedOutput<'a>(&'a ReleaseCaller);
+
+    impl Write for CapturedOutput<'_> {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.output.lock().unwrap().write(data)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CliCaller for ReleaseCaller {
+        async fn call(
+            &self,
+            method: &str,
+            params: Value,
+            _: subc_client_rs::CallOptions,
+        ) -> Result<Value, CallFailure> {
+            self.calls.lock().unwrap().push((method.into(), params));
+            match method {
+                PREVIEW_RELEASE => Ok(json!({"release_digest": self.digest, "packages": [
+                    {"name":"@example/skill-tool", "version":"1.0.0", "kind":"skill",
+                     "archive_sha256":"01".repeat(32)}
+                ]})),
+                PUBLISH_RELEASE => {
+                    let output = self.output.lock().unwrap();
+                    let output = std::str::from_utf8(&output).unwrap();
+                    assert!(output.contains("@example/skill-tool 1.0.0 (skill)"));
+                    assert!(output.contains(&format!("Release digest: {}", self.digest)));
+                    Ok(json!({"packages":[{"status":"published"}]}))
+                }
+                _ => panic!("unexpected method {method}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_release_cli_previews_and_prints_before_calling_publish_with_stable_key() {
+        let (root, _) = crate::tests::scratch_descriptor("publish-release-cli");
+        let args = [
+            "publish-release",
+            ".",
+            "--registry",
+            "https://registry.example",
+            "--scope",
+            "@example",
+        ]
+        .map(str::to_owned);
+        let Invocation::Command(command) = parse(Face::Catalog, &args) else {
+            panic!("expected a release command");
+        };
+        let (method, params) = build_publish(&command, root.to_str().unwrap()).unwrap();
+        assert_eq!(method, PUBLISH_RELEASE);
+        assert_eq!(
+            params["release_dir"],
+            entorhinal_core::RegistryStore::canonical_mutation_root(root.to_str().unwrap())
+                .unwrap()
+        );
+        let caller = ReleaseCaller {
+            output: Mutex::default(),
+            calls: Mutex::default(),
+            digest: "ab".repeat(32),
+        };
+        for _ in 0..2 {
+            let reply = execute_release(&caller, params.clone(), &mut CapturedOutput(&caller))
+                .await
+                .unwrap();
+            assert_eq!(reply["packages"][0]["status"], "published");
+            caller.output.lock().unwrap().clear();
+        }
+        let calls = caller.calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            calls[0],
+            (
+                PREVIEW_RELEASE.into(),
+                json!({"release_dir": params["release_dir"], "scope": "@example"})
+            )
+        );
+        assert_eq!(calls[1].0, PUBLISH_RELEASE);
+        assert_eq!(calls[1].1["release_digest"], caller.digest);
+        assert_eq!(calls[1].1["registry"], "https://registry.example");
+        assert!(calls[1].1["request_key"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+        assert_eq!(calls[0], calls[2]);
+        assert_eq!(calls[1], calls[3]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn catalog_cli_faces_and_wire() {
         for argv0 in ["/bin/ck-packages", "CKDEV-PACKAGES.EXE"] {
