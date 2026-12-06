@@ -24,9 +24,9 @@ use crate::participant_discovery::Participant;
 
 const MODULE: &str = "prefrontal";
 
-const SUMS_SHA256: &str = "0f129571484c4a5f284782ab2b08ea17c34fdbfbe65ab5d6fdfca07732b6bd31";
+const SUMS_SHA256: &str = "0507a8761ab37d2089283c5d6c5c0400ffc675ab8c2855ecb6d53080f3ed0db8";
 // The published checksum list does not cover its README.
-const README_SHA256: &str = "89da3db164dd95741bbb4734fe4491a9e633313f49cfdee4d20380b9b44e5438";
+const README_SHA256: &str = "0739c5bacf26845d8d64a7591a9b3bb80ebcf1d06cb43d1f8f7fa469f8be918e";
 
 fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prefrontal-agent-data-v1")
@@ -303,7 +303,7 @@ async fn prefrontal_agent_data_samples_describe_formats_reach_the_hub_record() {
     assert_eq!(described.len(), 1);
     let description = described[0].description.clone();
     // The published describe declares exactly one written format per ref kind
-    // and the matching readable format, under `cortexkit-role-agent-data`
+    // and the readable formats it accepts, under `cortexkit-role-agent-data`
     // 0.4.2.
     let formats = description
         .formats
@@ -311,12 +311,16 @@ async fn prefrontal_agent_data_samples_describe_formats_reach_the_hub_record() {
         .expect("describe: formats are read");
     assert_eq!(
         formats.writes,
-        BTreeMap::from([("agent".to_owned(), "prefrontal-agent/1".to_owned())]),
+        BTreeMap::from([("agent".to_owned(), "prefrontal-agent/2".to_owned())]),
         "describe: formats.writes"
     );
     assert_eq!(
         formats.reads,
-        ["prefrontal-agent/1"],
+        [
+            "prefrontal-agent/1",
+            "prefrontal-agent/2",
+            "prefrontal-agent/3"
+        ],
         "describe: formats.reads"
     );
 
