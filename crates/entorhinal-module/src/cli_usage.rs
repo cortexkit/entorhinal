@@ -209,6 +209,13 @@ pub(super) const PROJECTS: &[Verb] = &[
     verb("resolve", "<dir>", "           ", "which project owns a directory"),
     verb("register", "<name> <dir>", "   ", "register a project and approve its checkout after confirmation"),
     verb("domain", "<project-id> <@scope/name> | --clear", "\n                           ", "set or clear memory domain after operator confirmation"),
+    group("kind", "inspect or change project kinds", &[
+        verb("show", "<project-id>", "\n                           ", "show a project's recorded kind"),
+        verb("set", "<project-id> <domain>", "\n                           ", "set a project kind after operator confirmation"),
+        verb("clear", "<project-id>", "\n                           ", "clear a project kind after operator confirmation"),
+        verb("list", "", "\n                           ", "list kinds from signed defaults and installed packs"),
+        verb("seed", "<domain>", "\n                           ", "preview and set unset kinds after one operator confirmation"),
+    ]),
     group("pack", "inspect or change the project's memory pack", &[
         verb("show|clear", "<project-id>", "\n                           ", "the recorded memory pack"),
         verb("set", "<project-id> <name[@version]>", "", "set a memory pack after operator confirmation"),

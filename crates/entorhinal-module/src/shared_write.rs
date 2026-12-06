@@ -1756,6 +1756,7 @@ enum Write {
     Folder(FolderWrite, Option<Box<FolderPlan>>),
     WorkspaceRoot(WorkspaceRootWrite, Option<Box<WorkspaceRootPlan>>),
     Domain(entorhinal_core::SetProjectDomainRequest),
+    SeedDomain(entorhinal_core::SetProjectDomainRequest),
     Pack(
         entorhinal_core::project_pack::Request,
         Option<Box<entorhinal_core::project_pack::Plan>>,
@@ -1900,7 +1901,7 @@ impl Write {
                 }
                 return Ok(None);
             }
-            Self::Domain(r) => Some(r.request_key.as_str()),
+            Self::Domain(r) | Self::SeedDomain(r) => Some(r.request_key.as_str()),
             Self::Pack(..) | Self::DefaultPack(..) => return Ok(None),
             Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
@@ -1953,6 +1954,7 @@ impl Write {
                     .map_err(Into::into)
             }
             Self::Domain(r) => writer.set_project_domain_at(r, now),
+            Self::SeedDomain(r) => writer.seed_project_domain_at(r, now),
             Self::Pack(_, plan) => {
                 let plan = plan.ok_or_else(|| {
                     HandlerError::new(
@@ -2228,6 +2230,24 @@ impl ProjectsHandler {
         .await
     }
 
+    pub(super) async fn seed_domain_entry_wait(
+        &self,
+        req: entorhinal_core::SetProjectDomainRequest,
+        key: RouteKey,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.write_wait_inner(
+            WireRequest {
+                method: "project.set_domain".into(),
+                params: json!(req),
+            },
+            key,
+            Instant::now(),
+            Some(Write::SeedDomain(req)),
+            None,
+        )
+        .await
+    }
+
     pub(super) async fn avatar_manifest_entry_wait(
         &self,
         approval: Arc<agent_ops::AvatarBatchApproval>,
@@ -2370,6 +2390,9 @@ impl ProjectsHandler {
         }
         let principal = if matches!(&consent, Some(Write::DefaultPack(..))) {
             super::project_pack::admit_seed(super::project_pack::SEED, &admission)?;
+            principal_label(admission.principal.as_ref())
+        } else if matches!(&consent, Some(Write::SeedDomain(..))) {
+            super::project_pack::admit_seed(super::project_kind::SEED, &admission)?;
             principal_label(admission.principal.as_ref())
         } else if agent_write {
             "agent".into()

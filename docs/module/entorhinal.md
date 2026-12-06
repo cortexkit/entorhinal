@@ -354,6 +354,11 @@ text). `--help` explains a command without running it.
 | `resolve <dir>` | Show which project a folder belongs to. |
 | `register <name> <dir>` | Register a project and approve its folder after confirmation. |
 | `domain <project-id> <@scope/name> \| --clear` | Set or clear the project's memory domain after confirmation. |
+| `kind show <project-id>` | Show the project's recorded kind (memory domain). |
+| `kind set <project-id> <domain>` | Set the project's kind after confirmation. |
+| `kind clear <project-id>` | Clear the project's kind after confirmation. |
+| `kind list` | List kinds from signed defaults and installed project packs. |
+| `kind seed <domain>` | Preview projects without a kind, then set them after one confirmation. |
 | `pack show\|clear <project-id>` | Show or clear the project's recorded memory pack. |
 | `pack set <project-id> <name[@version]>` | Check and set a memory pack after confirmation. |
 | `pack seed` | Preview the memory packs to set for your projects, then set them after confirmation. |

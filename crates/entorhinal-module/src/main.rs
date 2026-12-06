@@ -128,6 +128,7 @@ mod move_driver;
 mod move_ops;
 mod move_receiver;
 mod move_source;
+mod project_kind;
 mod project_pack;
 mod user_profile;
 // Participant calls are invoked by the move driver, not at module startup.
@@ -840,6 +841,7 @@ const MUTATING_METHODS: &[&str] = &[
     user_profile::SET,
     store_origin::ADOPT,
     "project.set_domain",
+    project_kind::SEED,
     project_pack::SET,
     project_pack::CLEAR,
     project_pack::SET_DEFAULT,
@@ -1834,6 +1836,12 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == project_kind::PREVIEW_SEED {
+            return match self.preview_kind_seed(request.params, key, received).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == project_pack::PREVIEW_SEED {
             return match self.preview_pack_seed(request.params, key, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -1859,6 +1867,8 @@ impl ProjectsHandler {
             self.dispose_many(request.params, key, received).await
         } else if request.method == project_pack::SEED {
             self.seed_packs(request.params, key, received).await
+        } else if request.method == project_kind::SEED {
+            self.seed_kinds(request.params, key, received).await
         } else if request.method == catalog_publish::PUBLISH {
             self.catalog_publish(request.params, key, received).await
         } else if request.method == catalog_seed::SEED {
@@ -2031,6 +2041,12 @@ impl ProjectsHandler {
             method if memory_context::READS.contains(&method) => {
                 self.memory_read(method, request.params)
             }
+            project_kind::LIST => self.project_kinds(request.params),
+            project_kind::GET => self.project_get_domain(request.params),
+            project_kind::PREVIEW_SEED | project_kind::SEED => Err(HandlerError::new(
+                "served_path_required",
+                "project kind seeding requires the asynchronous served path",
+            )),
             project_pack::GET => self.project_pack_read(request.params),
             project_pack::PREVIEW_SEED | project_pack::SEED | project_pack::SET_DEFAULT => {
                 Err(HandlerError::new(
@@ -2784,6 +2800,10 @@ fn manifest() -> ModuleManifest {
     .provides(vec![ProviderRole::ManagementSurface {
             operations: vec![
                 management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct requires operator confirmation, executive may relay."),
+                management_operation(project_kind::GET, ManagementOperationKind::Query, "Read a project's recorded kind (memory domain), or null when unset."),
+                management_operation(project_kind::LIST, ManagementOperationKind::Query, "List project kinds from held signed defaults and locally installed project memory packs."),
+                management_operation(project_kind::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with no kind and the plan digest (Direct only)."),
+                management_operation(project_kind::SEED, ManagementOperationKind::Mutate, "Set the kind of projects from an unchanged preview after one Direct operator confirmation."),
                 management_operation(project_pack::GET, ManagementOperationKind::Query, "Read the recorded memory pack and machine-local availability for a project."),
                 management_operation(project_pack::PREVIEW, ManagementOperationKind::Query, "Preview the target project memory pack and the number of memories its upkeep would skip."),
                 management_operation(project_pack::SET, ManagementOperationKind::Mutate, "Verify and set an exact project memory pack after Direct operator confirmation."),

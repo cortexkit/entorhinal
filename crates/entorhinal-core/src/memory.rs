@@ -284,9 +284,50 @@ impl JournalWriter<'_> {
         req: SetProjectDomainRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.write_project_domain(req, now, false)
+    }
+
+    /// Record one row of a presence-confirmed kind seed. An intervening kind
+    /// change must win, including when it lands after the batch was approved.
+    pub fn seed_project_domain_at(
+        &self,
+        req: SetProjectDomainRequest,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        if self.principal != "direct" || req.domain.is_none() {
+            return Err(domain(
+                "write_not_permitted",
+                "kind seed requires a Direct set",
+            ));
+        }
+        self.write_project_domain(req, now, true)
+    }
+
+    fn write_project_domain(
+        &self,
+        req: SetProjectDomainRequest,
+        now: i64,
+        seed: bool,
+    ) -> Result<Vec<u8>, RegistryError> {
         self.mutation("project.set_domain", Some(&req.request_key), |tx| {
-            let text = plan_domain(tx, &req)?;
-            self.approve_memory(&text, false)?;
+            if seed {
+                key(&req.request_key)?;
+                validate_domain(req.domain.as_deref())?;
+                let current: Option<String> = tx
+                    .query_row(
+                        "SELECT domain FROM project WHERE project_id=?1",
+                        [&req.project_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| domain("project_unknown", &req.project_id))?;
+                if current.is_some() {
+                    return Err(domain("domain_already_set", "project already has a kind"));
+                }
+            } else {
+                let text = plan_domain(tx, &req)?;
+                self.approve_memory(&text, false)?;
+            }
             let seq = append(
                 tx,
                 "project.set_domain",

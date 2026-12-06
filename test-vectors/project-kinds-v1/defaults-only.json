@@ -1,0 +1,3 @@
+[
+  {"op":"project.kinds","request":{},"principal":{"kind":"reserved","moduleId":"phone"},"reply":{"result":{"kinds":[{"default_pack":{"name":"@cortexkit/memory-research"},"domain":"@cortexkit/domain-research","sources":["defaults"]},{"default_pack":{"name":"@cortexkit/memory-swe"},"domain":"@cortexkit/domain-software","sources":["defaults"]}]}}}
+]

@@ -35,6 +35,9 @@ mod session_residence_tests;
 #[path = "served_vectors/projects_place.rs"]
 mod projects_place;
 
+#[path = "served_vectors/project_kinds.rs"]
+mod project_kinds;
+
 #[path = "served_vectors/agent_list.rs"]
 mod agent_list;
 

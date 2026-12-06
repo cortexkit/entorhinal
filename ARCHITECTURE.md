@@ -76,6 +76,9 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | Operation | Admitted from |
 |---|---|
 | Identity, project, session, location and context reads | any principal |
+| `project.get_domain`, `project.kinds` | Any principal; use local reads only |
+| `project.preview_kind_seed`, `project.seed_kinds` | Direct only; preview is read-only, seed always asks for one operator confirmation when there is work |
+| `project.set_domain` | Direct with operator confirmation, including trusted Alfonso Desktop, or `reserved:prefrontal` |
 | `register`, `attach_root`, `add_root`, `approve_root`, `approve_project`, `approve_projects` | `Direct` with operator confirmation: trusted Alfonso Desktop skips the prompt; `ck` still prompts |
 | `set_workspace_root`, `approve_workspace_root` | Same as project folder approval; clearing a workspace root does not require confirmation |
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |

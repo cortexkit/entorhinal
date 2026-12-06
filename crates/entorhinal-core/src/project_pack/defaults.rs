@@ -34,7 +34,7 @@ pub struct PackSeedAttempt {
 
 pub struct PackSeedProgress {
     pub row_index: usize,
-    /// The commit generation, or `None` if the project already had a pack.
+    /// The commit generation, or `None` if the project was no longer eligible.
     pub generation: Option<i64>,
 }
 

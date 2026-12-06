@@ -37,9 +37,18 @@ refuse `operator_summary_too_long`, never truncate. The writer rechecks the
 approved summary inside its transaction.
 
 ```
-ck projects domain <project-id> @scope/name
-ck projects domain <project-id> --clear
+ck projects kind show <project-id>
+ck projects kind set <project-id> @scope/name
+ck projects kind clear <project-id>
+ck projects kind list
+ck projects kind seed @cortexkit/domain-software
 ```
+
+Kind is the CLI and apps' name for the project domain. `kind show` reads
+`project.get_domain`, and `kind list` reads `project.kinds` without contacting
+the catalog registry. `kind seed` previews projects without a domain and asks
+once before writing. Run it with `@cortexkit/domain-software` to set the existing
+unset projects to Software without replacing any kind already assigned.
 
 ## Accepted workspace documents
 
