@@ -36,6 +36,10 @@ fn refusal(code: &str) -> CatalogResolveError {
     CatalogResolveError::Refusal(json!({"code":code}))
 }
 
+fn name_kind_mismatch() -> CatalogResolveError {
+    CatalogResolveError::Refusal(json!({"code":"name_kind_mismatch","detail":{"field":"kind"}}))
+}
+
 fn persona_refs(manifest: &Manifest) -> Vec<BodyRef> {
     if manifest.kind != Kind::Persona {
         return vec![];
@@ -105,17 +109,21 @@ impl RegistryStore {
                         }
                         if let Some(pin) = pins
                             .iter()
-                            .find(|p| p.name == r.name && p.version == r.version)
+                            .find(|p| p.name == r.name)
                         {
-                            if pin.manifest_sha256 != r.manifest_sha256
-                                || pin.archive_sha256 != r.archive_sha256
-                                || Some(pin.publisher_fingerprint.clone())
-                                    != key_fingerprint(&r.public_key)
-                                || pin.kind != m.kind
-                            {
-                                return Err(refusal("record_mismatch"));
+                            if pin.version == r.version {
+                                if pin.manifest_sha256 != r.manifest_sha256
+                                    || pin.archive_sha256 != r.archive_sha256
+                                    || Some(pin.publisher_fingerprint.clone())
+                                        != key_fingerprint(&r.public_key)
+                                    || pin.kind != m.kind
+                                {
+                                    return Err(refusal("record_mismatch"));
+                                }
+                                dependencies.insert(r.name.clone(), m.requires.packages.clone());
+                            } else if pin.kind != m.kind {
+                                return Err(name_kind_mismatch());
                             }
-                            dependencies.insert(r.name.clone(), m.requires.packages.clone());
                         }
                         let text: Option<String> = conn
                             .query_row(
@@ -147,17 +155,18 @@ impl RegistryStore {
                         let role = m.memory_profile()
                             .map_err(|e| CatalogResolveError::Refusal(serde_json::to_value(e).unwrap()))?
                             .map(|profile| profile.role);
-                        registry
-                            .entry(r.name.clone())
-                            .or_default()
-                            .push(RegistryVersion {
-                                version: r.version.clone(),
-                                kind: m.kind,
-                                role,
-                                status: if held.state == entorhinal_catalog::status::State::Revoked && !crate::catalog_agent::status_blocks(&serde_json::to_value(&held).unwrap()) { entorhinal_catalog::status::State::Available } else { held.state },
-                                requires: m.requires.clone(),
-                                refs: persona_refs(m),
-                            });
+                        let versions = registry.entry(r.name.clone()).or_default();
+                        if versions.first().is_some_and(|version| version.kind != m.kind) {
+                            return Err(name_kind_mismatch());
+                        }
+                        versions.push(RegistryVersion {
+                            version: r.version.clone(),
+                            kind: m.kind,
+                            role,
+                            status: if held.state == entorhinal_catalog::status::State::Revoked && !crate::catalog_agent::status_blocks(&serde_json::to_value(&held).unwrap()) { entorhinal_catalog::status::State::Available } else { held.state },
+                            requires: m.requires.clone(),
+                            refs: persona_refs(m),
+                        });
                     }
                     if pins.iter().any(|p| !dependencies.contains_key(&p.name)) {
                         return Err(refusal("pinned_manifest_missing"));
@@ -254,7 +263,7 @@ mod tests;
 #[cfg(test)]
 mod kind_slot_tests {
     use super::*;
-    use crate::catalog_agent::{CatalogPin, PinWriteRequest};
+    use crate::catalog_agent::{CatalogPin, CatalogTarget, PinWriteRequest};
     use crate::mutations::tests::Fixture;
     use entorhinal_catalog::record::{Record, Requires};
     use entorhinal_catalog::status::State;
@@ -437,6 +446,82 @@ mod kind_slot_tests {
         };
         assert_eq!(error["code"], "kind_mismatch");
         assert_eq!(error["field"], "body.delegates_to");
+    }
+
+    #[test]
+    fn catalog_resolve_refuses_kind_change_from_pinned_or_recorded_version() {
+        for pinned in [true, false] {
+            let fixture = Fixture::new("catalog-name-kind-binding");
+            let agent = crate::catalog_agent::tests::agent(&fixture.store);
+            let old = candidate("skill-work-tool", Kind::Skill);
+            let mut newer = candidate("skill-work-tool", Kind::Flow);
+            newer.record.version = "1.1.0".into();
+            newer.manifest.version = "1.1.0".into();
+            let name = old.record.name.clone();
+            let pins = if pinned {
+                vec![crate::catalog_agent::tests::pin(&name, "1.0.0", true)]
+            } else {
+                vec![]
+            };
+            let packages = [newer, old];
+            setup(&fixture.store, &agent, pins, &packages);
+            let spec = CatalogSpec {
+                package: name,
+                range: "^1".into(),
+            };
+            let subject = if pinned {
+                CatalogSubject::Upgrade(spec)
+            } else {
+                CatalogSubject::Install(spec)
+            };
+            let error = fixture
+                .store
+                .catalog_resolve(&agent, subject, &packages, &[])
+                .unwrap_err();
+            let CatalogResolveError::Refusal(detail) = error else {
+                panic!("expected a refusal for a change of package kind");
+            };
+            assert_eq!(
+                detail,
+                json!({"code":"name_kind_mismatch","detail":{"field":"kind"}})
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_plugin_and_role_are_not_install_ready() {
+        let fixture = Fixture::new("catalog-plugin-role-readiness");
+        let agent = crate::catalog_agent::tests::agent(&fixture.store);
+        for (plan_id, kind, name) in [
+            ("plugin", Kind::Plugin, "@example/plugin-tools"),
+            ("role", Kind::Role, "@cortexkit/role-worker"),
+        ] {
+            fixture
+                .store
+                .catalog_create_plan(
+                    plan_id,
+                    &agent,
+                    CatalogTarget::Agent(agent.clone()),
+                    "install",
+                    CatalogSpec {
+                        package: name.into(),
+                        range: "^1".into(),
+                    },
+                    1,
+                )
+                .unwrap();
+            let mut pin = crate::catalog_agent::tests::pin(name, "1.0.0", true);
+            pin.kind = kind;
+            let plan = fixture
+                .store
+                .catalog_plan_ready(plan_id, &agent, vec![pin], 2)
+                .unwrap();
+            assert_eq!(plan.state, "failed");
+            assert_eq!(
+                plan.refusal.unwrap(),
+                json!({"code":"kind_not_yet_supported","package":name})
+            );
+        }
     }
 
     #[test]

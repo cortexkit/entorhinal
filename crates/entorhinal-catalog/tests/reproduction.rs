@@ -191,7 +191,7 @@ fn reproduce_readme() {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
             let path = dir().join(cols[1]);
-            if matches!(cols[1], "plugin.json" | "card-proof.json") && !path.exists() {
+            if cols[1] == "card-proof.json" && !path.exists() {
                 skipped += 1;
                 continue;
             }
@@ -211,7 +211,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "574a1bb4d9eafd744bab070ea89f8e4cba2803696b3418e873e2611b60578b27"
+        "bd68dcc58f390c330d733af65814f714894fe53a7abb58874f8fef79e03e3909"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -220,7 +220,8 @@ fn reproduce_source() {
     assert!(text.contains("6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268"));
     assert!(text.contains("ck-catalog-v1-persona-v2"));
     assert!(text.contains("06cdaff97893207e28a6ad196e74020b70524a8a"));
-    assert!(text.contains("ck-catalog-v1-plugin"));
+    assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
+    assert!(text.contains("ck-catalog-v1-plugin-r2"));
 }
 #[test]
 fn reproduce_generator() {
@@ -284,12 +285,7 @@ fn reproduce_first_publish_kind_prefixes() {
     let vectors = load("names.json");
     let cases = a(&vectors["kind_prefix"]);
     assert_eq!(cases.len(), 20);
-    let mut checked = 0;
     for case in cases {
-        // Plugin packages are not yet a supported kind in this reader.
-        if matches!(s(&case["name"]), "plugin_prefix" | "plugin_wrong_prefix") {
-            continue;
-        }
         let name = c::names::map_name(s(&case["publish"])).unwrap();
         assert_eq!(json!(name.canonical), case["publish"]);
         assert_eq!(
@@ -302,9 +298,7 @@ fn reproduce_first_publish_kind_prefixes() {
             "{}",
             case["name"]
         );
-        checked += 1;
     }
-    assert_eq!(checked, 18);
 }
 #[test]
 fn reproduce_record() {
@@ -995,6 +989,37 @@ fn reproduce_role() {
         c::Kind::Role,
         Some("role_third_party_publisher"),
     );
+}
+
+#[test]
+fn reproduce_plugin() {
+    // The registry restricts connector publishers; the client checks the shape.
+    reproduce_manifest_cases(
+        "plugin.json",
+        30,
+        c::Kind::Plugin,
+        Some("plugin_third_party_connector"),
+    );
+    let vectors = load("plugin.json");
+    let third_party = a(&vectors["cases"])
+        .iter()
+        .find(|case| case["name"] == "plugin_third_party_connector")
+        .unwrap();
+    let text = s(&third_party["manifest_text"]);
+    assert_eq!(
+        record::parse_manifest(text.as_bytes()).unwrap().kind,
+        c::Kind::Plugin
+    );
+    let text = text
+        .replace(
+            "@example/plugin-linear-issues",
+            "@example-tools/plugin-linear-issues",
+        )
+        .replace(
+            "plugin:example.linear_issues/v1",
+            "plugin:example_tools.linear_issues/v12",
+        );
+    assert!(record::parse_manifest(text.as_bytes()).is_ok());
 }
 
 #[test]

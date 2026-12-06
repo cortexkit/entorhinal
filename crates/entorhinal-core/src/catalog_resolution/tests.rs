@@ -256,6 +256,8 @@ fn held_status_and_capabilities_control_eligibility_and_kind_gate() {
             .picks["@acme/a"],
         "1.0.0"
     );
+    // Test the kind gates with one version; versions of a name cannot disagree on its kind.
+    versions.truncate(1);
     versions[0].manifest.kind = Kind::Flow;
     assert!(f
         .store

@@ -187,7 +187,7 @@ pub(super) fn catalog_facts(
     let mut checks: Vec<_> = checks.iter().collect();
     checks.sort_by(|a, b| a.module_id.cmp(&b.module_id));
     let facts:Vec<_> = checks.into_iter().map(|check| {
-        let mut kinds:Vec<_> = check.kinds.iter().map(|k|match k { entorhinal_catalog::Kind::Skill => "Skills",entorhinal_catalog::Kind::Persona => "Personas",entorhinal_catalog::Kind::Role => "Roles",entorhinal_catalog::Kind::Flow => "Flows",entorhinal_catalog::Kind::MemoryProfile => "Memory profiles" }).collect();
+        let mut kinds:Vec<_> = check.kinds.iter().map(|k|match k { entorhinal_catalog::Kind::Skill => "Skills",entorhinal_catalog::Kind::Persona => "Personas",entorhinal_catalog::Kind::Role => "Roles",entorhinal_catalog::Kind::Plugin => "Plugins",entorhinal_catalog::Kind::Flow => "Flows",entorhinal_catalog::Kind::MemoryProfile => "Memory profiles" }).collect();
         kinds.sort_unstable(); kinds.dedup();
         json!({"label":format!("{} ({})",kinds.join(", "),check.module_id),"value":check.card_section})
     }).collect();

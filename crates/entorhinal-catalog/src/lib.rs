@@ -39,6 +39,7 @@ pub enum RefusalCode {
     PathTooLong,
     PathNotUstar,
     ManifestInvalid,
+    CapabilityNameMismatch,
     BodyRefMissing,
     FilesMismatch,
     FlowIdMismatch,
@@ -73,6 +74,7 @@ impl RefusalCode {
             Self::PathTooLong => "path_too_long",
             Self::PathNotUstar => "path_not_ustar",
             Self::ManifestInvalid => "manifest_invalid",
+            Self::CapabilityNameMismatch => "capability_name_mismatch",
             Self::BodyRefMissing => "body_ref_missing",
             Self::FilesMismatch => "files_mismatch",
             Self::FlowIdMismatch => "flow_id_mismatch",
@@ -202,42 +204,30 @@ pub(crate) fn shape(
 ) -> Result<serde_json::Value, Refusal> {
     let (v, source_keys) =
         jcs::parse_signed_ordered(text).map_err(|_| Refusal::field(code, "json"))?;
-    let o = v.as_object().ok_or_else(|| Refusal::field(code, "json"))?;
+    if !v.is_object() {
+        return Err(Refusal::field(code, "json"));
+    }
     for k in &source_keys {
         if !fields.contains(&k.as_str()) && !optional.contains(&k.as_str()) {
             return Err(Refusal::field(code, k));
         }
     }
     for k in fields {
-        if !o.contains_key(*k) {
+        if v.get(*k).is_none() {
             return Err(Refusal::field(code, *k));
         }
     }
     if v["schema"] != domain {
         return Err(Refusal::field(code, "schema"));
     }
-    for (key, value) in o {
-        if !signed_numbers(value) {
-            return Err(Refusal::field(code, key));
-        }
-    }
     Ok(v)
-}
-fn signed_numbers(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Number(n) => n
-            .as_f64()
-            .is_some_and(|n| n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER as f64),
-        serde_json::Value::Array(a) => a.iter().all(signed_numbers),
-        serde_json::Value::Object(o) => o.values().all(signed_numbers),
-        _ => true,
-    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
     Persona,
     Role,
+    Plugin,
     Skill,
     Flow,
     MemoryProfile,

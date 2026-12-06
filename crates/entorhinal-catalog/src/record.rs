@@ -285,11 +285,54 @@ pub fn verify_record(
     })
 }
 fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|s| jcs::parse(s).ok())
-        .ok_or_else(|| Refusal::field(RefusalCode::ManifestInvalid, "json"))
+    let text = std::str::from_utf8(bytes).map_err(|_| manifest_invalid("json"))?;
+    let value = jcs::parse(text)
+        .or_else(|_| jcs::parse_with_overflow_markers(text))
+        .map_err(|_| manifest_invalid("json"))?;
+    let mut field = String::new();
+    if invalid_manifest_number(&value, &mut field) {
+        return Err(manifest_invalid(if field.is_empty() {
+            "json".into()
+        } else {
+            field
+        }));
+    }
+    Ok(value)
 }
+
+fn invalid_manifest_number(value: &Value, field: &mut String) -> bool {
+    let len = field.len();
+    match value {
+        Value::Number(number) => !number
+            .as_i64()
+            .is_some_and(|n| n.unsigned_abs() <= crate::MAX_SAFE_INTEGER),
+        Value::Array(values) => {
+            field.push_str("[]");
+            let invalid = values
+                .iter()
+                .any(|value| invalid_manifest_number(value, field));
+            if !invalid {
+                field.truncate(len);
+            }
+            invalid
+        }
+        Value::Object(object) => {
+            for (key, value) in object {
+                if len != 0 {
+                    field.push('.');
+                }
+                field.push_str(key);
+                if invalid_manifest_number(value, field) {
+                    return true;
+                }
+                field.truncate(len);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// Parse authenticated manifest bytes using the same rules as record verification.
 /// Authentication of the exact bytes remains the caller's responsibility.
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
@@ -297,6 +340,16 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
 }
 fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
     let err = |f: &str| Refusal::field(RefusalCode::ManifestInvalid, f);
+    if v["files"].as_array().is_some_and(|files| {
+        files.iter().any(|file| {
+            file["bytes"].is_number()
+                && !file["bytes"]
+                    .as_u64()
+                    .is_some_and(|bytes| bytes <= archive::ARCHIVE_MAX as u64)
+        })
+    }) {
+        return Err(err("files[].bytes"));
+    }
     let m: Manifest = serde_json::from_value(v).map_err(|_| err("json"))?;
     if m.summary.is_empty() || m.license.is_empty() {
         return Err(err("summary/license"));
@@ -366,7 +419,6 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             || !paths.insert(f.path.as_str())
             || !lower.insert(f.path.to_ascii_lowercase())
             || !is_hex(&f.sha256, 64)
-            || f.bytes > archive::ARCHIVE_MAX as u64
         {
             return Err(err("files"));
         }
@@ -395,17 +447,20 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             "memory_profile",
         ],
         Kind::Role => &["prompt", "implements", "capabilities"],
+        Kind::Plugin => &["connector", "capability", "skills", "flows"],
         Kind::MemoryProfile => {
             m.memory_profile()?;
             return Ok(m);
         }
     };
     if let Some(key) = body.keys().find(|k| !allowed.contains(&k.as_str())) {
-        return Err(if matches!(m.kind, Kind::Persona | Kind::Role) {
-            manifest_invalid(format!("body.{key}"))
-        } else {
-            err("body")
-        });
+        return Err(
+            if matches!(m.kind, Kind::Persona | Kind::Role | Kind::Plugin) {
+                manifest_invalid(format!("body.{key}"))
+            } else {
+                err("body")
+            },
+        );
     }
     match m.kind {
         Kind::Skill => {
@@ -441,6 +496,7 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
                 validate_role(body)?;
             }
         }
+        Kind::Plugin => validate_plugin(&m, body)?,
         Kind::MemoryProfile => {}
     }
     Ok(m)
@@ -558,11 +614,116 @@ fn validate_role(body: &Map<String, Value>) -> Result<(), Refusal> {
     validate_unique_strings(capabilities, field, "body.capabilities[]", tool_capability)
 }
 
+fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusal> {
+    let pair = (body.get("connector"), body.get("capability"));
+    match pair {
+        (Some(connector), Some(capability)) => {
+            let connector = closed_object(
+                connector,
+                "body.connector",
+                &["manifest", "auth", "actions"],
+                &[],
+            )?;
+            let listed = |value: &Value| {
+                value
+                    .as_str()
+                    .and_then(|path| m.files.iter().find(|file| file.path == path))
+            };
+            if listed(&connector["manifest"]).is_none() {
+                return Err(manifest_invalid("body.connector.manifest"));
+            }
+            let auth = closed_object(
+                &connector["auth"],
+                "body.connector.auth",
+                &["method"],
+                &["oauth_profile"],
+            )?;
+            if !matches!(auth["method"].as_str(), Some("oauth" | "api_key" | "none")) {
+                return Err(manifest_invalid("body.connector.auth.method"));
+            }
+            if auth.get("oauth_profile").is_some_and(|v| !v.is_string()) {
+                return Err(manifest_invalid("body.connector.auth.oauth_profile"));
+            }
+            let actions = closed_object(
+                &connector["actions"],
+                "body.connector.actions",
+                &["reads", "writes"],
+                &[],
+            )?;
+            for key in ["reads", "writes"] {
+                if actions[key].as_u64().is_none() {
+                    return Err(manifest_invalid(format!("body.connector.actions.{key}")));
+                }
+            }
+
+            let capability = closed_object(
+                capability,
+                "body.capability",
+                &["tag", "title", "summary", "guide"],
+                &[],
+            )?;
+            let tag = capability["tag"].as_str().unwrap_or_default();
+            let expected = tag
+                .rsplit_once("/v")
+                .and_then(|(_, version)| names::plugin_capability_tag(&m.name, version));
+            if expected.as_deref() != Some(tag) {
+                return Err(Refusal::field(
+                    RefusalCode::CapabilityNameMismatch,
+                    "body.capability.tag",
+                ));
+            }
+            if !capability["title"].as_str().is_some_and(|s| s.len() <= 40) {
+                return Err(manifest_invalid("body.capability.title"));
+            }
+            if !capability["summary"]
+                .as_str()
+                .is_some_and(|s| !s.contains(['\r', '\n']))
+            {
+                return Err(manifest_invalid("body.capability.summary"));
+            }
+            if listed(&capability["guide"]).is_none_or(|file| file.bytes > 16_384) {
+                return Err(manifest_invalid("body.capability.guide"));
+            }
+        }
+        (None, None) => {}
+        _ => return Err(manifest_invalid("body.capability")),
+    }
+    for (key, field, item) in [
+        ("skills", "body.skills", "body.skills[]"),
+        ("flows", "body.flows", "body.flows[]"),
+    ] {
+        let value = body.get(key).ok_or_else(|| manifest_invalid(field))?;
+        validate_unique_strings(value, field, item, |name| {
+            m.requires.packages.contains_key(name)
+        })?;
+    }
+    Ok(())
+}
+
+fn closed_object<'a>(
+    value: &'a Value,
+    field: &str,
+    required: &[&str],
+    optional: &[&str],
+) -> Result<&'a Map<String, Value>, Refusal> {
+    let object = value.as_object().ok_or_else(|| manifest_invalid(field))?;
+    if let Some(key) = required.iter().find(|&&key| !object.contains_key(key)) {
+        return Err(manifest_invalid(format!("{field}.{key}")));
+    }
+    if let Some(key) = object
+        .keys()
+        .find(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
+    {
+        return Err(manifest_invalid(format!("{field}.{key}")));
+    }
+    Ok(object)
+}
+
 fn validate_unique_strings(
     value: &Value,
     field: &str,
     item_field: &str,
-    check: fn(&str) -> bool,
+    check: impl Fn(&str) -> bool,
 ) -> Result<(), Refusal> {
     let values = value.as_array().ok_or_else(|| manifest_invalid(field))?;
     let mut seen = BTreeSet::new();

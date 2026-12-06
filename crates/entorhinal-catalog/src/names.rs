@@ -90,6 +90,23 @@ pub(crate) fn canonical(s: &str) -> bool {
     map_name(s).is_ok_and(|n| n.canonical == s)
 }
 
+/// Derive a plugin's tool-provider capability tag for a publisher-chosen version.
+pub fn plugin_capability_tag(package: &str, version: &str) -> Option<String> {
+    let name = map_name(package).ok()?;
+    if name.canonical != package
+        || !matches!(version.as_bytes().first(), Some(b'1'..=b'9'))
+        || !version.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let slug = name.name.strip_prefix("plugin-")?;
+    Some(format!(
+        "plugin:{}.{}/v{version}",
+        name.scope.replace('-', "_"),
+        slug.replace('-', "_")
+    ))
+}
+
 /// Registry publish check, after validating and mapping the package name.
 /// Clients use the authenticated manifest kind, not this prefix.
 pub fn check_publish_kind_prefix(
@@ -100,6 +117,7 @@ pub fn check_publish_kind_prefix(
     let prefix = match kind {
         Kind::Persona => "persona-",
         Kind::Role => "role-",
+        Kind::Plugin => "plugin-",
         Kind::Skill => "skill-",
         Kind::Flow => "flow-",
         Kind::MemoryProfile => "memory-",

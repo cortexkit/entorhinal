@@ -99,7 +99,7 @@ fn signed_json_requires_integer_tokens() {
     let record_text = doc["record"].to_string();
     let status = status_record("r1", 1, "2026-06-01T00:00:00Z");
     let cert = json!({"schema":"ck-key-cert/v1","scope":"cortexkit","public_key":keys[0].public_key,"valid_from":"2026-01-01T00:00:00Z","valid_until":null});
-    for token in ["1.0", "1e2", "1E0", "0e0", "-0"] {
+    for token in ["1.0", "1e2", "1E0", "0e0", "-0", "9007199254740992"] {
         // These tokens are valid general JSON, but their spelling is forbidden in signed documents.
         assert!(jcs::parse(token).is_ok(), "{token}");
         for text in [
@@ -165,6 +165,45 @@ fn signed_json_requires_integer_tokens() {
         assert_eq!(jcs::parse_signed(text), Err(jcs::JsonError::InvalidJson));
     }
 }
+#[test]
+fn manifest_number_refusal_names_the_member() {
+    let vectors = jcs::parse(include_str!("vectors/ck-catalog-v1/record.json")).unwrap();
+    let package = &vectors["packages"][vectors["valid"][0]["package"].as_str().unwrap()];
+    let mut manifest = jcs::parse(package["manifest_text"].as_str().unwrap()).unwrap();
+    manifest["files"][0]["bytes"] = json!(1);
+    let text = manifest.to_string();
+    assert!(c::record::parse_manifest(text.as_bytes()).is_ok());
+    for token in [
+        "0.5",
+        "1.0",
+        "1E0",
+        "-0",
+        "-1",
+        "9007199254740992",
+        "1e9999",
+        "10485761",
+    ] {
+        let changed = text.replacen("\"bytes\":1", &format!("\"bytes\":{token}"), 1);
+        assert_eq!(
+            c::record::parse_manifest(changed.as_bytes()).unwrap_err(),
+            c::Refusal::field(RefusalCode::ManifestInvalid, "files[].bytes"),
+            "{token}"
+        );
+    }
+    for replacement in [
+        "\"bytes\":01",
+        "\"bytes\":1e",
+        "\"bytes\":1e9999,\"bytes\":1",
+    ] {
+        let changed = text.replacen("\"bytes\":1", replacement, 1);
+        assert_eq!(
+            c::record::parse_manifest(changed.as_bytes()).unwrap_err(),
+            c::Refusal::field(RefusalCode::ManifestInvalid, "json"),
+            "{replacement}"
+        );
+    }
+}
+
 #[test]
 fn tar_header_checksum_is_verified() {
     let mut bytes = archive::write(&[Member::regular("ck.json", b"{}")]).unwrap();
@@ -511,6 +550,14 @@ fn verifies_all_package_kinds_and_checks_manifest_files() {
             "memory-profile",
             json!({"role":"agent","arbitrary":{"value":true}}),
         ),
+        (
+            "plugin",
+            json!({
+                "connector":{"manifest":"body.txt","auth":{"method":"none"},"actions":{"reads":0,"writes":0}},
+                "capability":{"tag":"plugin:example.hello/v1","title":"Hello","summary":"Test plugin","guide":"GUIDE.md"},
+                "skills":[], "flows":[]
+            }),
+        ),
         ("flow", json!({"manifest":"body.txt","script":"script.sh"})),
     ] {
         let data = if kind == "flow" {
@@ -518,24 +565,32 @@ fn verifies_all_package_kinds_and_checks_manifest_files() {
         } else {
             b"hello".as_slice()
         };
-        let script = b"echo hello\n";
+        let (name, extra) = match kind {
+            "flow" => (
+                "@example/hello",
+                Some(("script.sh", b"echo hello\n".as_slice())),
+            ),
+            "plugin" => (
+                "@example/plugin-hello",
+                Some(("GUIDE.md", b"# Hello\n".as_slice())),
+            ),
+            _ => ("@example/hello", None),
+        };
         let mut files =
             vec![json!({"path":"body.txt","sha256":c::sha256_hex(data),"bytes":data.len()})];
-        if kind == "flow" {
-            files.push(
-                json!({"path":"script.sh","sha256":c::sha256_hex(script),"bytes":script.len()}),
-            );
+        if let Some((path, bytes)) = extra {
+            files.push(json!({"path":path,"sha256":c::sha256_hex(bytes),"bytes":bytes.len()}));
         }
-        let manifest=json!({"schema":"ck-package/v1","name":"@example/hello","version":"1.0.0","kind":kind,"summary":"Example package","license":"MIT","source":"https://example.invalid/hello","requires":{"capabilities":[],"packages":{}},"files":files,"body":body}).to_string();
+        let manifest=json!({"schema":"ck-package/v1","name":name,"version":"1.0.0","kind":kind,"summary":"Example package","license":"MIT","source":"https://example.invalid/hello","requires":{"capabilities":[],"packages":{}},"files":files,"body":body}).to_string();
         let mut members = vec![
             Member::regular("ck.json", manifest.as_bytes()),
             Member::regular("body.txt", data),
         ];
-        if kind == "flow" {
-            members.push(Member::regular("script.sh", script));
+        if let Some((path, bytes)) = extra {
+            members.push(Member::regular(path, bytes));
         }
         let archive = archive::write(&members).unwrap();
-        let mut r = json!({"schema":"ck-record/v1","name":"@example/hello","version":"1.0.0","manifest_sha256":c::sha256_hex(&manifest),"archive_sha256":c::sha256_hex(&archive),"archive_bytes":archive.len(),"public_key":keys[0].public_key,"log_head":{"future":true}});
+        let mut r = json!({"schema":"ck-record/v1","name":name,"version":"1.0.0","manifest_sha256":c::sha256_hex(&manifest),"archive_sha256":c::sha256_hex(&archive),"archive_bytes":archive.len(),"public_key":keys[0].public_key,"log_head":{"future":true}});
         if kind == "flow" {
             r["flow_version"] = json!(1);
         }
@@ -555,8 +610,8 @@ fn verifies_all_package_kinds_and_checks_manifest_files() {
             Member::regular("ck.json", bad.as_bytes()),
             Member::regular("body.txt", data),
         ];
-        if kind == "flow" {
-            bad_members.push(Member::regular("script.sh", script));
+        if let Some((path, bytes)) = extra {
+            bad_members.push(Member::regular(path, bytes));
         }
         let bad_archive = archive::write(&bad_members).unwrap();
         r["manifest_sha256"] = json!(c::sha256_hex(&bad));

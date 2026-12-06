@@ -76,52 +76,81 @@ pub fn parse(text: &str) -> Result<Value, JsonError> {
         .map(|v| v.0)
         .map_err(|_| JsonError::InvalidJson)
 }
-/// Parse a signed document without normalizing fractional, exponent or negative-zero tokens.
+/// Parse a signed document, accepting only plain integers in the safe range.
 /// General JSON and RFC 8785 canonicalization still use `parse`.
 pub fn parse_signed(text: &str) -> Result<Value, JsonError> {
     parse_signed_ordered(text).map(|v| v.0)
 }
 pub(crate) fn parse_signed_ordered(text: &str) -> Result<(Value, Vec<String>), JsonError> {
-    if !integer_number_tokens(text) {
+    if number_spans(text).any(|span| !plain_safe_integer(&text[span])) {
         return Err(JsonError::InvalidJson);
     }
     serde_json::from_str::<Strict>(text)
         .map(|v| (v.0, v.1))
         .map_err(|_| JsonError::InvalidJson)
 }
-fn integer_number_tokens(text: &str) -> bool {
+fn plain_safe_integer(token: &str) -> bool {
+    token != "-0"
+        && token
+            .parse::<i64>()
+            .is_ok_and(|n| n.unsigned_abs() <= crate::MAX_SAFE_INTEGER)
+}
+
+fn number_spans(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
     let bytes = text.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    if bytes[i] == b'\\' {
+    std::iter::from_fn(move || {
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    i += 1;
+                    while i < bytes.len() && bytes[i] != b'"' {
+                        if bytes[i] == b'\\' {
+                            i += 1;
+                        }
                         i += 1;
                     }
                     i += 1;
                 }
-                i += 1;
-            }
-            b'-' | b'0'..=b'9' => {
-                let start = i;
-                i += 1;
-                while i < bytes.len()
-                    && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-                {
+                b'-' | b'0'..=b'9' => {
+                    let start = i;
                     i += 1;
+                    while i < bytes.len()
+                        && matches!(bytes[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                    {
+                        i += 1;
+                    }
+                    return Some(start..i);
                 }
-                let token = &bytes[start..i];
-                if token == b"-0" || token.iter().any(|b| matches!(b, b'.' | b'e' | b'E')) {
-                    return false;
-                }
+                _ => i += 1,
             }
-            _ => i += 1,
+        }
+        None
+    })
+}
+
+/// Recover the field path even for a JSON number that overflows binary64.
+/// Replace only valid number tokens with a float marker that manifest validation
+/// will refuse. The strict parser still checks syntax and duplicate keys.
+pub(crate) fn parse_with_overflow_markers(text: &str) -> Result<Value, JsonError> {
+    let mut rewritten = String::new();
+    let mut end = 0;
+    for span in number_spans(text) {
+        let token = &text[span.clone()];
+        if !plain_safe_integer(token)
+            && serde_json::from_str::<de::IgnoredAny>(token).is_ok()
+            && serde_json::from_str::<Number>(token).is_err()
+        {
+            rewritten.push_str(&text[end..span.start]);
+            rewritten.push_str("0.0");
+            end = span.end;
         }
     }
-    // Serde checks JSON grammar and duplicate keys after this lexical check.
-    true
+    if end == 0 {
+        return Err(JsonError::InvalidJson);
+    }
+    rewritten.push_str(&text[end..]);
+    parse(&rewritten)
 }
 pub fn canonicalize(text: &str) -> Result<String, JsonError> {
     to_string(&parse(text)?)
