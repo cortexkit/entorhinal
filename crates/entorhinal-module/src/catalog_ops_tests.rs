@@ -257,6 +257,7 @@ async fn read_blob_requires_daemon_consumer_capability() {
         json!({"provides":[],"requires":[]}),
         json!({"provides":["ck-catalog-consumer/v1"],"requires":[]}),
         json!({"provides":["ck-catalog-consumer-skill/v10"],"requires":[]}),
+        json!({"provides":["ck-catalog-consumer-plugin/v10"],"requires":[]}),
     ] {
         f.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(
             1,
@@ -270,7 +271,11 @@ async fn read_blob_requires_daemon_consumer_capability() {
             "catalog_consumer_required"
         );
     }
-    for capability in crate::catalog_consumer::CAPABILITIES {
+    for capability in crate::catalog_consumer::CAPABILITIES
+        .iter()
+        .copied()
+        .chain([PLUGIN_CONSUMER])
+    {
         f.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(
             1,
             vec![],
@@ -302,6 +307,190 @@ async fn read_blob_requires_daemon_consumer_capability() {
             "package bytes in {name}"
         );
     }
+}
+
+const GUIDE_PATH: &str = "guides/brief.md";
+const GUIDE: &[u8] = b"Read me.\n";
+
+fn member_consumer() -> Fixture {
+    let mut f = Fixture::new(Ok(()));
+    f.bind(Some(reserved("plexus")), false);
+    f.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(
+        1,
+        vec![],
+        vec![
+            json!({"module_id":"plexus","ready":true,"roles":[],"control_ops":[],
+            "capabilities":{"provides":["ck-catalog-consumer-plugin/v1"],"requires":[]}}),
+        ],
+    )));
+    f
+}
+
+fn member_archive(bytes: &[u8]) -> Vec<u8> {
+    use entorhinal_catalog::{archive, jcs, sha256_hex};
+    let manifest = jcs::to_string(&json!({
+        "schema":"ck-package/v1", "name":"@example/brief", "version":"1.0.0",
+        "kind":"skill", "summary":"Short guide", "license":"MIT",
+        "source":"https://example.invalid/brief",
+        "requires":{"capabilities":[],"packages":{}},
+        "files":[{"path":GUIDE_PATH,"sha256":sha256_hex(GUIDE),"bytes":GUIDE.len()}],
+        "body":{"entry":GUIDE_PATH,"audience":"user","scripts":[]}
+    }))
+    .unwrap();
+    archive::write(&[
+        archive::Member::regular("ck.json", manifest.as_bytes()),
+        archive::Member::regular(GUIDE_PATH, bytes),
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn catalog_member_v1_records_match_published_files() {
+    use crate::{catalog_member::READ_MEMBER, served_vectors};
+    let f = member_consumer();
+    let archive = member_archive(GUIDE);
+    entorhinal_catalog::publish::check(&archive, "@example").unwrap();
+    let digest = BlobStore::new(&f.root).unwrap().publish(&archive).unwrap();
+    // Consumers can inspect the archive before any installation is recorded.
+    let mut records = Vec::new();
+    for (case, params, expected) in [
+        (
+            "whole_member",
+            json!({"archive_sha256":digest,"path":GUIDE_PATH}),
+            json!({"result":{"bytes":"UmVhZCBtZS4K","offset":0,"total":9}}),
+        ),
+        (
+            "member_chunk",
+            json!({"archive_sha256":digest,"path":GUIDE_PATH,"offset":5,"length":2}),
+            json!({"result":{"bytes":"bWU=","offset":5,"total":9}}),
+        ),
+        (
+            "member_not_found",
+            json!({"archive_sha256":digest,"path":"ck.json"}),
+            json!({"code":"member_not_found","detail":{"field":"path"}}),
+        ),
+        (
+            "catalog_consumer_required",
+            json!({"archive_sha256":digest,"path":GUIDE_PATH}),
+            json!({"code":"catalog_consumer_required","detail":null}),
+        ),
+    ] {
+        if case == "catalog_consumer_required" {
+            f.bind(Some(Principal::Direct), false);
+        }
+        let request = json!({"method":READ_MEMBER,"params":params}).to_string();
+        let outcome = f
+            .handler
+            .handle_served_request(request.as_bytes(), ROUTE)
+            .await;
+        let (kind, reply) = match outcome {
+            HandlerOutcome::Response(bytes) => ("response", String::from_utf8(bytes).unwrap()),
+            other => ("error", served_vectors::refusal(other).to_string()),
+        };
+        let decoded: Value = serde_json::from_str(&reply).unwrap();
+        for (key, value) in expected.as_object().unwrap() {
+            assert_eq!(decoded[key], *value, "{case}: {key}");
+        }
+        records.push(format!(
+            "  {{\"case\":{},\"request_bytes\":{},\"outcome\":{},\"reply_bytes\":{}}}",
+            json!(case),
+            json!(request),
+            json!(kind),
+            json!(reply)
+        ));
+    }
+    served_vectors::published_file("catalog-member-v1", "records.json", records);
+}
+
+#[tokio::test]
+async fn catalog_member_rejects_missing_or_corrupted_blobs() {
+    use crate::catalog_member::READ_MEMBER;
+    let f = member_consumer();
+    let blobs = BlobStore::new(&f.root).unwrap();
+    let archive = member_archive(GUIDE);
+    let digest = entorhinal_catalog::sha256_hex(&archive);
+    let args = json!({"archive_sha256":digest,"path":GUIDE_PATH});
+    assert_eq!(
+        code(f.call(READ_MEMBER, args.clone()).await),
+        "blob_not_found"
+    );
+    assert_eq!(blobs.publish(&archive).unwrap(), digest);
+    // Extra zero padding leaves the members valid but changes the archive digest.
+    let mut altered_archive = archive;
+    altered_archive.extend([0; 512]);
+    entorhinal_catalog::publish::check(&altered_archive, "@example").unwrap();
+    std::fs::write(
+        entorhinal_core::catalog_blob::blob_root(&f.root).join(digest),
+        altered_archive,
+    )
+    .unwrap();
+    assert_eq!(code(f.call(READ_MEMBER, args).await), "blob_corrupt");
+
+    // The archive digest can match while an individual inventory digest does not.
+    let digest = blobs.publish(&member_archive(b"Read us.\n")).unwrap();
+    let args = json!({"archive_sha256":digest,"path":GUIDE_PATH});
+    assert_eq!(code(f.call(READ_MEMBER, args).await), "blob_corrupt");
+}
+
+#[tokio::test]
+async fn catalog_member_respects_range_and_tombstones() {
+    use crate::{catalog_member::READ_MEMBER, served_vectors::refusal};
+    use entorhinal_core::catalog_trust::{CatalogStatus, TrustWrite};
+    let f = member_consumer();
+    let digest = BlobStore::new(&f.root)
+        .unwrap()
+        .publish(&member_archive(GUIDE))
+        .unwrap();
+    for (offset, expected) in [(7, "Lgo="), (9, "")] {
+        let args = json!({"archive_sha256":digest,"path":GUIDE_PATH,"offset":offset,"length":5});
+        assert_eq!(
+            result(f.call(READ_MEMBER, args).await),
+            json!({"bytes":expected,"offset":offset,"total":9})
+        );
+    }
+    let args = json!({"archive_sha256":digest,"path":GUIDE_PATH,"offset":10});
+    assert_eq!(
+        code(f.call(READ_MEMBER, args).await),
+        "blob_request_invalid"
+    );
+
+    let store = f.store();
+    store
+        .catalog_registry_add("https://a.test", &["@example".into()], false, "k1", KEY, 1)
+        .unwrap();
+    let when = "2026-01-01T00:00:00Z";
+    let canonical = json!({"name":"@example/brief","version":"1.0.0","state":"tombstoned",
+        "reason":"test withdrawal","archive_sha256":digest,"published_at":when})
+    .to_string();
+    store
+        .catalog_trust_transaction::<_, entorhinal_core::catalog::CatalogWriteError>(
+            "@example",
+            |r, _, _| {
+                Ok((
+                    (),
+                    TrustWrite {
+                        statuses: vec![CatalogStatus {
+                            name: "@example/brief".into(),
+                            version: "1.0.0".into(),
+                            registry_url: r.url.clone(),
+                            sequence: 1,
+                            changed_at: when.into(),
+                            published_at: when.into(),
+                            signer_index: 0,
+                            canonical,
+                            signature: "fixture".into(),
+                            starter_proof: None,
+                        }],
+                        ..Default::default()
+                    },
+                ))
+            },
+        )
+        .unwrap();
+    let args = json!({"archive_sha256":digest,"path":GUIDE_PATH});
+    let refused = refusal(f.call(READ_MEMBER, args).await);
+    assert_eq!(refused["code"], "version_tombstoned");
+    assert_eq!(refused["detail"]["reason"], "test withdrawal");
 }
 
 #[tokio::test(start_paused = true)]
@@ -407,23 +596,28 @@ async fn catalog_registry_sql_is_off_runtime_and_bounded() {
 
 #[test]
 fn catalog_blob_reply_is_bounded_even_when_blocking_pool_is_full() {
+    use crate::catalog_member::READ_MEMBER;
     use crate::catalog_sql::tests::{finish, poll, responsive, HeldSql};
     tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).max_blocking_threads(1).build().unwrap().block_on(async {
-        let mut f = Fixture::new(Ok(()));
+        let f = member_consumer();
+        let blobs = BlobStore::new(&f.root).unwrap();
         let bytes = b"catalog blob deadline";
-        let digest = BlobStore::new(&f.root).unwrap().publish(bytes).unwrap();
-        f.bind(Some(reserved("consumer")), false);
-        f.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![json!({"module_id":"consumer","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":[crate::catalog_consumer::SKILL],"requires":[]}})])));
-        let held = HeldSql::new(f.store()).await;
-        let args = json!({"sha256":digest,"offset":0,"length":1048576});
-        let mut request = Box::pin(f.call(READ_BLOB, args.clone()));
-        assert!(poll(request.as_mut()).is_pending());
-        responsive(&f.handler).await;
-        tokio::time::advance(std::time::Duration::from_millis(25_001)).await;
-        let answer = poll(request.as_mut());
-        held.finish().await;
-        assert!(matches!(answer, std::task::Poll::Ready(outcome) if code(outcome.clone()) == "catalog_timeout"));
-        drop(request);
-        assert_eq!(result(finish(f.call(READ_BLOB, args)).await)["total"], bytes.len());
+        let digest = blobs.publish(bytes).unwrap();
+        let archive = blobs.publish(&member_archive(GUIDE)).unwrap();
+        for (method, args, size) in [
+            (READ_BLOB, json!({"sha256":digest,"offset":0,"length":1048576}), bytes.len()),
+            (READ_MEMBER, json!({"archive_sha256":archive,"path":GUIDE_PATH}), GUIDE.len()),
+        ] {
+            let held = HeldSql::new(f.store()).await;
+            let mut request = Box::pin(f.call(method, args.clone()));
+            assert!(poll(request.as_mut()).is_pending());
+            responsive(&f.handler).await;
+            tokio::time::advance(std::time::Duration::from_millis(25_001)).await;
+            let answer = poll(request.as_mut());
+            held.finish().await;
+            assert!(matches!(answer, std::task::Poll::Ready(outcome) if code(outcome.clone()) == "catalog_timeout"), "{method}");
+            drop(request);
+            assert_eq!(result(finish(f.call(method, args)).await)["total"], size);
+        }
     });
 }

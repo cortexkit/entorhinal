@@ -34,6 +34,35 @@ impl From<std::io::Error> for CatalogError {
     }
 }
 
+pub(super) struct BlobRange {
+    offset: u64,
+    length: u64,
+}
+impl BlobRange {
+    pub(super) fn new(offset: u64, length: u64) -> Result<Self, CatalogError> {
+        if length == 0 || length > CHUNK_LIMIT || offset.checked_add(length).is_none() {
+            return Err(CatalogError::new(
+                "blob_request_invalid",
+                "length must be 1..=1 MiB and the range must not overflow",
+            ));
+        }
+        Ok(Self { offset, length })
+    }
+
+    pub(super) fn encode(self, bytes: &[u8]) -> Result<serde_json::Value, CatalogError> {
+        let start = usize::try_from(self.offset)
+            .ok()
+            .filter(|s| *s <= bytes.len())
+            .ok_or_else(|| {
+                CatalogError::new("blob_request_invalid", "offset exceeds blob length")
+            })?;
+        let end = start.saturating_add(self.length as usize).min(bytes.len());
+        Ok(
+            serde_json::json!({"bytes": base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]), "offset": self.offset, "total": bytes.len()}),
+        )
+    }
+}
+
 #[derive(Clone)]
 pub struct BlobStore {
     root: PathBuf,
@@ -116,23 +145,8 @@ impl BlobStore {
         offset: u64,
         length: u64,
     ) -> Result<serde_json::Value, CatalogError> {
-        if length == 0 || length > CHUNK_LIMIT || offset.checked_add(length).is_none() {
-            return Err(CatalogError::new(
-                "blob_request_invalid",
-                "length must be 1..=1 MiB and the range must not overflow",
-            ));
-        }
-        let bytes = self.read_verified(digest)?;
-        let start = usize::try_from(offset)
-            .ok()
-            .filter(|s| *s <= bytes.len())
-            .ok_or_else(|| {
-                CatalogError::new("blob_request_invalid", "offset exceeds blob length")
-            })?;
-        let end = start.saturating_add(length as usize).min(bytes.len());
-        Ok(
-            serde_json::json!({"bytes": base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]), "offset": offset, "total": bytes.len()}),
-        )
+        let range = BlobRange::new(offset, length)?;
+        range.encode(&self.read_verified(digest)?)
     }
 }
 

@@ -1883,6 +1883,7 @@ mod tests {
             "catalog.installed",
             "catalog.read_blob",
             crate::catalog_publish::PREVIEW_RELEASE,
+            "catalog.read_member",
             "catalog.agent_generation",
             "permissions.list",
             "agent.audit_list",
