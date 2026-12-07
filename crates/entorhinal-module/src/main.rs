@@ -67,6 +67,7 @@ mod catalog_builtin;
 mod catalog_card_status;
 mod catalog_consumer;
 mod catalog_grants;
+mod catalog_hire;
 mod catalog_install_target;
 mod catalog_installed;
 mod catalog_member;
@@ -877,6 +878,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_ops::PUBLISHER_TRUST,
     catalog_app_install::APP_INSTALL,
     catalog_app_install::TRUST_PUBLISHER,
+    catalog_hire::METHOD,
     catalog_publish::PUBLISH,
     catalog_publish::PUBLISH_RELEASE,
     catalog_seed::SEED,
@@ -993,6 +995,15 @@ fn requires_folder_confirmation(method: &str, params: &Value) -> bool {
 /// the store file itself. A route with no recorded principal is refused rather
 /// than assumed to be the operator.
 fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), HandlerError> {
+    if method == catalog_hire::METHOD {
+        return match principal {
+            Some(Principal::Reserved { module_id }) if module_id == "prefrontal" => Ok(()),
+            _ => Err(HandlerError::new(
+                "caller_forbidden",
+                "catalog hire requires reserved:prefrontal",
+            )),
+        };
+    }
     if method == user_profile::SET {
         user_profile::admit(principal, None)?;
         return if matches!(principal, Some(Principal::Direct)) {
@@ -1968,6 +1979,10 @@ impl ProjectsHandler {
                 .await
         } else if request.method == catalog_app_install::APP_INSTALL {
             Box::pin(self.catalog_app_install(request.params, key, received)).await
+        } else if request.method == catalog_hire::METHOD {
+            Box::pin(self.catalog_hire_prepare(request.params, key, received)).await
+        } else if request.method == "agent.create" && request.params.get("install").is_some() {
+            Box::pin(self.create_with_catalog_hire(request, key, received)).await
         } else if request.method == catalog_app_install::TRUST_PUBLISHER {
             Box::pin(self.catalog_trust_publisher(request.params, key, received)).await
         } else if catalog_ops::WRITES.contains(&request.method.as_str()) {
@@ -2171,6 +2186,7 @@ impl ProjectsHandler {
             | catalog_ops::PUBLISHER_TRUST
             | catalog_app_install::APP_INSTALL
             | catalog_app_install::TRUST_PUBLISHER
+            | catalog_hire::METHOD
             | catalog_publish::PUBLISH
             | catalog_publish::PREVIEW_RELEASE
             | catalog_publish::PUBLISH_RELEASE
@@ -2320,6 +2336,12 @@ impl ProjectsHandler {
             move_ops::REFS => self.move_refs(request.params),
             move_ops::MOVES => self.moves(request.params),
             method if agent_ops::MUTATING_METHODS.contains(&method) => {
+                if method == "agent.create" && request.params.get("install").is_some() {
+                    return Err(HandlerError::new(
+                        "served_path_required",
+                        "agent creation with a catalog hire requires the asynchronous served path",
+                    ));
+                }
                 if method == "agent.create"
                     && self.health.hub_membership.load(Ordering::Acquire) != 0
                 {
@@ -2940,6 +2962,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
                 management_operation(catalog_app_install::APP_INSTALL, ManagementOperationKind::Mutate, "Install a package for an agent after publisher trust and operator or trusted app confirmation (Direct only)."),
+                management_operation(catalog_hire::METHOD, ManagementOperationKind::Mutate, "Prepare a persona install review for an Alfonso being hired (reserved:prefrontal only)."),
                 management_operation(catalog_app_install::TRUST_PUBLISHER, ManagementOperationKind::Mutate, "Confirm publisher trust for a refused app install using its verified plan (Direct only, operator presence)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check the package folders in a local release, returning a sorted package list and its digest (Direct only)."),
@@ -4065,6 +4088,8 @@ mod tests {
                 || project_pack::CONFIRMED.contains(method)
             {
                 assert_eq!(direct.unwrap_err().code, "operator_presence_unavailable");
+            } else if *method == catalog_hire::METHOD {
+                assert_eq!(direct.unwrap_err().code, "caller_forbidden");
             } else if agent_ops::MUTATING_METHODS.contains(method) {
                 assert_eq!(
                     direct.unwrap_err().code,
@@ -4121,7 +4146,7 @@ mod tests {
                     .expect_err("a write from any other principal must be refused");
                 assert_eq!(
                     error.code,
-                    if *method == user_profile::SET {
+                    if matches!(*method, user_profile::SET | catalog_hire::METHOD) {
                         "caller_forbidden"
                     } else if matches!(
                         *method,

@@ -1960,6 +1960,7 @@ mod tests {
             crate::catalog_publish::PUBLISH_RELEASE,
             "catalog.publisher_trust",
             "catalog.app_install",
+            "catalog.hire_prepare",
             "catalog.trust_publisher",
             "catalog.registry_repin",
             "catalog.registry_remove",

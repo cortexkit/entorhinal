@@ -16,6 +16,7 @@ pub(crate) use removal::retain_after_removal;
 #[derive(Clone, Debug)]
 pub enum CatalogSubject {
     Install(CatalogSpec),
+    Hire(CatalogSpec),
     Upgrade(CatalogSpec),
     UpgradeAll,
 }
@@ -85,7 +86,11 @@ impl RegistryStore {
                     let status: Option<String> = crate::agent::load_row(conn, agent)
                         .map_err(|e| CatalogResolveError::Store(e.into()))?
                         .map(|row| row.status);
-                    if status.as_deref() != Some("live") {
+                    if matches!(subject, CatalogSubject::Hire(_)) {
+                        if status.is_some() {
+                            return Err(refusal("agent_id_taken"));
+                        }
+                    } else if status.as_deref() != Some("live") {
                         return Err(refusal("gone"));
                     }
                     let pins =
@@ -189,14 +194,14 @@ impl RegistryStore {
                         })
                         .collect();
                     let subjects = match &subject {
-                        CatalogSubject::Install(spec) | CatalogSubject::Upgrade(spec) => {
+                        CatalogSubject::Install(spec) | CatalogSubject::Hire(spec) | CatalogSubject::Upgrade(spec) => {
                             roots.insert(spec.package.clone(), spec.range.clone());
                             vec![spec.package.clone()]
                         }
                         CatalogSubject::UpgradeAll => roots.keys().cloned().collect(),
                     };
                     let requested = match &subject {
-                        CatalogSubject::Install(spec) | CatalogSubject::Upgrade(spec) => spec.package.as_str(),
+                        CatalogSubject::Install(spec) | CatalogSubject::Hire(spec) | CatalogSubject::Upgrade(spec) => spec.package.as_str(),
                         CatalogSubject::UpgradeAll => "",
                     };
                     let resolution =
@@ -241,6 +246,11 @@ impl RegistryStore {
                         return Err(CatalogResolveError::Refusal(
                             json!({"code":"kind_slot_taken","detail":conflict}),
                         ));
+                    }
+                    if matches!(subject, CatalogSubject::Hire(_))
+                        && !closure.iter().any(|pin| pin.name == requested && pin.kind == Kind::Persona)
+                    {
+                        return Err(CatalogResolveError::Refusal(json!({"code":"kind_not_allowed","detail":{"field":"spec.package","name":requested}})));
                     }
                     // Standalone memory profiles are not resolved for agent roots;
                     // a persona may still bring its agent profile as a dependency.

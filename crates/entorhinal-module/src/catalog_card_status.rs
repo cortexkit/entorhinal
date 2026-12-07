@@ -50,7 +50,7 @@ impl ProjectsHandler {
                 ("answered", Some("approve_once" | "approve_always_publisher")) => {
                     match &card.picks {
                         None => ("approved", Some(answer.settled_at_ms)),
-                        Some((module, picks)) => match picks.verify(answer) {
+                        Some((module, picks)) => match card.verify_picks(picks, answer) {
                             Ok(selected) => {
                                 if picks_digest.is_some() {
                                     selections = Some(json!({(module):selected}));

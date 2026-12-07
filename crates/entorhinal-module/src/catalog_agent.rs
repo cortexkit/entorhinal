@@ -337,6 +337,43 @@ pub(super) async fn prepare(
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
 ) -> Result<PreparedPlan, HandlerError> {
+    Box::pin(prepare_target(
+        slot,
+        plan,
+        daemon,
+        factory,
+        capabilities,
+        false,
+    ))
+    .await
+}
+
+pub(super) async fn prepare_hire(
+    slot: &crate::consent::StoreSlot,
+    plan: &entorhinal_core::catalog_agent::CatalogPlan,
+    daemon: &dyn ConsumerDiscovery,
+    factory: &Arc<TrustFactory>,
+    capabilities: &dyn LocalCapabilities,
+) -> Result<PreparedPlan, HandlerError> {
+    Box::pin(prepare_target(
+        slot,
+        plan,
+        daemon,
+        factory,
+        capabilities,
+        true,
+    ))
+    .await
+}
+
+async fn prepare_target(
+    slot: &crate::consent::StoreSlot,
+    plan: &entorhinal_core::catalog_agent::CatalogPlan,
+    daemon: &dyn ConsumerDiscovery,
+    factory: &Arc<TrustFactory>,
+    capabilities: &dyn LocalCapabilities,
+    hire: bool,
+) -> Result<PreparedPlan, HandlerError> {
     let db = slot.clone();
     let agent = plan.agent_id.clone();
     let pins = catalog_sql::run(move || {
@@ -426,7 +463,9 @@ pub(super) async fn prepare(
         detail: Some(json!({"module_id":"daemon"})),
     })?;
     let caps = capabilities.tokens(&catalog);
-    let subject = if plan.operation == "install" {
+    let subject = if hire {
+        CatalogSubject::Hire(plan.spec.clone())
+    } else if plan.operation == "install" {
         CatalogSubject::Install(plan.spec.clone())
     } else {
         CatalogSubject::Upgrade(plan.spec.clone())

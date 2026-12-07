@@ -56,6 +56,10 @@ Verify: `ck agents show Ada` or `ck agents list --project <project-id>`.
 
 Reverse: `ck agents retire Ada`.
 
+Prefrontal can also [hire with a catalog persona](catalog.md#hiring-with-a-catalog-persona).
+That path approves the persona in the hire ask and installs it as part of the
+create request. It does not change `ck agents create`.
+
 ## Rename, retag, relabel
 
 ```sh

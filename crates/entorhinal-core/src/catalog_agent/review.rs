@@ -1,5 +1,6 @@
 use super::{
-    catalog_facts, decode, install_card, invalid, CatalogInstallCard, PreparedPlan, RegistryStore,
+    catalog_facts, decode, hire::CatalogHireSpec, install_card, invalid, CatalogInstallCard,
+    PreparedPlan, RegistryStore,
 };
 use crate::agent::consent::{
     self, ConsentRequest, ConsentTransaction, ConsentWrite, RecordedPicks, RecordedSettlement,
@@ -64,9 +65,12 @@ impl CatalogReview {
             None => {
                 // Bind both the visible fields and the inputs consumers will
                 // later read as approval proof.
-                let canonical =
-                    jcs::to_string(&json!({"agent_id":agent,"review":content,"prepared":prepared}))
-                        .map_err(|_| invalid("review cannot be canonicalized"))?;
+                let mut proof = json!({"agent_id":agent,"review":content,"prepared":prepared});
+                if let Some(hire) = &spec.hire {
+                    proof["project_id"] = json!(hire.project_id);
+                }
+                let canonical = jcs::to_string(&proof)
+                    .map_err(|_| invalid("review cannot be canonicalized"))?;
                 sha256_hex(canonical.as_bytes())
             }
         };
@@ -96,9 +100,20 @@ impl CatalogReview {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ReviewSpec {
+pub(super) struct ReviewSpec {
     package: String,
     expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hire: Option<CatalogHireSpec>,
+}
+
+impl ReviewSpec {
+    pub(super) fn check_expiry(&self, now: i64) -> Result<(), RegistryError> {
+        if now >= self.expires_at_ms {
+            return Err(review_expired());
+        }
+        Ok(())
+    }
 }
 
 fn saved_plan(write: String) -> rusqlite::Result<(ReviewSpec, PreparedPlan)> {
@@ -118,14 +133,20 @@ fn review_identity(agent: &str, id: &str) -> RequestIdentity {
     }
 }
 
-struct SavedReview {
-    agent: String,
+pub(super) struct SavedReview {
+    pub(super) agent: String,
     digest: String,
     plan: String,
     settlement: Option<String>,
 }
 
-fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<SavedReview>> {
+impl SavedReview {
+    pub(super) fn spec(&self) -> rusqlite::Result<ReviewSpec> {
+        Ok(saved_plan(self.plan.clone())?.0)
+    }
+}
+
+pub(super) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<SavedReview>> {
     conn.query_row(
         "SELECT r.agent_id, r.args_digest, w.plan_json, CASE WHEN r.state='applied' THEN r.settlement_json END
          FROM consent_request r
@@ -145,12 +166,14 @@ pub(super) fn read_card(
         return Ok(None);
     };
     let (spec, prepared) = saved_plan(saved.plan)?;
-    Ok(Some(install_card(
+    let mut card = install_card(
         spec.package,
         prepared,
         saved.settlement.map(decode).transpose()?,
         Some(spec.expires_at_ms),
-    )?))
+    )?;
+    card.hire = spec.hire.is_some();
+    Ok(Some(card))
 }
 
 impl RegistryStore {
@@ -180,11 +203,26 @@ impl RegistryStore {
         now: i64,
         lifetime_ms: i64,
     ) -> Result<CatalogReview, RegistryError> {
+        self.save_catalog_review(request, current, package, prepared, now, lifetime_ms, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn save_catalog_review(
+        &self,
+        request: &ConsentRequest,
+        current: Option<&CatalogReview>,
+        package: &str,
+        prepared: &PreparedPlan,
+        now: i64,
+        lifetime_ms: i64,
+        hire: Option<CatalogHireSpec>,
+    ) -> Result<CatalogReview, RegistryError> {
         let spec = ReviewSpec {
             package: package.into(),
             expires_at_ms: current.map_or(now.saturating_add(lifetime_ms), |review| {
                 review.expires_at_ms
             }),
+            hire,
         };
         let mut review = CatalogReview::new(
             &request.identity.agent_id,
@@ -204,6 +242,10 @@ impl RegistryStore {
         review.id = format!("review-{:032x}", u128::from_be_bytes(bytes));
         let identity = review_identity(&request.identity.agent_id, &review.id);
         self.consent_transaction(|tx| {
+            if spec.hire.is_some() {
+                super::hire::require_unused_id(tx.tx, &request.identity.agent_id)?;
+                tx.begin_request(request)?;
+            }
             // begin_request would otherwise replay an old proof if its id and
             // digest collided for this agent.
             if tx.request(&identity)?.is_some() {
@@ -285,7 +327,16 @@ pub(super) fn prepare_approved_review(
         prepared,
         None,
     )?;
-    current.check_expiry(now)?;
+    let expiry_checked_at = if spec.hire.is_some() {
+        let staged = consent::load_request(tx, request)?.ok_or_else(stale)?;
+        if request.tool != super::hire::HIRE_INSTALL {
+            return Err(stale());
+        }
+        staged.created_at_ms
+    } else {
+        now
+    };
+    current.check_expiry(expiry_checked_at)?;
     if spec.package != package
         || current.digest != approval.digest
         || row.args_digest != approval.digest
@@ -307,7 +358,7 @@ pub(super) fn prepare_approved_review(
             picks: prepared.picks().map(|(_, picks)| {
                 Box::new(RecordedPicks {
                     picks_digest: Some(picks.picks_digest.clone()),
-                    presence: Some("verified".into()),
+                    presence: spec.hire.is_none().then(|| "verified".into()),
                     selections: approval.selections,
                 })
             }),

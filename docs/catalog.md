@@ -627,6 +627,46 @@ Approval records the pins, generation and review approval together and returns
 `installed_by: "person"` and uses the `review-…` id as its `card_id`.
 Agent-requested installs still use their existing consent cards.
 
+## Hiring with a catalog persona
+
+Prefrontal calls `catalog.hire_prepare {package, version?, project_id,
+request_key, agent_id?}` before filing the hire ask. The root must be a persona.
+Entorhinal resolves and fetches its closure, checks it with consumers using the
+new Alfonso's id, and returns the app-install review shape plus `agent_id`.
+It records the review without creating an agent or installing pins. If no id
+is supplied, Entorhinal draws a random one. An identical request replays the
+saved review while it is valid. For a fresh review, use a new key and pass the
+same `agent_id` so consumer facts refer to the same Alfonso. An id already
+used by any Alfonso, including a retired one, refuses `agent_id_taken`.
+
+A package from an outside publisher without covering trust refuses
+`publisher_not_trusted` before a review is issued. The hire ask cannot grant
+publisher trust. Root-certified CortexKit packages do not need a grant.
+
+The hire ask shows the review and carries the person's approval. To install,
+Prefrontal calls `agent.create` with the usual create fields for that project
+and `install: {review_id, review_digest, ask_id, selections?}`. If it also
+sends `agent_id`, the id must match the review. Entorhinal checks the closure,
+consumer facts and picks again before creating anything. `review_changed`
+includes the current review in `detail`; show it and ask again. An expired
+review refuses `review_expired`; start with a fresh prepare key. There is no
+separate presence prompt for the hire.
+
+The ordinary identity write (including its residence claim on a hub) lands
+first. A second shared write records the pins; its local transaction also
+records the generation and approves the review. Another computer can briefly
+see the identity without the pins. If the second write fails, retry the same
+`agent.create` arguments and key: the create replays and the install resumes.
+The successful create reply adds `install: {state: "installed", package,
+version, generation}`. The generation records `installed_by: "hire"` and the
+hire `ask_id` as its `card_id`. For consumer facts and selections, pass the
+**review id** to `catalog.card_status`.
+
+As with other installs, prefetch must finish before the generation is ready
+for Prefrontal to activate. A prefetch failure leaves the identity and pins
+installed, but the generation is not ready. An identical create retry runs
+prefetch again.
+
 ## Removing a package
 
 Run `ck packages remove <agent> <@scope/name>` on the computer holding the

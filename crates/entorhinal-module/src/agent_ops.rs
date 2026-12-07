@@ -1621,6 +1621,14 @@ pub(crate) mod tests {
                             && !crate::SELF_ADMITTED_METHODS.contains(method)
                     })
                 {
+                    if *method == crate::catalog_hire::METHOD {
+                        if principal == Some(reserved(WRITER_MODULE)) {
+                            assert!(f.handler.admit(method, CALLER).is_ok());
+                        } else {
+                            f.refusal(CALLER, method, Value::Null, "caller_forbidden");
+                        }
+                        continue;
+                    }
                     let confirmed_folder_write = matches!(
                         *method,
                         "approve_root"
