@@ -190,12 +190,16 @@ fn reproduce_readme() {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
             let path = dir().join(cols[1]);
-            let expected = if cols[1] == "card-proof.json" {
-                // The upstream README predates the card proof revision that
-                // raises the card facts limit. SOURCE.txt names the newer tag.
-                "9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1"
-            } else {
-                cols[2].trim_matches('`')
+            // The vendored upstream README predates two later revisions. SOURCE.txt
+            // names the tags these files come from.
+            let expected = match cols[1] {
+                // Card proof revision that raises the card facts limit.
+                "card-proof.json" => {
+                    "9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1"
+                }
+                // Plugin revision that adds connector.auth.key_provider.
+                "plugin.json" => "030ebcbab230cb1d5287bcd0e3c1e1ceac442e4b525bae550c085e9c05e4219e",
+                _ => cols[2].trim_matches('`'),
             };
             assert_eq!(
                 c::sha256_hex(fs::read(path).unwrap()),

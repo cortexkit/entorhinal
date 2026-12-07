@@ -565,10 +565,12 @@ consumer acknowledgements are local to the computer and are not agent-move data.
 
 Run `ck packages remove <agent> <@scope/name>` on the computer holding the
 agent. The CLI lists the exact packages and versions to be dropped before
-asking for operator presence. The write refuses `operator_approval_stale` if the
+the computer's own check (Touch ID, Windows Hello or the password). The write refuses `operator_approval_stale` if the
 preview changed; rerun the command to review the new list.
 
-A removal also drops dependencies that no remaining root needs. If a surviving
+A removal also drops dependencies that no remaining root needs (a root is a
+package installed in its own right, not only as another package's
+dependency). If a surviving
 pin directly requires the package, the preview refuses `package_required` and
 returns the sorted package names in `detail.required_by`. An unpinned package
 refuses `package_not_installed`. Every retained pin keeps its exact version and

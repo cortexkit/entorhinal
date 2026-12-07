@@ -7,8 +7,11 @@ use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Local effects of a shared catalog pin write. The hub preview rolls back these
-/// rows; the originating machine restores them with the accepted pin entry.
+/// The machine-local rows (catalog generation, plan state, a new publisher grant)
+/// that go with a shared catalog pin write. In hub mode the writer first runs the
+/// write in a transaction it rolls back, only to build the entry it appends to
+/// the hub log; these rows are kept here and applied on this computer when its
+/// own tail applies the accepted entry. Other computers never receive them.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogGenerationWrite {
     pub(super) plan_id: String,
