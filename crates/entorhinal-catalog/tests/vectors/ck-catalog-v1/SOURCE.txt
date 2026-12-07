@@ -4,7 +4,8 @@ README.md, record.json, resolver.json, role.json and starter-bundle.json come fr
 generate.ts and persona-v2.json come from Git commit 6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268 (tag ck-catalog-v1-persona-v2).
 generate.test.ts comes from Git commit 5e88294e11375382cb9fce0a6992df72fe271c69 (tag ck-catalog-v1-full-path-fields).
 refusals/ (refusals.json, refusals.test.ts) comes from Git commit d67a0e4c6c4dcead9e3535b358f1af8145390d7c (tag ck-catalog-v1-publish-refusals).
-defaults/ (defaults.json, existing-project-keeps-record.json, reference.ts) comes from Git commit 7832941fa0e8cb3795f452aee63f9022f79d2116 (tag ck-catalog-defaults-v1).
+defaults/defaults.json and defaults/existing-project-keeps-record.json come from Git commit 7832941fa0e8cb3795f452aee63f9022f79d2116 (tag ck-catalog-defaults-v1).
+defaults/display-text.json and defaults/reference.ts come from Git commit 98d34414cdd3ddda392c11d6454191880ea4bfc9 (tag ck-catalog-defaults-v1-display-text-r3).
 card-proof.json comes from Git commit 7f78c8bd2703b636ccfb6185d05f5905fc5befaf (tag ck-catalog-v1-plugin-r2), SHA-256 94f2034b45fb2adf7c33f59390e439ce1ff836218e8e38ba661430a653527cc3.
 The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.
 To regenerate a vector, use generate.ts from the Git commit that supplied that vector.

@@ -113,6 +113,61 @@ async fn project_kind_samples() {
     .await;
 }
 
+#[tokio::test]
+async fn project_kind_samples_with_display_text() {
+    let f = Fixture::new("project-kinds-display-text").await;
+    let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+    if let Some(url) = store.catalog_registry_for_scope("@cortexkit").unwrap() {
+        store.catalog_registry_remove(&url).unwrap();
+    }
+    let vector: Value = serde_json::from_str(include_str!(
+        "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/defaults/display-text.json"
+    ))
+    .unwrap();
+    let genesis = &vector["key_chain"]["keys"][0];
+    let key = &genesis["statement"];
+    let url = key["registry"].as_str().unwrap();
+    store
+        .catalog_registry_add(
+            url,
+            &["@cortexkit".into()],
+            false,
+            key["key_id"].as_str().unwrap(),
+            key["public_key"].as_str().unwrap(),
+            700,
+        )
+        .unwrap();
+    let registry = store
+        .catalog_registries()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.url == url)
+        .unwrap();
+    let accepted = &vector["cases"]["with_titles"];
+    let http = &accepted["http"];
+    store
+        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None, genesis)
+        .unwrap();
+    let (_, held) = store.catalog_defaults().unwrap().unwrap();
+    assert_eq!(
+        held.unwrap().canonical,
+        accepted["canonical"].as_str().unwrap()
+    );
+
+    sample(
+        &f,
+        "with-display-text.json",
+        LIST,
+        json!({}),
+        json!({"kinds":[
+            {"domain":RESEARCH,"default_pack":{"name":"@cortexkit/memory-research"},"sources":["defaults"]},
+            {"domain":SOFTWARE,"default_pack":{"name":PACK},"sources":["defaults"],
+                "title":"Software engineering","summary":"Project memory for software work."}
+        ]}),
+    )
+    .await;
+}
+
 struct SetDuringApproval {
     approve: Approve,
     store: std::sync::Mutex<Option<RegistryStore>>,

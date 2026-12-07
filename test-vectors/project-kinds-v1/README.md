@@ -9,6 +9,7 @@ pack identities. An unrecorded download does not add a kind.
 |---|---|
 | [empty.json](empty.json) | Neither a held defaults list nor an installed project pack. |
 | [defaults-only.json](defaults-only.json) | Two domains from the held signed defaults list. |
+| [with-display-text.json](with-display-text.json) | The held defaults supply a title and summary for Software and neither for Research. |
 | [installed-only.json](installed-only.json) | Two domains named in one verified installed project pack's `serves`. |
 | [both.json](both.json) | Defaults and installed packs name Software; Research is defaults-only and Design is installed-only. |
 | [show-set.json](show-set.json) | `project.get_domain` reads a recorded Software kind. |

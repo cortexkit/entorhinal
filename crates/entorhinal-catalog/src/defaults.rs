@@ -53,6 +53,53 @@ fn invalid(field: &str) -> Refusal {
     Refusal::field(INVALID, field)
 }
 
+// Match isDisplayText in the upstream reference for the signed display-text
+// vectors: reject controls, line separators and bidirectional formatting
+// characters anywhere, and ECMAScript trim whitespace at the edges.
+fn is_display_text(text: &str, max_bytes: usize) -> bool {
+    let trim_whitespace = |ch| {
+        matches!(ch,
+            '\u{0009}'..='\u{000D}' | ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+            | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+        )
+    };
+    !text.is_empty()
+        && text.len() <= max_bytes
+        && !text.chars().any(|ch| {
+            ch.is_control()
+                || matches!(ch,
+                    '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}'
+                )
+        })
+        && text == text.trim_matches(trim_whitespace)
+}
+
+fn check_display_map(
+    statement: &Value,
+    field: &str,
+    max_bytes: usize,
+    defaults: &BTreeMap<String, String>,
+) -> Result<(), Refusal> {
+    let Some(value) = statement.get(field) else {
+        return Ok(());
+    };
+    let entries = value
+        .as_object()
+        .filter(|entries| !entries.is_empty())
+        .ok_or_else(|| invalid(field))?;
+    for (domain, text) in entries {
+        if !defaults.contains_key(domain)
+            || !text
+                .as_str()
+                .is_some_and(|text| is_display_text(text, max_bytes))
+        {
+            return Err(invalid(&format!("{field}.{domain}")));
+        }
+    }
+    Ok(())
+}
+
 fn valid_time(s: &str) -> bool {
     if !time(s) {
         return false;
@@ -145,7 +192,7 @@ pub fn verify(body: &str, registry: &str, keys: &[StatusKey]) -> Result<Verified
             "issued_at",
             "defaults",
         ],
-        &[],
+        &["titles", "summaries"],
         INVALID,
     )?;
     if statement["registry"] != registry {
@@ -168,6 +215,8 @@ pub fn verify(body: &str, registry: &str, keys: &[StatusKey]) -> Result<Verified
     {
         return Err(invalid("defaults"));
     }
+    check_display_map(&statement, "titles", 40, &defaults)?;
+    check_display_map(&statement, "summaries", 160, &defaults)?;
     let key = keys
         .iter()
         .rfind(|key| {
@@ -220,11 +269,51 @@ pub fn accepts(domain: &str, mapped_name: &str, candidate: PackCandidate<'_>) ->
             })
 }
 
-/// Read the mapping from canonical bytes that the machine already verified and stored.
+#[derive(serde::Deserialize)]
+pub struct HeldDefaults {
+    pub defaults: BTreeMap<String, String>,
+    #[serde(default)]
+    pub titles: BTreeMap<String, String>,
+    #[serde(default)]
+    pub summaries: BTreeMap<String, String>,
+}
+
+/// Read the mapping and display text from already verified and stored canonical bytes.
+pub fn held_defaults(canonical: &str) -> Result<HeldDefaults, serde_json::Error> {
+    serde_json::from_str(canonical)
+}
+
+/// Read the mapping from already verified and stored canonical bytes.
 pub fn held_mapping(canonical: &str) -> Result<BTreeMap<String, String>, serde_json::Error> {
-    #[derive(serde::Deserialize)]
-    struct Held {
-        defaults: BTreeMap<String, String>,
+    held_defaults(canonical).map(|held| held.defaults)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_display_text;
+
+    #[test]
+    fn catalog_defaults_display_text_uses_utf8_bytes_and_ecmascript_trim() {
+        assert!(is_display_text(&"é".repeat(20), 40));
+        assert!(!is_display_text(&"é".repeat(21), 40));
+        for text in [
+            "",
+            " Software",
+            "Software\u{FEFF}",
+            "Soft\u{007F}ware",
+            "Soft\u{0085}ware",
+            "Soft\u{2028}ware",
+            "Soft\u{2029}ware",
+            "Soft\u{061C}ware",
+            "Soft\u{200E}ware",
+            "Soft\u{200F}ware",
+            "Soft\u{202A}ware",
+            "Soft\u{202E}ware",
+            "Soft\u{2066}ware",
+            "Soft\u{2069}ware",
+        ] {
+            assert!(!is_display_text(text, 40), "{text:?}");
+        }
+        assert!(is_display_text("Software\u{00A0}engineering", 40));
     }
-    serde_json::from_str::<Held>(canonical).map(|held| held.defaults)
 }

@@ -213,7 +213,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "617f08a80cadcef6652955a63afe63832b4421f0ede77f2b97c3a6f2810bc4cf"
+        "dc88482f7c07d137d599f19f99f74041f33e2945d57133e449b82d1add89e57e"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -225,6 +225,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
+    assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
+    assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
 }
 #[test]
 fn reproduce_generator() {
