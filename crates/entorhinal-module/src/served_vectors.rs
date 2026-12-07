@@ -759,7 +759,12 @@ fn agent_identity_vector(directory: &str, name: &str) -> bool {
         (directory, name),
         (
             "memory-context-v1",
-            "context-project.json" | "context-session.json" | "context-session-populated.json"
+            "context-project.json"
+                | "context-project-pack-unset.json"
+                | "context-project-pack-set-certified.json"
+                | "context-project-pack-set-third-party.json"
+                | "context-session.json"
+                | "context-session-populated.json"
         ) | (
             "memory-pack-v1",
             "agent-part-via-persona.json"
@@ -1030,6 +1035,15 @@ fn agent_identity_published_records_roundtrip_exactly() {
     let mut records = Vec::new();
     for (directory, name) in [
         ("memory-context-v1", "context-project.json"),
+        ("memory-context-v1", "context-project-pack-unset.json"),
+        (
+            "memory-context-v1",
+            "context-project-pack-set-certified.json",
+        ),
+        (
+            "memory-context-v1",
+            "context-project-pack-set-third-party.json",
+        ),
         ("memory-context-v1", "context-session.json"),
         ("memory-context-v1", "context-session-populated.json"),
         ("memory-pack-v1", "agent-part-via-persona.json"),
