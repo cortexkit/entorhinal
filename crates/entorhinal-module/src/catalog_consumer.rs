@@ -289,7 +289,7 @@ pub async fn prefetch(
     checks: &[ConsumerCheck],
     deadline: tokio::time::Instant,
 ) -> Result<(), HandlerError> {
-    prefetch_consumers(daemon, generation, packages, checks, deadline)
+    prefetch_consumers(daemon, generation, agent_id, packages, checks, deadline)
         .await
         .map(|_| ())
 }
@@ -297,6 +297,7 @@ pub async fn prefetch(
 pub(super) async fn prefetch_consumers(
     daemon: &dyn ConsumerDiscovery,
     generation: &str,
+    agent_id: Option<&str>,
     packages: &[PreparedPackage],
     checks: &[ConsumerCheck],
     deadline: tokio::time::Instant,

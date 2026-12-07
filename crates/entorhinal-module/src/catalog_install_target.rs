@@ -469,8 +469,13 @@ impl Work {
             vec![]
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &packages).await?;
-            catalog_consumer::check(&consumers, &format!("install-preview:{digest}"), &packages)
-                .await?
+            catalog_consumer::check(
+                &consumers,
+                &format!("install-preview:{digest}"),
+                None,
+                &packages,
+            )
+            .await?
         };
         let trust = self
             .db({
@@ -580,10 +585,13 @@ impl Work {
             (vec![], BTreeSet::new())
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &packages).await?;
-            let checks = catalog_consumer::check(&consumers, &generation, &packages).await?;
+            // The computer-wide target belongs to no Alfonso, so consumers
+            // receive no agent_id.
+            let checks = catalog_consumer::check(&consumers, &generation, None, &packages).await?;
             let prefetched = catalog_consumer::prefetch_consumers(
                 self.daemon.as_ref(),
                 &generation,
+                None,
                 &packages,
                 &checks,
                 Instant::now() + BUDGET,
