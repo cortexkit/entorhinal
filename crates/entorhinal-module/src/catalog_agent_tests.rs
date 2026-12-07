@@ -1167,6 +1167,36 @@ fn record_picks_sample(records: &mut Vec<String>, name: &str, value: Value) {
     records.push(serde_json::to_string_pretty(&record).unwrap());
 }
 
+async fn record_unapproved_pick_status(
+    f: &Fixture,
+    records: &mut Vec<String>,
+    card_id: &str,
+    state: &str,
+    digest: &str,
+) {
+    use crate::catalog_card_status::METHOD;
+
+    let request = json!({"card_id":card_id});
+    let mut status = record_proof_reply(
+        f,
+        records,
+        &format!("prefrontal_{state}"),
+        "prefrontal",
+        METHOD,
+        request.clone(),
+    )
+    .await;
+    assert_eq!(status["state"], state);
+    assert!(status.get("selections").is_none());
+    assert_eq!(status["picks_digest"], digest, "{state}");
+    status.as_object_mut().unwrap().remove("picks_digest");
+    assert_eq!(
+        result(f.op(crate::tests::reserved("basal"), METHOD, request).await),
+        status,
+        "{state}: Basal must not see the picks digest",
+    );
+}
+
 #[tokio::test]
 async fn catalog_card_picks_served_vectors_match_published_files() {
     use crate::catalog_card_status::METHOD;
@@ -1184,6 +1214,7 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
     f.cingulate.set_now(time);
 
     let mut records = Vec::new();
+    let mut unapproved = Vec::new();
     for (i, name) in [
         "pick_invalid_unknown_id",
         "pick_invalid_duplicate_id",
@@ -1259,6 +1290,9 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
             assert_ne!(status["state"], "approved");
             assert!(status.get("selections").is_none());
         }
+        if name == "card_changed" {
+            record_unapproved_pick_status(&f, &mut unapproved, &id, "expired", digest).await;
+        }
         if matches!(name, "pick_invalid_unknown_id" | "presence_required") {
             record_picks_sample(
                 &mut records,
@@ -1271,9 +1305,13 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
     let plan = f.prepare_flow("picks-decline").await;
     f.cingulate.script("consent.await", Effect::Answer("deny"));
     assert_eq!(error_code(f.install(&plan).await), "consent_declined");
+    let declined_id = format!("el_{}", f.cingulate.card_count());
+    record_unapproved_pick_status(&f, &mut unapproved, &declined_id, "declined", digest).await;
+
     let plan = f.prepare_flow("picks-approve").await;
     assert_eq!(error_code(f.install(&plan).await), "consent_pending");
     let card_id = format!("el_{}", f.cingulate.card_count());
+    record_unapproved_pick_status(&f, &mut unapproved, &card_id, "pending", digest).await;
     let card = f
         .cingulate
         .calls()
@@ -1318,8 +1356,18 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
 
     let mut expected = approved_status;
     expected["subject"] = json!({"name":FLOW_NAME,"version":"1.0.0"});
+    let stored_digest = f
+        .store()
+        .catalog_install_card(&card_id)
+        .unwrap()
+        .unwrap()
+        .picks
+        .unwrap()
+        .1
+        .picks_digest;
+    assert_eq!(stored_digest, digest);
     for module in ["prefrontal", "basal"] {
-        let status = record_proof_reply(
+        let mut status = record_proof_reply(
             &f,
             &mut records,
             module,
@@ -1328,6 +1376,11 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
             json!({"card_id":card_id}),
         )
         .await;
+        if module == "prefrontal" {
+            assert_eq!(status["picks_digest"], stored_digest);
+            // The vendored Prefrontal reply still predates picks_digest.
+            status.as_object_mut().unwrap().remove("picks_digest");
+        }
         assert_eq!(status, expected, "{module}");
         expected.as_object_mut().unwrap().remove("selections");
     }
@@ -1338,6 +1391,7 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
     assert!(calls
         .iter()
         .all(|(_, params)| params["agent_id"] == f.tools.agents[0]));
+    records.extend(unapproved);
     published_file("catalog-card-picks-v1", "records.json", records);
 }
 
