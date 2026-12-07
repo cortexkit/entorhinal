@@ -1350,7 +1350,22 @@ impl ProjectsHandler {
             ));
         }
         refuse_flow_write(method, admission.flow_id.as_deref())?;
-        authorize_write(method, admission.principal.as_ref())?;
+        if method == catalog_app_install::APP_INSTALL
+            && matches!(admission.principal.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum")
+        {
+            if !admission
+                .bind_harness
+                .as_deref()
+                .is_some_and(|harness| harness.starts_with("fed-phone:"))
+            {
+                return Err(HandlerError::new(
+                    "caller_forbidden",
+                    "catalog.app_install requires a production phone route from Callosum",
+                ));
+            }
+        } else {
+            authorize_write(method, admission.principal.as_ref())?;
+        }
         if self
             .health
             .hub
@@ -2894,6 +2909,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where", &["phone"]),
     ("agent.where_many", &["phone"]),
     ("agent.where_watch", &["phone"]),
+    (catalog_app_install::APP_INSTALL, &["phone"]),
     ("catalog.installed", &["phone"]),
     ("enumerate", &["phone"]),
     ("project.get_domain", &["phone"]),
@@ -4011,6 +4027,82 @@ mod tests {
                     },
                     "{harness} {method}"
                 );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn catalog_app_install_admission_table_limits_callosum_to_phones() {
+        use catalog_app_install::{APP_INSTALL, TRUST_PUBLISHER};
+
+        let handler = ProjectsHandler::new().unwrap();
+        for (principal, harness, flow, refusal) in [
+            (Principal::Direct, "local", false, None),
+            (reserved("callosum"), "fed-phone:012345", false, None),
+            (
+                reserved("callosum"),
+                "fed-computer:012345",
+                false,
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "local",
+                false,
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "fed-phone",
+                false,
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "fed-phone:012345",
+                true,
+                Some("flow_scope_not_admitted"),
+            ),
+            (
+                Principal::Direct,
+                "local",
+                true,
+                Some("flow_scope_not_admitted"),
+            ),
+            (
+                reserved("prefrontal"),
+                "fed-phone:012345",
+                false,
+                Some("write_not_permitted"),
+            ),
+        ] {
+            let handle = RouteHandle::detached(7, 3);
+            let mut request = RouteBindRequest::new(
+                handle,
+                subc_protocol::RouteTarget::ToolProvider {
+                    module_id: MODULE_ID.into(),
+                },
+                subc_protocol::BindIdentity::new(harness, "peer"),
+            )
+            .with_principal(principal.clone());
+            if flow {
+                request = request.with_scope(flow_stamp(Some("catalog-flow")));
+            }
+            handler.on_bind(&request).await;
+            let key = route_key(&handle);
+            let result = handler.admit(APP_INSTALL, key);
+            assert_eq!(
+                result.as_ref().err().map(|error| error.code.as_str()),
+                refusal,
+                "{principal:?} {harness} flow={flow}"
+            );
+            if refusal.is_none() {
+                let trust = handler.admit(TRUST_PUBLISHER, key);
+                if matches!(principal, Principal::Direct) {
+                    assert!(trust.is_ok());
+                } else {
+                    assert_eq!(trust.unwrap_err().code, "write_not_permitted");
+                }
             }
         }
     }
@@ -5753,6 +5845,13 @@ mod tests {
             .collect();
         let phone = declared["phone_operations"].as_array().unwrap();
         assert_eq!(phone.len(), PHONE_OPERATIONS.len());
+        assert!(phone.iter().any(|entry| {
+            entry["name"] == catalog_app_install::APP_INSTALL
+                && entry["audience"] == json!(["phone"])
+        }));
+        assert!(!phone
+            .iter()
+            .any(|entry| entry["name"] == catalog_app_install::TRUST_PUBLISHER));
         for entry in phone {
             let name = entry["name"].as_str().unwrap();
             assert_eq!(entry["surface"], "management", "{name}");
