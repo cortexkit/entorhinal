@@ -291,13 +291,14 @@ fn invalid(message: &str) -> rusqlite::Error {
         message.to_owned(),
     )))
 }
+
+fn agent_plan_kind_supported(pin: &CatalogPin) -> bool {
+    matches!(pin.kind, Kind::Skill | Kind::Flow | Kind::Persona)
+}
+
 /// Validate shared pins with one set of rules for local writes, remote apply,
-/// replay and verification. Pins can describe any catalog package kind. Plan
-/// preparation (resolving and checking an install or upgrade request) is
-/// stricter: only skills and flows install, because a package installs only
-/// when a local module declares the matching `ck-catalog-consumer-<kind>/v1`
-/// capability to check and prefetch it, and core declares those two today.
-/// Persona and memory-profile packages are refused `kind_not_yet_supported`.
+/// replay and verification. Pins can describe any catalog package kind. The
+/// agent install and app install plan paths check supported kinds separately.
 pub fn validate_pins(pins: &[CatalogPin]) -> rusqlite::Result<()> {
     let mut seen = BTreeSet::new();
     for pin in pins {
@@ -975,7 +976,7 @@ impl RegistryStore {
             if blocked_status(tx, &pins).map_err(store_error)?.is_some() {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
-            if pins.iter().any(|pin| !matches!(pin.kind, Kind::Skill | Kind::Flow)) {
+            if pins.iter().any(|pin| !agent_plan_kind_supported(pin)) {
                 return Err(CatalogWriteError::Refused("plan_failed"));
             }
             tx.execute("UPDATE catalog_plan SET closure=?2,ready_at_ms=?3,base_pin_digest=?4,status_snapshot=?5 WHERE plan_id=?1",
@@ -1118,7 +1119,7 @@ impl RegistryStore {
                 live(tx,&plan.agent_id)?;
                 if plan.state != "pending" { return Err(CatalogWriteError::Refused("invalid_transition")); }
                 validate_pins(&pins).map_err(store_error)?;
-                if let Some(pin) = pins.iter().find(|p| !matches!(p.kind, Kind::Skill | Kind::Flow)) {
+                if let Some(pin) = pins.iter().find(|pin| !agent_plan_kind_supported(pin)) {
                     tx.execute("UPDATE catalog_plan SET state='failed',refusal=?1 WHERE plan_id=?2",params![json!({"code":"kind_not_yet_supported","package":pin.name}).to_string(),id]).map_err(store_error)?;
                 } else {
                     if current_digest(tx,&plan.agent_id).map_err(store_error)? != plan.base_pin_digest { return Err(CatalogWriteError::Refused("plan_stale")); }

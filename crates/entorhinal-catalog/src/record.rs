@@ -647,7 +647,14 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
             }
             let key_provider = auth.get("key_provider");
             let key_provider_valid = if method == Some("api_key") {
-                key_provider.is_some_and(Value::is_string)
+                key_provider
+                    .and_then(Value::as_str)
+                    .is_some_and(|provider| {
+                        (1..=64).contains(&provider.len())
+                        && provider.bytes().all(|byte| {
+                            matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.')
+                        })
+                    })
             } else {
                 key_provider.is_none()
             };

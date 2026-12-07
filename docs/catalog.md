@@ -6,13 +6,14 @@ The face isn't named `catalog` because `ck catalog` is the daemon's own command,
 which lists the modules registered on the wire.
 The module configures registry trust, verifies packages, walks successor chains,
 ingests status feeds, and holds local publisher grants. The core store also holds
-shared agent pins and local plans/generations. Agent tools prepare verified skill
-and script-flow closures, obtain user consent and stage generations for consumer
+shared agent pins and local plans/generations. Agent tools prepare verified skill,
+flow and persona closures, obtain user consent and stage generations for consumer
 prefetch and core's activation acknowledgement. Background status polling protects
 held skill and flow generations. Agent moves carry pinned package bytes through entorhinal's own
 `agent-data/v1` participant. Direct operators can publish packages; publishing
-remains unavailable until the vault's signing key is provisioned. Core's flow
-consumer serves flows; persona and memory-profile installation wait for their consumers.
+remains unavailable until the vault's signing key is provisioned. Core serves
+flows, and Prefrontal serves personas. Standalone agent memory-profile installs
+are not supported.
 Flow bodies are `{manifest, script | module}`, with exactly one executable file.
 Entorhinal verifies either shape and stays engine-agnostic; the flow consumer's
 check refuses engines it cannot run, before any consent card is shown.
@@ -505,10 +506,12 @@ not journal projections. `catalog_generation.publisher_facts` records the packag
 scope and the install-time first-party certificate result beside each generation;
 this is deliberately not copied with shared pins. Plan creation is self-targeted,
 live-agent-only, and accepts install/upgrade for the calling agent, not `hire` (creating another agent)
-or workspace/project-wide placement targets. A ready closure containing
-a persona or memory-profile member becomes failed with `kind_not_yet_supported` and its package
-name. Plans start pending and become ready or failed. Approval of a ready plan
-creates one approved generation; installed is reserved for consumer bookkeeping.
+or workspace/project-wide placement targets. Agent-tool and app plans can become
+ready for skill, flow and persona packages. An unsupported kind in the closure
+fails readiness with `kind_not_yet_supported` and the package name. Plugins and
+standalone roles belong on the computer install target. Plans start pending and
+become ready or failed. Approval of a ready plan creates one approved generation;
+installed is reserved for consumer bookkeeping.
 Readiness, activation and degradation are separate store transactions. Approval
 checks the base pin digest and held closure status snapshot (`plan_stale`); changes
 outside the closure do not stale it. Revoked/tombstoned closure members block
@@ -1061,15 +1064,12 @@ confirmation advance while fresh is silent. A resync asks the consumer to read
 its generation or context statuses again. Byte-exact automation-pack examples
 are in [`test-vectors/catalog-packs-v1`](../test-vectors/catalog-packs-v1/README.md).
 
-The agent-targeted prepare shape resolves the placement-tier ambiguity for this
-skill-and-flow implementation; the consumer kind capabilities follow the daemon's
-actual grammar rather than the earlier proposed slash-separated markers. Check and
-prefetch share one consumer interface, human sections use existing Cingulate fields,
+Agent-tool preparation targets only the calling agent. Check and prefetch share
+one consumer interface, human sections use existing Cingulate fields,
 and activation uses the existing reserved-core admission identity. Existing
 resolver rules remain authoritative: re-resolved subjects choose the highest
 eligible version, unrelated pins remain fixed, replacing a root replaces its range,
-and status changes stale a ready plan. Moves, workspace tiers, hire and additional
-package kinds remain separate work.
+and status changes stale a ready plan. Hire uses its own preparation path.
 
 ## Multi-root resolver adapter
 
@@ -1077,9 +1077,8 @@ An agent can have several root packages (packages it installed directly), but
 its roots may contain at most one package of kind `memory-profile` and at most
 one of kind `persona`. Dependencies of those kinds do not occupy a root slot, and
 upgrading the same root package to another version keeps its slot. Preparation
-checks the resolved roots before the current skill-only kind gate, and installation
-rechecks the proposed roots against the live pin set in its transaction. These
-constraints are in place before persona and memory-profile installation is enabled.
+checks the resolved roots before checking whether the closure can be installed.
+Installation rechecks the proposed roots against the live pin set in its transaction.
 A conflict is refused as `kind_slot_taken` with the kind, held root and requested
 root; a profile or persona swap is not available yet because there is no
 user-facing remove-root operation.

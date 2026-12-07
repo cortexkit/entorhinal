@@ -198,7 +198,7 @@ fn reproduce_readme() {
                     "9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1"
                 }
                 // Plugin revision that adds connector.auth.key_provider.
-                "plugin.json" => "030ebcbab230cb1d5287bcd0e3c1e1ceac442e4b525bae550c085e9c05e4219e",
+                "plugin.json" => "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1",
                 _ => cols[2].trim_matches('`'),
             };
             assert_eq!(
@@ -224,7 +224,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "ad4559d129480dbf9e1e9885ec5cca0413e90c3d1a64a2ad9d152a366afb8d52"
+        "2f1acc7a38209f38787715aeefeced747a5f1e6a6d62b0b81a30032477bfaa31"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -236,8 +236,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
-    assert!(text.contains("39b1d0b3f27fa0de8f04ac83eea94346f01778af"));
-    assert!(text.contains("ck-catalog-v1-plugin-r3"));
+    assert!(text.contains("62e153a47a37f308fa7d568ef204b637993f1e31"));
+    assert!(text.contains("ck-catalog-v1-key-provider-format"));
     assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
     assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
     assert!(text.contains("3afba4a90d2ec2ecf039a7001f7997925b58bbb4"));
@@ -1015,12 +1015,12 @@ fn reproduce_role() {
 fn reproduce_plugin() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("plugin.json")).unwrap()),
-        "030ebcbab230cb1d5287bcd0e3c1e1ceac442e4b525bae550c085e9c05e4219e"
+        "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1"
     );
     // The registry restricts connector publishers; the client checks the shape.
     reproduce_manifest_cases(
         "plugin.json",
-        32,
+        37,
         c::Kind::Plugin,
         Some("plugin_third_party_connector"),
     );

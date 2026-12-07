@@ -535,7 +535,7 @@ fn kind_operation_scope_and_liveness_gates() {
     );
     plan(&f.store, "kind", &id);
     let mut bad = pin("@acme/a", "1.0.0", true);
-    bad.kind = Kind::Persona;
+    bad.kind = Kind::MemoryProfile;
     let failed = f
         .store
         .catalog_plan_ready("kind", &id, vec![bad], 4)
@@ -569,6 +569,48 @@ fn kind_operation_scope_and_liveness_gates() {
         .unwrap();
     refused(f.store.catalog_plan_ready("live", &id, vec![], 7), "gone");
 }
+
+#[test]
+fn catalog_persona_install_plan_is_ready_and_can_refresh_app_review() {
+    let f = Fixture::new("catalog-persona-ready");
+    let agent = agent(&f.store);
+    let id = "app-install:persona";
+    let mut persona = pin("@acme/a", "1.0.0", true);
+    persona.kind = Kind::Persona;
+    plan(&f.store, id, &agent);
+    let mut detail = PreparedPlan {
+        packages: vec![PreparedPackage {
+            pin: persona.clone(),
+            trust: "trusted".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        }],
+        moves: json!({}),
+        connect_ref: None,
+        checks: vec![],
+    };
+    f.store.catalog_save_prepared(id, &agent, &detail).unwrap();
+    let ready = f
+        .store
+        .catalog_plan_ready(id, &agent, vec![persona.clone()], 4)
+        .unwrap();
+    assert_eq!(ready.state, "ready", "{:?}", ready.refusal);
+    assert_eq!(
+        ready.closure.as_deref(),
+        Some(std::slice::from_ref(&persona))
+    );
+
+    detail.connect_ref = Some("persona-review".into());
+    f.store
+        .catalog_refresh_review_plan(id, &agent, &ready.base_pin_digest, &detail, 5)
+        .unwrap();
+    assert_eq!(
+        f.store.catalog_prepared(id, &agent).unwrap().connect_ref,
+        detail.connect_ref
+    );
+}
+
 #[test]
 fn stale_pin_and_status_changes_refuse_approval_and_block_activation() {
     let f = Fixture::new("catalog-stale");
