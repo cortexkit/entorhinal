@@ -53,7 +53,7 @@ async fn catalog_hire_app_approval_requires_one_valid_source() {
         "selections".into(),
         card_picks_case("approve_answer")["request"]["selections"].clone(),
     );
-    confirm.decline.store(true, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
     let installed = result(hire(&f, "agent.create", input).await);
     let saved = f
         .store()

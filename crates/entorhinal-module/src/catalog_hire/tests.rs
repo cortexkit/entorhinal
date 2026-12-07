@@ -268,7 +268,7 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
     input["install"]["selections"] =
         card_picks_case("approve_answer")["request"]["selections"].clone();
     let before = f.store().generation().unwrap();
-    confirm.decline.store(true, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
     let decline = record(
         "app_picks_declined",
         "agent.create",
@@ -290,7 +290,7 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
         .unwrap()
         .is_none());
 
-    confirm.decline.store(false, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = None;
     let installed = record(
         "app_picks_installed",
         "agent.create",
@@ -303,7 +303,13 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
     assert_app_provenance(&f, &installed["install"], &review);
     assert_eq!(result(hire(&f, "agent.create", input).await), installed);
     assert_eq!(
-        *confirm.calls.lock().unwrap(),
+        confirm
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(op, summary, _)| (op.clone(), summary.clone()))
+            .collect::<Vec<_>>(),
         vec![
             (
                 Some(APPROVE_REVIEW_WITH_PICKS.into()),
@@ -326,7 +332,7 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
     )["result"]
         .clone();
     let input = app_create(&no_picks, "app-hire-no-picks");
-    confirm.decline.store(true, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
     let installed = record(
         "app_no_picks_installed",
         "agent.create",

@@ -627,8 +627,8 @@ On `publisher_not_trusted`, show the returned publisher scope and fingerprint.
 If the person chooses to trust it, send `catalog.trust_publisher` with that
 fingerprint, the same `agent_id`, and the same `request_key` as the refused
 install. Trust always asks for the computer's confirmation, even in a trusted
-app, and is not admitted from the phone. The verified plan must still be
-current and less than ten minutes old.
+app, and is not admitted from the phone. The verified plan of the refused
+install must still be current and less than ten minutes old.
 Retry the install with its original arguments and key. If another publisher in
 the closure needs trust, repeat the trust step for that publisher. The grant is
 local to the computer and never authorizes an upgrade. Start with a new request
