@@ -371,7 +371,15 @@ pub(crate) fn record_local_entry(
                 | crate::folder_approval::APPROVE_PROJECTS
         )
     {
-        let payload: Value = serde_json::from_str(payload).map_err(decode_error)?;
+        let mut payload: Value = serde_json::from_str(payload).map_err(decode_error)?;
+        if op == crate::catalog_agent::PIN_OP {
+            // Catalog pin records have a strict wire shape. Consent evidence
+            // stays in the local journal and audit, not the replicated pin set.
+            if let Some(entry) = payload.get_mut("entry").and_then(Value::as_object_mut) {
+                entry.remove("requesting_agent_id");
+                entry.remove("authorization");
+            }
+        }
         let attribution = |entry: &mut ProjectEntry| -> rusqlite::Result<()> {
             entry.requesting_agent_id = payload
                 .get("requesting_agent_id")

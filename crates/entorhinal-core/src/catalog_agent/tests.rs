@@ -211,6 +211,139 @@ fn remote_pin_apply_refuses_unknown_terminal_digest_and_shape_atomically() {
     assert!(error.contains("not live"), "wrong remote refusal: {error}");
 }
 #[test]
+fn consented_catalog_install_shared_pin_decodes_on_a_peer() {
+    use crate::agent::consent::{
+        Authorization, ConsentCommit, ConsentRequest, RequestIdentity, RequestState,
+    };
+    use crate::catalog_grants::{Operation, PublisherGrant};
+
+    let writer = Fixture::new("catalog-consented-pin-writer");
+    let peer = Fixture::new("catalog-consented-pin-peer");
+    writer
+        .store
+        .apply_entry("agent.cutover", "{}", "fixture", None, |tx| {
+            tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let agent = agent(&writer.store);
+    let plan = plan(&writer.store, "install", &agent);
+    let pin = pin("@acme/a", "1.0.0", true);
+    writer
+        .store
+        .catalog_save_prepared(
+            &plan.plan_id,
+            &agent,
+            &PreparedPlan {
+                packages: vec![PreparedPackage {
+                    pin: pin.clone(),
+                    trust: "trusted".into(),
+                    capabilities: vec![],
+                    has_scripts: false,
+                    root_certified: false,
+                }],
+                moves: json!({}),
+                checks: Vec::new(),
+            },
+        )
+        .unwrap();
+    writer
+        .store
+        .catalog_plan_ready(&plan.plan_id, &agent, vec![pin.clone()], 4)
+        .unwrap();
+    writer
+        .store
+        .insert_publisher_grant(
+            &PublisherGrant {
+                id: "publisher-fixture".into(),
+                publisher_fingerprint: pin.publisher_fingerprint.clone(),
+                operation: Operation::Install,
+                placement_agent_id: agent.clone(),
+                ceiling: vec![],
+                card_ref: None,
+                granted_at_ms: 3,
+                revoked_at_ms: None,
+            },
+            &json!("fixture"),
+        )
+        .unwrap();
+    let target = writer
+        .store
+        .catalog_install_target(&plan.plan_id, &agent)
+        .unwrap();
+    writer
+        .store
+        .with_principal("agent")
+        .with_consent_commit(ConsentCommit {
+            request: ConsentRequest {
+                identity: RequestIdentity {
+                    agent_id: agent.clone(),
+                    tool: "catalog_install".into(),
+                    request_key: plan.plan_id.clone(),
+                },
+                args_digest: "fixture".into(),
+                scope_ref: "scope".into(),
+                scope_epoch: 1,
+                created_at_ms: 5,
+                elicitation_id: None,
+                settlement: None,
+                state: RequestState::Awaiting,
+                outcome: None,
+            },
+            authorization: Authorization::PublisherGrants {
+                ids: vec!["publisher-fixture".into()],
+            },
+            action: "catalog_install".into(),
+            target: json!({"target":target}),
+            granted: None,
+            now_ms: 5,
+        })
+        .catalog_install(&plan.plan_id, 5)
+        .unwrap();
+
+    let entries = writer.store.read(|conn| {
+        conn.prepare("SELECT op,payload_json,entry FROM registry_journal WHERE stream='shared' ORDER BY seq")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    }).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|(op, _, _)| op.as_str())
+            .collect::<Vec<_>>(),
+        ["agent.create", PIN_OP]
+    );
+    for (i, (op, payload, entry)) in entries.into_iter().enumerate() {
+        if op == PIN_OP {
+            let local: Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(local["entry"]["requesting_agent_id"], agent);
+            assert!(!local["entry"]["authorization"].is_null());
+        }
+        peer.store
+            .apply_remote_entry(
+                &RemoteEntry {
+                    position: i as i64 + 1,
+                    entry_id: format!("fixture-{i}"),
+                    author: "aa".repeat(16),
+                    signer: "test".into(),
+                    key_id: "key".into(),
+                    envelope_version: ENVELOPE_VERSION,
+                    kind: "change".into(),
+                    entry,
+                },
+                None,
+            )
+            .unwrap_or_else(|error| panic!("peer must apply {op}: {error}"));
+    }
+    assert_eq!(peer.store.catalog_pins(&agent).unwrap(), [pin]);
+    assert!(peer
+        .store
+        .catalog_agent_generations(&agent)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn project_delta_cannot_bypass_pin_entry_validation() {
     let f = Fixture::new("catalog-project-bypass");
     let id = agent(&f.store);

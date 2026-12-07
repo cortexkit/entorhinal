@@ -64,9 +64,19 @@ pub struct HubContinuation {
     mappings: Vec<crate::shared_entry::RootKeyMapping>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder_approvals: Option<HubFolderApprovals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_generation: Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
 }
 
 impl HubContinuation {
+    pub fn with_catalog_generation(
+        mut self,
+        generation: Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
+    ) -> Self {
+        self.catalog_generation = generation;
+        self
+    }
+
     pub fn prepare(
         store: &RegistryStore,
         entry_id: &str,
@@ -128,6 +138,7 @@ impl HubContinuation {
             bindings,
             mappings,
             folder_approvals,
+            catalog_generation: None,
         })
     }
 }
@@ -308,6 +319,9 @@ pub(crate) fn apply_hub_local(
                 result.insert("unboundRoots".into(), json!(replaced));
             }
         }
+        if let Some(generation) = &continuation.catalog_generation {
+            generation.apply(tx, continuation.now)?;
+        }
         if let Some(consent) = continuation.consent.clone() {
             let consent = crate::agent::consent::ConsentCommit {
                 request: consent.request,
@@ -347,8 +361,16 @@ struct Attempt {
     id: String,
     preview: Option<Preview>,
     folder_approvals: Option<HubFolderApprovals>,
+    catalog_generation: Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
 }
-type Preview = Box<dyn FnOnce(Vec<u8>, Value, Option<HubFolderApprovals>)>;
+type Preview = Box<
+    dyn FnOnce(
+        Vec<u8>,
+        Value,
+        Option<HubFolderApprovals>,
+        Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
+    ),
+>;
 thread_local! {
     static ATTEMPT: RefCell<Option<Attempt>> = const { RefCell::new(None) };
 }
@@ -361,6 +383,14 @@ pub(crate) fn stage_folder_approvals(approvals: HubFolderApprovals) {
     ATTEMPT.with(|slot| {
         if let Some(attempt) = slot.borrow_mut().as_mut() {
             attempt.folder_approvals = Some(approvals);
+        }
+    });
+}
+
+pub(crate) fn stage_catalog_generation(generation: crate::catalog_agent::CatalogGenerationWrite) {
+    ATTEMPT.with(|slot| {
+        if let Some(attempt) = slot.borrow_mut().as_mut() {
+            attempt.catalog_generation = Some(Box::new(generation));
         }
     });
 }
@@ -418,12 +448,31 @@ impl RegistryStore {
         preview: impl FnOnce(Vec<u8>, Value, Option<HubFolderApprovals>) + 'static,
         operation: impl FnOnce() -> Result<Vec<u8>, E>,
     ) -> Result<Vec<u8>, E> {
+        self.preview_hub_write_with_local(
+            id,
+            move |entry, reply, approvals, _| preview(entry, reply, approvals),
+            operation,
+        )
+    }
+
+    pub fn preview_hub_write_with_local<E: From<RegistryError>>(
+        &self,
+        id: String,
+        preview: impl FnOnce(
+                Vec<u8>,
+                Value,
+                Option<HubFolderApprovals>,
+                Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
+            ) + 'static,
+        operation: impl FnOnce() -> Result<Vec<u8>, E>,
+    ) -> Result<Vec<u8>, E> {
         ATTEMPT.with(|slot| {
             assert!(slot.borrow().is_none(), "nested shared attempt");
             *slot.borrow_mut() = Some(Attempt {
                 id,
                 preview: Some(Box::new(preview)),
                 folder_approvals: None,
+                catalog_generation: None,
             });
         });
         struct Reset;
@@ -489,7 +538,12 @@ pub(crate) fn finish(tx: &Transaction<'_>, seq: Option<i64>) -> Result<(), Regis
             .preview
             .take()
             .expect("hub preview already captured a shared write");
-        preview(entry, reply, attempt.folder_approvals.take());
+        preview(
+            entry,
+            reply,
+            attempt.folder_approvals.take(),
+            attempt.catalog_generation.take(),
+        );
         Err(domain("hub_write_preview", "shared preview rolled back"))
     })
 }

@@ -22,6 +22,15 @@ CREATE TABLE catalog_install_lock(name TEXT PRIMARY KEY NOT NULL, pin TEXT NOT N
 CREATE TABLE catalog_install_approval(pin_digest TEXT PRIMARY KEY NOT NULL);
 ALTER TABLE catalog_generation RENAME TO catalog_agent_generation_v40;
 DROP INDEX catalog_one_active;
+ALTER TABLE catalog_prepared RENAME TO catalog_prepared_v40;
+ALTER TABLE catalog_plan RENAME TO catalog_plan_v40;
+CREATE TABLE catalog_plan(plan_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL,
+ operation TEXT NOT NULL CHECK(operation IN ('install','upgrade','remove')), spec TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','ready','failed')), closure TEXT, refusal TEXT,
+  base_pin_digest TEXT NOT NULL, status_snapshot TEXT, created_at_ms INTEGER NOT NULL, ready_at_ms INTEGER);
+INSERT INTO catalog_plan SELECT * FROM catalog_plan_v40;
+CREATE TABLE catalog_prepared(plan_id TEXT PRIMARY KEY REFERENCES catalog_plan(plan_id), detail TEXT NOT NULL);
+INSERT INTO catalog_prepared SELECT * FROM catalog_prepared_v40;
 CREATE TABLE catalog_generation(
  generation_id TEXT PRIMARY KEY, agent_id TEXT, plan_id TEXT UNIQUE REFERENCES catalog_plan(plan_id),
  state TEXT NOT NULL CHECK(state IN ('installed','approved','ready','active','degraded','superseded')),
@@ -36,6 +45,8 @@ INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_
  SELECT generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts,
  installed_by,card_id FROM catalog_agent_generation_v40;
 DROP TABLE catalog_agent_generation_v40;
+DROP TABLE catalog_prepared_v40;
+DROP TABLE catalog_plan_v40;
 CREATE UNIQUE INDEX catalog_one_active ON catalog_generation(agent_id) WHERE target='agent' AND state='active';
 CREATE UNIQUE INDEX catalog_install_one_active ON catalog_generation(target) WHERE target='install' AND state='active';
 CREATE UNIQUE INDEX catalog_install_one_ready ON catalog_generation(target) WHERE target='install' AND state='ready';

@@ -1787,6 +1787,7 @@ enum Write {
     Member(entorhinal_core::shared_entry::MemberName),
     Pins(entorhinal_core::catalog_agent::PinWriteRequest),
     InstallTarget(Box<InstallTargetWrite>),
+    CatalogRemove(Box<entorhinal_core::catalog_agent::CatalogRemoveRequest>),
     User(entorhinal_core::user_profile::UserSetRequest),
 }
 
@@ -1802,6 +1803,12 @@ impl Write {
                     change: super::catalog_install_target::Change::decode(params)?,
                     proposal: None,
                 }))
+            }
+            super::catalog_agent::REMOVE => {
+                let req: entorhinal_core::catalog_agent::CatalogRemoveRequest =
+                    serde_json::from_value(params).map_err(invalid_params)?;
+                req.validate()?;
+                Self::CatalogRemove(Box::new(req))
             }
             "project.set_domain" => {
                 Self::Domain(serde_json::from_value(params).map_err(invalid_params)?)
@@ -1927,6 +1934,7 @@ impl Write {
             Self::MoveRoot(_) => None,
             Self::Member(_) => None,
             Self::Pins(r) => r.request_key.as_deref(),
+            Self::CatalogRemove(_) => return Ok(None),
             Self::InstallTarget(write) => Some(write.change.request_key.as_str()),
             Self::Agent(op, params) => {
                 return store
@@ -2003,6 +2011,7 @@ impl Write {
                 r.commit(&writer, &plan, now)
             }
             Self::Pins(r) => writer.catalog_set_pins(r, now),
+            Self::CatalogRemove(req) => writer.catalog_remove(&req, approval, now),
             Self::InstallTarget(write) => {
                 let InstallTargetWrite { change, proposal } = *write;
                 let approval = proposal.ok_or_else(|| {
@@ -2122,6 +2131,7 @@ fn shared_candidate(op: &str) -> bool {
             | super::project_pack::CLEAR
             | super::project_pack::SET_DEFAULT
             | super::catalog_install_target::SET
+            | super::catalog_agent::REMOVE
             | "placement.backfill"
             | "user.set"
             | "workspace.set_document"
@@ -2404,6 +2414,9 @@ impl ProjectsHandler {
         // Only the served async path can confirm Direct. admit/execute remain
         // unconfirmed, including synchronous tests and non-confirmable methods.
         let admission = self.admission_for(key);
+        if request.method == super::catalog_agent::REMOVE {
+            super::catalog_agent::admit_remove(&admission)?;
+        }
         if request.method == super::catalog_install_target::SET
             && (!matches!(admission.principal, Some(Principal::Direct))
                 || admission.flow_id.is_some())
@@ -2420,6 +2433,7 @@ impl ProjectsHandler {
                 || request.method == "placement.backfill"
                 || super::project_pack::CONFIRMED.contains(&request.method.as_str())
                 || request.method == super::catalog_install_target::SET
+                || request.method == super::catalog_agent::REMOVE
                 || super::requires_folder_confirmation(&request.method, &request.params));
         if request.method == "placement.backfill" {
             authorize_write(&request.method, admission.principal.as_ref())?;
@@ -2721,6 +2735,30 @@ impl ProjectsHandler {
                         }))),
                     )
                 }
+            } else if let Some(Write::CatalogRemove(req)) = prepared.as_ref() {
+                let req = req.clone();
+                let residence = self.residence();
+                let work = move |store: &RegistryStore| {
+                    super::catalog_agent::check_remove_residence(
+                        store,
+                        residence.as_ref(),
+                        &req.agent_id,
+                    )?;
+                    Ok(store.catalog_remove_precheck(&req)?)
+                };
+                let precheck = if let Some(store) = store.take() {
+                    super::catalog_sql::until(
+                        early_deadline,
+                        "preview agent package removal",
+                        move || work(&store),
+                    )
+                    .await?
+                } else {
+                    hub_sql
+                        .run(early_deadline, "preview agent package removal", work)
+                        .await?
+                };
+                (precheck, None)
             } else {
                 let check = prepared.clone();
                 let method = request.method.clone();
@@ -3049,20 +3087,22 @@ impl ProjectsHandler {
         } else {
             None
         };
-        if let Some(digest) = install_digest {
-            let mut confirmation = confirmation.expect("computer install requires a prompt");
+        if install_digest.is_some() || matches!(prepared, Some(Write::CatalogRemove(_))) {
+            let mut confirmation = confirmation.expect("catalog write requires a prompt");
             if *confirmation.cancelled.borrow_and_update() {
                 return Err(agent_ops::OperatorConfirmError::Declined.into());
             }
-            let write = prepared.expect("computer install was prepared");
+            let write = prepared.expect("catalog write was prepared");
             let now = (self.clock)();
             let body = super::catalog_sql::until(
                 deadline,
-                "commit computer install target",
+                "commit catalog pin change",
                 self.catalog_sql.tracked(move || {
                     let (_writer, _confirmation) = (writer, confirmation);
                     let body = write.run(&store, &principal, now, "", None, approval.as_deref())?;
-                    store.catalog_record_local_install_approval(&digest)?;
+                    if let Some(digest) = install_digest {
+                        store.catalog_record_local_install_approval(&digest)?;
+                    }
                     Ok(body)
                 }),
             )
@@ -3145,8 +3185,21 @@ impl ProjectsHandler {
         }
         let now = saved_time.unwrap_or_else(self.clock);
         let principal = principal.to_owned();
+        let residence = if matches!(&write, Write::CatalogRemove(_)) {
+            self.residence()
+        } else {
+            None
+        };
         let preview = Arc::new(
             move |store: &RegistryStore, _: Option<&Value>, entry_id: &str| {
+                if let Write::CatalogRemove(req) = &write {
+                    super::catalog_agent::check_remove_residence(
+                        store,
+                        residence.as_ref(),
+                        &req.agent_id,
+                    )
+                    .map_err(|error| HandlerError::new("operator_approval_stale", error.message))?;
+                }
                 let consent = match &write {
                     Write::Consent(_, consent) | Write::CatalogInstall(_, consent) => {
                         Some(consent.as_ref())
@@ -3272,16 +3325,16 @@ fn preview_local(
 ) -> Result<HubPreview, HandlerError> {
     let captured = Arc::new(std::sync::Mutex::new(None));
     let slot = captured.clone();
-    let result = store.preview_hub_write_with_approvals(
+    let result = store.preview_hub_write_with_local(
         entry_id.to_owned(),
-        move |body, reply, approvals| {
-            *slot.lock().unwrap() = Some((body, reply, approvals));
+        move |body, reply, approvals, generation| {
+            *slot.lock().unwrap() = Some((body, reply, approvals, generation));
         },
         apply,
     );
     let preview = captured.lock().unwrap().take();
     match (preview, result) {
-        (Some((bytes, reply, approvals)), Err(_)) => {
+        (Some((bytes, reply, approvals, generation)), Err(_)) => {
             let body = serde_json::from_slice(&bytes).map_err(invalid_params)?;
             let result = &reply["result"];
             let roots = result["projectId"].as_str().and_then(|id| {
@@ -3307,16 +3360,19 @@ fn preview_local(
             });
             Ok(HubPreview::Shared(
                 body,
-                Box::new(entorhinal_core::HubContinuation::prepare_with_approvals(
-                    store,
-                    entry_id,
-                    now,
-                    reply,
-                    roots,
-                    label,
-                    consent.cloned().map(Into::into),
-                    approvals,
-                )?),
+                Box::new(
+                    entorhinal_core::HubContinuation::prepare_with_approvals(
+                        store,
+                        entry_id,
+                        now,
+                        reply,
+                        roots,
+                        label,
+                        consent.cloned().map(Into::into),
+                        approvals,
+                    )?
+                    .with_catalog_generation(generation),
+                ),
             ))
         }
         (None, Err(error)) => Err(error),

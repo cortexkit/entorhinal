@@ -499,8 +499,8 @@ outside the closure do not stale it. Revoked/tombstoned closure members block
 activation. The agent approval coordinator uses the shared pin writer in the same
 transaction as the local generation, consent receipt and optional publisher grant.
 When sharing is enabled, all these writes wait for the identity-log append to be
-confirmed; a refusal rolls them all back. Journal authorization evidence is checked
-on replay, not interpreted as fresh authority on another machine.
+confirmed; a refusal rolls them all back. Authorization evidence stays in the
+local journal and audit; the replicated pin entry carries only the pin set.
 
 Every applied plan or generation transition (plan create, ready and failed;
 generation approve, ready, active and degraded) records its original result and
@@ -560,6 +560,25 @@ Each required module acknowledges with `catalog.ack_activation {target:
 A removal is a replacement generation: consumers remove their old work and
 acknowledge even if the new filtered closure is empty. The generation and its
 consumer acknowledgements are local to the computer and are not agent-move data.
+
+## Removing a package
+
+Run `ck packages remove <agent> <@scope/name>` on the computer holding the
+agent. The CLI lists the exact packages and versions to be dropped before
+asking for operator presence. The write refuses `operator_approval_stale` if the
+preview changed; rerun the command to review the new list.
+
+A removal also drops dependencies that no remaining root needs. If a surviving
+pin directly requires the package, the preview refuses `package_required` and
+returns the sorted package names in `detail.required_by`. An unpinned package
+refuses `package_not_installed`. Every retained pin keeps its exact version and
+digests; the registry does not resolve or upgrade replacements.
+
+Removal does not use or create a publisher grant. The remaining packages are
+prefetched for a replacement local generation, which Prefrontal activates as
+usual. Removing the last package produces an empty generation. The agent tools
+do not offer removal; the separate `ck packages remove --computer <name>` form
+still changes the computer-wide install target.
 
 ## Agent tools and consumer protocol
 

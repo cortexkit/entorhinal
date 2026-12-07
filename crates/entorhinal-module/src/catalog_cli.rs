@@ -1,6 +1,7 @@
 use super::{
     cli_path, cli_usage, CallFailure, CliCaller, Command, Value, AGENT_WRITE_NOTICE, EXIT_TRANSPORT,
 };
+use crate::catalog_agent::{REMOVE, REMOVE_PREVIEW};
 use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE};
 use serde_json::json;
 
@@ -102,6 +103,56 @@ pub(super) async fn execute_release(
         .map_err(CallFailure::display)
 }
 
+pub(super) async fn execute_remove(
+    caller: &impl CliCaller,
+    mut params: Value,
+    output: &mut impl std::io::Write,
+) -> Result<Value, (u8, String)> {
+    let target = params["agent_id"].as_str().expect("built agent target");
+    let agent_id = super::resolve_agent(caller, target)
+        .await
+        .map_err(CallFailure::display)?;
+    let preview = caller
+        .call(
+            REMOVE_PREVIEW,
+            json!({"agent_id":agent_id,"package":params["package"]}),
+            super::placement_call_options(REMOVE_PREVIEW),
+        )
+        .await
+        .map_err(CallFailure::display)?;
+    let invalid = || {
+        (
+            EXIT_TRANSPORT,
+            "invalid agent package removal preview".into(),
+        )
+    };
+    let digest = preview["digest"]
+        .as_str()
+        .filter(|s| entorhinal_catalog::is_hex(s, 64))
+        .ok_or_else(invalid)?;
+    let drops: Vec<entorhinal_core::catalog_agent::RemovedPackage> =
+        serde_json::from_value(preview["drops"].clone()).map_err(|_| invalid())?;
+    if drops
+        .first()
+        .is_none_or(|drop| params["package"] != drop.name)
+    {
+        return Err(invalid());
+    }
+    let print_error = |error| (EXIT_TRANSPORT, format!("print removal preview: {error}"));
+    writeln!(output, "Packages to remove from {agent_id}:").map_err(print_error)?;
+    for package in drops {
+        writeln!(output, "  {}", package.label()).map_err(print_error)?;
+    }
+    writeln!(output, "{AGENT_WRITE_NOTICE}").map_err(print_error)?;
+    output.flush().map_err(print_error)?;
+    params["agent_id"] = json!(agent_id);
+    params["digest"] = json!(digest);
+    caller
+        .call(REMOVE, params, super::placement_call_options(REMOVE))
+        .await
+        .map_err(CallFailure::display)
+}
+
 pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let fail = || cli_usage::catalog_usage(false);
     if matches!(command.verb.as_str(), "install" | "remove") {
@@ -109,7 +160,18 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             return Err(fail());
         };
         if flag != "--computer" {
-            return Err(fail());
+            if command.verb != "remove"
+                || flag.is_empty()
+                || flag.starts_with('-')
+                || !entorhinal_catalog::names::map_name(subject)
+                    .is_ok_and(|n| n.canonical == *subject)
+            {
+                return Err(fail());
+            }
+            return Ok((
+                REMOVE.into(),
+                json!({"agent_id":flag,"package":subject,"request_key":super::project_request_key()?}),
+            ));
         }
         let (name, version) = subject
             .strip_prefix('@')
@@ -245,6 +307,74 @@ mod tests {
         assert_ne!(install["request_key"], remove["request_key"]);
         assert!(command(&["remove", "--computer", "@scope/plugin-tools@1.2.3"]).is_err());
         assert!(command(&["install", "@scope/plugin-tools"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn catalog_agent_remove_cli_prints_and_flushes_the_preview_before_confirming() {
+        #[derive(Default)]
+        struct Caller {
+            output: Mutex<Vec<u8>>,
+            flushed: std::sync::atomic::AtomicBool,
+        }
+        struct Output<'a>(&'a Caller);
+        use std::sync::atomic::Ordering;
+        impl Write for Output<'_> {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.output.lock().unwrap().write(data)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0.flushed.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        const AGENT: &str = "agent_0000000000000002";
+        const PACKAGE: &str = "@example/root-skill";
+        #[async_trait::async_trait]
+        impl CliCaller for Caller {
+            async fn call(
+                &self,
+                method: &str,
+                params: Value,
+                _: subc_client_rs::CallOptions,
+            ) -> Result<Value, CallFailure> {
+                match method {
+                    "agent.resolve_name" => {
+                        assert_eq!(params, json!({"name":"Example Alfonso"}));
+                        Ok(json!({"agent_id":AGENT}))
+                    }
+                    REMOVE_PREVIEW => {
+                        assert_eq!(params, json!({"agent_id":AGENT,"package":PACKAGE}));
+                        Ok(json!({"digest":"ea".repeat(32),"drops":[
+                            {"name":PACKAGE,"version":"1.0.0"},
+                            {"name":"@example/unused-skill","version":"1.2.0"}
+                        ]}))
+                    }
+                    REMOVE => {
+                        assert!(self.flushed.load(Ordering::SeqCst));
+                        let output = self.output.lock().unwrap();
+                        let output = std::str::from_utf8(&output).unwrap();
+                        assert!(output.contains("@example/root-skill 1.0.0"));
+                        assert!(output.contains("@example/unused-skill 1.2.0"));
+                        assert_eq!(params["agent_id"], AGENT);
+                        assert_eq!(params["package"], PACKAGE);
+                        assert_eq!(params["digest"], "ea".repeat(32));
+                        assert!(params["request_key"]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty()));
+                        Ok(json!({"generation_id":"generation:cli-remove"}))
+                    }
+                    other => panic!("unexpected call {other}"),
+                }
+            }
+        }
+        let (method, params) = command(&["remove", "Example Alfonso", PACKAGE]).unwrap();
+        assert_eq!(method, REMOVE);
+        assert!(command(&["remove", AGENT, "@example/root-skill@1.2.0"]).is_err());
+        let caller = Caller::default();
+        let result = execute_remove(&caller, params, &mut Output(&caller))
+            .await
+            .unwrap();
+        assert_eq!(result["generation_id"], "generation:cli-remove");
     }
 
     struct ReleaseCaller {

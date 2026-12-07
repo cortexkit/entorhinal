@@ -4,8 +4,19 @@
 `ProjectsHandler::handle_served_request`; blob reads use a daemon-stamped caller
 (`phone`) declared as a skill catalog consumer, while generation operations are
 admitted as `reserved:prefrontal` without a flow scope. `SHA256SUMS` covers
-this README and both sample files. The v1.1 `install-provenance.json` adds two
+this README and all sample files. The v1.1 `install-provenance.json` adds two
 generation reads after real agent installs; the original samples are unchanged.
+
+`agent-remove-records.json` uses Direct routes to preview and confirm package
+removals on the agent's computer. It includes a refused removal of a required
+dependency (`package_required`, with `detail.required_by`), an unknown pin
+(`package_not_installed`), a removal dropping only the selected package, and a
+removal dropping its now-unused dependency too. The confirm request echoes the
+preview's digest, binding it to the same set of drops. The fixture uses an
+approving operator confirmer and a stand-in consumer that verifies the retained
+archive digests during prefetch. `after-remove-generation-records.json` uses the
+reserved Prefrontal route to activate and read both replacements: one retains
+two pins at their original versions and one has an empty `closure`.
 
 Each record has exactly:
 
@@ -100,13 +111,14 @@ cover authenticating signed feeds or plan preparation (resolving and checking an
 install request); separate HTTP tests exercise those.
 
 To regenerate the vectors after an intended change, run these from the repository
-root. The two tests write the respective samples from the real handlers; the last
-command recomputes `SHA256SUMS` over this README and both sample files:
+root. The tests write the respective samples from the real handlers; the last
+command recomputes `SHA256SUMS` over this README and every sample file:
 
 ```
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked catalog_generation_v1_records_match_published_files
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_card_proof_served_vectors_match_published_files
-(cd test-vectors/catalog-generation-v1 && shasum -a 256 README.md records.json install-provenance.json > SHA256SUMS)
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_agent_remove_v1_records_match_published_files
+(cd test-vectors/catalog-generation-v1 && shasum -a 256 README.md records.json install-provenance.json agent-remove-records.json after-remove-generation-records.json > SHA256SUMS)
 ```
 
 Without `ENTO_WRITE_SERVED_VECTORS=1`, the same test compares all published bytes

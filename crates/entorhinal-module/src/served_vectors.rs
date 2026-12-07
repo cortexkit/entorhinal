@@ -5806,6 +5806,7 @@ async fn repair_preview_is_open_and_cutover_refusal_precedes_confirmation() {
     );
 }
 
+mod catalog_agent_remove;
 #[path = "catalog_pack_vectors.rs"]
 mod packs;
 

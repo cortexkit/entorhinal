@@ -100,6 +100,8 @@ pub(super) fn render_card(
     row: &ConsentRequest,
     context: &CardContext,
 ) -> Result<Value, AgentMutationError> {
+    let removing =
+        row.identity.tool == "catalog_install" && context.target_scope["operation"] == "remove";
     let action = match row.identity.tool.as_str() {
         "projects_create_workspace" => "create workspace",
         "projects_register" => "register project",
@@ -127,16 +129,30 @@ pub(super) fn render_card(
     }
     options.push(json!({"id":"deny", "label":"Deny", "effect":"decline"}));
     let key = external_key(&row.identity);
+    let mut title = format!(
+        "{}: {} {}",
+        context.caller_label, action, context.target_label
+    );
     let mut prompt = format!(
         "{} requests permission to {} {}.",
         context.caller_label, action, context.target_label
     );
+    if removing {
+        use entorhinal_core::catalog_agent::{removal_summary, RemovedPackage};
+        let invalid = || domain_error("invalid_request", "missing package drops in removal target");
+        let drops: Vec<RemovedPackage> =
+            serde_json::from_value(context.target_scope["target"]["drops"].clone())
+                .map_err(|_| invalid())?;
+        let subject = drops.first().ok_or_else(invalid)?;
+        title = format!("Remove {} from {}", subject.label(), context.caller_label);
+        prompt = removal_summary(&context.caller_label, &drops);
+    }
     if row.identity.tool == "projects_register" && context.approves_folder {
         prompt.push_str(" The folder will be approved for agents on this computer.");
     }
     let mut card = json!({
         "kind":"consent",
-        "title":format!("{}: {} {}", context.caller_label, action, context.target_label),
+        "title":title,
         "prompt":prompt,
         "target":{"kind":context.target_kind, "label":context.target_label},
         "urgency":"high", "options":options, "default":"deny", "on_expiry":"deny",
@@ -149,7 +165,7 @@ pub(super) fn render_card(
             card["facts"] = json!([{"label":"Memory domain","value":domain}]);
         }
     }
-    if row.identity.tool == "catalog_install" {
+    if row.identity.tool == "catalog_install" && !removing {
         let checks: Vec<entorhinal_core::catalog_agent::ConsumerCheck> =
             serde_json::from_value(context.target_scope["target"]["prepared"]["checks"].clone())
                 .map_err(|_| {
@@ -157,6 +173,8 @@ pub(super) fn render_card(
                 })?;
         card["facts"] = catalog_facts(&checks)?;
         add_catalog_picks(&mut card, &checks);
+    }
+    if row.identity.tool == "catalog_install" {
         check_catalog_card_size(&card)?;
     }
     Ok(card)

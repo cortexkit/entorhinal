@@ -2058,6 +2058,15 @@ fn call(
                 &mut std::io::stderr(),
             )
             .await
+        } else if method == super::catalog_agent::REMOVE {
+            catalog::execute_remove(
+                &ConsumerCaller {
+                    consumer: &consumer,
+                },
+                params,
+                &mut std::io::stderr(),
+            )
+            .await
         } else if method == super::catalog_publish::PUBLISH_RELEASE {
             catalog::execute_release(
                 &ConsumerCaller {
@@ -2186,7 +2195,9 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             ..subc_client_rs::CallOptions::default()
         };
     }
-    if super::catalog_ops::WRITES.contains(&method) || method == super::catalog_install_target::SET
+    if super::catalog_ops::WRITES.contains(&method)
+        || method == super::catalog_install_target::SET
+        || method == super::catalog_agent::REMOVE
     {
         subc_client_rs::CallOptions {
             timeout: Duration::from_secs(300),
