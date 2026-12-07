@@ -548,9 +548,24 @@ fn add_v38_session_and_seed_schema(expected: &mut Vec<Vec<Value>>) {
             vec![json!(kind), json!(name), json!(table), json!(sql)]
         }),
     );
-    expected.sort_unstable_by(|a, b| {
-        (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
-    });
+}
+
+fn add_v40_catalog_card_proof_schema(expected: &mut Vec<Vec<Value>>) {
+    let generation = expected
+        .iter_mut()
+        .find(|item| item[0] == "table" && item[1] == "catalog_generation")
+        .unwrap();
+    let old_columns = generation[3].as_str().unwrap().strip_suffix(')').unwrap();
+    generation[3] = json!(format!(concat!(
+        "{}, installed_by TEXT\n CHECK(installed_by IN ('agent_request','grant','person')), ",
+        "card_id TEXT\n CHECK(card_id IS NULL OR (installed_by IS NOT NULL AND installed_by IN ('agent_request','person'))))",
+    ), old_columns));
+    expected.push(vec![
+        json!("index"),
+        json!("catalog_install_card_id"),
+        json!("consent_request"),
+        json!("CREATE INDEX catalog_install_card_id ON consent_request(elicitation_id) WHERE tool='catalog_install'"),
+    ]);
 }
 
 fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
@@ -749,6 +764,10 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "{name}: session id index schema"
     );
     add_v38_session_and_seed_schema(&mut expected_schema);
+    add_v40_catalog_card_proof_schema(&mut expected_schema);
+    expected_schema.sort_unstable_by(|a, b| {
+        (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
+    });
     assert_eq!(
         rows(&conn, "SELECT * FROM session_registration_clock"),
         vec![vec![json!(1), json!(0)]],
@@ -805,6 +824,28 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 ]]
             );
             assert!(rows(&conn, "SELECT role FROM catalog_pin WHERE role IS NOT NULL").is_empty());
+        }
+        if table == "catalog_generation" {
+            let added = actual_columns.split_off(columns.len());
+            let expected = ["installed_by", "card_id"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, column)| {
+                    vec![
+                        json!(columns.len() + i),
+                        json!(column),
+                        json!("TEXT"),
+                        json!(0),
+                        Value::Null,
+                        json!(0),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                added, expected,
+                "{name}: optional install provenance columns"
+            );
+            assert!(rows(&conn, "SELECT generation_id FROM catalog_generation WHERE installed_by IS NOT NULL OR card_id IS NOT NULL").is_empty());
         }
         // Archive and restore checkpoints share agent_move; its rebuild
         // appends their columns, which every captured move leaves NULL.
