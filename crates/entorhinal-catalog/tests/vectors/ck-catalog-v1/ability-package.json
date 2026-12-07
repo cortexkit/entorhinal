@@ -1,0 +1,198 @@
+{
+  "schema": "ck-catalog-v1/ability-package",
+  "cases": [
+    {
+      "name": "ability_minimal",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "ability_all_platforms",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-demo\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 2,\n        \"acts\": 1\n      },\n      \"platforms\": [\n        \"macos\",\n        \"linux\",\n        \"windows\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_demo/v2\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": true
+      },
+      "browse_entry_ability": {
+        "reads": 2,
+        "acts": 1,
+        "platforms": [
+          "macos",
+          "linux",
+          "windows"
+        ]
+      }
+    },
+    {
+      "name": "ability_third_party",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-lab/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:example_lab.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "ability_wrong_prefix",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/skill-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "name_kind_mismatch",
+        "field": "name"
+      }
+    },
+    {
+      "name": "ability_missing_ability",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability"
+      }
+    },
+    {
+      "name": "ability_missing_capability",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capability"
+      }
+    },
+    {
+      "name": "ability_capability_wrong_name",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.other/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "capability_name_mismatch",
+        "field": "body.capability.tag"
+      }
+    },
+    {
+      "name": "ability_capability_version_lowered",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-demo\",\n  \"version\": \"1.1.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 2,\n        \"acts\": 1\n      },\n      \"platforms\": [\n        \"macos\",\n        \"linux\",\n        \"windows\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_demo/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "previous_publish": "ability_all_platforms",
+      "expect": {
+        "ok": false,
+        "code": "capability_version_lowered",
+        "field": "body.capability.tag"
+      }
+    },
+    {
+      "name": "ability_module_wrong_extension",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.bin\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.bin\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.module"
+      }
+    },
+    {
+      "name": "ability_manifest_wrong_basename",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"other.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"other.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.manifest"
+      }
+    },
+    {
+      "name": "ability_module_not_in_files",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"missing.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.module"
+      }
+    },
+    {
+      "name": "ability_manifest_not_in_files",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"missing/ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.manifest"
+      }
+    },
+    {
+      "name": "ability_guide_not_in_files",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"OTHER.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capability.guide"
+      }
+    },
+    {
+      "name": "ability_guide_over_16_kib",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5fb23c07ee1e2797e3faea425285cba7b9b74e5a0b6dc6489636c55529586e92\",\n      \"bytes\": 16385\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.capability.guide"
+      }
+    },
+    {
+      "name": "ability_platforms_empty",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": []\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.platforms"
+      }
+    },
+    {
+      "name": "ability_platforms_duplicate",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\",\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.platforms"
+      }
+    },
+    {
+      "name": "ability_platforms_unknown",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\",\n        \"test-os\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.platforms"
+      }
+    },
+    {
+      "name": "ability_actions_negative_reads",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": -1,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.actions.reads"
+      }
+    },
+    {
+      "name": "ability_actions_fractional_reads",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0.5,\n        \"acts\": 0\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.actions.reads"
+      }
+    },
+    {
+      "name": "ability_actions_negative_acts",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": -1\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.actions.acts"
+      }
+    },
+    {
+      "name": "ability_actions_fractional_acts",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/ability-calendar-read\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"ability\",\n  \"summary\": \"Test-vector ability\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/ability\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"ability.wasm\",\n      \"sha256\": \"93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476\",\n      \"bytes\": 8\n    },\n    {\n      \"path\": \"ability.json\",\n      \"sha256\": \"ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356\",\n      \"bytes\": 3\n    },\n    {\n      \"path\": \"GUIDE.md\",\n      \"sha256\": \"5edd443fc97fd52eb32bc9055e85fe882e2bc6644524b741987d825076b8048e\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"ability\": {\n      \"module\": \"ability.wasm\",\n      \"manifest\": \"ability.json\",\n      \"actions\": {\n        \"reads\": 0,\n        \"acts\": 0.5\n      },\n      \"platforms\": [\n        \"macos\"\n      ]\n    },\n    \"capability\": {\n      \"tag\": \"ability:cortexkit.calendar_read/v1\",\n      \"title\": \"Calendar read\",\n      \"summary\": \"Read sample calendar entries.\",\n      \"guide\": \"GUIDE.md\"\n    }\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.ability.actions.acts"
+      }
+    }
+  ]
+}

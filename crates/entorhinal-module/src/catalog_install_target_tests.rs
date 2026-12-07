@@ -139,6 +139,11 @@ fn serve_plugin(registry: &FakeRegistry) {
         archive.resize(archive.len().div_ceil(512) * 512, 0);
     }
     archive.extend([0; 1024]);
+    serve_install_archive(registry, PLUGIN, manifest, archive);
+}
+
+fn serve_install_archive(registry: &FakeRegistry, name: &str, manifest: String, archive: Vec<u8>) {
+    let vectors_record = vectors("record");
     let mut record = vectors_record["valid"]
         .as_array()
         .unwrap()
@@ -150,19 +155,17 @@ fn serve_plugin(registry: &FakeRegistry) {
     record["archive_sha256"] = json!(archive_digest);
     record["archive_bytes"] = json!(archive.len());
     record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(&manifest));
-    record["name"] = json!(PLUGIN);
+    record["name"] = json!(name);
     let signed_record = signed(record.clone(), &vectors_record["keys"]["trusted"]);
     let mut status = vectors("status")["records"][0]["record"].clone();
-    status["name"] = json!(PLUGIN);
+    status["name"] = json!(name);
     status["archive_sha256"] = json!(archive_digest);
     let status = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
-    registry.serve("/v1/packages/example/plugin-test", Reply::bytes(json!({"name":PLUGIN,"versions":[{
+    let url = format!("/v1/packages/{}", name.trim_start_matches('@'));
+    registry.serve(&url, Reply::bytes(json!({"name":name,"versions":[{
         "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":status,
     }]}).to_string()));
-    registry.serve(
-        "/v1/packages/example/plugin-test/1.0.0/ck.json",
-        Reply::bytes(manifest),
-    );
+    registry.serve(&format!("{url}/1.0.0/ck.json"), Reply::bytes(manifest));
     registry.serve(
         &format!("/v1/archives/{archive_digest}"),
         Reply::bytes(archive),

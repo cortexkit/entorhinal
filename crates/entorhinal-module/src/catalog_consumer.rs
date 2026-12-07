@@ -17,8 +17,9 @@ pub const FLOW: &str = "ck-catalog-consumer-flow/v1";
 pub const MEMORY_PROFILE: &str = "ck-catalog-consumer-memory-profile/v1";
 pub const ROLE: &str = "ck-catalog-consumer-role/v1";
 pub const PLUGIN: &str = "ck-catalog-consumer-plugin/v1";
+pub const ABILITY: &str = "ck-catalog-consumer-ability/v1";
 #[cfg(test)]
-pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE, ROLE, PLUGIN];
+pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE, ROLE, PLUGIN, ABILITY];
 pub const SERVICE: &str = "catalog-consumer";
 const CARD_FACTS_MAX_BYTES: usize = 16_384;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
@@ -29,6 +30,7 @@ pub fn parse_kind(capability: &str) -> Option<Kind> {
         MEMORY_PROFILE => Some(Kind::MemoryProfile),
         ROLE => Some(Kind::Role),
         PLUGIN => Some(Kind::Plugin),
+        ABILITY => Some(Kind::Ability),
         _ => None,
     }
 }

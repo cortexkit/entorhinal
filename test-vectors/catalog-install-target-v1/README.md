@@ -11,3 +11,10 @@ consumers' acknowledgements.
 Run the `catalog_install_target_served_vectors` test to compare the capture with
 the handler. Set `ENTO_WRITE_SERVED_VECTORS=1` for the same test to regenerate
 the capture, then update `SHA256SUMS` for `README.md` and `served.json`.
+
+`platform-unsupported.json` captures `catalog.install_target_set` refusing a
+macOS-only ability on a computer configured as Linux in the test. The handler
+returns `platform_unsupported` before it contacts the consumer or offers a review.
+Run the `catalog_install_target_ability_platform_unsupported_served_vector` test
+to compare the capture with the handler. To regenerate it, set
+`ENTO_WRITE_SERVED_VECTORS=1` for that test and update `SHA256SUMS`.

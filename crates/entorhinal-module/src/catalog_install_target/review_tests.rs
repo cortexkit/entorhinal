@@ -113,6 +113,190 @@ impl OperatorConfirmer for Confirm {
     }
 }
 
+const ABILITY: &str = "@example/ability-calendar-read";
+
+fn serve_ability(registry: &FakeRegistry) {
+    use entorhinal_catalog::{archive, sha256_hex};
+
+    let files: [(&str, &[u8]); 3] = [
+        ("calendar.wasm", b"\0asm\x01\0\0\0"),
+        ("ability.json", b"{}\n"),
+        ("GUIDE.md", b"Read calendar entries.\n"),
+    ];
+    let manifest = json!({
+        "schema":"ck-package/v1","name":ABILITY,"version":"1.0.0","kind":"ability",
+        "summary":"Calendar read","license":"MIT","source":"https://example.invalid/calendar",
+        "requires":{"capabilities":[],"packages":{}},
+        "files":files.map(|(path, bytes)| json!({"path":path,"sha256":sha256_hex(bytes),"bytes":bytes.len()})),
+        "body":{
+            "ability":{"module":"calendar.wasm","manifest":"ability.json","actions":{"reads":1,"acts":0},"platforms":["macos"]},
+            "capability":{"tag":"ability:example.calendar_read/v1","title":"Calendar read","summary":"Read calendar entries","guide":"GUIDE.md"}
+        }
+    }).to_string();
+    let members = std::iter::once(archive::Member::regular("ck.json", manifest.as_bytes()))
+        .chain(files.map(|(path, bytes)| archive::Member::regular(path, bytes)))
+        .collect::<Vec<_>>();
+    let archive = archive::write(&members).unwrap();
+    serve_install_archive(registry, ABILITY, manifest, archive);
+}
+
+fn ability_install(key: &str) -> Value {
+    json!({"request_key":key,"add":[{"name":ABILITY,"version":"1.0.0"}],"remove":[]})
+}
+
+fn configure_ability(f: &mut Fixture, platform: &'static str) -> Arc<Confirm> {
+    serve_ability(&f.registry);
+    f.tools.handler.install_platform_override = Some(platform);
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    *f.consumers.capability.lock().unwrap() = catalog_consumer::ABILITY.into();
+    *f.consumers.consumer.check_reply.lock().unwrap() = json!({
+        "ok":true,"card_section":"Read calendar entries","card_picks":{
+            "sections":[{"key":"alfonsos","kind":"alfonso","label":"Which Alfonsos may use this ability?",
+                "min":0,"max":1,"options":[{"id":ADA,"label":"Ada"}]}]
+        }
+    });
+    confirm
+}
+
+#[tokio::test]
+async fn catalog_install_target_ability_platform_unsupported_served_vector() {
+    let mut f = Fixture::new().await;
+    let confirm = configure_ability(&mut f, "linux");
+    let mut records = Vec::new();
+    let outcome = call(
+        &f,
+        &mut records,
+        "ability-platform-unsupported",
+        Principal::Direct,
+        SET,
+        ability_install("unsupported-platform"),
+    )
+    .await;
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+        panic!("expected platform refusal before the review");
+    };
+    assert_eq!(code, "platform_unsupported");
+    assert_eq!(
+        detail,
+        json!({"field":"body.ability.platforms","platform":"linux"})
+    );
+    assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
+    assert!(confirm.0.lock().unwrap().is_empty());
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    published_file(
+        "catalog-install-target-v1",
+        "platform-unsupported.json",
+        records,
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_target_ability_review_picks_and_activation() {
+    let mut f = Fixture::new().await;
+    let confirm = configure_ability(&mut f, "macos");
+    let input = ability_install("review-ability");
+    let review = result(f.op(Principal::Direct, SET, input.clone()).await);
+    assert_eq!(review["state"], "review");
+    assert_eq!(
+        review["subject"],
+        json!({"name":ABILITY,"version":"1.0.0","kind":"ability"})
+    );
+    assert_eq!(
+        review["sections"][0]["label"],
+        format!("Abilities ({})", crate::WRITER_MODULE)
+    );
+    assert_eq!(review["picks"]["sections"][0]["options"][0]["id"], ADA);
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    assert!(confirm.0.lock().unwrap().is_empty());
+
+    let selections = json!({"alfonsos":[ADA]});
+    let installed = result(
+        f.op(
+            Principal::Direct,
+            SET,
+            approve(&input, &review, selections.clone()),
+        )
+        .await,
+    );
+    assert_eq!(installed["noop"], false);
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+    let store = f.store();
+    let pins = store.catalog_install_selection().unwrap().pins;
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].kind, Kind::Ability);
+    assert_eq!(pins[0].name, ABILITY);
+    assert!(store.verify().unwrap().ok);
+
+    let generation = "ability-ready";
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok(generation.into()), 110)
+        .await
+        .unwrap());
+    let consumer = crate::tests::reserved(crate::WRITER_MODULE);
+    let reply = result(f.op(consumer.clone(), GENERATION, json!({})).await);
+    assert_eq!(reply["ready"][0]["closure"][0]["name"], ABILITY);
+    assert_eq!(reply["ready"][0]["card_id"], review["review_id"]);
+    let status = result(
+        f.op(
+            consumer.clone(),
+            STATUS,
+            json!({"card_id":review["review_id"]}),
+        )
+        .await,
+    );
+    assert_eq!(status["selections"][crate::WRITER_MODULE], selections);
+    let ack = result(
+        f.op(
+            consumer,
+            ACK_ACTIVATION,
+            json!({"target":"install","generation":generation}),
+        )
+        .await,
+    );
+    assert_eq!(ack["generation"]["state"], "active");
+
+    let removed = result(
+        f.op(
+            Principal::Direct,
+            SET,
+            json!({
+                "request_key":"remove-ability","add":[],"remove":[ABILITY]
+            }),
+        )
+        .await,
+    );
+    assert_eq!(removed["noop"], false);
+    assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+}
+
+#[tokio::test]
+async fn catalog_install_target_ability_is_refused_for_an_alfonso() {
+    let mut f = Fixture::new().await;
+    let confirm = configure_ability(&mut f, "macos");
+    let app = f.op(Principal::Direct, crate::catalog_app_install::APP_INSTALL, json!({
+        "agent_id":f.tools.agents[0],"package":ABILITY,"version":"1.0.0","request_key":"app-ability"
+    })).await;
+    assert_eq!(error_code(app), "kind_not_allowed");
+    let agent = f.install_package(ABILITY).await;
+    assert_eq!(error_code(agent), "kind_not_allowed");
+    assert!(confirm.0.lock().unwrap().is_empty());
+    assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn catalog_install_target_review_connection_needs_do_not_block_approval() {
     let mut f = Fixture::new().await;

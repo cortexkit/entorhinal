@@ -92,6 +92,7 @@ pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
                     Kind::Persona => "Personas",
                     Kind::Role => "Roles",
                     Kind::Plugin => "Plugins",
+                    Kind::Ability => "Abilities",
                     Kind::Flow => "Flows",
                     Kind::MemoryProfile => "Memory profiles",
                 })
