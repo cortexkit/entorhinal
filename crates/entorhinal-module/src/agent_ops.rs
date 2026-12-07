@@ -1642,6 +1642,8 @@ pub(crate) mod tests {
                                 | "unapprove_project"
                                 | "set_workspace_root"
                                 | crate::workspace_approval::UNAPPROVE
+                                | crate::catalog_app_install::APP_INSTALL
+                                | crate::catalog_app_install::TRUST_PUBLISHER
                         )
                         || *method == crate::store_origin::ADOPT
                         || *method == "placement.backfill"

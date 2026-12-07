@@ -13,6 +13,28 @@ use std::collections::BTreeSet;
 /// that replica refuses ops it does not know. `journal_tail` is the project
 /// history feed, and an agent's pins are not project history.
 pub(crate) const PIN_OP: &str = "catalog.pin";
+pub const APP_INSTALL: &str = "catalog.app_install";
+pub const TRUST_PUBLISHER: &str = "catalog.trust_publisher";
+pub const APP_PLAN_TTL_MS: i64 = 600_000;
+
+pub fn app_install_plan_id(request_key: &str) -> String {
+    format!(
+        "app-install:{}",
+        entorhinal_catalog::sha256_hex(request_key.as_bytes())
+    )
+}
+
+pub fn app_trust_identity(
+    agent: &str,
+    request_key: &str,
+    fingerprint: &str,
+) -> crate::agent::consent::RequestIdentity {
+    crate::agent::consent::RequestIdentity {
+        agent_id: agent.into(),
+        tool: format!("{TRUST_PUBLISHER}:{fingerprint}"),
+        request_key: request_key.into(),
+    }
+}
 
 /// Package identities and privileges authenticated before consumers inspect the
 /// bytes and render consent text. Capabilities bound any new publisher permission.
@@ -62,6 +84,13 @@ pub struct PreparedPlan {
 }
 
 impl PreparedPlan {
+    pub fn card_modules(&self) -> BTreeSet<&str> {
+        self.checks
+            .iter()
+            .filter(|check| check.card_facts.is_some() || check.picks.is_some())
+            .map(|check| check.module_id.as_str())
+            .collect()
+    }
     pub fn picks(&self) -> Option<(&str, &CardPicks)> {
         self.checks.iter().find_map(|check| {
             check
@@ -467,6 +496,12 @@ pub struct CatalogPlan {
     pub created_at_ms: i64,
     pub ready_at_ms: Option<i64>,
 }
+impl CatalogPlan {
+    pub fn app_install_expired(&self, now: i64) -> bool {
+        self.ready_at_ms
+            .is_none_or(|ready| now.saturating_sub(ready) >= APP_PLAN_TTL_MS)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogGeneration {
     pub generation_id: String,
@@ -749,6 +784,16 @@ impl RegistryStore {
             }
             Ok(json!({"plan_id":id,"base_pin_digest":plan.base_pin_digest,"prepared":prepared(tx,id).map_err(store_error)?}))
         })
+    }
+
+    pub fn catalog_app_trust_pins(
+        &self,
+        agent: &str,
+        key: &str,
+        fingerprint: &str,
+        now: i64,
+    ) -> Result<Vec<CatalogPin>, CatalogWriteError> {
+        self.catalog_transaction(|tx| app_trust_pins(tx, agent, key, fingerprint, now))
     }
 
     /// Use the target saved before raising the card, not the current pins or
@@ -1092,6 +1137,40 @@ fn installable(
     }
     Ok(plan)
 }
+
+pub(crate) fn app_trust_pins(
+    conn: &Connection,
+    agent: &str,
+    key: &str,
+    fingerprint: &str,
+    now: i64,
+) -> Result<Vec<CatalogPin>, CatalogWriteError> {
+    let identity = app_trust_identity(agent, key, fingerprint);
+    if crate::agent::consent::load_request(conn, &identity)
+        .map_err(store_error)?
+        .is_none()
+    {
+        return Err(CatalogWriteError::Refused("manifest_unavailable"));
+    }
+    let id = app_install_plan_id(key);
+    let plan = installable(conn, &id, agent)?;
+    if plan.app_install_expired(now) {
+        return Err(CatalogWriteError::Refused("plan_stale"));
+    }
+    let pins = plan.closure.unwrap_or_default();
+    if crate::catalog_grants::authorization_operation(
+        &plan.operation,
+        &read_pins(conn, agent).map_err(store_error)?,
+        &pins,
+    ) != crate::catalog_grants::Operation::Install
+    {
+        return Err(CatalogWriteError::Refused("operation_not_yet_supported"));
+    }
+    Ok(pins
+        .into_iter()
+        .filter(|pin| pin.publisher_fingerprint == fingerprint)
+        .collect())
+}
 fn registry_error(error: CatalogWriteError) -> RegistryError {
     match error {
         CatalogWriteError::Store(e) => e,
@@ -1146,7 +1225,9 @@ impl JournalWriter<'_> {
             let detail = prepared(tx, plan_id)?;
             let expected =
                 json!({"plan_id":plan_id,"base_pin_digest":plan.base_pin_digest,"prepared":detail});
-            if commit.action != "catalog_install" || commit.target["target"] != expected {
+            let app = commit.request.identity.tool == APP_INSTALL;
+            if commit.action != (if app { APP_INSTALL } else { "catalog_install" })
+                || commit.target["target"] != expected {
                 return Err(crate::mutations::domain(
                     "plan_stale",
                     "approved closure changed",
@@ -1163,7 +1244,20 @@ impl JournalWriter<'_> {
                 plan.closure.as_deref().unwrap_or_default(),
             );
             let (always, installed_by, card_id) = match &commit.authorization {
-                crate::agent::consent::Authorization::Card { id, answer } => {
+                crate::agent::consent::Authorization::Operator if app => {
+                    if operation != crate::catalog_grants::Operation::Install
+                        || app_install_plan_id(&commit.request.identity.request_key) != plan_id
+                        || plan.app_install_expired(now)
+                        || !detail.card_modules().is_empty()
+                        || crate::catalog_grants::app_untrusted_package(
+                            &detail.packages, &crate::catalog_grants::read_grants(tx)?, caller, &plan.spec.package,
+                        ).is_some()
+                    {
+                        return Err(crate::mutations::domain("plan_stale", "app install prerequisites changed"));
+                    }
+                    (false, "person", None)
+                }
+                crate::agent::consent::Authorization::Card { id, answer } if !app => {
                     let saved = crate::agent::consent::load_request(tx, &commit.request.identity)?;
                     let settlement = saved.and_then(|r| r.settlement).filter(|s| {
                         s.elicitation_id == *id
@@ -1196,7 +1290,7 @@ impl JournalWriter<'_> {
                     };
                     (always, "agent_request", Some(id))
                 }
-                crate::agent::consent::Authorization::PublisherGrants { .. } => {
+                crate::agent::consent::Authorization::PublisherGrants { .. } if !app => {
                     if detail.picks().is_some() || crate::catalog_grants::coverage(
                         &packages,
                         &crate::catalog_grants::read_grants(tx)?,
@@ -1234,6 +1328,13 @@ impl JournalWriter<'_> {
                     "checked closure changed",
                 ));
             }
+            let app_version = if app {
+                Some(pins.iter().find(|pin| pin.name == plan.spec.package)
+                    .ok_or_else(|| crate::mutations::domain("plan_stale", "requested package missing from closure"))?
+                    .version.clone())
+            } else {
+                None
+            };
             let publisher_approval = always.then(|| {
                 let mut ceilings = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
                 for p in &detail.packages {
@@ -1275,9 +1376,13 @@ impl JournalWriter<'_> {
                     request_key: None,
                 },
                 now,
-                self.principal,
+                if app { "direct" } else { self.principal },
             )?;
             action.value = json!({"generation_id":generation_id});
+            if let Some(version) = app_version {
+                action.value["package"] = json!(plan.spec.package);
+                action.value["version"] = json!(version);
+            }
             Ok(action)
         })
     }

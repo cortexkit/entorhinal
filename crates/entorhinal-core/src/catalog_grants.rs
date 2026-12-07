@@ -1,7 +1,10 @@
 //! Publisher grants authorize only this machine. Neither grants nor their audit rows
 //! enter the identity journal that other machines replay.
 use crate::catalog::{store_error, CatalogWriteError};
-use crate::{RegistryError, RegistryStore};
+use crate::{
+    agent::consent::{ConsentRequest, ConsentTransaction, RequestState},
+    RegistryError, RegistryStore,
+};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -60,6 +63,33 @@ pub struct CoveragePackage {
 pub enum Coverage {
     Covered,
     Uncovered(Vec<String>),
+}
+
+/// App approval comes from the operator, not from a grant. Grants still bound
+/// which third-party capabilities the operator can install with the app.
+pub fn app_untrusted_package<'a>(
+    packages: &'a [crate::catalog_agent::PreparedPackage],
+    grants: &[PublisherGrant],
+    agent_id: &str,
+    subject: &str,
+) -> Option<&'a crate::catalog_agent::PreparedPackage> {
+    packages
+        .iter()
+        .filter(|p| p.pin.name == subject)
+        .chain(packages.iter().filter(|p| p.pin.name != subject))
+        .find(|package| {
+            !package.root_certified
+                && !grants.iter().any(|grant| {
+                    grant.revoked_at_ms.is_none()
+                        && grant.publisher_fingerprint == package.pin.publisher_fingerprint
+                        && grant.operation == Operation::Install
+                        && grant.placement_agent_id == agent_id
+                        && package
+                            .capabilities
+                            .iter()
+                            .all(|cap| grant.ceiling.contains(cap))
+                })
+        })
 }
 /// The caller supplies the placement agent's liveness from current local state;
 /// a grant cannot authorize installation for a retired or merged agent.
@@ -128,16 +158,53 @@ impl RegistryStore {
         grant: &PublisherGrant,
         principal: &serde_json::Value,
     ) -> Result<String, CatalogWriteError> {
+        self.catalog_transaction(|tx| put_grant_for_live_agent(tx, grant, principal))
+    }
+
+    pub fn insert_app_publisher_grant(
+        &self,
+        grant: &PublisherGrant,
+        principal: &serde_json::Value,
+        receipt: &ConsentRequest,
+    ) -> Result<String, CatalogWriteError> {
+        let key = &receipt.identity;
+        if *key
+            != crate::catalog_agent::app_trust_identity(
+                &grant.placement_agent_id,
+                &key.request_key,
+                &grant.publisher_fingerprint,
+            )
+            || grant.operation != Operation::Install
+        {
+            return Err(CatalogWriteError::Refused("manifest_unavailable"));
+        }
         self.catalog_transaction(|tx| {
-            let status = crate::agent::load_row(tx, &grant.placement_agent_id)
-                .map_err(store_error)?
-                .map(|row| row.status);
-            match status.as_deref() {
-                None => return Err(CatalogWriteError::Refused("unknown_agent")),
-                Some("live") => (),
-                Some(_) => return Err(CatalogWriteError::Refused("gone")),
+            let evidence = crate::catalog_agent::app_trust_pins(
+                tx,
+                &grant.placement_agent_id,
+                &key.request_key,
+                &grant.publisher_fingerprint,
+                grant.granted_at_ms,
+            )?;
+            if evidence.is_empty() {
+                return Err(CatalogWriteError::Refused("manifest_unavailable"));
             }
-            put_grant(tx, grant, principal).map_err(store_error)
+            let id = put_grant_for_live_agent(tx, grant, principal)?;
+            ConsentTransaction { tx }
+                .finish_request(
+                    key,
+                    &receipt.args_digest,
+                    RequestState::Applied,
+                    &serde_json::json!({"id":id}),
+                )
+                .map_err(|error| {
+                    CatalogWriteError::Store(RegistryError::Domain {
+                        code: error.code,
+                        message: error.message,
+                        detail: error.detail,
+                    })
+                })?;
+            Ok(id)
         })
     }
     pub fn publisher_grants(&self) -> Result<Vec<PublisherGrant>, RegistryError> {
@@ -175,6 +242,22 @@ impl RegistryStore {
     pub fn catalog_audit(&self) -> Result<Vec<serde_json::Value>, RegistryError> {
         self.read(|conn| conn.prepare("SELECT at_ms,kind,grant_id,detail_json FROM catalog_audit ORDER BY id")?.query_map([], |r| Ok(serde_json::json!({"at_ms":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"grant_id":r.get::<_,String>(2)?,"detail":decode(r.get(3)?)?})))?.collect())
     }
+}
+
+fn put_grant_for_live_agent(
+    tx: &rusqlite::Transaction<'_>,
+    grant: &PublisherGrant,
+    principal: &serde_json::Value,
+) -> Result<String, CatalogWriteError> {
+    let status = crate::agent::load_row(tx, &grant.placement_agent_id)
+        .map_err(store_error)?
+        .map(|row| row.status);
+    match status.as_deref() {
+        None => return Err(CatalogWriteError::Refused("unknown_agent")),
+        Some("live") => (),
+        Some(_) => return Err(CatalogWriteError::Refused("gone")),
+    }
+    put_grant(tx, grant, principal).map_err(store_error)
 }
 pub(crate) fn put_grant(
     tx: &rusqlite::Transaction<'_>,

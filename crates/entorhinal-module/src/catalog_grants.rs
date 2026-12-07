@@ -1,6 +1,7 @@
 //! Operator trust uses authenticated pins, never a caller-supplied capability set.
 use super::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
+    catalog_app_install::TRUST_PUBLISHER,
     catalog_blob::{BlobStore, CatalogError},
     catalog_network::{Limits, RegistryClient},
     catalog_ops::PUBLISHER_TRUST,
@@ -8,6 +9,8 @@ use super::{
 };
 use entorhinal_catalog::{archive, is_hex, names, record, sha256_hex};
 use entorhinal_core::{
+    agent::consent::{ConsentRequest, RequestState},
+    catalog_agent::{app_trust_identity, CatalogPin},
     catalog_grants::{Operation, PublisherGrant},
     RegistryStore,
 };
@@ -17,13 +20,24 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::time::{timeout_at, Instant};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PublisherPin {
     pub name: String,
     pub version: String,
     pub publisher_fingerprint: String,
     pub manifest_sha256: String,
     pub archive_sha256: String,
+}
+impl From<CatalogPin> for PublisherPin {
+    fn from(p: CatalogPin) -> Self {
+        Self {
+            name: p.name,
+            version: p.version,
+            publisher_fingerprint: p.publisher_fingerprint,
+            manifest_sha256: p.manifest_sha256,
+            archive_sha256: p.archive_sha256,
+        }
+    }
 }
 /// Only a local pin implementation can supply the authenticated closure. Pins
 /// and their publisher/digest bindings must not originate in request parameters.
@@ -48,13 +62,7 @@ impl PinSource for StoredPins {
             .map_err(|e| CatalogError::new("storage_error", e.to_string()))?
             .into_iter()
             .filter(|p| p.publisher_fingerprint == publisher)
-            .map(|p| PublisherPin {
-                name: p.name,
-                version: p.version,
-                publisher_fingerprint: p.publisher_fingerprint,
-                manifest_sha256: p.manifest_sha256,
-                archive_sha256: p.archive_sha256,
-            })
+            .map(PublisherPin::from)
             .collect())
     }
 }
@@ -63,6 +71,54 @@ impl PinSource for StoredPins {
 struct TrustRequest {
     publisher_fingerprint: String,
     agent_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppTrustRequest {
+    agent_id: String,
+    fingerprint: String,
+    request_key: String,
+}
+
+fn validate_fingerprint(fingerprint: &str) -> Result<(), HandlerError> {
+    if !is_hex(fingerprint, 64) {
+        return Err(HandlerError::new(
+            "invalid_params",
+            "publisher fingerprint must be 64 lower-case hex",
+        ));
+    }
+    Ok(())
+}
+
+fn trust_pins(
+    store: &RegistryStore,
+    source: &dyn PinSource,
+    request: &TrustRequest,
+    receipt: Option<&ConsentRequest>,
+    now: i64,
+) -> Result<Vec<PublisherPin>, HandlerError> {
+    let mut pins = source.pins(store, &request.agent_id, &request.publisher_fingerprint)?;
+    if let Some(receipt) = receipt {
+        pins.extend(
+            store
+                .catalog_app_trust_pins(
+                    &request.agent_id,
+                    &receipt.identity.request_key,
+                    &request.publisher_fingerprint,
+                    now,
+                )?
+                .into_iter()
+                .map(PublisherPin::from),
+        );
+        pins.sort_unstable();
+        pins.dedup();
+    }
+    Ok(pins)
+}
+
+fn trust_reply(id: &str) -> Result<Vec<u8>, HandlerError> {
+    encode_result(json!({"outcome":"trusted","id":id,"operation":"install"}))
 }
 fn unavailable(pin: &PublisherPin) -> CatalogError {
     CatalogError {
@@ -156,6 +212,56 @@ fn cached_manifest(
     }
 }
 impl ProjectsHandler {
+    pub(super) async fn catalog_trust_publisher(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit(TRUST_PUBLISHER, key)?;
+        let p: AppTrustRequest = serde_json::from_value(params).map_err(super::invalid_params)?;
+        validate_fingerprint(&p.fingerprint)?;
+        let identity = app_trust_identity(&p.agent_id, &p.request_key, &p.fingerprint);
+        identity.validate()?;
+        let _lease = self
+            .consent_coordinator
+            .try_lease(&identity)
+            .ok_or_else(|| crate::tool_provider::writes::pending(None))?;
+        let store = self.with_store(|s| Ok(s.clone()))?;
+        let deadline = received + std::time::Duration::from_secs(60);
+        let receipt = crate::catalog_sql::until(deadline, "publisher trust evidence", move || {
+            store.consent_request(&identity)?.ok_or_else(|| {
+                HandlerError::new(
+                    "manifest_unavailable",
+                    "no publisher refusal for this app install request",
+                )
+            })
+        })
+        .await?;
+        if receipt.state == RequestState::Applied {
+            return trust_reply(
+                receipt
+                    .outcome
+                    .as_ref()
+                    .and_then(|v| v["id"].as_str())
+                    .ok_or_else(|| {
+                        HandlerError::new("consent_lost", "publisher trust receipt has no grant id")
+                    })?,
+            );
+        }
+        self.catalog_publisher_trust_request(
+            TrustRequest {
+                agent_id: p.agent_id,
+                publisher_fingerprint: p.fingerprint,
+            },
+            key,
+            received,
+            Arc::new(StoredPins),
+            Some(receipt),
+        )
+        .await
+    }
+
     pub(super) async fn catalog_publisher_trust(
         &self,
         params: Value,
@@ -174,31 +280,46 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(PUBLISHER_TRUST, key)?;
         let p: TrustRequest = serde_json::from_value(params).map_err(super::invalid_params)?;
-        if !is_hex(&p.publisher_fingerprint, 64) {
-            return Err(HandlerError::new(
-                "invalid_params",
-                "publisher fingerprint must be 64 lower-case hex",
-            ));
-        }
+        validate_fingerprint(&p.publisher_fingerprint)?;
+        self.catalog_publisher_trust_request(p, key, received, source, None)
+            .await
+    }
+
+    async fn catalog_publisher_trust_request(
+        &self,
+        p: TrustRequest,
+        key: RouteKey,
+        received: Instant,
+        source: Arc<dyn PinSource>,
+        receipt: Option<ConsentRequest>,
+    ) -> Result<Vec<u8>, HandlerError> {
         let store = self.with_store(|s| Ok(s.clone()))?;
         let deadline = received + std::time::Duration::from_secs(60);
         let db = store.clone();
         let initial_source = source.clone();
-        let agent_id = p.agent_id.clone();
-        let publisher = p.publisher_fingerprint.clone();
+        let initial_request = TrustRequest {
+            agent_id: p.agent_id.clone(),
+            publisher_fingerprint: p.publisher_fingerprint.clone(),
+        };
+        let evidence = receipt.clone();
+        let clock = self.clock;
         let pins = crate::catalog_sql::until(
             deadline,
             "publisher trust pins",
             self.catalog_sql.tracked(move || {
                 let agent = db
-                    .agent_row(&agent_id)?
+                    .agent_row(&initial_request.agent_id)?
                     .ok_or_else(|| HandlerError::new("unknown_agent", "unknown placement agent"))?;
                 if agent.status != "live" {
                     return Err(HandlerError::new("gone", "placement agent is not live"));
                 }
-                initial_source
-                    .pins(&db, &agent_id, &publisher)
-                    .map_err(HandlerError::from)
+                trust_pins(
+                    &db,
+                    initial_source.as_ref(),
+                    &initial_request,
+                    evidence.as_ref(),
+                    clock(),
+                )
             }),
         )
         .await?;
@@ -246,14 +367,14 @@ impl ProjectsHandler {
         if Instant::now() >= deadline {
             return Err(crate::catalog_sql::expired("publisher trust write"));
         }
-        let now = (self.clock)();
         let principal = json!(self.admission_for(key).principal);
         crate::catalog_sql::until(
             deadline,
             "publisher trust write",
             self.catalog_sql.tracked(move || {
                 let (_writer, _confirmation) = (writer, guard);
-                let latest = source.pins(&store, &p.agent_id, &p.publisher_fingerprint)?;
+                let now = clock();
+                let latest = trust_pins(&store, source.as_ref(), &p, receipt.as_ref(), now)?;
                 if latest != pins {
                     return Err(HandlerError::new(
                         "manifest_unavailable",
@@ -273,8 +394,12 @@ impl ProjectsHandler {
                     granted_at_ms: now,
                     revoked_at_ms: None,
                 };
-                let id = store.insert_publisher_grant(&grant, &principal)?;
-                encode_result(json!({"outcome":"trusted","id":id,"operation":"install"}))
+                let id = if let Some(receipt) = receipt {
+                    store.insert_app_publisher_grant(&grant, &principal, &receipt)?
+                } else {
+                    store.insert_publisher_grant(&grant, &principal)?
+                };
+                trust_reply(&id)
             }),
         )
         .await
