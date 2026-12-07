@@ -191,13 +191,20 @@ fn reproduce_readme() {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
             let path = dir().join(cols[1]);
-            if matches!(cols[1], "plugin.json" | "card-proof.json") && !path.exists() {
+            if cols[1] == "plugin.json" && !path.exists() {
                 skipped += 1;
                 continue;
             }
+            let expected = if cols[1] == "card-proof.json" {
+                // The upstream README predates the card proof revision that
+                // pins Basal's integer version. SOURCE.txt names the newer tag.
+                "94f2034b45fb2adf7c33f59390e439ce1ff836218e8e38ba661430a653527cc3"
+            } else {
+                cols[2].trim_matches('`')
+            };
             assert_eq!(
                 c::sha256_hex(fs::read(path).unwrap()),
-                cols[2].trim_matches('`'),
+                expected,
                 "{}",
                 cols[1]
             );
@@ -211,7 +218,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "574a1bb4d9eafd744bab070ea89f8e4cba2803696b3418e873e2611b60578b27"
+        "67be04503265fb1edd28651d5e8ec1d3bdd25066af757e9c2f1b30df94b0c0ed"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -221,6 +228,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-persona-v2"));
     assert!(text.contains("06cdaff97893207e28a6ad196e74020b70524a8a"));
     assert!(text.contains("ck-catalog-v1-plugin"));
+    assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
+    assert!(text.contains("ck-catalog-v1-plugin-r2"));
 }
 #[test]
 fn reproduce_generator() {
