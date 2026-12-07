@@ -1,6 +1,6 @@
 use crate::{catalog_blob::read_verified, catalog_defaults, shared_entry::decode_error};
 use crate::{RegistryError, RegistryStore};
-use entorhinal_catalog::{defaults::held_mapping, record};
+use entorhinal_catalog::{defaults::held_defaults, record};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +10,10 @@ pub struct ProjectKind {
     domain: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     default_pack: Option<DefaultPack>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
     sources: Vec<&'static str>,
 }
 
@@ -63,10 +67,13 @@ impl RegistryStore {
         })?;
         let mut kinds = BTreeMap::new();
         if let Some(held) = defaults {
-            for (domain, name) in held_mapping(&held.canonical).map_err(decode_error)? {
+            let mut statement = held_defaults(&held.canonical).map_err(decode_error)?;
+            for (domain, name) in statement.defaults {
                 kinds.insert(
                     domain.clone(),
                     ProjectKind {
+                        title: statement.titles.remove(&domain),
+                        summary: statement.summaries.remove(&domain),
                         domain,
                         default_pack: Some(DefaultPack { name }),
                         sources: vec!["defaults"],
@@ -105,6 +112,8 @@ impl RegistryStore {
                 .or_insert(ProjectKind {
                     domain,
                     default_pack: None,
+                    title: None,
+                    summary: None,
                     sources: vec![],
                 })
                 .sources

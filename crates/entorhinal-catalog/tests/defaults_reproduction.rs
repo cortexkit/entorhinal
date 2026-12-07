@@ -151,6 +151,75 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
 }
 
 #[test]
+fn catalog_defaults_reproduce_display_text_vectors() {
+    const REGISTRY: &str = "https://catalog.example.invalid";
+    const PUBLIC_KEY: &str = "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446";
+    let vectors: Value = serde_json::from_str(include_str!(
+        "vectors/ck-catalog-v1/defaults/display-text.json"
+    ))
+    .unwrap();
+    let mut keys = [StatusKey {
+        key_id: "test-registry-1".into(),
+        public_key: PUBLIC_KEY.into(),
+        valid_from: None,
+    }];
+    defaults::bind_genesis(REGISTRY, &mut keys, &vectors["key_chain"]["keys"][0]).unwrap();
+
+    let accepted = &vectors["cases"]["with_titles"];
+    let reply = body(&vectors, "with_titles");
+    let verified = defaults::verify(&reply, REGISTRY, &keys).unwrap();
+    assert_eq!(
+        verified.canonical(),
+        accepted["canonical"].as_str().unwrap()
+    );
+    assert_eq!(
+        verified.signature(),
+        accepted["signature"].as_str().unwrap()
+    );
+    let signing_hex = signing_input(defaults::DOMAIN, verified.canonical())
+        .into_iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(signing_hex, accepted["signing_input_hex"].as_str().unwrap());
+    let tampered = reply.replace("Software engineering", "Software development");
+    assert_ne!(tampered, reply);
+    assert_eq!(
+        defaults::verify(&tampered, REGISTRY, &keys)
+            .unwrap_err()
+            .code,
+        RefusalCode::SignatureInvalid
+    );
+
+    let refusals = vectors["client_refusals"].as_array().unwrap();
+    assert_eq!(refusals.len(), 10);
+    for refusal in refusals {
+        let name = refusal["name"].as_str().unwrap();
+        let expected = match name {
+            "title_too_long"
+            | "title_with_newline"
+            | "title_not_string"
+            | "title_with_c1_control"
+            | "title_with_bidi_override" => "titles.@cortexkit/domain-software",
+            "summary_too_long" | "summary_with_trailing_space" | "summary_with_line_separator" => {
+                "summaries.@cortexkit/domain-software"
+            }
+            "title_orphan_domain" => "titles.@cortexkit/domain-other",
+            "empty_titles" => "titles",
+            _ => panic!("missing expectations for {name}"),
+        };
+        let reply = json!({
+            "schema": defaults::DOMAIN,
+            "statement": refusal["statement"],
+            "signature": refusal["signature"],
+        })
+        .to_string();
+        let err = defaults::verify(&reply, REGISTRY, &keys).unwrap_err();
+        assert_eq!(err.code, RefusalCode::StatementInvalid, "{name}");
+        assert_eq!(err.field.as_deref(), Some(expected), "{name}");
+    }
+}
+
+#[test]
 fn catalog_defaults_existing_project_vector_has_an_eligible_replacement() {
     // The served project writer test uses the same case to check the stored record.
     let v = vectors();
