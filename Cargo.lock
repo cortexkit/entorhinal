@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "entorhinal-module"
-version = "0.1.75"
+version = "0.1.127"
 dependencies = [
  "async-nats",
  "async-trait",
