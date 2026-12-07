@@ -1,0 +1,426 @@
+use super::*;
+use crate::catalog_card_status::METHOD as STATUS;
+use crate::catalog_install_target::ReviewCommitProbe;
+use crate::fake_daemon::DaemonSnapshot;
+use crate::served_vectors::published_file;
+
+const PLEXUS: &str = "plexus";
+const ADA: &str = "agent_a1f00001";
+
+struct Consumers {
+    plugin: Arc<FakeConsumer>,
+    skill: Arc<FakeConsumer>,
+}
+
+#[async_trait]
+impl ConsumerDiscovery for Consumers {
+    async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
+        Ok(DaemonSnapshot::new(
+            1,
+            [PLEXUS, crate::WRITER_MODULE]
+                .map(|module_id| json!({"module_id":module_id,"enabled":true,"state":"running","live":true,"health":"ok"}))
+                .to_vec(),
+            vec![],
+        ).supervisor)
+    }
+
+    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+        Ok(DaemonSnapshot::new(
+            1,
+            vec![],
+            [(PLEXUS, catalog_consumer::PLUGIN), (crate::WRITER_MODULE, catalog_consumer::SKILL)]
+                .map(|(module_id, kind)| json!({"module_id":module_id,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[kind],"requires":[]}}))
+                .to_vec(),
+        ).catalog)
+    }
+
+    async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
+        Ok(match module {
+            PLEXUS => self.plugin.clone(),
+            crate::WRITER_MODULE => self.skill.clone(),
+            _ => panic!("unexpected module {module}"),
+        })
+    }
+}
+
+fn check(section: &str) -> Value {
+    json!({"ok":true,"card_section":section,"card_facts":{"plugin":PLUGIN},"card_picks":{
+        "sections":[{"key":"alfonsos","kind":"alfonso","label":"Which Alfonsos may use this plugin?",
+            "min":0,"max":2,"options":[{"id":ADA,"label":"Ada"},{"id":"agent_a1f00002","label":"Grace"}]}]
+    }})
+}
+
+fn configure(f: &mut Fixture) -> Arc<FakeConsumer> {
+    serve_plugin(&f.registry);
+    let plugin = Arc::new(FakeConsumer {
+        folder: f.store().store_folder().to_owned(),
+        check_reply: Mutex::new(check("Plugin may use its bundled skill")),
+        ready: AtomicBool::new(true),
+        prefetch_refusals: Mutex::default(),
+        calls: Mutex::default(),
+    });
+    f.tools.handler.catalog_agent.consumers = Arc::new(Consumers {
+        plugin: plugin.clone(),
+        skill: f.consumers.consumer.clone(),
+    });
+    plugin
+}
+
+fn install(key: &str) -> Value {
+    json!({"request_key":key,"add":[{"name":PLUGIN,"version":"1.0.0"}],"remove":[]})
+}
+
+fn approve(input: &Value, review: &Value, selections: Value) -> Value {
+    let mut input = input.clone();
+    input["approve"] = json!({"review_digest":review["review_digest"],"selections":selections});
+    input
+}
+
+fn publish(file: &str, directory: &str, mut records: Vec<String>, ids: &[&Value]) {
+    for (i, id) in ids.iter().enumerate() {
+        let id = id.as_str().unwrap();
+        let hex = id.strip_prefix("review-").unwrap();
+        assert!(hex.len() == 32 && hex.bytes().all(|c| c.is_ascii_hexdigit()));
+        for record in &mut records {
+            *record = record.replace(id, &format!("review-{:032x}", i + 1));
+        }
+    }
+    published_file(directory, file, records);
+}
+
+#[derive(Default)]
+struct Confirm(Mutex<Vec<String>>);
+
+#[async_trait]
+impl OperatorConfirmer for Confirm {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        _: crate::RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        assert!(summary.starts_with("Computer packages:"));
+        self.0.lock().unwrap().push(summary.into());
+        Ok(())
+    }
+
+    async fn confirm_operation(
+        &self,
+        _: &str,
+        _: crate::RouteKey,
+        operation: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        panic!("unexpected specific confirmation operation {operation}")
+    }
+}
+
+#[tokio::test]
+async fn catalog_install_target_review_preview_approve_and_handoff_vectors() {
+    let mut f = Fixture::new().await;
+    let plugin = configure(&mut f);
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let (release, resume) = std::sync::mpsc::channel();
+    let probe = Arc::new(ReviewCommitProbe {
+        written: tokio::sync::Notify::new(),
+        resume: Mutex::new(resume),
+    });
+    f.tools.handler.install_review_commit_probe = Some(probe.clone());
+
+    let mut records = Vec::new();
+    let input = install("review-plugin");
+    let review = result(
+        call(
+            &f,
+            &mut records,
+            "review-picks",
+            Principal::Direct,
+            SET,
+            input.clone(),
+        )
+        .await,
+    );
+    assert_eq!(review["state"], "review");
+    assert_eq!(
+        review["subject"],
+        json!({"name":PLUGIN,"version":"1.0.0","kind":"plugin"})
+    );
+    assert_eq!(review["presence"], true);
+    assert_eq!(review["picks"], check("")["card_picks"]);
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    assert!(confirm.0.lock().unwrap().is_empty());
+
+    let valid = json!({"alfonsos":[ADA]});
+    *plugin.check_reply.lock().unwrap() = check("Plugin may use the reviewed bundled skill");
+    let changed = call(
+        &f,
+        &mut records,
+        "review-changed",
+        Principal::Direct,
+        SET,
+        approve(&input, &review, valid.clone()),
+    )
+    .await;
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        detail: refreshed,
+        ..
+    } = changed
+    else {
+        panic!("approval did not return the changed review");
+    };
+    assert_eq!(code, "review_changed");
+    assert_ne!(review["review_digest"], refreshed["review_digest"]);
+    assert_ne!(review["review_id"], refreshed["review_id"]);
+    let wrong = approve(&input, &refreshed, json!({"alfonsos":["not-offered"]}));
+    let refused = call(
+        &f,
+        &mut records,
+        "pick-invalid",
+        Principal::Direct,
+        SET,
+        wrong,
+    )
+    .await;
+    assert!(
+        matches!(refused, HandlerOutcome::ErrorWithDetail { code, detail, .. } if code == "pick_invalid" && detail["section"] == "alfonsos")
+    );
+    assert!(confirm.0.lock().unwrap().is_empty());
+
+    let card_id = &refreshed["review_id"];
+    let status_input = json!({"card_id":card_id});
+    let params = approve(&input, &refreshed, valid.clone());
+    let write = call(
+        &f,
+        &mut records,
+        "approve-installed",
+        Principal::Direct,
+        SET,
+        params.clone(),
+    );
+    let mut statuses = Vec::new();
+    let interleave = async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), probe.written.notified())
+            .await
+            .unwrap();
+        let selection = f.store().catalog_install_selection().unwrap();
+        assert_eq!(selection.pins.len(), 1, "pins have already committed");
+        assert_eq!(selection.pins[0].card_id, None, "no receipt in shared pins");
+        assert!(f.tools.handler.install_review_commit.try_lock().is_err());
+        let pending = result(
+            call(
+                &f,
+                &mut statuses,
+                "pending",
+                crate::tests::reserved(PLEXUS),
+                STATUS,
+                status_input.clone(),
+            )
+            .await,
+        );
+        assert_eq!(pending["state"], "pending");
+        assert!(!pending["picks_digest"].as_str().unwrap().is_empty());
+        assert!(pending.get("selections").is_none());
+
+        let work = f.tools.handler.install_work();
+        let mut reconcile = Box::pin(work.reconcile(|| Ok("reviewed-generation".into()), 110));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(250), &mut reconcile)
+                .await
+                .is_err(),
+            "reconcile must wait even though the shared pins are already readable"
+        );
+        release.send(()).unwrap();
+        assert!(reconcile.await.unwrap());
+    };
+    let (installed, ()) = tokio::join!(write, interleave);
+    let installed = result(installed);
+    assert_eq!(installed["noop"], false);
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, params).await),
+        installed
+    );
+    assert_eq!(
+        confirm.0.lock().unwrap().len(),
+        1,
+        "a settled review replays its result"
+    );
+
+    let approved = result(
+        call(
+            &f,
+            &mut statuses,
+            "approved",
+            crate::tests::reserved(PLEXUS),
+            STATUS,
+            status_input,
+        )
+        .await,
+    );
+    assert_eq!(approved["state"], "approved");
+    assert_eq!(approved["answered_at_ms"], clock());
+    assert_eq!(approved["facts"][PLEXUS], json!({"plugin":PLUGIN}));
+    assert_eq!(approved["selections"], json!({PLEXUS:valid}));
+    assert!(plugin
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(method, request)| method == "catalog_consumer.prefetch"
+            && request["card_id"] == *card_id
+            && request.get("agent_id").is_none()));
+    assert!(f
+        .consumers
+        .consumer
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(method, request)| method == "catalog_consumer.prefetch"
+            && request.get("card_id").is_none()));
+    let generations = result(
+        f.op(crate::tests::reserved(PLEXUS), GENERATION, json!({}))
+            .await,
+    );
+    assert_eq!(generations["ready"][0]["card_id"], *card_id);
+    let acked = result(
+        f.op(
+            crate::tests::reserved(PLEXUS),
+            ACK_ACTIVATION,
+            json!({"target":"install","generation":"reviewed-generation"}),
+        )
+        .await,
+    );
+    assert_eq!(acked["generation"]["card_id"], *card_id);
+
+    let mut receiving = Fixture::new().await;
+    let receiving_plugin = configure(&mut receiving);
+    let shared = f.store().catalog_install_selection().unwrap();
+    replace(&receiving.store(), shared, "receive-reviewed-install");
+    let remote_confirm = Arc::new(Confirm::default());
+    receiving.tools.handler.operator_confirmer = remote_confirm.clone();
+    // The operator can approve the publisher on this computer without
+    // choosing which Alfonsos may use a plugin already in the shared target.
+    let unchanged = result(
+        receiving
+            .op(Principal::Direct, SET, install("confirm-held-plugin"))
+            .await,
+    );
+    assert_eq!(unchanged["noop"], true);
+    assert_eq!(remote_confirm.0.lock().unwrap().len(), 1);
+    assert!(receiving
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("other-computer".into()), 110)
+        .await
+        .unwrap());
+    let other = result(
+        receiving
+            .op(crate::tests::reserved(PLEXUS), GENERATION, json!({}))
+            .await,
+    );
+    assert!(other["ready"][0].get("card_id").is_none());
+    assert!(receiving_plugin
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(method, request)| method == "catalog_consumer.prefetch"
+            && request.get("card_id").is_none()));
+
+    f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
+    let expired = result(
+        call(
+            &f,
+            &mut statuses,
+            "expired",
+            crate::tests::reserved(PLEXUS),
+            STATUS,
+            json!({"card_id":review["review_id"]}),
+        )
+        .await,
+    );
+    assert_eq!(expired["state"], "expired");
+    assert!(expired.get("answered_at_ms").is_none());
+    assert_eq!(
+        error_code(
+            f.op(
+                Principal::Direct,
+                SET,
+                approve(&input, &review, json!({"alfonsos":[ADA]}))
+            )
+            .await
+        ),
+        "review_changed"
+    );
+
+    let ids = &[&review["review_id"], card_id];
+    publish("reviews.json", "catalog-install-target-v1", records, ids);
+    publish(
+        "install-target-reviews.json",
+        "catalog-card-status-v1",
+        statuses,
+        ids,
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_target_review_card_status_admits_only_its_consumer() {
+    let mut f = Fixture::new().await;
+    let plugin = configure(&mut f);
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let own = result(f.op(Principal::Direct, SET, install("own-review")).await);
+    assert_eq!(own["state"], "review");
+    let status_input = json!({"card_id":own["review_id"]});
+    assert_eq!(
+        error_code(f.op(Principal::Direct, STATUS, status_input.clone()).await),
+        "caller_forbidden"
+    );
+    let pending = result(
+        f.op(crate::tests::reserved(PLEXUS), STATUS, status_input)
+            .await,
+    );
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["facts"][PLEXUS], json!({"plugin":PLUGIN}));
+
+    *plugin.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Plugin verified"});
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        json!({"ok":true,"card_section":"Skill verified","card_facts":{"skill":NAME}});
+    let other_input = install("other-module-review");
+    let other = result(f.op(Principal::Direct, SET, other_input.clone()).await);
+    assert_eq!(other["state"], "review", "facts alone require review");
+    let status_input = json!({"card_id":other["review_id"]});
+    let hidden = result(
+        f.op(crate::tests::reserved(PLEXUS), STATUS, status_input.clone())
+            .await,
+    );
+    assert_eq!(hidden, json!({"state":"unknown"}));
+    let visible = result(
+        f.op(
+            crate::tests::reserved(crate::WRITER_MODULE),
+            STATUS,
+            status_input,
+        )
+        .await,
+    );
+    assert_eq!(
+        visible["facts"][crate::WRITER_MODULE],
+        json!({"skill":NAME})
+    );
+
+    f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
+    let mut expired = other_input;
+    expired["approve"] = json!({"review_digest":other["review_digest"]});
+    assert_eq!(
+        error_code(f.op(Principal::Direct, SET, expired).await),
+        "review_expired"
+    );
+    assert!(confirm.0.lock().unwrap().is_empty());
+}

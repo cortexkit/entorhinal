@@ -369,6 +369,30 @@ pub(super) fn prepare_approved_review(
     })
 }
 
+pub(crate) fn approve_saved_review(
+    tx: &Transaction<'_>,
+    request: &ConsentRequest,
+    approval: CatalogReviewApproval,
+    now: i64,
+) -> Result<(), RegistryError> {
+    let active_id = request
+        .elicitation_id
+        .as_deref()
+        .ok_or_else(review_expired)?;
+    let saved = read(tx, active_id)?.ok_or_else(review_expired)?;
+    let (spec, prepared) = saved_plan(saved.plan)?;
+    prepare_approved_review(
+        tx,
+        &request.identity,
+        active_id,
+        &spec.package,
+        &prepared,
+        approval,
+        now,
+    )?
+    .commit_approved_review(tx)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct ReviewApprovalWrite {
     request: RequestIdentity,

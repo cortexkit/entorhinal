@@ -1746,7 +1746,7 @@ mod tests {
 #[derive(Clone)]
 struct InstallTargetWrite {
     change: super::catalog_install_target::Change,
-    proposal: Option<super::catalog_install_target::Proposal>,
+    proposal: Option<Box<super::catalog_install_target::Proposal>>,
 }
 
 #[derive(Clone)]
@@ -2689,6 +2689,18 @@ impl ProjectsHandler {
         let mut confirmation = None;
         let mut approval = None;
         let mut budget_start = received;
+        let mut install_review = None;
+        let _install_review_lease =
+            if let (true, Some(Write::InstallTarget(write))) = (direct, prepared.as_ref()) {
+                write
+                    .change
+                    .approve
+                    .as_ref()
+                    .map(|_| self.take_install_review_lease(&write.change).map(Box::new))
+                    .transpose()?
+            } else {
+                None
+            };
         if direct {
             let (precheck, confirmed_write) = if let Some(Write::Pack(req, _)) = prepared.as_ref() {
                 // The catalog verifier reacquires a store only for each tracked SQL step.
@@ -2703,37 +2715,26 @@ impl ProjectsHandler {
             } else if let Some(Write::InstallTarget(write)) = prepared.as_ref() {
                 drop(store.take());
                 let change = write.change.clone();
-                let work = self.install_work();
-                let cached = if hub {
-                    None
-                } else {
-                    let request_key = change.request_key.clone();
-                    let args_digest = change.digest()?;
-                    work.db(move |store| {
-                        Ok(store.catalog_cached_install_request(&request_key, &args_digest)?)
-                    })
-                    .await?
-                };
-                if let Some(cached) = cached {
-                    (AgentPrecheck::Cached(cached), None)
-                } else {
-                    // This future verifies archives over the network. Keep it off
-                    // the stack of the common writer, including noncatalog routes.
-                    let proposal = timeout_at(
-                        early_deadline,
-                        Box::pin(work.propose(change.clone(), (self.clock)())),
-                    )
-                    .await
-                    .map_err(|_| {
-                        super::catalog_sql::expired("prepare computer install target")
-                    })??;
-                    (
-                        AgentPrecheck::Ready(proposal.summary.clone()),
-                        Some(Write::InstallTarget(Box::new(InstallTargetWrite {
-                            change,
-                            proposal: Some(proposal),
-                        }))),
-                    )
+                match timeout_at(
+                    early_deadline,
+                    Box::pin(self.precheck_install_target(change.clone(), hub)),
+                )
+                .await
+                .map_err(|_| super::catalog_sql::expired("prepare computer install target"))??
+                {
+                    super::catalog_install_target::Precheck::Reply(body) => {
+                        (AgentPrecheck::Cached(body), None)
+                    }
+                    super::catalog_install_target::Precheck::Prompt(proposal, review) => {
+                        install_review = review;
+                        (
+                            AgentPrecheck::Ready(proposal.summary.clone()),
+                            Some(Write::InstallTarget(Box::new(InstallTargetWrite {
+                                change,
+                                proposal: Some(proposal),
+                            }))),
+                        )
+                    }
                 }
             } else if let Some(Write::CatalogRemove(req)) = prepared.as_ref() {
                 let req = req.clone();
@@ -2926,7 +2927,7 @@ impl ProjectsHandler {
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
                 result = recheck => result.map_err(|_| super::catalog_sql::expired("revalidate computer install target"))?.map_err(|_| stale())?,
             };
-            if latest != *approved {
+            if latest != **approved {
                 return Err(stale());
             }
             Some(
@@ -2934,6 +2935,15 @@ impl ProjectsHandler {
                     .selection
                     .digest()
                     .map_err(entorhinal_core::RegistryError::from)?,
+            )
+        } else {
+            None
+        };
+        let install_review_commit = if install_review.is_some() {
+            Some(
+                timeout_at(deadline, self.install_review_commit.clone().lock_owned())
+                    .await
+                    .map_err(|_| super::catalog_sql::expired("commit computer install review"))?,
             )
         } else {
             None
@@ -3012,6 +3022,13 @@ impl ProjectsHandler {
             },
         )
         .await?;
+        let install_review = if let Some(review) = install_review {
+            let now = (self.clock)();
+            review.check_expiry(now)?;
+            Some((review, now))
+        } else {
+            None
+        };
         if hub {
             drop(store);
             drop(writer);
@@ -3035,14 +3052,23 @@ impl ProjectsHandler {
             } else {
                 result.await
             }?;
-            if let Some(digest) = install_digest {
-                hub_sql
+            let body = if let Some(digest) = install_digest {
+                let body = hub_sql
                     .run(deadline, "record computer install approval", move |store| {
-                        Ok(store.catalog_record_local_install_approval(&digest)?)
+                        let _commit = install_review_commit;
+                        if let Some((review, reviewed_at)) = install_review {
+                            review.record(store, &digest, &body, reviewed_at)?;
+                        } else {
+                            store.catalog_record_local_install_approval(&digest)?;
+                        }
+                        Ok(body)
                     })
                     .await?;
                 self.commits.notify_waiters();
-            }
+                body
+            } else {
+                body
+            };
             return self.record_mutation(if request.method.starts_with("agent.") {
                 self.attach_incarnation(body)
             } else {
@@ -3098,10 +3124,15 @@ impl ProjectsHandler {
                 deadline,
                 "commit catalog pin change",
                 self.catalog_sql.tracked(move || {
-                    let (_writer, _confirmation) = (writer, confirmation);
+                    let (_writer, _confirmation, _commit) =
+                        (writer, confirmation, install_review_commit);
                     let body = write.run(&store, &principal, now, "", None, approval.as_deref())?;
                     if let Some(digest) = install_digest {
-                        store.catalog_record_local_install_approval(&digest)?;
+                        if let Some((review, reviewed_at)) = install_review {
+                            review.record(&store, &digest, &body, reviewed_at)?;
+                        } else {
+                            store.catalog_record_local_install_approval(&digest)?;
+                        }
                     }
                     Ok(body)
                 }),
@@ -3303,9 +3334,23 @@ fn hub_request(
             .or_else(|| request.params["requestKey"].as_str())
             .map(str::to_owned)
     };
+    let mut edited;
+    let params =
+        if matches!(write, Write::InstallTarget(_)) && request.params.get("approve").is_some() {
+            // The confirmation is local; the same edit names the shared write
+            // regardless of the proof or selections offered on this computer.
+            edited = request.params.clone();
+            edited
+                .as_object_mut()
+                .expect("decoded install edit")
+                .remove("approve");
+            &edited
+        } else {
+            &request.params
+        };
     let digest = crate::hub_write::params_digest(
         &request.method,
-        &json!([request.params, consent.map(|c| &c.request.args_digest)]),
+        &json!([params, consent.map(|c| &c.request.args_digest)]),
     )?;
     Ok((key, digest))
 }

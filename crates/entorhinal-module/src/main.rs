@@ -739,6 +739,9 @@ struct ProjectsHandler {
     catch_up_wake: Arc<tokio::sync::Notify>,
     participant_discovery: Arc<dyn participant_discovery::ParticipantDiscovery>,
     catalog_agent: catalog_agent::CatalogAgent,
+    install_review_commit: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    install_review_commit_probe: Option<Arc<catalog_install_target::ReviewCommitProbe>>,
     catalog_publish: catalog_publish::Publisher,
     catalog_seeder: catalog_seed::Seeder,
     catalog_move_lock: Arc<tokio::sync::Mutex<()>>,
@@ -1246,6 +1249,9 @@ impl ProjectsHandler {
             catch_up_wake: Arc::default(),
             participant_discovery,
             catalog_agent: catalog_agent::CatalogAgent::default(),
+            install_review_commit: Arc::default(),
+            #[cfg(test)]
+            install_review_commit_probe: None,
             catalog_publish: catalog_publish::Publisher::default(),
             catalog_seeder: catalog_seed::Seeder::default(),
             catalog_move_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -2958,7 +2964,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_agent::REMOVE, ManagementOperationKind::Mutate, "Remove a pinned package and its unused dependencies after Direct operator confirmation."),
                 management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
                 management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
-                management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved answer and consumer facts for a catalog install consent card; Basal only."),
+                management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
                 management_operation(catalog_app_install::APP_INSTALL, ManagementOperationKind::Mutate, "Install a package for an agent after publisher trust and operator or trusted app confirmation (Direct only)."),

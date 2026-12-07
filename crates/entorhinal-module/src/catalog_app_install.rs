@@ -32,10 +32,10 @@ struct AppInstall {
     approve: Option<Approve>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Approve {
-    review_digest: String,
+pub(super) struct Approve {
+    pub review_digest: String,
     #[serde(default)]
     selections: Option<Value>,
 }
@@ -52,11 +52,33 @@ struct AppPreparation {
     current: Option<CatalogReview>,
 }
 
-fn review_changed(review: &CatalogReview) -> HandlerError {
+pub(super) fn review_changed(review: &CatalogReview) -> HandlerError {
     HandlerError {
         code: "review_changed".into(),
         message: "the install review changed".into(),
         detail: Some(review.reply()),
+    }
+}
+
+impl Approve {
+    pub(super) fn for_review(
+        self,
+        review: &CatalogReview,
+        previously_shown: Option<&CatalogReview>,
+        detail: &PreparedPlan,
+    ) -> Result<CatalogReviewApproval, HandlerError> {
+        if previously_shown.is_none_or(|shown| shown.digest != review.digest)
+            || self.review_digest != review.digest
+        {
+            return Err(review_changed(review));
+        }
+        let approval = CatalogReviewApproval {
+            id: review.id.clone(),
+            digest: self.review_digest,
+            selections: self.selections,
+        };
+        approval.check_selections(detail)?;
+        Ok(approval)
     }
 }
 
@@ -231,17 +253,7 @@ impl ProjectsHandler {
             let Some(approve) = input.approve else {
                 return encode_result(review.reply());
             };
-            if previously_shown.is_none_or(|shown| shown.digest != review.digest)
-                || approve.review_digest != review.digest
-            {
-                return Err(review_changed(&review));
-            }
-            let approval = CatalogReviewApproval {
-                id: review.id,
-                digest: approve.review_digest,
-                selections: approve.selections,
-            };
-            approval.check_selections(&detail)?;
+            let approval = approve.for_review(&review, previously_shown.as_ref(), &detail)?;
             (Some(approval), review.presence)
         } else {
             (None, false)
