@@ -14,6 +14,10 @@ installing flows is not required to pin the request shape.
 - `prefetch.json`: the exact `catalog_consumer.prefetch` params captured for
   each declared capability and its accepted `{"ready":true}` reply. Each
   consumer's `packages` array contains only its declared kind.
+- `prefetch-refused.json`: the same prefetch call when the first consumer answers
+  `{ready:false, refusals:[...]}`. Prefetch stops at the first refusal, so only
+  the refusing consumer's request is recorded, alongside the consumer's refusal
+  reply and the resulting entorhinal `consumer_refused` refusal.
 - `check-agent.json` and `prefetch-agent.json`: the same operations for an
   agent target. Both carry the target's `agent_id` next to `packages`.
   The original files still show requests without an `agent_id`.

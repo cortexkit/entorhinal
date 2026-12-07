@@ -109,6 +109,8 @@ struct FakeConsumer {
     folder: std::path::PathBuf,
     check_reply: Mutex<Value>,
     ready: AtomicBool,
+    /// When set, prefetch answers `{ready: false, refusals}` with these reasons.
+    prefetch_refusals: Mutex<Option<Value>>,
     calls: Mutex<Vec<(String, Value)>>,
 }
 #[async_trait]
@@ -136,7 +138,10 @@ impl LogTransport for FakeConsumer {
         }
         let result = match method {
             "catalog_consumer.check" => self.check_reply.lock().unwrap().clone(),
-            "catalog_consumer.prefetch" => json!({"ready":self.ready.load(Ordering::SeqCst)}),
+            "catalog_consumer.prefetch" => match &*self.prefetch_refusals.lock().unwrap() {
+                Some(refusals) => json!({"ready":false,"refusals":refusals}),
+                None => json!({"ready":self.ready.load(Ordering::SeqCst)}),
+            },
             _ => panic!("unexpected consumer method {method}"),
         };
         Ok(serde_json::to_vec(&json!({"result":result})).unwrap())
@@ -158,6 +163,7 @@ pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
             folder: store.store_folder().to_owned(),
             check_reply: Mutex::new(json!({"ok":true,"card_section":"Verified skill section"})),
             ready: AtomicBool::new(true),
+            prefetch_refusals: Mutex::default(),
             calls: Mutex::default(),
         }),
         available: AtomicBool::new(true),
@@ -2325,6 +2331,46 @@ async fn catalog_prefetch_requires_all_checked_consumers_and_retries() {
 }
 
 #[tokio::test]
+async fn catalog_prefetch_refusal_holds_generation_for_retry() {
+    let f = Fixture::new().await;
+    f.grant();
+    let plan = f.prepare("prefetch-refused").await;
+    let refusals = json!([{"package":NAME,"reason":"archive unreadable"}]);
+    *f.consumers.consumer.prefetch_refusals.lock().unwrap() = Some(refusals.clone());
+    let installed = tool_result(f.install(&plan).await);
+    let generation = installed["generation_id"].as_str().unwrap();
+    let row = f
+        .store()
+        .catalog_generation(generation, &f.tools.agents[0])
+        .unwrap();
+    assert_eq!(row.state, "approved");
+    let error = row.error.unwrap();
+    assert_eq!(error["code"], "consumer_refused");
+    assert_eq!(error["detail"]["module_id"], crate::WRITER_MODULE);
+    assert_eq!(error["detail"]["refusals"], refusals);
+    assert_eq!(
+        error_code(
+            f.op(
+                crate::tests::reserved(crate::WRITER_MODULE),
+                ACK_ACTIVATION,
+                json!({"agent_id":f.tools.agents[0],"generation_id":generation})
+            )
+            .await
+        ),
+        "invalid_transition"
+    );
+    *f.consumers.consumer.prefetch_refusals.lock().unwrap() = None;
+    assert_eq!(tool_result(f.install(&plan).await), installed);
+    let row = f
+        .store()
+        .catalog_generation(generation, &f.tools.agents[0])
+        .unwrap();
+    assert_eq!(row.state, "ready");
+    assert!(row.error.is_none());
+    assert_eq!(f.cingulate.card_count(), 0);
+}
+
+#[tokio::test]
 async fn catalog_prepare_idempotence_validation_and_admission() {
     let f = Fixture::new().await;
     let plan = f.prepare("repeat").await;
@@ -2957,6 +3003,7 @@ async fn catalog_losing_one_of_two_checked_consumers_holds_generation() {
         folder: f.store().store_folder().to_owned(),
         check_reply: Mutex::new(json!({"ok":true,"card_section":"Additional skill checks"})),
         ready: AtomicBool::new(true),
+        prefetch_refusals: Mutex::default(),
         calls: Mutex::default(),
     });
     *f.consumers.extra.lock().unwrap() = Some(extra.clone());

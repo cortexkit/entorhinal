@@ -707,10 +707,15 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   an unlisted path is `member_not_found` with `detail.field: "path"`; a corrupted
   archive or mismatched member is `blob_corrupt`.
 - `catalog_consumer.prefetch {generation_id, packages, agent_id?}` returns `{ready:true}` only
-  after durable caching and verification. Every checked consumer must still be
-  present with its checked kinds, and every current covering consumer must report
-  ready. Otherwise the generation stays approved with a named error; retrying the
-  install retries prefetch without another card or pin write.
+  after durable caching and verification. A consumer that cannot load its packages
+  answers `{ready:false, refusals:[{package, reason}]}`, which entorhinal reports as
+  `consumer_refused` with `detail: {module_id, refusals}`, the same shape as a check
+  refusal. Any other reply without `ready: true` stays `consumer_unavailable`.
+  Every checked consumer must still be present with its checked kinds, and every
+  current covering consumer must report ready. Otherwise the generation stays approved
+  with the named error recorded on it and never becomes ready, so core cannot
+  activate it; retrying the install (or remove) runs prefetch again without another
+  card or pin write.
 
 Both consumer calls carry the plan or generation's `agent_id` for an agent
 target. Computer-wide calls omit the field. Consumers must accept and ignore

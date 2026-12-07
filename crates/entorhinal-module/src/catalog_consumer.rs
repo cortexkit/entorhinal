@@ -83,6 +83,16 @@ fn unavailable(module: &str, reason: impl std::fmt::Debug) -> HandlerError {
         detail: Some(json!({"module_id":module,"reason":format!("{reason:?}")})),
     }
 }
+/// A consumer's explicit refusal, carrying its reasons. Both `check` and
+/// `prefetch` report it as `consumer_refused` with the same detail shape,
+/// so a refusal never looks like the consumer being unreachable.
+fn refused(module: &str, refusals: Value) -> HandlerError {
+    HandlerError {
+        code: "consumer_refused".into(),
+        message: format!("{module} refused the plan"),
+        detail: Some(json!({"module_id":module,"refusals":refusals})),
+    }
+}
 fn route_unavailable(module: &str, error: TransportError) -> HandlerError {
     let mut refusal = unavailable(module, &error);
     refusal
@@ -218,11 +228,7 @@ pub async fn check(
         )
         .await?;
         if reply["ok"] != true {
-            return Err(HandlerError {
-                code: "consumer_refused".into(),
-                message: format!("{} refused the plan", consumer.module),
-                detail: Some(json!({"module_id":consumer.module,"refusals":reply["refusals"]})),
-            });
+            return Err(refused(&consumer.module, reply["refusals"].clone()));
         }
         let section = reply["card_section"]
             .as_str()
@@ -330,6 +336,9 @@ pub(super) async fn prefetch_consumers(
         )
         .await?;
         if reply["ready"] != true {
+            if let Some(refusals) = reply.get("refusals").and_then(|r| r.as_array()) {
+                return Err(refused(&consumer.module, Value::Array(refusals.clone())));
+            }
             return Err(unavailable(&consumer.module, "prefetch not ready"));
         }
     }

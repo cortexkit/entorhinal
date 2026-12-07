@@ -6878,6 +6878,7 @@ async fn memory_context_v1_populated_records_match_published_file() {
 struct CatalogConsumerVectorRoute {
     capability: &'static str,
     check_reply: Value,
+    prefetch_reply: Value,
     calls: std::sync::Mutex<Vec<(String, Value)>>,
 }
 
@@ -6887,7 +6888,7 @@ impl LogTransport for CatalogConsumerVectorRoute {
         self.calls.lock().unwrap().push((method.into(), params));
         let result = match method {
             "catalog_consumer.check" => self.check_reply.clone(),
-            "catalog_consumer.prefetch" => json!({"ready":true}),
+            "catalog_consumer.prefetch" => self.prefetch_reply.clone(),
             _ => return Err(TransportError::Unavailable),
         };
         Ok(serde_json::to_vec(&json!({"result":result})).unwrap())
@@ -6921,18 +6922,20 @@ impl crate::catalog_consumer::ConsumerDiscovery for CatalogConsumerVectorDiscove
 }
 
 fn catalog_consumer_vector_discovery(check_reply: Value) -> CatalogConsumerVectorDiscovery {
-    catalog_consumer_vector_discovery_for(
+    catalog_consumer_vector_discovery_with_prefetch(
         &[
             ("fake-flow-consumer", crate::catalog_consumer::FLOW),
             ("fake-skill-consumer", crate::catalog_consumer::SKILL),
         ],
         check_reply,
+        json!({"ready":true}),
     )
 }
 
-fn catalog_consumer_vector_discovery_for(
+fn catalog_consumer_vector_discovery_with_prefetch(
     consumers: &[(&str, &'static str)],
     check_reply: Value,
+    prefetch_reply: Value,
 ) -> CatalogConsumerVectorDiscovery {
     let routes = consumers
         .iter()
@@ -6942,6 +6945,7 @@ fn catalog_consumer_vector_discovery_for(
                 Arc::new(CatalogConsumerVectorRoute {
                     capability,
                     check_reply: check_reply.clone(),
+                    prefetch_reply: prefetch_reply.clone(),
                     calls: std::sync::Mutex::new(Vec::new()),
                 }),
             )
@@ -7005,9 +7009,10 @@ async fn catalog_consumer_v1_memory_dependencies_match_published_files() {
         },
     );
     let accepted = json!({"ok":true,"card_section":"Review the project memory pack and its base."});
-    let discovery = catalog_consumer_vector_discovery_for(
+    let discovery = catalog_consumer_vector_discovery_with_prefetch(
         &[("fake-memory-consumer", catalog_consumer::MEMORY_PROFILE)],
         accepted.clone(),
+        json!({"ready":true}),
     );
     let consumers = catalog_consumer::discover(&discovery, &packages)
         .await
@@ -7212,6 +7217,65 @@ async fn catalog_consumer_v1_requests_match_published_files() {
         json!({
             "accepted_reply":prefetch_reply,
             "requests":prefetch_requests
+        }),
+    );
+
+    let refusal_prefetch_reply = json!({
+        "ready":false,
+        "refusals":[{"package":"@example/vector-flow","reason":"sample prefetch refusal"}]
+    });
+    let refusal_prefetch_discovery = catalog_consumer_vector_discovery_with_prefetch(
+        &[
+            ("fake-flow-consumer", crate::catalog_consumer::FLOW),
+            ("fake-skill-consumer", crate::catalog_consumer::SKILL),
+        ],
+        accepted_reply.clone(),
+        refusal_prefetch_reply.clone(),
+    );
+    let refusal_prefetch_consumers =
+        crate::catalog_consumer::discover(&refusal_prefetch_discovery, &packages)
+            .await
+            .unwrap();
+    let refusal_prefetch_checks = crate::catalog_consumer::check(
+        &refusal_prefetch_consumers,
+        "plan:catalog-consumer-v1-fake",
+        None,
+        &packages,
+    )
+    .await
+    .unwrap();
+    let prefetch_refusal = crate::catalog_consumer::prefetch(
+        &refusal_prefetch_discovery,
+        "generation:catalog-consumer-v1-fake",
+        None,
+        &packages,
+        &refusal_prefetch_checks,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(prefetch_refusal.code, "consumer_refused");
+    let prefetch_refusal_detail = prefetch_refusal.detail.clone().unwrap();
+    assert_eq!(prefetch_refusal_detail["module_id"], "fake-flow-consumer");
+    assert_eq!(
+        prefetch_refusal_detail["refusals"],
+        refusal_prefetch_reply["refusals"]
+    );
+    let prefetch_refusal_requests =
+        catalog_consumer_vector_requests(&refusal_prefetch_discovery, "catalog_consumer.prefetch");
+    // Prefetch stops at the first refusal, so only the refusing consumer's
+    // request is recorded.
+    assert_eq!(prefetch_refusal_requests.len(), 1);
+    publish_catalog_consumer_vector(
+        "prefetch-refused.json",
+        json!({
+            "refusal_reply":refusal_prefetch_reply,
+            "refusal":{
+                "code":prefetch_refusal.code,
+                "message":prefetch_refusal.message,
+                "detail":prefetch_refusal_detail,
+            },
+            "requests":prefetch_refusal_requests
         }),
     );
 
