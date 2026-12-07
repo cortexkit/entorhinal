@@ -1696,7 +1696,10 @@ async fn hub_node_record_advertisement_keeps_legacy_bytes() {
 
 fn node_with_shared_ops(record: &str) -> Value {
     let mut body: Value = serde_json::from_str(record).unwrap();
-    body["shared_ops"] = json!([entorhinal_core::catalog_install_target::SET_OP]);
+    body["shared_ops"] = json!([
+        entorhinal_core::agent::SET_SUPERVISOR_OP,
+        entorhinal_core::catalog_install_target::SET_OP
+    ]);
     body
 }
 

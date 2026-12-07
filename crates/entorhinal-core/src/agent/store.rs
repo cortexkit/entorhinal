@@ -256,6 +256,15 @@ struct Github {
     request_key: Option<String>,
     actor: Option<String>,
 }
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Supervisor {
+    agent_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    supervisor_agent_id: Option<String>,
+    request_key: Option<String>,
+    actor: Option<String>,
+}
 fn required_value<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
     Value::deserialize(deserializer)
 }
@@ -287,6 +296,7 @@ enum Mutation {
     Labels(Labels),
     Avatar(Avatar),
     Github(Github, Option<GithubIdentity>),
+    Supervisor(Supervisor),
     Dispose(Dispose),
     Merge(Merge),
 }
@@ -347,6 +357,7 @@ impl Mutation {
                 let identity = decode_github_identity(request.github_identity.clone())?;
                 Self::Github(request, identity)
             }
+            super::SET_SUPERVISOR_OP => Self::Supervisor(decode(params)?),
             "agent.dispose" => Self::Dispose(decode(params)?),
             "agent.merge" => Self::Merge(decode(params)?),
             _ => return Err(AgentMutationError::new("unknown_method", op)),
@@ -361,6 +372,7 @@ impl Mutation {
             Self::Labels(r) => (&r.request_key, &r.actor),
             Self::Avatar(r) => (&r.request_key, &r.actor),
             Self::Github(r, _) => (&r.request_key, &r.actor),
+            Self::Supervisor(r) => (&r.request_key, &r.actor),
             Self::Dispose(r) => (&r.request_key, &r.actor),
             Self::Merge(r) => (&r.request_key, &r.actor),
         }
@@ -373,6 +385,7 @@ impl Mutation {
             Self::Labels(r) => r.agent.as_deref().or(r.agent_id.as_deref()),
             Self::Avatar(r) => Some(&r.agent_id),
             Self::Github(r, _) => Some(&r.agent_id),
+            Self::Supervisor(r) => Some(&r.agent_id),
             Self::Dispose(r) => Some(&r.agent_id),
             Self::Merge(r) => Some(&r.agent_id),
         }
@@ -482,13 +495,10 @@ fn validate_create(
         workspace_id = Some(placement(tx, id)?);
     }
     if let Some(id) = &r.supervisor_agent_id {
-        let supervisor = if valid_agent_id(id) {
-            load_row(tx, id)?
-        } else {
-            None
-        };
-        if !matches!(r.role, Role::Hiree)
-            || !supervisor.is_some_and(|s| {
+        if matches!(r.role, Role::Head | Role::WorkspaceHead) {
+            super::supervisors::validate_link(tx, None, workspace_id.as_deref(), id)?;
+        } else if !matches!(r.role, Role::Hiree)
+            || !load_row(tx, id)?.is_some_and(|s| {
                 s.role == "head" && s.status == "live" && s.project_id == project_id
             })
         {
@@ -775,7 +785,33 @@ fn validate(
                 }
                 row.github_identity = identity.clone();
             }
+            Mutation::Supervisor(r) => {
+                if !matches!(row.role.as_str(), "head" | "workspace_head") {
+                    return Err(AgentMutationError::new(
+                        "invalid_supervisor",
+                        "only a project head or workspace head can change its supervisor",
+                    ));
+                }
+                if let Some(supervisor) = r.supervisor_agent_id.as_deref() {
+                    let workspace = if row.role == "head" {
+                        row.project_id
+                            .as_deref()
+                            .map(|id| placement(conn, id))
+                            .transpose()?
+                    } else {
+                        row.workspace_id.clone()
+                    };
+                    super::supervisors::validate_link(
+                        conn,
+                        Some(id),
+                        workspace.as_deref(),
+                        supervisor,
+                    )?;
+                }
+                row.supervisor_agent_id = r.supervisor_agent_id.clone();
+            }
             Mutation::Dispose(_) | Mutation::Merge(_) => {
+                super::supervisors::ensure_no_live_reports(conn, id)?;
                 // Validate the claim that apply will release even on read-only
                 // pre-checks; a missing claim must not reach a prompt.
                 claims::active_claim(conn, id)?;
@@ -873,6 +909,7 @@ impl Prepared {
                 genome: a.genome.clone(), avatar_type: Some(a.avatar_type.clone()), version: a.version,
             }), "applied": self.applied}),
             Mutation::Github(_, _) => json!({"github_identity": self.row.github_identity}),
+            Mutation::Supervisor(_) => json!({"supervisor_agent_id": self.row.supervisor_agent_id}),
             Mutation::Dispose(_) | Mutation::Merge(_) => json!({"gone": self.row.gone()}),
             _ => json!({"agent": self.row.digest()}),
         };
@@ -921,6 +958,21 @@ fn summary(
             target.name, target.agent_id, prepared.row.name
         ),
         Mutation::Dispose(_) => format!("retire agent {:?} ({:?})", target.name, target.agent_id),
+        Mutation::Supervisor(_) => match &prepared.row.supervisor_agent_id {
+            Some(id) => {
+                let supervisor = load_row(conn, id)?.ok_or_else(|| {
+                    AgentMutationError::new("invalid_supervisor", "supervisor disappeared")
+                })?;
+                format!(
+                    "set supervisor of agent {:?} ({:?}) to {:?} ({id:?})",
+                    target.name, target.agent_id, supervisor.name
+                )
+            }
+            None => format!(
+                "clear supervisor of agent {:?} ({:?})",
+                target.name, target.agent_id
+            ),
+        },
         Mutation::Tag(_) => format!(
             "set tag of agent {:?} ({:?}) to {:?}",
             target.name, target.agent_id, prepared.row.tag
@@ -1751,6 +1803,130 @@ mod tests {
             json!({"role":"hiree","project_id":"P","name":"Good","tag":"ok","supervisor_agent_id":head,"request_key":"bad"}),
             "invalid_supervisor",
         );
+    }
+
+    fn workspace_head(
+        f: &Fixture,
+        name: &str,
+        workspace: &str,
+        supervisor: Option<&str>,
+    ) -> String {
+        call(
+            f,
+            "agent.create",
+            json!({
+                "role":"workspace_head", "name":name, "tag":"Workspace lead",
+                "workspace_id":workspace, "supervisor_agent_id":supervisor, "request_key":name,
+            }),
+            20,
+        )["agent"]["agent_id"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn agent_supervisor_cycle_refuses_indirect_link() {
+        let f = fixture("supervisor-cycle");
+        placed(&f, "P", "W");
+        let root = workspace_head(&f, "Root", "W", None);
+        let middle = workspace_head(&f, "Middle", "W", Some(&root));
+        let leaf = workspace_head(&f, "Leaf", "W", Some(&middle));
+        let op = super::super::SET_SUPERVISOR_OP;
+        let edit = json!({"agent_id":root,"supervisor_agent_id":leaf,"request_key":"rotate"});
+        refuse(&f, op, edit.clone(), "supervisor_cycle");
+        refuse(
+            &f,
+            op,
+            json!({"agent_id":root,"supervisor_agent_id":root,"request_key":"self"}),
+            "invalid_supervisor",
+        );
+        call(
+            &f,
+            op,
+            json!({"agent_id":middle,"supervisor_agent_id":null,"request_key":"detach"}),
+            30,
+        );
+        assert_eq!(call(&f, op, edit, 40)["supervisor_agent_id"], leaf);
+        let before = projection(&f);
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        assert_eq!(projection(&f), before);
+    }
+
+    #[test]
+    fn agent_supervisor_retire_and_merge_refuse_live_reports() {
+        let f = fixture("supervisor-reports");
+        placed(&f, "P", "W");
+        let root = workspace_head(&f, "Root", "W", None);
+        let report = workspace_head(&f, "Report", "W", Some(&root));
+        let retire = json!({"agent_id":root,"request_key":"retire-root"});
+        let merge = json!({"agent_id":root,"into_agent_id":report,"request_key":"merge-root"});
+        for (op, params) in [("agent.dispose", retire.clone()), ("agent.merge", merge)] {
+            let error = refuse(&f, op, params, "has_reports");
+            assert_eq!(error.detail, Some(json!({"reports":[report]})));
+        }
+        call(
+            &f,
+            "agent.dispose",
+            json!({"agent_id":report,"request_key":"retire-report"}),
+            30,
+        );
+        assert_eq!(
+            call(&f, "agent.dispose", retire, 40)["gone"]["reason"],
+            "deleted"
+        );
+    }
+
+    #[test]
+    fn agent_supervisor_project_placement_checks_the_current_workspace() {
+        let f = fixture("supervisor-placement");
+        placed(&f, "P", "W");
+        placed(&f, "Q", "Other");
+        let manager = workspace_head(&f, "Manager", "W", None);
+        let other = workspace_head(&f, "Other manager", "Other", None);
+        let head = call(
+            &f,
+            "agent.create",
+            json!({
+                "role":"head", "name":"Project head", "tag":"Project lead", "project_id":"P",
+                "supervisor_agent_id":manager, "request_key":"head",
+            }),
+            20,
+        )["agent"]["agent_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let op = super::super::SET_SUPERVISOR_OP;
+        let set = json!({"agent_id":head,"supervisor_agent_id":other,"request_key":"set-new"});
+        refuse(&f, op, set.clone(), "invalid_supervisor");
+        refuse(
+            &f,
+            op,
+            json!({"agent_id":head,"request_key":"missing"}),
+            "invalid_request",
+        );
+        let place = |workspace: &str, key: &str| {
+            f.store.assign_workspace(
+                serde_json::from_value(json!({
+                    "projectId":"P", "workspaceId":workspace, "requestKey":key,
+                }))
+                .unwrap(),
+            )
+        };
+        place("W", "same-workspace").unwrap();
+        let error = place("Other", "move").unwrap_err();
+        assert!(
+            matches!(error, RegistryError::Domain { code, detail: Some(detail), .. }
+            if code == "invalid_supervisor" && detail == json!({"reason":"supervisor_link_crosses_workspace","links":[head]}))
+        );
+        call(
+            &f,
+            op,
+            json!({"agent_id":head,"supervisor_agent_id":null,"request_key":"clear"}),
+            30,
+        );
+        place("Other", "move").unwrap();
+        assert_eq!(call(&f, op, set, 40)["supervisor_agent_id"], other);
     }
 
     #[test]

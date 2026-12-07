@@ -33,8 +33,8 @@ apply to a different agent or different arguments.
 | Role (`--role`) | Placement |
 |---|---|
 | `assistant` | No project or workspace. |
-| `workspace-head` | One workspace (`--workspace`). |
-| `head` | One project (`--project`); at most one live head per project. |
+| `workspace-head` | One workspace (`--workspace`), optionally with a supervisor in that workspace. |
+| `head` | One project (`--project`); at most one live head per project, optionally with a supervisor in the project's workspace. |
 | `hiree` | One project (`--project`), optionally with `--supervisor <agent>`, which must be the project's live head. |
 
 Names are compared after Unicode normalization (NFC), case folding and
@@ -59,6 +59,17 @@ Reverse: `ck agents retire Ada`.
 Prefrontal can also [hire with a catalog persona](catalog.md#hiring-with-a-catalog-persona).
 That path approves the persona in the hire ask and installs it as part of the
 create request. It does not change `ck agents create`.
+
+## Supervisors
+
+A project head or workspace head can report to a live workspace head in the
+same workspace. Use `--supervisor <agent>` when creating the head. To change or
+clear that link later, use [`agent.set_supervisor`](module-surface.md#agents).
+A head cannot report to itself, and the links cannot form a cycle.
+
+Reassign or clear a workspace head's live reports before retiring, merging or
+archiving it. Moving a head to another computer keeps its links. To move a
+project to another workspace, first clear its head's link to the old workspace.
 
 ## Rename, retag, relabel
 

@@ -765,7 +765,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         op: &'a str,
         deadline: Instant,
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
-        if op != entorhinal_core::catalog_install_target::SET_OP {
+        if !matches!(
+            op,
+            entorhinal_core::agent::SET_SUPERVISOR_OP
+                | entorhinal_core::catalog_install_target::SET_OP
+        ) {
             return Box::pin(std::future::ready(Ok(())));
         }
         Box::pin(self.require_shared_op(op, deadline))
@@ -814,10 +818,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             return Ok(());
         }
         computers.sort_unstable();
+        let (code, detail) = if op == entorhinal_core::agent::SET_SUPERVISOR_OP {
+            (
+                "fleet_not_ready",
+                serde_json::json!({"computers":computers}),
+            )
+        } else {
+            (
+                "peer_build_too_old",
+                serde_json::json!({"op":op,"computers":computers}),
+            )
+        };
         Err(HandlerError {
-            code: "peer_build_too_old".into(),
+            code: code.into(),
             message: "some computers have not advertised support for this shared operation".into(),
-            detail: Some(serde_json::json!({"op":op,"computers":computers})),
+            detail: Some(detail),
         })
     }
 

@@ -24,6 +24,7 @@ const AGENT_OPS: &[&str] = &[
     "agent.set_labels",
     "agent.set_avatar",
     "agent.set_github_identity",
+    crate::agent::SET_SUPERVISOR_OP,
     "agent.dispose",
     "agent.merge",
     "agent.set_namespace",

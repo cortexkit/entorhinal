@@ -2004,6 +2004,7 @@ mod tests {
             "agent.set_labels",
             "agent.set_avatar",
             "agent.set_github_identity",
+            "agent.set_supervisor",
             "agent.dispose",
             "agent.merge",
             "agent.import",

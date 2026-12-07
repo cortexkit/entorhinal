@@ -695,7 +695,10 @@ impl Residence {
         engram_hub_cuts: bool,
     ) -> Result<(), HandlerError> {
         let key = moves::node_key(&self.box_id);
-        let shared_ops = Some(vec![entorhinal_core::catalog_install_target::SET_OP.into()]);
+        let shared_ops = Some(vec![
+            entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
+            entorhinal_core::catalog_install_target::SET_OP.into(),
+        ]);
         let previous = self.move_cached(&key).await?;
         if self.watched_node(&self.box_id).await?.is_some_and(|node| {
             node.participants == participants

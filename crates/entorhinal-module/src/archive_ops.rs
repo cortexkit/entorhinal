@@ -400,6 +400,7 @@ impl ProjectsHandler {
                         detail: Some(gone),
                     });
                 }
+                handler.with_agent_store(|store| store.ensure_agent_has_no_live_reports(&id))?;
                 let hub = hub.ok_or_else(claim_unavailable)?;
                 let location = held_here(handler.with_agent_store(|store| {
                     hub.with_context(|context| store.hub_agent_where(&id, context))
@@ -551,7 +552,9 @@ impl ProjectsHandler {
                 biased;
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
                 result = timeout_at(deadline, self.archive_snapshot(received, &request.agent_id)) => {
-                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))?.map_err(|_| stale())?
+                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))?.map_err(|error| {
+                        if error.code == "has_reports" { error } else { stale() }
+                    })?
                 }
             };
             if snapshot != refreshed.0 {
@@ -632,6 +635,9 @@ impl ProjectsHandler {
                     return Err(super::hub_move::moving());
                 }
                 let now = handler.with_store(|store| handler.hub_move_clock_ms(store))?;
+                handler.with_agent_store(|store| {
+                    store.ensure_agent_has_no_live_reports(&row.agent_id)
+                })?;
                 handler
                     .with_agent_store(|store| store.admit_agent_move_at(&row, &snapshot.refs, now))
             })
@@ -1636,6 +1642,51 @@ mod tests {
         let entry = &mut sample["result"]["refs"][0];
         entry["detail"]["run_id"] = json!(run_id);
         serde_json::from_value(entry.take()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn archive_admission_refuses_live_head_reports() {
+        let f = Fixture::new("archive-head-reports", || 1000).await;
+        let store = f.store();
+        let writer = store.with_principal("test");
+        writer
+            .create_workspace_at(
+                entorhinal_core::CreateWorkspaceRequest {
+                    workspace_id: "W".into(),
+                    name: "Workspace".into(),
+                },
+                1000,
+            )
+            .unwrap();
+        let owner = "agent_1010101010101010";
+        let report = "agent_2020202020202020";
+        for (id, name, supervisor) in [(owner, "CEO", None), (report, "CTO", Some(owner))] {
+            writer
+                .agent_mutation_with_id(
+                    "agent.create",
+                    json!({
+                        "role":"workspace_head", "name":name, "tag":"Workspace lead",
+                        "workspace_id":"W", "supervisor_agent_id":supervisor, "request_key":name,
+                    }),
+                    1000,
+                    Some(id),
+                )
+                .unwrap();
+        }
+        for route in [DIRECT, RELAY] {
+            let refused = crate::served_vectors::refusal(
+                f.serve(
+                    route,
+                    ARCHIVE,
+                    json!({
+                        "agent_id":owner,"request_key":"archive-owner",
+                    }),
+                )
+                .await,
+            );
+            assert_eq!(refused["code"], "has_reports");
+            assert_eq!(refused["detail"]["reports"], json!([report]));
+        }
     }
 
     #[tokio::test]

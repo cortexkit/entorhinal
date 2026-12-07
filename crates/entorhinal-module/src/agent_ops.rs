@@ -34,6 +34,7 @@ pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
     DISPOSE_MANY,
     "agent.update_tag",
     "agent.set_labels",
+    "agent.set_supervisor",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,6 +221,7 @@ pub(super) const MUTATING_METHODS: &[&str] = &[
     "agent.set_labels",
     "agent.set_avatar",
     "agent.set_github_identity",
+    "agent.set_supervisor",
     "agent.dispose",
     DISPOSE_MANY,
     "agent.merge",
@@ -1038,6 +1040,7 @@ pub(crate) mod tests {
                     json!({"agentId":A,"genome":"a".repeat(2048),"type":"creature.classic","seedOnly":false})
                 }
                 "agent.set_github_identity" => json!({"agent_id":A,"github_identity":null}),
+                "agent.set_supervisor" => json!({"agent_id":A,"supervisor_agent_id":null}),
                 "agent.dispose" => json!({"agent_id":A}),
                 DISPOSE_MANY => json!({"agent_ids":[A]}),
                 "agent.merge" => json!({"agent_id":A,"into_agent_id":"agent_0000000000000002"}),
