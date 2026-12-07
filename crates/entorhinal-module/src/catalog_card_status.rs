@@ -33,6 +33,10 @@ impl ProjectsHandler {
         let Some(card) = self.with_store(|store| store.catalog_install_card(&card_id))? else {
             return encode_result(json!({"state":"unknown"}));
         };
+        let picks_digest = card.picks.as_ref().and_then(|(module, picks)| {
+            matches!(principal, Some(Principal::Reserved { module_id }) if module_id == module && module_id != "basal")
+                .then_some(&picks.picks_digest)
+        });
         let mut selections = None;
         let (state, answered_at) = match &card.settlement {
             None => ("pending", None),
@@ -42,8 +46,7 @@ impl ProjectsHandler {
                         None => ("approved", Some(answer.settled_at_ms)),
                         Some((module, picks)) => match picks.verify(answer) {
                             Ok(selected) => {
-                                if matches!(principal, Some(Principal::Reserved { module_id }) if module_id == module && module_id != "basal")
-                                {
+                                if picks_digest.is_some() {
                                     selections = Some(json!({(module):selected}));
                                 }
                                 ("approved", Some(answer.settled_at_ms))
@@ -66,6 +69,9 @@ impl ProjectsHandler {
         });
         if let Some(time) = answered_at {
             reply["answered_at_ms"] = json!(time);
+        }
+        if let Some(digest) = picks_digest {
+            reply["picks_digest"] = json!(digest);
         }
         if let Some(selections) = selections {
             reply["selections"] = selections;

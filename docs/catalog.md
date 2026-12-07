@@ -719,6 +719,7 @@ in the agent's plan preview.
 verified, approved card, only the module whose check supplied the picks can see
 `selections: {<module id>: {<section key>: [id]}}`; Basal still sees the existing
 `facts` without selections on pack cards. See the [served samples](../test-vectors/catalog-card-picks-v1/).
+Only that same consumer sees the stored `picks_digest`, which is returned in every state of a card with picks.
 
 ### Local capability declarations
 
