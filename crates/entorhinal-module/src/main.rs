@@ -5888,7 +5888,9 @@ mod tests {
                 "ck-catalog-consumer-skill/v1",
                 "ck-catalog-consumer-persona/v1",
                 "ck-catalog-consumer-flow/v1",
-                "ck-catalog-consumer-memory-profile/v1"
+                "ck-catalog-consumer-memory-profile/v1",
+                "ck-catalog-consumer-role/v1",
+                "ck-catalog-consumer-plugin/v1",
             ]
         );
         for (name, kind) in catalog_consumer::CAPABILITIES.iter().zip([
@@ -5896,6 +5898,8 @@ mod tests {
             entorhinal_catalog::Kind::Persona,
             entorhinal_catalog::Kind::Flow,
             entorhinal_catalog::Kind::MemoryProfile,
+            entorhinal_catalog::Kind::Role,
+            entorhinal_catalog::Kind::Plugin,
         ]) {
             assert_eq!(catalog_consumer::parse_kind(name), Some(kind));
         }
