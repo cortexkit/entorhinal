@@ -937,7 +937,7 @@ Rules are in [agent-move-contract.md](agent-move-contract.md); the guide is
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.move {agent_id, to, request_key}` | mutate | Direct with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle agent to a named machine. |
+| `agent.move {agent_id, to, request_key}` | mutate | Direct with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle agent to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
 | `agent.move_status {cut_id}` | query | any | One move's local checkpoint, including any optional participant explanation for a diverged block. |
 | `agent.move_refs {cutId}` | query | any | Read `{cutId, agentId, refs: [{ref_kind, ref}]}` from the local move's frozen plan, on source or receiver. Refs are sorted, with synthetic `agent`, `package-closure` and `session-bindings` refs excluded. `cutId` is 32 lowercase hex characters; an unknown cut refuses `unknown_move`, and unknown request members refuse `invalid_request`. |
 | `agent.moves` | query | any | Open moves, then the 32 most recently finished, including optional participant explanations for diverged blocks. |

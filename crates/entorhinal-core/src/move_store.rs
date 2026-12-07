@@ -718,6 +718,35 @@ impl RegistryStore {
         }
     }
 
+    /// Every persisted member display name, sorted, excluding this computer's
+    /// own row. `own_box` is the hub box id; the exclusion matches the box id
+    /// itself (fixtures key names by box) or the author mapped from that box
+    /// through `member_box`, so this computer's own name never lists even when
+    /// its author and box differ.
+    pub fn known_move_member_names(&self, own_box: &str) -> Result<Vec<String>, RegistryError> {
+        self.read(|conn| {
+            let own_author: Option<String> = conn
+                .query_row(
+                    "SELECT author FROM member_box WHERE box_id=?1",
+                    [own_box],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let mut stmt =
+                conn.prepare("SELECT author, display_name FROM member_name ORDER BY display_name")?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .into_iter()
+                .filter(|(author, _)| author != own_box && Some(author) != own_author.as_ref())
+                .map(|(_, name)| name)
+                .collect())
+        })
+    }
+
     /// Read the agent's open head (ref_kind, ref) pairs in stable order. Participants
     /// move data by these pairs, not by the source machine's host-session identifiers.
     pub fn agent_bound_refs(&self, agent_id: &str) -> Result<Vec<MoveRef>, RegistryError> {

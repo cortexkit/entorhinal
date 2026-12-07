@@ -37,6 +37,28 @@ fn reply(row: &AgentMove) -> Result<Vec<u8>, HandlerError> {
     encode_result(json!({"cut_id":row.cut_id, "step":row.step}))
 }
 
+/// An `unknown_member` refusal that names the computers the operator can use.
+/// `known` holds every other member display name, sorted. The `ck agents
+/// move` text output prints the message, while `--json` also carries the
+/// structured `detail`.
+fn unknown_member_refusal(to: &str, known: Vec<String>) -> HandlerError {
+    let message = if known.is_empty() {
+        format!(
+            "no computer is named \"{to}\" here; no computers are known here (names from ck projects log name)"
+        )
+    } else {
+        format!(
+            "no computer is named \"{to}\" here; known computers: {} (names from ck projects log name)",
+            known.join(", ")
+        )
+    };
+    HandlerError {
+        code: "unknown_member".into(),
+        message,
+        detail: Some(json!({"to": to, "known": known})),
+    }
+}
+
 impl ProjectsHandler {
     pub(super) async fn admit_move(
         &self,
@@ -146,13 +168,25 @@ impl ProjectsHandler {
             {
                 (request.to.clone(), request.to.clone())
             }
+            Err(error) if error.code == "unknown_member" => {
+                let own_box = own.clone();
+                let known = self
+                    .move_sql(received, move |handler| {
+                        handler.with_store(|store| store.known_move_member_names(&own_box))
+                    })
+                    .await?;
+                return Err(unknown_member_refusal(&request.to, known));
+            }
             result => result?,
         };
         if hub.move_member(&peer).await?.is_none() {
-            return Err(HandlerError::new(
-                "unknown_member",
-                "target is not a current fleet member",
-            ));
+            let own_box = own.clone();
+            let known = self
+                .move_sql(received, move |handler| {
+                    handler.with_store(|store| store.known_move_member_names(&own_box))
+                })
+                .await?;
+            return Err(unknown_member_refusal(&request.to, known));
         }
         let target = hub.watched_node(&peer).await?;
         if peer == own {
@@ -1455,6 +1489,52 @@ mod tests {
             assert_eq!(row.plan["participants"][0]["module_id"], "data");
             assert_eq!(row.plan["participants"][0]["refs"][0]["ref_kind"], "agent");
         }
+    }
+
+    #[tokio::test]
+    async fn unknown_move_target_names_known_computers() {
+        let (f, agent) = format_move(None, None).await;
+        for (author, name) in [
+            ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Here"),
+            ("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "vm-scratch"),
+            ("cccccccccccccccccccccccccccccccc", "ufuk-mac"),
+        ] {
+            f.store()
+                .set_member_name(
+                    entorhinal_core::shared_entry::MemberName {
+                        author: author.into(),
+                        display_name: name.into(),
+                    },
+                    "fixture",
+                )
+                .unwrap();
+        }
+        let outcome = f
+            .call(
+                ORCH,
+                MOVE,
+                json!({"agent_id":agent,"to":"mac-studio","request_key":"move"}),
+            )
+            .await;
+        let HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } = outcome
+        else {
+            panic!("expected an unknown_member refusal: {outcome:?}");
+        };
+        assert_eq!(code, "unknown_member");
+        assert_eq!(
+            detail,
+            json!({"to":"mac-studio","known":["ufuk-mac","vm-scratch"]})
+        );
+        assert_eq!(
+            message,
+            "no computer is named \"mac-studio\" here; known computers: ufuk-mac, vm-scratch (names from ck projects log name)"
+        );
+        assert!(f.store().list_agent_moves().unwrap().is_empty());
+        assert!(f.prompt.summaries.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

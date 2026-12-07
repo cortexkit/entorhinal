@@ -37,9 +37,11 @@ commands are in [agent-move-contract.md](agent-move-contract.md).
 ck agents move Ada --to Studio
 ```
 
-Approve the move at the presence prompt. The reply carries the move's
-`cut_id` and its first step (`preparing`). The rest happens in the background
-on both machines.
+`--to` takes a computer display name (set with `ck projects log name`) or
+the computer's 32-hex member id (the `holder` value `ck agents where`
+prints). Approve the move at the presence prompt. The reply carries the
+move's `cut_id` and its first step (`preparing`). The rest happens in the
+background on both machines.
 
 Common refusals, before anything is written:
 
@@ -47,7 +49,7 @@ Common refusals, before anything is written:
 |---|---|
 | `agent_busy` | The detail lists each busy session or module and why (`session_active`, `liveness_unknown`, a module's reason). End the sessions and try again. |
 | `not_holder`, `claim_integrity_failed` | Run `ck agents where <agent> --refresh` and check which machine holds the agent. |
-| `unknown_member` | No machine has that display name. |
+| `unknown_member` | No computer is named that here. The message names the computers it knows (`no computer is named "<to>" here; known computers: … (names from ck projects log name)`), and `detail` carries `{"to": "<given>", "known": [...]}` with every other member name, sorted. Use one of the known names, or the target's 32-hex member id. |
 | `invalid_request` | The target is this machine, or the arguments are malformed. |
 | `move_in_progress`, `move_cap` | The agent already has an open move, or this machine has four. |
 | `participant_unavailable` | A module that keeps agent data is missing or not ready. |
