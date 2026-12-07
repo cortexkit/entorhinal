@@ -14,7 +14,7 @@ pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Val
     let verb = &command.verb;
     if command.args.len() != 5 {
         return Err(format!(
-            "{verb} needs <{directory}> --registry <url> --scope <scope>"
+            "{verb} needs <{directory}> --registry <url> --scope <name>"
         ));
     }
     let mut registry = None;
@@ -30,12 +30,19 @@ pub(super) fn build_publish(command: &Command, cwd: &str) -> Result<(String, Val
             }
         }
     }
+    let registry = registry.ok_or_else(|| format!("{verb} needs --registry"))?;
+    let scope = scope.ok_or_else(|| format!("{verb} needs --scope <name>"))?;
+    let scope = if scope.starts_with('@') {
+        scope.clone()
+    } else {
+        format!("@{scope}")
+    };
     Ok((
         method.into(),
         json!({
             (field): cli_path(&command.args[0], cwd, true)?,
-            "registry": registry.ok_or_else(|| format!("{verb} needs --registry"))?,
-            "scope": scope.ok_or_else(|| format!("{verb} needs --scope"))?,
+            "registry": registry,
+            "scope": scope,
         }),
     ))
 }
@@ -472,6 +479,36 @@ mod tests {
             .is_some_and(|s| !s.is_empty()));
         assert_eq!(calls[0], calls[2]);
         assert_eq!(calls[1], calls[3]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn catalog_publish_cli_normalizes_both_scope_spellings() {
+        let (root, _) = crate::tests::scratch_descriptor("publish-cli-scope");
+        let cwd = root.to_str().unwrap();
+        for (verb, method) in [("publish", PUBLISH), ("publish-release", PUBLISH_RELEASE)] {
+            let help = parse(Face::Catalog, &[verb.into(), "--help".into()]);
+            assert!(matches!(help, Invocation::Report(text) if text.contains("--scope <name>")));
+            let params = |scope| {
+                let args = [
+                    verb,
+                    ".",
+                    "--registry",
+                    "https://registry.example",
+                    "--scope",
+                    scope,
+                ]
+                .map(str::to_owned);
+                let Invocation::Command(command) = parse(Face::Catalog, &args) else {
+                    panic!("expected a {verb} command");
+                };
+                build_publish(&command, cwd).unwrap()
+            };
+            let with_prefix = params("@acme");
+            assert_eq!(with_prefix.0, method);
+            assert_eq!(with_prefix.1["scope"], "@acme");
+            assert_eq!(params("acme"), with_prefix);
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

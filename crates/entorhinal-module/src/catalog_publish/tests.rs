@@ -26,6 +26,7 @@ use tokio::{
 const ROUTE: RouteKey = (1801, 1);
 const KEY_ID: &str = "e59aba440dbdcfea";
 const REGISTRY: &str = "https://registry.example";
+const EXAMPLE_CREDENTIAL_ID: &str = "signing:catalog-publisher:example";
 fn vectors() -> Value {
     serde_json::from_str(include_str!(
         "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/record.json"
@@ -36,6 +37,9 @@ struct FakeVault {
     key: SigningKey,
     caller: String,
     nonce: Option<String>,
+    credential_ids: Vec<&'static str>,
+    calls: Mutex<Vec<(&'static str, String)>>,
+    missing_sign_attempt: Option<usize>,
     attempts: AtomicUsize,
     audited: Mutex<Vec<Vec<u8>>>,
     errors: AtomicUsize,
@@ -53,6 +57,9 @@ impl FakeVault {
             key: SigningKey::from_bytes(&seed),
             caller: "reserved:entorhinal".into(),
             nonce: Some("launch-secret".into()),
+            credential_ids: vec!["signing:cortexkit-publish:1", EXAMPLE_CREDENTIAL_ID],
+            calls: Mutex::default(),
+            missing_sign_attempt: None,
             attempts: AtomicUsize::new(0),
             audited: Mutex::new(vec![]),
             errors: AtomicUsize::new(0),
@@ -62,12 +69,16 @@ impl FakeVault {
             bad_id: false,
         }
     }
-    fn admit(&self, id: &str) -> Result<(), CredentialResolverError> {
-        if self.caller != "reserved:entorhinal" || self.nonce.is_none() || id != CREDENTIAL_ID {
-            return Err(CredentialResolverError::new(
-                CredentialErrorClass::CredentialAbsent,
-                "not_found",
-            ));
+    fn not_found() -> CredentialResolverError {
+        CredentialResolverError::new(CredentialErrorClass::CredentialAbsent, "not_found")
+    }
+    fn admit(&self, method: &'static str, id: &str) -> Result<(), CredentialResolverError> {
+        self.calls.lock().unwrap().push((method, id.into()));
+        if self.caller != "reserved:entorhinal"
+            || self.nonce.is_none()
+            || !self.credential_ids.contains(&id)
+        {
+            return Err(Self::not_found());
         }
         Ok(())
     }
@@ -89,7 +100,7 @@ impl CredentialGetTarget for FakeVault {
         id: &'a str,
     ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
         Box::pin(async move {
-            self.admit(id)?;
+            self.admit("public_key", id)?;
             Ok(
                 json!({"algorithm":"ed25519", "key_id":KEY_ID, "public_key_hex":catalog::hex(self.key.verifying_key().as_bytes())}),
             )
@@ -101,7 +112,7 @@ impl CredentialGetTarget for FakeVault {
         payload: &'a [u8],
     ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
         Box::pin(async move {
-            self.admit(id)?;
+            self.admit("sign", id)?;
             if payload.len() > 1_048_576 {
                 return Err(CredentialResolverError::new(
                     CredentialErrorClass::Permanent,
@@ -114,7 +125,10 @@ impl CredentialGetTarget for FakeVault {
                 self.paused.notify_one();
                 std::future::pending::<()>().await;
             }
-            self.attempts.fetch_add(1, Ordering::SeqCst);
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.missing_sign_attempt == Some(attempt) {
+                return Err(Self::not_found());
+            }
             if self
                 .errors
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -450,10 +464,100 @@ async fn publish_happy_path() {
         assert!(summary.contains(part), "missing {part}");
     }
 }
+
+#[tokio::test]
+async fn catalog_publish_uses_cortexkit_and_registered_vault_key_ids() {
+    for (scope, id) in [
+        ("@cortexkit", "signing:cortexkit-publish:1"),
+        ("@acme-2", "signing:catalog-publisher:acme-2"),
+    ] {
+        let mut f = Fixture::new(
+            FakeVault {
+                credential_ids: vec![id],
+                ..FakeVault::new()
+            },
+            Ok(()),
+        );
+        let registry = f.registry(vec![Response::Success]).await;
+        let manifest = f.package.join("ck.json");
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        value["name"] = json!(format!("{scope}/skill-tool"));
+        std::fs::write(manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+        let mut params = f.params();
+        params["scope"] = json!(scope);
+        f.handler
+            .catalog_publish(params, ROUTE, Instant::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            *f.vault.calls.lock().unwrap(),
+            [("public_key", id.to_owned()), ("sign", id.to_owned())]
+        );
+        assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn catalog_publish_malformed_scope_refuses_before_vault() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    for scope in [
+        "example",
+        "@",
+        "@Acme",
+        "@über",
+        "@a--b",
+        "@-a",
+        "@a-",
+        "@a_b",
+        &format!("@{}", "a".repeat(40)),
+    ] {
+        let mut params = f.params();
+        params["scope"] = json!(scope);
+        let error = f
+            .handler
+            .catalog_publish(params, ROUTE, Instant::now())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_params", "{scope}");
+        assert_eq!(error.detail, Some(json!({"field": "scope"})), "{scope}");
+    }
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_publish_missing_registered_key_refuses_before_prompt_or_upload() {
+    let mut f = Fixture::new(
+        FakeVault {
+            credential_ids: vec![],
+            ..FakeVault::new()
+        },
+        Ok(()),
+    );
+    let registry = f.registry(vec![]).await;
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "publisher_key_missing");
+    assert!(error
+        .message
+        .contains("ck account publisher-key --scope example"));
+    assert_eq!(
+        *f.vault.calls.lock().unwrap(),
+        [("public_key", EXAMPLE_CREDENTIAL_ID.to_owned())]
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(registry.uploads.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn publish_vectors_exact_vault_bytes() {
     let v = vectors();
     let f = Fixture::new(FakeVault::new(), Ok(()));
+    let credential = SigningCredential::for_scope("@example").unwrap();
+    let vault = f
+        .handler
+        .catalog_publish
+        .signing_vault(&credential)
+        .unwrap();
     for row in v["valid"].as_array().unwrap() {
         let package = row["package"].as_str().unwrap();
         let archive = STANDARD
@@ -462,15 +566,9 @@ async fn publish_vectors_exact_vault_bytes() {
         let checked = catalog::publish::check(&archive, "@example").unwrap();
         let path = storage::path(&f.root, REGISTRY, "@example", &checked.archive_sha256);
         let cached = storage::load(&path).unwrap();
-        let signed = prepare(
-            f.vault.resolver().as_ref(),
-            path,
-            cached,
-            &checked,
-            &f.handler.catalog_sql,
-        )
-        .await
-        .unwrap();
+        let signed = prepare(&vault, path, cached, &checked, &f.handler.catalog_sql)
+            .await
+            .unwrap();
         assert_eq!(serde_json::to_value(&signed.record).unwrap(), row["record"]);
         assert_eq!(signed.canonical, row["canonical"]);
         assert_eq!(signed.signature, row["signature"]);
@@ -783,7 +881,7 @@ fn publish_cli_and_manifest_contract() {
         Invocation::Command(_)
     ));
     assert!(cli::usage(Face::Catalog)
-        .contains("ck packages publish <package dir> --registry <url> --scope <scope>"));
+        .contains("ck packages publish <package dir> --registry <url> --scope <name>"));
     let manifest = serde_json::to_value(crate::manifest()).unwrap();
     let ops = manifest["provides"][0]["operations"].as_array().unwrap();
     let op = ops.iter().find(|op| op["name"] == PUBLISH).unwrap();
