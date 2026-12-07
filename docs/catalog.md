@@ -542,6 +542,18 @@ is required if those facts change. The prompt approves the exact closure once;
 it does not confer a standing publisher grant. There is no agent write or
 trusted-desktop bypass.
 
+If the checks for newly added packages return `card_facts` or `card_picks`, the
+first request returns the [app-install review shape](#installing-from-the-alfonso-app)
+without changing pins or prompting. The first requested addition is the review
+subject. Packages already in the locked closure do not supply review sections or
+picks, and remove-only edits use the ordinary summary prompt. To proceed, submit
+the same edit and `request_key` with `approve: {review_digest, selections?}`.
+Entorhinal checks the review again before showing the usual computer confirmation.
+`review_changed` supplies the updated review in `detail`; `review_expired` needs a
+new request key. Invalid selections are refused before the prompt. After
+confirmation, the operation returns the ordinary `{generation, noop, pin_digest}`
+result. See the [served examples](../test-vectors/catalog-install-target-v1/reviews.json).
+
 The shared journal stores the exact role/plugin roots, their install provenance,
 and the exact dependency lock. Dependencies can be other kinds, but are never
 independent shared roots. Each computer verifies the locked identities and
@@ -571,6 +583,13 @@ closures are filtered to the caller's declared catalog consumer kinds. A
 dependency includes `dependency_of` so its consumer can decide how to make it
 available; Entorhinal does not add it to anyone's agent pins. Plexus uses the
 plugin pin as proof and reads its checked bytes through `catalog.read_blob`.
+An approved computer review adds its `review_id` as the local generation's
+`card_id` in generation reads and acknowledgement replies. The prefetch request
+includes the optional `card_id` only for a consumer whose own check supplied
+facts or picks for the review. The consumer uses that ID with
+`catalog.card_status` to read its saved selections.
+Neither the review nor its selections are shared: another computer reconciling
+the same target receives no `card_id` for that review.
 Each required module acknowledges with `catalog.ack_activation {target:
 "install", generation}`; the last acknowledgement makes the generation active.
 A removal is a replacement generation: consumers remove their old work and
@@ -868,12 +887,15 @@ installing and reports `presence_required`, `card_changed`, or `pick_invalid`
 with `detail.section` on the plan. The picks and their labels are not included
 in the agent's plan preview.
 
-`catalog.card_status` admits `reserved:basal` and `reserved:prefrontal`. On a
-verified, approved card, only the module whose check supplied the picks can see
+`reserved:basal` and `reserved:prefrontal` can read any local install card or
+review using `catalog.card_status`. Any other reserved module sees `unknown`
+unless its own facts or picks are in the saved proof. On a verified, approved
+card, only the module whose check supplied the picks can see
 `selections: {<module id>: {<section key>: [id]}}`; Basal still sees the existing
 `facts` without selections on pack cards. See the [served samples](../test-vectors/catalog-card-picks-v1/).
 Only that same consumer sees the stored `picks_digest`, which is returned in every state of a card with picks.
-An app review id can be used in place of a card id. Its proof stays `pending`
+Direct and other non-reserved callers still receive `caller_forbidden`.
+An app or computer install review id can be used in place of a card id. Its proof stays `pending`
 until the approved install commits, or `expired` after ten minutes if it was
 never approved. A replaced review is never approved. The same facts and picks
 visibility rules apply to both kinds of proof.

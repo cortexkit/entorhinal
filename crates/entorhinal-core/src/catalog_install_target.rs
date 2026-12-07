@@ -1,17 +1,22 @@
 //! Shared computer-wide pins and their machine-local catalog generation.
+use crate::agent::consent::{ConsentRequest, RequestState};
+use crate::agent::AgentMutationError;
 use crate::catalog::{store_error, CatalogWriteError};
 use crate::catalog_agent::{
-    blocked_status, publisher_facts, read_generation, step_generation, validate_pins,
-    CatalogGeneration, CatalogPin, PreparedPlan,
+    approve_saved_review, blocked_status, publisher_facts, read_generation, step_generation,
+    validate_pins, CatalogGeneration, CatalogPin, CatalogReviewApproval, PreparedPlan,
 };
 use crate::{JournalWriter, RegistryError, RegistryStore};
 use entorhinal_catalog::{jcs, record::MemoryRole, sha256_hex, Kind};
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SET_OP: &str = "catalog.install_target_set";
+
+pub(crate) const V46_CATALOG_INSTALL_REVIEW: &str =
+    "ALTER TABLE catalog_install_approval ADD COLUMN card_id TEXT;";
 
 pub(crate) const V41_CATALOG_INSTALL_TARGET: &str = r#"
 CREATE TABLE catalog_install_pin(
@@ -337,13 +342,63 @@ impl RegistryStore {
                 return Err(CatalogWriteError::Refused("operator_approval_stale"));
             }
             tx.execute(
-                "INSERT OR IGNORE INTO catalog_install_approval VALUES(?1)",
+                "INSERT OR IGNORE INTO catalog_install_approval(pin_digest) VALUES(?1)",
                 [digest],
             )
             .map_err(store_error)?;
             Ok(())
         })
     }
+
+    pub fn catalog_install_approval_card(
+        &self,
+        digest: &str,
+    ) -> Result<Option<String>, RegistryError> {
+        self.read(|conn| approval_card(conn, digest))
+    }
+
+    pub fn catalog_approve_install_review(
+        &self,
+        digest: &str,
+        request: &ConsentRequest,
+        approval: CatalogReviewApproval,
+        outcome: &Value,
+        now: i64,
+    ) -> Result<(), AgentMutationError> {
+        self.consent_transaction(|consent| {
+            let tx = consent.tx;
+            if read(tx)?.digest()? != digest {
+                return Err(AgentMutationError::new(
+                    "operator_approval_stale",
+                    "computer install pins changed before recording approval",
+                ));
+            }
+            let card = approval.id.clone();
+            approve_saved_review(tx, request, approval, now)?;
+            tx.execute(
+                "INSERT INTO catalog_install_approval(pin_digest,card_id) VALUES(?1,?2)
+                 ON CONFLICT(pin_digest) DO UPDATE SET card_id=excluded.card_id",
+                params![digest, card],
+            )?;
+            consent.finish_request(
+                &request.identity,
+                &request.args_digest,
+                RequestState::Applied,
+                outcome,
+            )
+        })
+    }
+}
+
+fn approval_card(conn: &Connection, digest: &str) -> rusqlite::Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT card_id FROM catalog_install_approval WHERE pin_digest=?1",
+            [digest],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 impl JournalWriter<'_> {
@@ -494,8 +549,9 @@ impl RegistryStore {
             }
             let facts = publisher_facts(&closure, Some(detail));
             let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of };
-            tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins) VALUES(?1,'install','approved',?2,?3,?4,?5,?6)",
-                params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string()]).map_err(store_error)?;
+            let card_id = approval_card(tx, expected_digest).map_err(store_error)?;
+            tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8)",
+                params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),card_id.as_ref().map(|_| InstalledBy::Person.as_str()),card_id]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the
             // replacement, even when it receives no packages in the new closure.
             tx.execute("INSERT INTO catalog_install_ack(generation_id,module_id,present)

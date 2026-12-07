@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use subc_client_rs::HandlerOutcome;
 use subc_protocol::Principal;
 
+#[path = "catalog_install_target/review_tests.rs"]
+mod review_tests;
+
 fn pin(kind: Kind, name: &str) -> InstallPin {
     InstallPin {
         name: name.into(),

@@ -1,13 +1,16 @@
 //! Computer-wide catalog selection, preparation and consumer activation.
 use crate::catalog_agent::{LocalCapabilities, TrustFactory};
+use crate::catalog_app_install::{operator_request, review_changed, Approve};
 use crate::catalog_consumer::{self, ConsumerDiscovery};
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
     key_fingerprint, names, record::VerifiedPackage, resolver, semver, status::State, Kind,
 };
+use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
 use entorhinal_core::catalog_agent::{
-    CatalogGeneration, CatalogPin, PreparedPackage, PreparedPlan,
+    review_expired, CatalogGeneration, CatalogPin, CatalogReviewApproval, PreparedPackage,
+    PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::{
     InstallGenerationFacts, InstallPin, InstallSelection, InstalledBy,
@@ -30,6 +33,8 @@ pub(super) struct Change {
     pub request_key: String,
     add: Vec<Add>,
     remove: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub approve: Option<Approve>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -42,6 +47,15 @@ struct Add {
 impl Change {
     pub(super) fn digest(&self) -> Result<String, HandlerError> {
         crate::hub_write::params_digest(SET, &json!(self))
+    }
+
+    fn identity(&self) -> RequestIdentity {
+        RequestIdentity {
+            agent_id: String::new(),
+            tool: SET.into(),
+            // Legacy computer install keys can exceed the consent key limit.
+            request_key: entorhinal_catalog::sha256_hex(&self.request_key),
+        }
     }
 
     pub(super) fn decode(value: Value) -> Result<Self, HandlerError> {
@@ -90,6 +104,7 @@ pub(super) struct Work {
     sources: Arc<TrustFactory>,
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
+    review_commit: Arc<tokio::sync::Mutex<()>>,
 }
 
 type Candidates = BTreeMap<(String, String), (VerifiedPackage, bool)>;
@@ -343,6 +358,72 @@ pub(super) struct Proposal {
     pub stamp: String,
     pub summary: String,
     pub now: i64,
+    review_detail: Option<Box<PreparedPlan>>,
+}
+
+pub(super) enum Precheck {
+    Reply(Vec<u8>),
+    Prompt(Box<Proposal>, Option<Box<ApprovedReview>>),
+}
+
+fn saved_install_reply(request: &ConsentRequest) -> Result<Precheck, HandlerError> {
+    let outcome = request
+        .outcome
+        .as_ref()
+        .ok_or_else(|| HandlerError::new("consent_lost", "terminal install has no outcome"))?;
+    Ok(Precheck::Reply(
+        serde_json::to_vec(outcome).map_err(invalid_params)?,
+    ))
+}
+
+pub(super) struct ApprovedReview {
+    request: ConsentRequest,
+    proof: CatalogReviewApproval,
+    expires_at_ms: i64,
+    #[cfg(test)]
+    pub(super) probe: Option<Arc<ReviewCommitProbe>>,
+}
+
+#[cfg(test)]
+pub(super) struct ReviewCommitProbe {
+    pub written: tokio::sync::Notify,
+    pub resume: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ApprovedReview {
+    pub(super) fn check_expiry(&self, now: i64) -> Result<(), HandlerError> {
+        if now >= self.expires_at_ms {
+            return Err(review_expired().into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn record(
+        self,
+        store: &RegistryStore,
+        digest: &str,
+        body: &[u8],
+        now: i64,
+    ) -> Result<(), HandlerError> {
+        #[cfg(test)]
+        if let Some(probe) = self.probe {
+            probe.written.notify_one();
+            probe
+                .resume
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+        let outcome = serde_json::from_slice(body).map_err(invalid_params)?;
+        Ok(store.catalog_approve_install_review(
+            digest,
+            &self.request,
+            self.proof,
+            &outcome,
+            now,
+        )?)
+    }
 }
 
 impl Work {
@@ -484,6 +565,44 @@ impl Work {
             })
             .await?;
         let stamp = entorhinal_catalog::sha256_hex(json!([trust, packages, checks]).to_string());
+        let review_detail = if change.add.is_empty() {
+            None
+        } else {
+            // An install preview covers the entire replacement generation, but
+            // an install review must not ask about packages already on this computer's target.
+            let added: Vec<_> = packages
+                .iter()
+                .filter(|pkg| {
+                    !old.closure.iter().any(|pin| {
+                        pin.name == pkg.pin.name && pin.archive_sha256 == pkg.pin.archive_sha256
+                    })
+                })
+                .cloned()
+                .collect();
+            let checks = if added.is_empty() {
+                vec![]
+            } else if added.len() == packages.len()
+                || !checks
+                    .iter()
+                    .any(|check| check.card_facts.is_some() || check.picks.is_some())
+            {
+                checks
+            } else {
+                let consumers = catalog_consumer::discover(self.daemon.as_ref(), &added).await?;
+                catalog_consumer::check(
+                    &consumers,
+                    &format!("install-review-preview:{digest}"),
+                    None,
+                    &added,
+                )
+                .await?
+            };
+            Some(Box::new(PreparedPlan {
+                packages: packages.clone(),
+                checks,
+                moves: Value::Null,
+            }))
+        };
         let subject = change
             .add
             .first()
@@ -499,6 +618,7 @@ impl Work {
             stamp,
             summary,
             now,
+            review_detail,
         })
     }
 
@@ -507,20 +627,40 @@ impl Work {
         generation: impl FnOnce() -> Result<String, HandlerError>,
         now: i64,
     ) -> Result<bool, HandlerError> {
-        let (selection, recent) = self
+        // A reviewed write can expose the shared pins before recording the
+        // local proof. Don't snapshot those pins until the proof is settled.
+        let snapshot = self.review_commit.lock().await;
+        let (selection, recent, digest, card) = self
             .db(|store| {
+                let selection = store.catalog_install_selection()?;
+                let digest = selection
+                    .digest()
+                    .map_err(entorhinal_core::RegistryError::from)?;
+                let card = store
+                    .catalog_install_approval_card(&digest)?
+                    .map(|id| {
+                        let proof = store.catalog_install_card(&id)?.ok_or_else(|| {
+                            HandlerError::new("consent_lost", "missing saved review")
+                        })?;
+                        let mut modules: BTreeSet<_> = proof.facts.keys().cloned().collect();
+                        if let Some((module, _)) = proof.picks {
+                            modules.insert(module);
+                        }
+                        Ok::<_, HandlerError>(catalog_consumer::PrefetchCard { id, modules })
+                    })
+                    .transpose()?;
                 Ok((
-                    store.catalog_install_selection()?,
+                    selection,
                     store.catalog_install_generations()?,
+                    digest,
+                    card,
                 ))
             })
             .await?;
+        drop(snapshot);
         if selection.pins.is_empty() && recent.is_empty() {
             return Ok(false);
         }
-        let digest = selection
-            .digest()
-            .map_err(entorhinal_core::RegistryError::from)?;
         if recent
             .iter()
             .find(|(g, _)| g.state == "ready")
@@ -592,6 +732,7 @@ impl Work {
                 self.daemon.as_ref(),
                 &generation,
                 None,
+                card.as_ref(),
                 &packages,
                 &checks,
                 Instant::now() + BUDGET,
@@ -629,6 +770,9 @@ fn install_reply(
     object.remove("agent_id");
     object.remove("plan_id");
     object.insert("target".into(), json!("install"));
+    if let Some(card_id) = &generation.card_id {
+        object.insert("card_id".into(), json!(card_id));
+    }
     let visible: BTreeSet<_> = generation
         .closure
         .iter()
@@ -701,6 +845,133 @@ fn install_reply(
 }
 
 impl ProjectsHandler {
+    pub(super) fn take_install_review_lease(
+        &self,
+        change: &Change,
+    ) -> Result<crate::consent::RequestLease, HandlerError> {
+        self.consent_coordinator
+            .try_lease(&change.identity())
+            .ok_or_else(|| crate::tool_provider::writes::pending(None))
+    }
+
+    pub(super) async fn precheck_install_target(
+        &self,
+        change: Change,
+        hub: bool,
+    ) -> Result<Precheck, HandlerError> {
+        let work = self.install_work();
+        let now = (self.clock)();
+        let request = operator_request(change.identity(), change.digest()?, now);
+        let approving = change.approve.is_some();
+        let (offered, cached) = work
+            .db({
+                let request = request.clone();
+                let key = change.request_key.clone();
+                move |store| {
+                    if let Some(row) = store.consent_request(&request.identity)? {
+                        if row.args_digest != request.args_digest {
+                            return Err(HandlerError::new(
+                                "request_key_conflict",
+                                "request key has different arguments",
+                            ));
+                        }
+                        if let Some(id) = &row.elicitation_id {
+                            let review = store.catalog_review(id)?.ok_or_else(|| {
+                                HandlerError::new("consent_lost", "missing saved review")
+                            })?;
+                            return Ok((Some((row, review)), None));
+                        }
+                    }
+                    if approving {
+                        return Err(review_expired().into());
+                    }
+                    let cached = if hub {
+                        None
+                    } else {
+                        store.catalog_cached_install_request(&key, &request.args_digest)?
+                    };
+                    Ok((None, cached))
+                }
+            })
+            .await?;
+        if let Some(cached) = cached {
+            return Ok(Precheck::Reply(cached));
+        }
+        if let Some((row, review)) = &offered {
+            if row.state == RequestState::Applied {
+                if change
+                    .approve
+                    .as_ref()
+                    .is_some_and(|a| a.review_digest != review.digest)
+                {
+                    return Err(review_changed(review));
+                }
+                return saved_install_reply(row);
+            }
+            review.check_expiry(now)?;
+            if !approving {
+                return Ok(Precheck::Reply(encode_result(review.reply())?));
+            }
+        }
+        let proposal = Box::new(work.propose(change.clone(), now).await?);
+        let approval = if let Some(detail) = &proposal.review_detail {
+            if offered.is_some() || !detail.card_modules().is_empty() {
+                let _offer_lease = (!approving)
+                    .then(|| self.take_install_review_lease(&change))
+                    .transpose()?;
+                let previous = offered.map(|(_, review)| review);
+                let subject = change.add[0].name.clone();
+                let detail = detail.clone();
+                let clock = self.clock;
+                let (request, review, previous, detail) = work
+                    .db(move |store| {
+                        let now = clock();
+                        let request = store.consent_transaction(|tx| tx.begin_request(&request))?;
+                        // Another preview may have offered a review during the
+                        // consumer checks, before the first offer took its lease.
+                        if let (false, Some(id)) = (approving, &request.elicitation_id) {
+                            let review = store.catalog_review(id)?.ok_or_else(|| {
+                                HandlerError::new("consent_lost", "missing saved review")
+                            })?;
+                            return Ok((request, review, previous, detail));
+                        }
+                        let review = store.catalog_prepare_review(
+                            &request,
+                            previous.as_ref(),
+                            &subject,
+                            &detail,
+                            now,
+                            crate::consent::CARD_LIFETIME_MS,
+                        )?;
+                        Ok((request, review, previous, detail))
+                    })
+                    .await?;
+                let Some(approve) = change.approve else {
+                    if request.state == RequestState::Applied {
+                        return saved_install_reply(&request);
+                    }
+                    review.check_expiry((self.clock)())?;
+                    return Ok(Precheck::Reply(encode_result(review.reply())?));
+                };
+                let proof = approve.for_review(&review, previous.as_ref(), &detail)?;
+                let mut request = request;
+                request.elicitation_id = Some(review.id);
+                Some(Box::new(ApprovedReview {
+                    request,
+                    proof,
+                    expires_at_ms: review.expires_at_ms,
+                    #[cfg(test)]
+                    probe: self.install_review_commit_probe.clone(),
+                }))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(Precheck::Prompt(proposal, approval))
+    }
+
     pub(super) fn install_work(&self) -> Work {
         Work {
             slot: Arc::downgrade(&self.store),
@@ -708,6 +979,7 @@ impl ProjectsHandler {
             sources: self.catalog_agent.sources.clone(),
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),
+            review_commit: self.install_review_commit.clone(),
         }
     }
 

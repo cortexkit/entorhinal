@@ -1427,7 +1427,7 @@ async fn catalog_card_proof_served_vectors_match_published_files() {
     );
     assert_card_status_vector("card_status_approved", prefrontal);
     assert_eq!(
-        error_code(
+        result(
             f.op(
                 crate::tests::reserved("basal-ganglia"),
                 METHOD,
@@ -1435,7 +1435,7 @@ async fn catalog_card_proof_served_vectors_match_published_files() {
             )
             .await
         ),
-        "caller_forbidden"
+        json!({"state":"unknown"})
     );
     assert_eq!(
         error_code(

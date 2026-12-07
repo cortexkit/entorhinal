@@ -115,7 +115,7 @@ pub use hire::{
 mod removal;
 pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};
 mod review;
-pub(crate) use review::V43_CATALOG_REVIEW;
+pub(crate) use review::{approve_saved_review, V43_CATALOG_REVIEW};
 pub use review::{review_expired, CatalogReview, CatalogReviewApproval};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

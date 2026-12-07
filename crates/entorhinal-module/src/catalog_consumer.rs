@@ -295,15 +295,23 @@ pub async fn prefetch(
     checks: &[ConsumerCheck],
     deadline: tokio::time::Instant,
 ) -> Result<(), HandlerError> {
-    prefetch_consumers(daemon, generation, agent_id, packages, checks, deadline)
-        .await
-        .map(|_| ())
+    prefetch_consumers(
+        daemon, generation, agent_id, None, packages, checks, deadline,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub(super) struct PrefetchCard {
+    pub id: String,
+    pub modules: std::collections::BTreeSet<String>,
 }
 
 pub(super) async fn prefetch_consumers(
     daemon: &dyn ConsumerDiscovery,
     generation: &str,
     agent_id: Option<&str>,
+    card: Option<&PrefetchCard>,
     packages: &[PreparedPackage],
     checks: &[ConsumerCheck],
     deadline: tokio::time::Instant,
@@ -325,16 +333,14 @@ pub(super) async fn prefetch_consumers(
         }
     }
     for consumer in &consumers {
-        let reply = call(
-            consumer,
-            "catalog_consumer.prefetch",
-            with_agent(
-                json!({"generation_id":generation,"packages":subset(consumer,packages)}),
-                agent_id,
-            ),
-            deadline,
-        )
-        .await?;
+        let mut params = with_agent(
+            json!({"generation_id":generation,"packages":subset(consumer,packages)}),
+            agent_id,
+        );
+        if let Some(card) = card.filter(|card| card.modules.contains(&consumer.module)) {
+            params["card_id"] = json!(card.id);
+        }
+        let reply = call(consumer, "catalog_consumer.prefetch", params, deadline).await?;
         if reply["ready"] != true {
             if let Some(refusals) = reply.get("refusals").and_then(|r| r.as_array()) {
                 return Err(refused(&consumer.module, Value::Array(refusals.clone())));

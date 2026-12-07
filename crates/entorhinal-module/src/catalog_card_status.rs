@@ -6,14 +6,13 @@ use crate::{encode_result, HandlerError, ProjectsHandler};
 
 pub(super) const METHOD: &str = "catalog.card_status";
 
-pub(super) fn admit(principal: Option<&Principal>) -> Result<(), HandlerError> {
-    if matches!(principal, Some(Principal::Reserved { module_id }) if matches!(module_id.as_str(), "basal" | "prefrontal"))
-    {
-        return Ok(());
+pub(super) fn admit(principal: Option<&Principal>) -> Result<&str, HandlerError> {
+    if let Some(Principal::Reserved { module_id }) = principal {
+        return Ok(module_id);
     }
     Err(HandlerError::new(
         "caller_forbidden",
-        "catalog.card_status requires reserved:basal or reserved:prefrontal",
+        "catalog.card_status requires a reserved module",
     ))
 }
 
@@ -29,13 +28,22 @@ impl ProjectsHandler {
         params: Value,
         principal: Option<&Principal>,
     ) -> Result<Vec<u8>, HandlerError> {
+        let module_id = admit(principal)?;
         let Request { card_id } = serde_json::from_value(params).map_err(crate::invalid_params)?;
         let Some(card) = self.with_store(|store| store.catalog_install_card(&card_id))? else {
             return encode_result(json!({"state":"unknown"}));
         };
+        if !matches!(module_id, "basal" | "prefrontal")
+            && !card.facts.contains_key(module_id)
+            && !card
+                .picks
+                .as_ref()
+                .is_some_and(|(module, _)| module == module_id)
+        {
+            return encode_result(json!({"state":"unknown"}));
+        }
         let picks_digest = card.picks.as_ref().and_then(|(module, picks)| {
-            matches!(principal, Some(Principal::Reserved { module_id }) if module_id == module && module_id != "basal")
-                .then_some(&picks.picks_digest)
+            (module_id == module && module_id != "basal").then_some(&picks.picks_digest)
         });
         let mut selections = None;
         let (state, answered_at) = match &card.settlement {
