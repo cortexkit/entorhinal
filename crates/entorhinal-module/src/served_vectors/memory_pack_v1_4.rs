@@ -48,6 +48,99 @@ async fn set_pack(f: &Fixture, name: &str) -> Value {
 }
 
 #[tokio::test]
+async fn memory_context_v1_project_pack_for_agentless_project() {
+    let mut f = Fixture::new("context-project-pack").await;
+    let root = crate::tests::canonical_test_path(&f.dir).join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    f.handler.seed_project(
+        json!({"projectId":PROJECT,"name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
+        "reserved:prefrontal",
+    ).unwrap();
+    let (record, reply) = f.record("context.project", json!({"folder":root})).await;
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({"project_id":PROJECT,"state":"unset"})
+    );
+    publish_project_pack("context-project-pack-unset.json", record, &root);
+
+    let (_fake, store, pack, base) = serve_certified(&mut f).await;
+    assert_eq!(set_pack(&f, SWE).await["pack"], pack);
+    let (record, reply) = f.record("context.project", json!({"folder":root})).await;
+    let mut pack = pack;
+    pack["publisher"] = certified();
+    let mut base = base;
+    base["publisher"] = certified();
+    base["role"] = json!("base");
+    base["local"] = json!(true);
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({
+            "project_id":PROJECT,"state":"set","pack":pack,"local":true,
+            "dependencies":[base],"status":{"state":"available","blocked":false},
+        })
+    );
+    publish_project_pack("context-project-pack-set-certified.json", record, &root);
+
+    let (fake, pack) = example::registry().await;
+    example::connect(&mut f.handler, &fake);
+    let set = f
+        .success(
+            DIRECT,
+            SET,
+            json!({
+                "project_id":PROJECT,"name":example::PACK,"request_key":"set-third-party-pack",
+            }),
+        )
+        .await;
+    assert_eq!(set["pack"], pack);
+    let (record, reply) = f.record("context.project", json!({"folder":root})).await;
+    let mut pack = pack;
+    pack["publisher"] = json!({"scope":"@example"});
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({
+            "project_id":PROJECT,"state":"set","pack":pack,"local":true,
+            "dependencies":[],"status":{"state":"available","blocked":false},
+        })
+    );
+    publish_project_pack("context-project-pack-set-third-party.json", record, &root);
+
+    std::fs::remove_file(
+        store
+            .store_folder()
+            .join("catalog/blobs")
+            .join(pack["archive_sha256"].as_str().unwrap()),
+    )
+    .unwrap();
+    rusqlite::Connection::open(f.dir.join("store.db"))
+        .unwrap()
+        .execute(
+            "UPDATE catalog_status SET canonical=?1 WHERE name=?2 AND version='1.0.0'",
+            [
+                json!({"state":"tombstoned"}).to_string(),
+                example::PACK.into(),
+            ],
+        )
+        .unwrap();
+    let blocked = f
+        .success(READER, "context.project", json!({"folder":root}))
+        .await;
+    assert_eq!(blocked["project_pack"]["local"], false);
+    assert_eq!(
+        blocked["project_pack"]["status"],
+        json!({"state":"tombstoned","blocked":true})
+    );
+}
+
+fn publish_project_pack(name: &str, record: String, root: &Path) {
+    let stable = record.replace(
+        &json_string_contents(&root.to_string_lossy()),
+        "/fixture/project",
+    );
+    published_file("memory-context-v1", name, vec![stable]);
+}
+
+#[tokio::test]
 async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
     let mut f = fixture("project-pack-certified-closure").await;
     let (_fake, store, pack, base) = serve_certified(&mut f).await;

@@ -6400,7 +6400,7 @@ async fn memory_context_v1_records_match_published_files() {
         .await;
     assert_eq!(no_doc["result"]["document"], Value::Null);
     assert_eq!(no_doc["result"]["domain"], "@example/software");
-    records.push(record);
+    records.push(before_project_pack(record, &no_doc));
     for (revision, document) in [(0, "Initial policy\n"), (1, "Accepted policy\n")] {
         fixture.success(DIRECT,"workspace.set_document",json!({"workspace_id":"served-workspace","expected_revision":revision,"charter":"Build carefully.\n","document":document,"request_key":format!("context-doc-{revision}")})).await;
     }
@@ -6415,8 +6415,9 @@ async fn memory_context_v1_records_match_published_files() {
         if folder == &missing {
             assert_eq!(reply["result"]["project_id"], Value::Null);
             assert_eq!(reply["result"]["via"], "implicit");
+            assert!(reply["result"].get("project_pack").is_none());
         }
-        records.push(record);
+        records.push(before_project_pack(record, &reply));
     }
     // Map each folder to a fixed path, as the project-resolve samples do, so the
     // published bytes don't depend on this OS's path separator.
@@ -6512,6 +6513,14 @@ async fn memory_context_v1_records_match_published_files() {
         records.push(record);
     }
     published_file("memory-context-v1", "workspace-document.json", records);
+}
+
+// Keep checking the exact legacy fields without rewriting the published sample.
+fn before_project_pack(record: String, reply: &Value) -> String {
+    match reply["result"].get("project_pack") {
+        Some(pack) => record.replacen(&format!("\"project_pack\":{pack},"), "", 1),
+        None => record,
+    }
 }
 
 #[tokio::test]
@@ -6912,10 +6921,19 @@ impl crate::catalog_consumer::ConsumerDiscovery for CatalogConsumerVectorDiscove
 }
 
 fn catalog_consumer_vector_discovery(check_reply: Value) -> CatalogConsumerVectorDiscovery {
-    let consumers = [
-        ("fake-flow-consumer", crate::catalog_consumer::FLOW),
-        ("fake-skill-consumer", crate::catalog_consumer::SKILL),
-    ];
+    catalog_consumer_vector_discovery_for(
+        &[
+            ("fake-flow-consumer", crate::catalog_consumer::FLOW),
+            ("fake-skill-consumer", crate::catalog_consumer::SKILL),
+        ],
+        check_reply,
+    )
+}
+
+fn catalog_consumer_vector_discovery_for(
+    consumers: &[(&str, &'static str)],
+    check_reply: Value,
+) -> CatalogConsumerVectorDiscovery {
     let routes = consumers
         .iter()
         .map(|(module, capability)| {
@@ -6945,6 +6963,97 @@ fn catalog_consumer_vector_discovery(check_reply: Value) -> CatalogConsumerVecto
             .collect(),
     );
     CatalogConsumerVectorDiscovery { snapshot, routes }
+}
+
+#[tokio::test]
+async fn catalog_consumer_v1_memory_dependencies_match_published_files() {
+    use crate::catalog_consumer;
+    use entorhinal_catalog::{record::MemoryRole, Kind};
+    use entorhinal_core::catalog_agent::{CatalogPin, PreparedPackage};
+
+    let packages = [
+        (
+            "@example/project-memory",
+            MemoryRole::Project,
+            true,
+            ["11", "22", "33"],
+        ),
+        (
+            "@example/base-memory",
+            MemoryRole::Base,
+            false,
+            ["44", "55", "33"],
+        ),
+    ]
+    .map(
+        |(name, role, root, [manifest, archive, publisher])| PreparedPackage {
+            pin: CatalogPin {
+                name: name.into(),
+                version: "1.0.0".into(),
+                kind: Kind::MemoryProfile,
+                role: Some(role),
+                manifest_sha256: manifest.repeat(32),
+                archive_sha256: archive.repeat(32),
+                publisher_fingerprint: publisher.repeat(32),
+                root,
+                range: root.then(|| "^1.0.0".into()),
+            },
+            trust: "trusted".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        },
+    );
+    let accepted = json!({"ok":true,"card_section":"Review the project memory pack and its base."});
+    let discovery = catalog_consumer_vector_discovery_for(
+        &[("fake-memory-consumer", catalog_consumer::MEMORY_PROFILE)],
+        accepted.clone(),
+    );
+    let consumers = catalog_consumer::discover(&discovery, &packages)
+        .await
+        .unwrap();
+    let checks = catalog_consumer::check(
+        &consumers,
+        "plan:catalog-consumer-v1-memory",
+        None,
+        &packages,
+    )
+    .await
+    .unwrap();
+    catalog_consumer::prefetch(
+        &discovery,
+        "generation:catalog-consumer-v1-memory",
+        None,
+        &packages,
+        &checks,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    for (name, method, reply) in [
+        (
+            "check-memory-dependency.json",
+            "catalog_consumer.check",
+            accepted,
+        ),
+        (
+            "prefetch-memory-dependency.json",
+            "catalog_consumer.prefetch",
+            json!({"ready":true}),
+        ),
+    ] {
+        let requests = catalog_consumer_vector_requests(&discovery, method);
+        assert_eq!(requests.len(), 1);
+        let received = requests[0]["params"]["packages"].as_array().unwrap();
+        assert_eq!(received.len(), 2);
+        assert_eq!(received[0]["name"], "@example/project-memory");
+        assert_eq!(received[0]["root"], true);
+        assert_eq!(received[1]["name"], "@example/base-memory");
+        assert_eq!(received[1]["kind"], "memory-profile");
+        assert_eq!(received[1]["role"], "base");
+        assert_eq!(received[1]["root"], false);
+        publish_catalog_consumer_vector(name, json!({"accepted_reply":reply,"requests":requests}));
+    }
 }
 
 fn catalog_consumer_vector_requests(

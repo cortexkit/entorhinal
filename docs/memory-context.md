@@ -116,6 +116,8 @@ root-record mode and worktree discovery. Its reply contains:
 - `members_digest`: SHA-256 of workspace member project ids sorted in binary
   order and joined by LF, with no trailing LF (hash of empty bytes for no members);
   this uses shared `project_workspace`, not machine-local `workspace_member`;
+- `project_pack`: the resolved project's pack record, including for projects
+  with no agent. Unregistered folders omit it.
 - `stamp`: `{incarnation, generation, logPosition}`. Generation is this machine's
   journal sequence, logPosition its applied shared-log position (0 when disabled).
 
@@ -141,12 +143,14 @@ polling this reply to catch a mid-session revocation should act on `blocked`
 rather than re-derive it from `state`.
 
 A memory-profile pin includes `role` (`project`, `agent` or `base`) when stored.
-For project heads and hirees, `context.session` also returns `project_pack` with
-`project_id` and `state` (`unset` or `set`). A set record includes `pack` (name,
-version, manifest and archive SHA-256, and publisher fingerprint), `local`
+For project heads and hirees, `context.session` returns the same `project_pack`
+shape as `context.project`: `project_id` and `state` (`unset` or `set`). A set
+record includes `pack` (name, version, manifest and archive SHA-256, and publisher fingerprint), `local`
 (whether the verified archive is held on this computer), and `status` (as on
-pins). A set record's `dependencies` lists the full resolved `requires.packages`
-closure, excluding the pack itself. Each dependency includes the same identity
+pins). A missing or invalid local archive sets `local: false` without clearing
+the selection; `status.blocked` is independent of locality. Archive checks run
+after the read transaction. A set record's `dependencies` lists the full resolved
+`requires.packages` closure, excluding the pack itself. Each dependency includes the same identity
 fields as `pack`, its own `local`, and `role` when it is a memory profile. `[]`
 means the resolved pack has no dependencies; an absent `dependencies` means
 the closure has not been resolved on this computer yet. Every computer resolves

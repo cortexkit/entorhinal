@@ -13,7 +13,7 @@ use entorhinal_catalog::sha256_hex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-struct SessionPack {
+struct LocalPack {
     identity: PackIdentity,
     dependencies: Option<Vec<Dependency>>,
 }
@@ -29,9 +29,11 @@ impl RegistryStore {
         // Read the folder's checkout facts from disk before the snapshot, as
         // `resolve` does, so no reader waits on the filesystem.
         let (path, mut checkouts) = self.resolve_path(folder, None)?;
-        self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
+        let (mut reply, pack) = self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
             self.context_project_in(conn, &path, checkouts, incarnation)
-        })
+        })?;
+        self.add_pack_locality(&mut reply, pack);
+        Ok(reply)
     }
     fn context_project_in(
         &self,
@@ -39,7 +41,7 @@ impl RegistryStore {
         path: &crate::ResolvePath,
         checkouts: &crate::binding::Checkouts,
         incarnation: &str,
-    ) -> Result<Value, RegistryError> {
+    ) -> Result<(Value, Option<LocalPack>), RegistryError> {
         let resolved = self.resolve_in(conn, path, None, checkouts)?;
         #[cfg(test)]
         checkpoint();
@@ -57,9 +59,9 @@ impl RegistryStore {
             let ids = conn.prepare("SELECT project_id FROM project_workspace WHERE workspace_id=?1 ORDER BY project_id COLLATE BINARY")?.query_map([w],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok::<_,rusqlite::Error>(sha256_hex(ids.join("\n")))
         }).transpose()?;
-        Ok(
-            json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"document":document,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?}),
-        )
+        let mut reply = json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"document":document,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?});
+        let pack = add_project_pack(conn, &mut reply, project_id.map(String::as_str))?;
+        Ok((reply, pack))
     }
     pub fn context_session(
         &self,
@@ -68,6 +70,11 @@ impl RegistryStore {
     ) -> Result<Value, RegistryError> {
         let (mut reply, pack) =
             self.read(|conn| Ok(self.context_session_in(conn, agent_id, incarnation)))??;
+        self.add_pack_locality(&mut reply, pack);
+        Ok(reply)
+    }
+
+    fn add_pack_locality(&self, reply: &mut Value, pack: Option<LocalPack>) {
         // The identity and status come from one snapshot. Checking the archive
         // must not hold the read connection while the filesystem responds.
         if let Some(pack) = pack {
@@ -80,14 +87,13 @@ impl RegistryStore {
                 }
             }
         }
-        Ok(reply)
     }
     fn context_session_in(
         &self,
         conn: &Connection,
         id: &str,
         incarnation: &str,
-    ) -> Result<(Value, Option<SessionPack>), RegistryError> {
+    ) -> Result<(Value, Option<LocalPack>), RegistryError> {
         let whereabouts = agent_where_in(conn, id, self.is_foreign())?;
         #[cfg(test)]
         checkpoint();
@@ -126,47 +132,54 @@ impl RegistryStore {
         let project_id = agent::load_row(conn, id)?
             .filter(|row| matches!(row.role.as_str(), "head" | "hiree"))
             .and_then(|row| row.project_id);
-        let mut local = None;
-        if let Some(project_id) = project_id {
-            reply["project_pack"] = match project_pack::read(conn, &project_id)? {
-                None => json!({"project_id":project_id,"state":"unset"}),
-                Some(identity) => {
-                    let mut pack = json!(identity);
-                    pack["publisher"] = json!(publisher(conn, &identity, "memory-profile")?);
-                    let mut entry = json!({
-                        "project_id":project_id,"state":"set","pack":pack,
-                        "status":package_status(conn, &identity.name, &identity.version)?,
-                    });
-                    let dependencies = project_pack::read_dependencies(conn, &identity)?;
-                    if let Some(dependencies) = &dependencies {
-                        let rows = dependencies
-                            .iter()
-                            .map(|dependency| {
-                                let mut row = json!(dependency.identity);
-                                let kind = json!(dependency.kind);
-                                row["publisher"] = json!(publisher(
-                                    conn,
-                                    &dependency.identity,
-                                    kind.as_str().expect("kind serializes as string")
-                                )?);
-                                if let Some(role) = dependency.role {
-                                    row["role"] = json!(role);
-                                }
-                                Ok(row)
-                            })
-                            .collect::<rusqlite::Result<Vec<_>>>()?;
-                        entry["dependencies"] = json!(rows);
-                    }
-                    local = Some(SessionPack {
-                        identity,
-                        dependencies,
-                    });
-                    entry
-                }
-            };
-        }
-        Ok((reply, local))
+        let pack = add_project_pack(conn, &mut reply, project_id.as_deref())?;
+        Ok((reply, pack))
     }
+}
+
+fn add_project_pack(
+    conn: &Connection,
+    reply: &mut Value,
+    project_id: Option<&str>,
+) -> Result<Option<LocalPack>, RegistryError> {
+    let Some(project_id) = project_id else {
+        return Ok(None);
+    };
+    let Some(identity) = project_pack::read(conn, project_id)? else {
+        reply["project_pack"] = json!({"project_id":project_id,"state":"unset"});
+        return Ok(None);
+    };
+    let mut pack = json!(identity);
+    pack["publisher"] = json!(publisher(conn, &identity, "memory-profile")?);
+    let mut entry = json!({
+        "project_id":project_id,"state":"set","pack":pack,
+        "status":package_status(conn, &identity.name, &identity.version)?,
+    });
+    let dependencies = project_pack::read_dependencies(conn, &identity)?;
+    if let Some(dependencies) = &dependencies {
+        let rows = dependencies
+            .iter()
+            .map(|dependency| {
+                let mut row = json!(dependency.identity);
+                let kind = json!(dependency.kind);
+                row["publisher"] = json!(publisher(
+                    conn,
+                    &dependency.identity,
+                    kind.as_str().expect("kind serializes as string")
+                )?);
+                if let Some(role) = dependency.role {
+                    row["role"] = json!(role);
+                }
+                Ok(row)
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        entry["dependencies"] = json!(rows);
+    }
+    reply["project_pack"] = entry;
+    Ok(Some(LocalPack {
+        identity,
+        dependencies,
+    }))
 }
 
 pub(crate) fn package_status(

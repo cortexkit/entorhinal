@@ -672,8 +672,12 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   archive tombstone refusal, and chunk format apply; `offset` defaults to `0` and
   `length` defaults to `1,048,576`. The archive must already be in the verified
   blob store, but no plan or pin is required, so consumers can read it during
-  `catalog_consumer.check`. The member must be listed in its embedded `ck.json`
-  inventory and match the listed SHA-256. An absent archive is `blob_not_found`;
+  `catalog_consumer.check`. Files other than `ck.json` must be listed in the
+  embedded manifest inventory and match the listed SHA-256. `path: "ck.json"`
+  serves the embedded manifest unless a local pin or prepared package for the
+  archive records a different `manifest_sha256` (`blob_corrupt`). Consumers must
+  also hash the returned manifest against the `manifest_sha256` provided in
+  `check` or `prefetch`. An absent archive is `blob_not_found`;
   an unlisted path is `member_not_found` with `detail.field: "path"`; a corrupted
   archive or mismatched member is `blob_corrupt`.
 - `catalog_consumer.prefetch {generation_id, packages, agent_id?}` returns `{ready:true}` only
@@ -683,8 +687,10 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   install retries prefetch without another card or pin write.
 
 Both consumer calls carry the plan or generation's `agent_id` for an agent
-target. Computer-wide calls omit the field. The [v1.1 served samples](../test-vectors/catalog-consumer-v1/)
-include both request shapes.
+target. Computer-wide calls omit the field. Consumers must accept and ignore
+unknown members in `check` and `prefetch` params: Entorhinal may add optional
+members, as it did with `agent_id`. The [served samples](../test-vectors/catalog-consumer-v1/)
+include both request shapes and memory base dependencies with `root: false`.
 
 The composite consent card is the one approval request the operator sees for an
 install. It combines every participating consumer's card section into a single

@@ -7,8 +7,13 @@ Each scratch filesystem path is explicitly mapped to a fixed `/fixture/...`
 spelling, including its suffix, so platform separators cannot leak into samples.
 Registered roots use canonical paths (including macOS's `/private/var` spelling).
 
-- `context-project.json`: registered domain before a document, with revision 2,
-  agentless/unplaced project, unregistered folder, and a Git worktree.
+- `context-project.json`: historical replies before `project_pack` was added,
+  showing a registered domain before a document and with revision 2, an
+  agentless/unplaced project, an unregistered folder, and a Git worktree.
+- `context-project-pack-unset.json`: a registered project with no agent and no
+  selected pack. `context-project-pack-set-certified.json` shows that project's
+  certified pack and base dependency; `context-project-pack-set-third-party.json`
+  shows a third-party pack with an empty dependency list.
 - `context-session.json`: live agents with and without a memory-profile pin, then
   the same pin after the registry revokes that version (`status` populated).
   The pin includes the v1.4 `publisher` scope; this publisher has no held
@@ -47,10 +52,11 @@ unlike the standalone module read, it does not add `moving.waiting_ms`.
 Regenerate from the repository root:
 
 ```
-ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors::memory_context_v1
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- memory_context_v1
 ```
 
-`SHA256SUMS` records the checksums of the four JSON files and this README;
+`SHA256SUMS` records the checksums of the JSON files and this README;
 recompute it after regeneration so consumers can verify their copies.
-Without that environment variable, the test compares exact served bytes against
-the committed files. Existing resolve/enumerate vectors remain unchanged.
+Without that environment variable, the tests compare exact served bytes against
+the committed files (omitting the new member when comparing historical project
+replies). Existing resolve/enumerate vectors remain unchanged.

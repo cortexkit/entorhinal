@@ -46,7 +46,17 @@ impl ProjectsHandler {
                     error
                 }
             })?;
-            encode_result(range.encode(verified_member(&archive, &p.path)?)?)
+            let bytes = verified_member(&archive, &p.path)?;
+            if p.path == "ck.json"
+                && store.catalog_manifest_mismatch(&p.archive_sha256, &sha256_hex(bytes))?
+            {
+                return Err(CatalogError::new(
+                    "blob_corrupt",
+                    "archive manifest does not match the recorded digest",
+                )
+                .into());
+            }
+            encode_result(range.encode(bytes)?)
         })
         .await
     }
@@ -58,10 +68,17 @@ fn verified_member<'a>(archive: &'a [u8], path: &str) -> Result<&'a [u8], Handle
     // Package verification authenticates the embedded manifest before storing
     // the archive. Its digest binds those same bytes during consumer checks,
     // even before the plan records which packages it will install.
-    let manifest = members
+    let (manifest_bytes, manifest) = members
         .get("ck.json")
-        .and_then(|bytes| record::parse_manifest(bytes).ok())
+        .and_then(|&bytes| {
+            record::parse_manifest(bytes)
+                .ok()
+                .map(|manifest| (bytes, manifest))
+        })
         .ok_or_else(|| CatalogError::new("blob_corrupt", "stored package manifest is invalid"))?;
+    if path == "ck.json" {
+        return Ok(manifest_bytes);
+    }
     let entry = manifest
         .files
         .iter()
