@@ -604,7 +604,7 @@ async fn hub_move_served_vectors_and_monotonic_hold() {
     }
 }
 
-fn seed_agent(
+pub(crate) fn seed_agent(
     source: &Connection,
     id: &str,
     name: &str,

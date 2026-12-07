@@ -183,7 +183,6 @@ fn reproduce_readme() {
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
-    let mut skipped = 0;
     for line in text
         .lines()
         .filter(|l| l.starts_with("| ") && l.contains(".json |"))
@@ -191,27 +190,30 @@ fn reproduce_readme() {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
             let path = dir().join(cols[1]);
-            if cols[1] == "card-proof.json" && !path.exists() {
-                skipped += 1;
-                continue;
-            }
+            let expected = if cols[1] == "card-proof.json" {
+                // The upstream README predates the card proof revision that
+                // pins Basal's integer version. SOURCE.txt names the newer tag.
+                "94f2034b45fb2adf7c33f59390e439ce1ff836218e8e38ba661430a653527cc3"
+            } else {
+                cols[2].trim_matches('`')
+            };
             assert_eq!(
                 c::sha256_hex(fs::read(path).unwrap()),
-                cols[2].trim_matches('`'),
+                expected,
                 "{}",
                 cols[1]
             );
             checked += 1;
         }
     }
-    assert_eq!(checked + skipped, 14);
+    assert_eq!(checked, 14);
 }
 #[test]
 fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "bd68dcc58f390c330d733af65814f714894fe53a7abb58874f8fef79e03e3909"
+        "617f08a80cadcef6652955a63afe63832b4421f0ede77f2b97c3a6f2810bc4cf"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -220,6 +222,7 @@ fn reproduce_source() {
     assert!(text.contains("6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268"));
     assert!(text.contains("ck-catalog-v1-persona-v2"));
     assert!(text.contains("06cdaff97893207e28a6ad196e74020b70524a8a"));
+    assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
 }

@@ -581,6 +581,8 @@ limit on replay; the safety guard and tool-naming warning also cover that path.
 
 Catalog plans and generations are complete, internally related records (package
 closures, checks, moves and consent previews). They are not split across pages.
+Plan replies carry `module_id`, `kinds` and `card_section_bytes` for each check;
+only the consent card for the person shows the full consumer sections.
 If `catalog_plan` or `catalog_generation` refuses `tool_result_too_large`, prepare
 a smaller package dependency set with fewer packages, checks or moves.
 
@@ -591,6 +593,7 @@ a smaller package dependency set with fewer packages, checks or moves.
 | `agent.audit_list {since_ms?, limit?, cursor?}` | query | Direct, `reserved:callosum` | Page the local audit of agent tool writes. |
 | `catalog.agent_generation {agent_id}` | query | `reserved:prefrontal` only | Read the agent's active or degraded package generation and any newer ready ones, with exact pin digests, from local state. A generation is one installed set of the agent's pinned packages, where a pin fixes a package's exact version and digests. `ready` generations wait for core to activate them, `active` is the set in use, and `degraded` is an active set that hit an error such as a revoked pin. Optional `pinned_status` lists non-available pins; a degradation error identifies the revoked skill by name, version and reason. |
 | `catalog.ack_activation {agent_id, generation_id}` | mutate | `reserved:prefrontal` only | Idempotently activate a ready generation after core renders it. `activation_blocked` names a revoked/tombstoned pin; withdrawn pins remain usable. No network or consumer discovery. |
+| `catalog.card_status {card_id}` | query | `reserved:basal` only | Read a local install card's state, subject and per-consumer facts. Approved and declined replies include the answer time; an unknown or foreign card id returns only `state: "unknown"`. |
 
 Refusals: `permissions_operator_required`, `audit_operator_required`,
 `direct_caller_required`, `caller_forbidden`. These permission and catalog reads

@@ -1,10 +1,11 @@
-# Catalog generation v1 served vectors
+# Catalog generation v1.1 served vectors
 
-`records.json` contains ten sequential examples produced by the real
+`records.json` contains eleven sequential examples produced by the real
 `ProjectsHandler::handle_served_request`; blob reads use a daemon-stamped caller
 (`phone`) declared as a skill catalog consumer, while generation operations are
 admitted as `reserved:prefrontal` without a flow scope. `SHA256SUMS` covers
-this README and `records.json`.
+this README and both sample files. The v1.1 `install-provenance.json` adds two
+generation reads after real agent installs; the original samples are unchanged.
 
 Each record has exactly:
 
@@ -82,6 +83,12 @@ active/degraded generation; `ready` is always an array of newer ready generation
 A successful ack returns `{generation}` instead. No reply contains an incarnation,
 module registry generation counter, or additional reason field.
 
+In `catalog.agent_generation` only, a generation with recorded origin has a
+top-level `installed_by` (`agent_request`, `grant` or `person`); a local install
+card approval also supplies its top-level `card_id`. Dependencies have neither
+field. `install-provenance.json` shows an agent request with a card and a
+standing grant without one. The original cases have no recorded install origin.
+
 The fixture fixes agent id `agent_0000000000000002`, ids
 `generation:available` / `generation:blocked` and their `plan:`-prefixed plan ids,
 clock 700 ms, and handler incarnation `0123456789abcdef`. It verifies the test
@@ -93,12 +100,13 @@ cover authenticating signed feeds or plan preparation (resolving and checking an
 install request); separate HTTP tests exercise those.
 
 To regenerate the vectors after an intended change, run these from the repository
-root. The first command rewrites `records.json` from the real handler; the second
-recomputes `SHA256SUMS` over this README and `records.json`:
+root. The two tests write the respective samples from the real handlers; the last
+command recomputes `SHA256SUMS` over this README and both sample files:
 
 ```
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked catalog_generation_v1_records_match_published_files
-(cd test-vectors/catalog-generation-v1 && shasum -a 256 README.md records.json > SHA256SUMS)
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_card_proof_served_vectors_match_published_files
+(cd test-vectors/catalog-generation-v1 && shasum -a 256 README.md records.json install-provenance.json > SHA256SUMS)
 ```
 
 Without `ENTO_WRITE_SERVED_VECTORS=1`, the same test compares all published bytes
