@@ -18,6 +18,20 @@ mod watch_credentials;
 
 const PREFIX: &str = "ckdel.0123456789abcdef0123456789abcdef.entorhinal";
 
+async fn admin_context(port: u16) -> jetstream::Context {
+    let timeout = Duration::from_secs(30);
+    // JetStream API calls such as bucket deletion use the client's request
+    // timeout; publish acknowledgments use the context's separate timeout.
+    let client = async_nats::ConnectOptions::new()
+        .request_timeout(Some(timeout))
+        .connect(format!("127.0.0.1:{port}"))
+        .await
+        .unwrap();
+    jetstream::ContextBuilder::new()
+        .timeout(timeout)
+        .build(client)
+}
+
 #[tokio::test]
 async fn hub_health_stays_ok_when_hub_is_not_set_up() {
     // The bus SDK keys its credential cache by module ID.
@@ -68,6 +82,54 @@ async fn nats_rig_waits_for_completion_beyond_twelve_seconds() {
 }
 
 #[tokio::test]
+async fn nats_rig_admin_has_a_longer_bucket_delete_timeout() {
+    use std::error::Error as _;
+
+    use jetstream::context::{
+        DeleteStreamError, DeleteStreamErrorKind, KeyValueErrorKind, RequestError, RequestErrorKind,
+    };
+
+    if Command::new("nats-server").arg("-v").output().is_err() {
+        eprintln!("nats-server not installed; skipping live admin request timeout");
+        return;
+    }
+    let mut rig = Rig::new();
+    let ports = rig.start("admin-timeout", "", false).await;
+    let client = async_nats::ConnectOptions::new()
+        .request_timeout(Some(Duration::from_millis(1)))
+        .connect(format!("127.0.0.1:{}", ports.client))
+        .await
+        .unwrap();
+    // Keep a subscriber that never replies so the server does not return NoResponders.
+    let _silent_responder = client
+        .subscribe("$JS.API.STREAM.DELETE.KV_timeout")
+        .await
+        .unwrap();
+    client.flush().await.unwrap();
+    let error = jetstream::new(client)
+        .delete_key_value("timeout")
+        .await
+        .err()
+        .expect("bucket deletion succeeded without a reply");
+    assert_eq!(error.kind(), KeyValueErrorKind::JetStream);
+    let error = error
+        .source()
+        .unwrap()
+        .downcast_ref::<DeleteStreamError>()
+        .unwrap();
+    assert_eq!(error.kind(), DeleteStreamErrorKind::Request);
+    let error = error
+        .source()
+        .unwrap()
+        .downcast_ref::<RequestError>()
+        .unwrap();
+    assert_eq!(error.kind(), RequestErrorKind::TimedOut);
+
+    let admin = admin_context(ports.client).await;
+    assert_eq!(admin.client().timeout(), Some(Duration::from_secs(30)));
+}
+
+#[tokio::test]
 async fn liveness_bus_ignores_foreign_bucket_traffic_and_keeps_reading() {
     if Command::new("nats-server").arg("-v").output().is_err() {
         eprintln!("nats-server not installed; skipping live liveness watch");
@@ -83,11 +145,7 @@ async fn liveness_bus_ignores_foreign_bucket_traffic_and_keeps_reading() {
         .await;
     let box_id = "0123456789abcdef0123456789abcdef";
     let (_issuer, connector) = watch_credentials::start(&rig.dir, ports.client, box_id).await;
-    let admin = jetstream::new(
-        async_nats::connect(format!("127.0.0.1:{}", ports.client))
-            .await
-            .unwrap(),
-    );
+    let admin = admin_context(ports.client).await;
     let name = cortexkit_bus_naming::AccountNames::derive(&format!("box_{box_id}"))
         .unwrap()
         .module_bucket_name(crate::WRITER_MODULE, "session-liveness")
@@ -447,10 +505,7 @@ async fn hub_transport_live_leaf_outage_resumes_and_never_queues_unsent_write() 
         )
         .await;
 
-    let admin = async_nats::connect(format!("127.0.0.1:{}", hub_ports.client))
-        .await
-        .unwrap();
-    let admin = jetstream::new(admin);
+    let admin = admin_context(hub_ports.client).await;
     let kv = admin
         .create_key_value(kv::Config {
             bucket: BUCKET.into(),

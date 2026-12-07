@@ -627,11 +627,7 @@ impl IdentityRig {
                 true,
             )
             .await;
-        let admin = jetstream::new(
-            async_nats::connect(format!("127.0.0.1:{}", hub_ports.client))
-                .await
-                .unwrap(),
-        );
+        let admin = admin_context(hub_ports.client).await;
         let stream = admin
             .create_stream(jetstream::stream::Config {
                 name: LOG_STREAM.into(),

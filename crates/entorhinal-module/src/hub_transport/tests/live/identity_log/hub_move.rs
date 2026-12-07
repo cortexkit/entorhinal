@@ -26,11 +26,7 @@ impl Replacement {
                 true,
             )
             .await;
-        let admin = jetstream::new(
-            async_nats::connect(format!("127.0.0.1:{}", ports.client))
-                .await
-                .unwrap(),
-        );
+        let admin = admin_context(ports.client).await;
         let stream = admin
             .create_stream(jetstream::stream::Config {
                 name: LOG_STREAM.into(),

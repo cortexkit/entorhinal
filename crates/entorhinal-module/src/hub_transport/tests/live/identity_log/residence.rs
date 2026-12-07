@@ -715,11 +715,7 @@ async fn hub_bucket_reset_fences_both_feeds_and_keeps_verified_reads_stale() {
     store.record_first_hub_id(&id).unwrap();
     handler.health.hub.movement.set_installed(Some(id.clone()));
     super::hub_move::observe_hub(&rig.b, "ab", 2);
-    let admin = jetstream::new(
-        async_nats::connect(format!("127.0.0.1:{}", rig.hub_port))
-            .await
-            .unwrap(),
-    );
+    let admin = admin_context(rig.hub_port).await;
     admin.delete_key_value(BUCKET).await.unwrap();
     let replacement = admin
         .create_key_value(kv::Config {
