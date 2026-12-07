@@ -59,8 +59,8 @@ and `blob_io`; malformed request fields are `invalid_params`. Consumers fetch
 `ck.json` by `manifest_sha256` and the archive by `archive_sha256`, then verify the
 bytes independently.
 
-Generation fields (shared by the `catalog_generation` agent tool and the
-`catalog.agent_generation` / `catalog.ack_activation` operations reserved to core):
+Generation fields (served by the `catalog.agent_generation` / `catalog.ack_activation`
+operations reserved to prefrontal):
 
 - `generation_id`, `agent_id`, `plan_id`: opaque local generation, owner and plan ids;
 - `state`: `installed`, `approved`, `ready`, `active`, or `degraded` (only the latter
