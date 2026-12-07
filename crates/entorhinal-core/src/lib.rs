@@ -452,6 +452,10 @@ const MIGRATIONS: [Migration; 41] = [
         version: 41,
         statements: catalog_install_target::V41_CATALOG_INSTALL_TARGET,
     },
+    Migration {
+        version: 42,
+        statements: project_pack::V42_PROJECT_PACK_RESOLUTION,
+    },
 ];
 
 /// Latest registry schema version in this build.

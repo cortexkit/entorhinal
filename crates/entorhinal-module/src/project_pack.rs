@@ -3,7 +3,7 @@ use super::{
     catalog_trust::CatalogTrust,
 };
 use super::{encode_result, invalid_params, HandlerError, ProjectsHandler};
-use entorhinal_catalog::{names, semver::Version};
+use entorhinal_catalog::{names, record::VerifiedPackage, semver::Version};
 use entorhinal_core::{
     project_pack::defaults::{no_default, DefaultPrecheck, DefaultRequest, DefaultTarget},
     project_pack::{PackIdentity, Precheck, Request},
@@ -64,33 +64,29 @@ impl ProjectsHandler {
         name: &str,
         version: Option<&str>,
     ) -> Result<PackIdentity, HandlerError> {
-        let mut trust = open_trust(
-            Arc::downgrade(&self.store),
-            &self.catalog_agent.sources,
-            &self.catalog_sql,
-            self.clock,
-            name,
-        )
-        .await?;
-        catalog_agent::refresh(&mut trust).await?;
-        if let Some(version) = version {
-            return fetch(&mut trust, name, version, None).await;
+        let resolver = self.pack_fetch();
+        let (trust, package) = resolver.requested(name, version).await?;
+        resolver.complete(trust, package).await
+    }
+
+    async fn fetch_preview_root(
+        &self,
+        name: &str,
+        version: Option<&str>,
+    ) -> Result<PackIdentity, HandlerError> {
+        // The preview fetches the root first. Reading parents for the optional
+        // memory count is subject to its own deadline.
+        let (_, (package, _)) = self.pack_fetch().requested(name, version).await?;
+        Ok(PackIdentity::from_verified(&package)?)
+    }
+
+    fn pack_fetch(&self) -> resolution::PackFetch<'_> {
+        resolution::PackFetch {
+            store: Arc::downgrade(&self.store),
+            sources: &self.catalog_agent.sources,
+            sql: &self.catalog_sql,
+            clock: self.clock,
         }
-        let mut blocked = None;
-        for (_, version) in version_order(&trust, name).await? {
-            match fetch(&mut trust, name, &version, None).await {
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "version_revoked" | "version_tombstoned"
-                    ) =>
-                {
-                    blocked.get_or_insert(error);
-                }
-                result => return result,
-            }
-        }
-        Err(blocked.unwrap_or_else(|| HandlerError::new("version_unknown", "no version served")))
     }
 
     pub(super) async fn precheck_default(
@@ -135,6 +131,31 @@ impl ProjectsHandler {
         }
         Err(no_default().into())
     }
+}
+
+async fn fetch_requested(
+    trust: &mut CatalogTrust,
+    name: &str,
+    version: Option<&str>,
+) -> Result<(VerifiedPackage, bool), HandlerError> {
+    if let Some(version) = version {
+        return fetch(trust, name, version, None).await;
+    }
+    let mut blocked = None;
+    for (_, version) in version_order(trust, name).await? {
+        match fetch(trust, name, &version, None).await {
+            Err(error)
+                if matches!(
+                    error.code.as_str(),
+                    "version_revoked" | "version_tombstoned"
+                ) =>
+            {
+                blocked.get_or_insert(error);
+            }
+            result => return result,
+        }
+    }
+    Err(blocked.unwrap_or_else(|| HandlerError::new("version_unknown", "no version served")))
 }
 
 fn default_resolution_error(error: HandlerError) -> HandlerError {
@@ -217,8 +238,8 @@ async fn fetch(
     name: &str,
     version: &str,
     expected: Option<&PackIdentity>,
-) -> Result<PackIdentity, HandlerError> {
-    let package = trust
+) -> Result<(VerifiedPackage, bool), HandlerError> {
+    trust
         .verify_project_pack(name, version, |package| {
             let identity = PackIdentity::from_verified(package).map_err(|error| {
                 let error = HandlerError::from(error);
@@ -240,8 +261,7 @@ async fn fetch(
         .map_err(|error| match error {
             NetworkError::Failed(error) => HandlerError::from(error),
             other => other.into(),
-        })?;
-    Ok(PackIdentity::from_verified(&package)?)
+        })
 }
 
 pub(super) async fn fetch_recorded(
@@ -251,14 +271,21 @@ pub(super) async fn fetch_recorded(
     clock: fn() -> i64,
     expected: &PackIdentity,
 ) -> Result<(), HandlerError> {
-    let mut trust = open_trust(store, sources, sql, clock, &expected.name).await?;
-    fetch(
+    let resolver = resolution::PackFetch {
+        store,
+        sources,
+        sql,
+        clock,
+    };
+    let mut trust = resolver.open(&expected.name).await?;
+    let package = fetch(
         &mut trust,
         &expected.name,
         &expected.version,
         Some(expected),
     )
     .await?;
+    resolver.complete(trust, package).await?;
     Ok(())
 }
 
@@ -268,3 +295,4 @@ pub(super) use seed::{admit_seed, PREVIEW_SEED, SEED};
 mod preview;
 mod preview_client;
 pub(super) use preview_client::PreviewTransport;
+mod resolution;

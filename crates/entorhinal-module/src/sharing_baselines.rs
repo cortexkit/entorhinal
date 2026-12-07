@@ -728,6 +728,14 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ],
         "{name}: project pack columns"
     );
+    // Resolution and certification are local evidence, not part of shared snapshots.
+    let local = ["project_pack_resolution", "project_pack_certification"];
+    let count = after_schema.len();
+    after_schema.retain(|item| !item[2].as_str().is_some_and(|table| local.contains(&table)));
+    assert_eq!(count - after_schema.len(), 4, "{name}: local pack schema");
+    for table in local {
+        assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
+    }
     // Defaults are machine-local and start empty when an old store opens.
     let count = after_schema.len();
     after_schema.retain(|item| item[2] != "catalog_defaults");

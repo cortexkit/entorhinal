@@ -145,7 +145,21 @@ For project heads and hirees, `context.session` also returns `project_pack` with
 `project_id` and `state` (`unset` or `set`). A set record includes `pack` (name,
 version, manifest and archive SHA-256, and publisher fingerprint), `local`
 (whether the verified archive is held on this computer), and `status` (as on
-pins). Agents without a project omit `project_pack` entirely. Samples are in
+pins). A set record's `dependencies` lists the full resolved `requires.packages`
+closure, excluding the pack itself. Each dependency includes the same identity
+fields as `pack`, its own `local`, and `role` when it is a memory profile. `[]`
+means the resolved pack has no dependencies; an absent `dependencies` means
+the closure has not been resolved on this computer yet. Every computer resolves
+the closure itself and may pick a different exact version within a declared
+range. The shared project-pack record is unchanged; background fetch resolves
+previously set or newly synced records on this computer.
+
+Each memory-profile or persona pin, `project_pack.pack`, and dependency carries
+`publisher: {scope, first_party?}`. `scope` comes from the package name;
+`first_party` is `true` only if Entorhinal holds CortexKit certification for
+the exact name, version, digests and publisher fingerprint, using the same
+evidence as `catalog.installed`. Otherwise `first_party` is absent, never false.
+Agents without a project omit `project_pack` entirely. Samples are in
 [`test-vectors/memory-pack-v1/`](../test-vectors/memory-pack-v1/).
 
 Served fixtures for consumers are in

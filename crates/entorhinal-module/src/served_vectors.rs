@@ -50,6 +50,8 @@ mod agent_retired_chats;
 #[path = "served_vectors/catalog_installed.rs"]
 mod catalog_installed;
 
+mod context_session_v1_4;
+
 const DIRECT: RouteKey = (901, 1);
 const CORE: RouteKey = (902, 1);
 const READER: RouteKey = (903, 1);
@@ -759,6 +761,17 @@ fn agent_identity_vector(directory: &str, name: &str) -> bool {
             "memory-context-v1",
             "context-project.json" | "context-session.json" | "context-session-populated.json"
         ) | (
+            "memory-pack-v1",
+            "agent-part-via-persona.json"
+                | "no-project.json"
+                | "project-pack-set-blocked.json"
+                | "project-pack-set-local.json"
+                | "project-pack-set-missing.json"
+                | "project-pack-unset.json"
+                | "project-pack-v1.4-certified.json"
+                | "project-pack-v1.4-third-party.json"
+                | "project-pack-v1.4-unresolved.json"
+        ) | (
             "agent-sessions-v1",
             "where.json"
                 | "where-hub.json"
@@ -967,7 +980,7 @@ fn assert_agent_identity_records(label: &str, records: &[Value]) {
             >(&label, record, &mut errors),
             "context.session" => check_agent_identity_record::<
                 aid::ContextSessionParams,
-                aid::ContextSessionReply,
+                context_session_v1_4::Reply,
             >(&label, record, &mut errors),
             "agent.resolve" => check_agent_identity_record::<
                 aid::AgentResolveParams,
@@ -1021,6 +1034,13 @@ fn agent_identity_published_records_roundtrip_exactly() {
         ("memory-context-v1", "context-session-populated.json"),
         ("memory-pack-v1", "agent-part-via-persona.json"),
         ("memory-pack-v1", "no-project.json"),
+        ("memory-pack-v1", "project-pack-set-blocked.json"),
+        ("memory-pack-v1", "project-pack-set-local.json"),
+        ("memory-pack-v1", "project-pack-set-missing.json"),
+        ("memory-pack-v1", "project-pack-unset.json"),
+        ("memory-pack-v1", "project-pack-v1.4-certified.json"),
+        ("memory-pack-v1", "project-pack-v1.4-third-party.json"),
+        ("memory-pack-v1", "project-pack-v1.4-unresolved.json"),
         ("memory-pack-v1", "project-pack-set-blocked.json"),
         ("memory-pack-v1", "project-pack-set-local.json"),
         ("memory-pack-v1", "project-pack-set-missing.json"),
@@ -6535,9 +6555,11 @@ async fn memory_pack_v1_records_match_published_files() {
         "project_id":"served-project","pack":pack,"set_at_ms":700,"set_by":"operator"}))
         .unwrap();
     let (record, reply) = fixture.record("context.session", head.clone()).await;
+    let mut context_pack = pack.clone();
+    context_pack["publisher"] = json!({"scope":"@example"});
     assert_eq!(
         reply["result"]["project_pack"],
-        json!({"project_id":"served-project","state":"set","pack":pack,"local":false,"status":null})
+        json!({"project_id":"served-project","state":"set","pack":context_pack,"local":false,"status":null})
     );
     published_file(
         "memory-pack-v1",
@@ -6554,7 +6576,7 @@ async fn memory_pack_v1_records_match_published_files() {
     let (record, reply) = fixture.record("context.session", head.clone()).await;
     assert_eq!(
         reply["result"]["project_pack"],
-        json!({"project_id":"served-project","state":"set","pack":pack,"local":true,"status":null})
+        json!({"project_id":"served-project","state":"set","pack":context_pack,"local":true,"status":null})
     );
     published_file(
         "memory-pack-v1",
@@ -6598,8 +6620,10 @@ async fn memory_pack_v1_records_match_published_files() {
     let pins = reply["result"]["pins"].as_array().unwrap();
     assert_eq!(pins.len(), 2);
     assert_eq!(pins[0]["role"], "agent");
+    assert_eq!(pins[0]["publisher"], json!({"scope":"@example"}));
     assert_eq!(pins[1]["kind"], "persona");
-    assert_eq!(reply["result"]["project_pack"]["pack"], pack);
+    assert_eq!(pins[1]["publisher"], json!({"scope":"@example"}));
+    assert_eq!(reply["result"]["project_pack"]["pack"], context_pack);
     published_file(
         "memory-pack-v1",
         "agent-part-via-persona.json",
@@ -6629,6 +6653,8 @@ async fn memory_pack_v1_records_match_published_files() {
     published_file("memory-pack-v1", "no-project.json", vec![record]);
 }
 
+mod memory_pack_v1_4;
+
 #[path = "project_pack_tests.rs"]
 pub(crate) mod project_pack_tests;
 
@@ -6653,6 +6679,9 @@ fn memory_pack_v1_checksums_match_published_files() {
         "project-pack-set-local.json",
         "project-pack-set-missing.json",
         "project-pack-unset.json",
+        "project-pack-v1.4-certified.json",
+        "project-pack-v1.4-third-party.json",
+        "project-pack-v1.4-unresolved.json",
         "seed-packs-reply.json",
         "set-default-pack-already-set.json",
         "set-default-pack-no-default.json",

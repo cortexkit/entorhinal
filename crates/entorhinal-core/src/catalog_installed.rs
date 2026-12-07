@@ -1,9 +1,9 @@
 //! Inventory of packages recorded in shared state, not of cached catalog blobs.
 
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::Serialize;
 
-use crate::{RegistryError, RegistryStore};
+use crate::{project_pack::PackIdentity, RegistryError, RegistryStore};
 
 #[derive(Debug, Serialize)]
 pub struct CatalogInstalled {
@@ -20,10 +20,60 @@ struct InstalledPackage {
 }
 
 #[derive(Debug, Serialize)]
-struct Publisher {
+pub(crate) struct Publisher {
     scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     first_party: Option<bool>,
+}
+
+impl Publisher {
+    fn new(name: &str, certified: bool) -> Self {
+        Self {
+            scope: name.split_once('/').map_or("", |(scope, _)| scope).into(),
+            first_party: certified.then_some(true),
+        }
+    }
+}
+
+// Agent generations and local project-pack verification both supply evidence
+// for an exact package, not all versions or contents signed by the same key.
+const CERTIFIED: &str = "certified(name, version, kind, manifest_sha256, archive_sha256,
+                                 publisher_fingerprint) AS (
+     SELECT json_extract(p.value, '$.name'), json_extract(p.value, '$.version'),
+            json_extract(p.value, '$.kind'), json_extract(p.value, '$.manifest_sha256'),
+            json_extract(p.value, '$.archive_sha256'), json_extract(f.value, '$.fingerprint')
+       FROM catalog_generation g, json_each(g.publisher_facts) f, json_each(g.closure) p
+      WHERE json_type(f.value, '$.first_party') = 'true'
+        AND json_extract(f.value, '$.name') = json_extract(p.value, '$.name')
+        AND json_extract(f.value, '$.fingerprint') = json_extract(p.value, '$.publisher_fingerprint')
+     UNION ALL
+     SELECT name, version, kind, manifest_sha256, archive_sha256, publisher_fingerprint
+       FROM project_pack_certification
+)";
+
+pub(crate) fn publisher(
+    conn: &Connection,
+    id: &PackIdentity,
+    kind: &str,
+) -> rusqlite::Result<Publisher> {
+    let certified = conn
+        .prepare_cached(&format!(
+            "WITH {CERTIFIED}
+         SELECT EXISTS(SELECT 1 FROM certified WHERE name=?1 AND version=?2 AND kind=?3
+                       AND manifest_sha256=?4 AND archive_sha256=?5 AND publisher_fingerprint=?6)"
+        ))?
+        .query_row(
+            params![
+                id.name,
+                id.version,
+                kind,
+                id.manifest_sha256,
+                id.archive_sha256,
+                id.publisher_fingerprint
+            ],
+            |r| r.get(0),
+        )?;
+    Ok(Publisher::new(&id.name, certified))
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -41,7 +91,7 @@ impl RegistryStore {
 fn read_installed(conn: &Connection) -> rusqlite::Result<CatalogInstalled> {
     // Project packs can only be recorded from project-role memory profiles.
     // A generation supplies publisher evidence, never evidence of installation.
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "WITH recorded(name, version, kind, manifest_sha256, archive_sha256,
                        publisher_fingerprint, agent_id, project_id) AS (
             SELECT p.name, p.version, p.kind, p.manifest_sha256, p.archive_sha256,
@@ -52,21 +102,12 @@ fn read_installed(conn: &Connection) -> rusqlite::Result<CatalogInstalled> {
             SELECT name, version, 'memory-profile', manifest_sha256, archive_sha256,
                    publisher_fingerprint, NULL, project_id
               FROM project_pack
-         ), certified(name, version, kind, manifest_sha256, archive_sha256,
-                       publisher_fingerprint) AS (
-            SELECT DISTINCT json_extract(p.value, '$.name'), json_extract(p.value, '$.version'),
-                   json_extract(p.value, '$.kind'), json_extract(p.value, '$.manifest_sha256'),
-                   json_extract(p.value, '$.archive_sha256'), json_extract(f.value, '$.fingerprint')
-              FROM catalog_generation g, json_each(g.publisher_facts) f, json_each(g.closure) p
-             WHERE json_type(f.value, '$.first_party') = 'true'
-               AND json_extract(f.value, '$.name') = json_extract(p.value, '$.name')
-               AND json_extract(f.value, '$.fingerprint') = json_extract(p.value, '$.publisher_fingerprint')
-         )
+          ), {CERTIFIED}
          SELECT r.name, r.version, r.kind, r.agent_id, r.project_id, c.name IS NOT NULL
-           FROM recorded r LEFT JOIN certified c
+           FROM recorded r LEFT JOIN (SELECT DISTINCT * FROM certified) c
           USING (name, version, kind, manifest_sha256, archive_sha256, publisher_fingerprint)
           ORDER BY r.name, r.version, r.kind, r.agent_id, r.project_id",
-    )?;
+    ))?;
     let mut rows = statement.query([])?;
     let mut packages: Vec<InstalledPackage> = Vec::new();
     while let Some(row) = rows.next()? {
@@ -83,15 +124,12 @@ fn read_installed(conn: &Connection) -> rusqlite::Result<CatalogInstalled> {
                 package
             }
             _ => {
-                let scope = name.split_once('/').map_or("", |(scope, _)| scope).into();
+                let publisher = Publisher::new(&name, certified);
                 packages.push(InstalledPackage {
                     name,
                     version,
                     kind,
-                    publisher: Publisher {
-                        scope,
-                        first_party: certified.then_some(true),
-                    },
+                    publisher,
                     used_by: UsedBy::default(),
                 });
                 packages.last_mut().expect("package just appended")

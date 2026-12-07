@@ -1,0 +1,227 @@
+use super::*;
+use super::{project_pack_defaults_tests as cortexkit, project_pack_tests as example};
+use crate::{catalog_blob::BlobStore, fake_registry::FakeRegistry, project_pack::SET};
+use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
+use std::time::Duration;
+
+const SWE: &str = "@cortexkit/memory-swe";
+const BASE: &str = "@cortexkit/memory-base";
+const PROJECT: &str = "served-project";
+
+async fn fixture(label: &str) -> Fixture {
+    let f = Fixture::new(label).await;
+    let source = f.snapshot();
+    seed_agent(&source, HEAD, "Mira", None, false, true);
+    drop(source);
+    assert!(matches!(f.import().await, HandlerOutcome::Response(_)));
+    f
+}
+
+fn manifest(name: &str, role: &str) -> Value {
+    json!({"schema":"ck-package/v1","kind":"memory-profile","name":name,"version":"1.0.0",
+        "summary":"Memory pack","license":"MIT","source":"https://example.invalid/memory","files":[],
+        "requires":{"capabilities":[],"packages":{}},"body":{"role":role}})
+}
+
+async fn serve_certified(f: &mut Fixture) -> (FakeRegistry, RegistryStore, Value, Value) {
+    let fake = FakeRegistry::start().await;
+    let store = cortexkit::trust_fixture(f, &fake);
+    let mut swe = manifest(SWE, "project");
+    swe["requires"]["packages"][BASE] = json!("^1.0.0");
+    swe["body"]["extends"] = json!(BASE);
+    let pack = cortexkit::serve_cortexkit_pack(&fake, SWE, &swe);
+    let base = cortexkit::serve_cortexkit_pack(&fake, BASE, &manifest(BASE, "base"));
+    (fake, store, pack, base)
+}
+
+fn certified() -> Value {
+    json!({"scope":"@cortexkit","first_party":true})
+}
+
+async fn set_pack(f: &Fixture, name: &str) -> Value {
+    f.success(
+        DIRECT,
+        SET,
+        json!({"project_id":PROJECT,"name":name,"request_key":"set-pack"}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
+    let mut f = fixture("project-pack-certified-closure").await;
+    let (_fake, store, pack, base) = serve_certified(&mut f).await;
+    assert_eq!(set_pack(&f, SWE).await["pack"], pack);
+    let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
+    let mut expected_pack = pack;
+    expected_pack["publisher"] = certified();
+    let mut expected_base = base.clone();
+    expected_base["publisher"] = certified();
+    expected_base["role"] = json!("base");
+    expected_base["local"] = json!(true);
+    assert_eq!(
+        reply["result"]["project_pack"],
+        json!({
+            "project_id":PROJECT,"state":"set","pack":expected_pack,"local":true,
+            "dependencies":[expected_base],"status":{"state":"available","blocked":false},
+        })
+    );
+    assert_eq!(
+        f.success(READER, "catalog.installed", json!({})).await["packages"][0]["publisher"],
+        certified()
+    );
+    published_file(
+        "memory-pack-v1",
+        "project-pack-v1.4-certified.json",
+        vec![record],
+    );
+
+    // The dependency's local bit can change without altering its exact pick or
+    // its held publisher fact.
+    std::fs::remove_file(
+        store
+            .store_folder()
+            .join("catalog/blobs")
+            .join(base["archive_sha256"].as_str().unwrap()),
+    )
+    .unwrap();
+    let reply = f
+        .success(READER, "context.session", json!({"agent_id":HEAD}))
+        .await;
+    assert_eq!(reply["project_pack"]["local"], true);
+    expected_base["local"] = json!(false);
+    assert_eq!(
+        reply["project_pack"]["dependencies"],
+        json!([expected_base])
+    );
+
+    // Neither a matching scope nor a matching publisher key is proof for a
+    // record with different content.
+    let mut different = expected_pack;
+    different.as_object_mut().unwrap().remove("publisher");
+    different["archive_sha256"] = json!("1".repeat(64));
+    store.with_principal("test").set_project_pack_for_test(json!({
+        "op":"project_pack.set","project_id":PROJECT,"pack":different,"set_at_ms":701,"set_by":"test",
+    })).unwrap();
+    let reply = f
+        .success(READER, "context.session", json!({"agent_id":HEAD}))
+        .await;
+    assert_eq!(
+        reply["project_pack"]["pack"]["publisher"],
+        json!({"scope":"@cortexkit"})
+    );
+    assert!(reply["project_pack"].get("dependencies").is_none());
+    assert_eq!(
+        f.success(READER, "catalog.installed", json!({})).await["packages"][0]["publisher"],
+        json!({"scope":"@cortexkit"})
+    );
+}
+
+#[tokio::test]
+async fn memory_pack_v1_4_backfills_local_legacy_record() {
+    let mut f = fixture("project-pack-backfill-closure").await;
+    let (fake, store, pack, base) = serve_certified(&mut f).await;
+    let archive_path = example::archive_path(&pack);
+    let bytes = fake.replies.lock().unwrap()[&archive_path].body.clone();
+    let blobs = BlobStore::new(store.store_folder()).unwrap();
+    assert_eq!(blobs.publish(&bytes).unwrap(), pack["archive_sha256"]);
+    store.with_principal("test").set_project_pack_for_test(json!({
+        "op":"project_pack.set","project_id":PROJECT,"pack":pack,"set_at_ms":701,"set_by":"test",
+    })).unwrap();
+    let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
+    let initial = &reply["result"]["project_pack"];
+    assert_eq!(initial["local"], true);
+    assert!(initial.get("dependencies").is_none());
+    assert_eq!(initial["pack"]["publisher"], json!({"scope":"@cortexkit"}));
+    let generation = store.generation().unwrap();
+
+    f.handler.start_catalog_poll();
+    let resolved = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let reply = f
+                .success(READER, "context.session", json!({"agent_id":HEAD}))
+                .await;
+            if reply["project_pack"].get("dependencies").is_some() {
+                break reply;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    f.handler.stop_catalog_poll().await;
+    let resolved = resolved.expect(
+        "the first background pass must resolve a legacy pack even when its archive is local",
+    );
+    assert_eq!(resolved["project_pack"]["pack"]["publisher"], certified());
+    assert_eq!(
+        resolved["project_pack"]["dependencies"][0]["archive_sha256"],
+        base["archive_sha256"]
+    );
+    assert_eq!(resolved["project_pack"]["dependencies"][0]["local"], true);
+    assert_eq!(
+        store.generation().unwrap(),
+        generation,
+        "local backfill does not journal"
+    );
+    assert!(!store
+        .project_pack_needs_fetch(&serde_json::from_value(pack).unwrap())
+        .unwrap());
+    assert_eq!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| **path == archive_path)
+            .count(),
+        1
+    );
+    published_file(
+        "memory-pack-v1",
+        "project-pack-v1.4-unresolved.json",
+        vec![record],
+    );
+}
+
+#[tokio::test]
+async fn memory_pack_v1_4_third_party_and_agent_pin() {
+    let mut f = fixture("project-pack-third-party").await;
+    let (fake, pack) = example::registry().await;
+    example::connect(&mut f.handler, &fake);
+    assert_eq!(set_pack(&f, example::PACK).await["pack"], pack);
+    f.handler
+        .with_store(|store| {
+            store.with_principal("test").catalog_set_pins(
+                PinWriteRequest {
+                    agent_id: HEAD.into(),
+                    pins: vec![CatalogPin {
+                        name: "@example/agent-memory".into(),
+                        version: "1.0.0".into(),
+                        kind: entorhinal_catalog::Kind::MemoryProfile,
+                        role: Some(entorhinal_catalog::record::MemoryRole::Agent),
+                        manifest_sha256: "a".repeat(64),
+                        archive_sha256: "b".repeat(64),
+                        publisher_fingerprint: "c".repeat(64),
+                        root: true,
+                        range: Some("^1".into()),
+                    }],
+                    request_key: None,
+                },
+                701,
+            )
+        })
+        .unwrap();
+    let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
+    let result = &reply["result"];
+    assert_eq!(result["pins"][0]["role"], "agent");
+    assert_eq!(result["pins"][0]["publisher"], json!({"scope":"@example"}));
+    assert_eq!(
+        result["project_pack"]["pack"]["publisher"],
+        json!({"scope":"@example"})
+    );
+    assert_eq!(result["project_pack"]["dependencies"], json!([]));
+    published_file(
+        "memory-pack-v1",
+        "project-pack-v1.4-third-party.json",
+        vec![record],
+    );
+}
