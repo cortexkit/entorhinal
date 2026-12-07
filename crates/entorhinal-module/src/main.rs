@@ -2806,7 +2806,11 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where", &["phone"]),
     ("agent.where_many", &["phone"]),
     ("agent.where_watch", &["phone"]),
+    ("catalog.installed", &["phone"]),
     ("enumerate", &["phone"]),
+    ("project.get_domain", &["phone"]),
+    ("project.get_pack", &["phone"]),
+    ("project.kinds", &["phone"]),
     ("user.get", &["phone"]),
     ("user.set", &["phone"]),
 ];
