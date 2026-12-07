@@ -88,6 +88,8 @@ mod liveness_bus;
 // before committing any authorized mutation.
 #[allow(dead_code)]
 mod consent;
+#[cfg(test)]
+mod consent_card_picks_samples;
 #[allow(dead_code)]
 mod consent_client;
 mod current_directory;
