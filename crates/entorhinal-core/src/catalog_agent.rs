@@ -486,14 +486,14 @@ fn read_plan(conn: &Connection, id: &str) -> rusqlite::Result<CatalogPlan> {
         plan_id:r.get(0)?,agent_id:r.get(1)?,operation:r.get(2)?,spec:decode(r.get(3)?)?,state:r.get(4)?,closure:r.get::<_,Option<String>>(5)?.map(decode).transpose()?,refusal:r.get::<_,Option<String>>(6)?.map(decode).transpose()?,base_pin_digest:r.get(7)?,created_at_ms:r.get(8)?,ready_at_ms:r.get(9)?
     }))
 }
-fn read_generation(conn: &Connection, id: &str) -> rusqlite::Result<CatalogGeneration> {
-    let mut generation = conn.query_row("SELECT generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts,installed_by,card_id FROM catalog_generation WHERE generation_id=?1",[id],|r| Ok(CatalogGeneration {
+pub(crate) fn read_generation(conn: &Connection, id: &str) -> rusqlite::Result<CatalogGeneration> {
+    let mut generation = conn.query_row("SELECT generation_id,COALESCE(agent_id,''),COALESCE(plan_id,''),state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts,installed_by,card_id FROM catalog_generation WHERE generation_id=?1",[id],|r| Ok(CatalogGeneration {
         generation_id:r.get(0)?,agent_id:r.get(1)?,plan_id:r.get(2)?,state:r.get(3)?,closure:decode(r.get(4)?)?,pin_digest:r.get(5)?,created_at_ms:r.get(6)?,activated_at_ms:r.get(7)?,error:r.get::<_,Option<String>>(8)?.map(decode).transpose()?,pinned_status:Vec::new(),publisher_facts:decode(r.get(9)?)?,installed_by:r.get(10)?,card_id:r.get(11)?
     }))?;
     generation.pinned_status = pin_statuses(conn, &generation.closure)?;
     Ok(generation)
 }
-fn publisher_facts(
+pub(crate) fn publisher_facts(
     pins: &[CatalogPin],
     prepared: Option<&PreparedPlan>,
 ) -> Vec<CatalogPublisherFact> {
@@ -531,7 +531,7 @@ fn live(conn: &Connection, agent: &str) -> Result<(), CatalogWriteError> {
     Ok(())
 }
 fn owner(agent: &str, caller: &str) -> Result<(), CatalogWriteError> {
-    if agent != caller {
+    if agent.is_empty() || agent != caller {
         return Err(CatalogWriteError::Refused("caller_forbidden"));
     }
     Ok(())
@@ -568,7 +568,7 @@ fn transition<T: Serialize + serde::de::DeserializeOwned>(
     .map_err(store_error)?;
     Ok(result)
 }
-fn status_snapshot(conn: &Connection, pins: &[CatalogPin]) -> rusqlite::Result<Value> {
+pub(crate) fn status_snapshot(conn: &Connection, pins: &[CatalogPin]) -> rusqlite::Result<Value> {
     let mut out = serde_json::Map::new();
     for pin in pins {
         let row: Option<(i64, String)> = conn
@@ -668,7 +668,7 @@ impl RegistryStore {
     pub fn catalog_pinned_scopes(&self) -> Result<Vec<String>, RegistryError> {
         self.read(|conn| {
             let names = conn
-                .prepare("SELECT name FROM catalog_pin UNION SELECT name FROM project_pack ORDER BY name")?
+                .prepare("SELECT name FROM catalog_pin UNION SELECT name FROM project_pack UNION SELECT name FROM catalog_install_lock ORDER BY name")?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(names
@@ -983,32 +983,54 @@ impl RegistryStore {
         now: i64,
     ) -> Result<CatalogGeneration, CatalogWriteError> {
         self.catalog_transaction(|tx| {
-            let generation = read_generation(tx,id).map_err(store_error)?;
-            owner(&generation.agent_id,caller)?;
-            if step == "active" && blocked_status(tx,&generation.closure).map_err(store_error)?.is_some() {
+            let generation = read_generation(tx, id).map_err(store_error)?;
+            owner(&generation.agent_id, caller)?;
+            if step == "active"
+                && blocked_status(tx, &generation.closure)
+                    .map_err(store_error)?
+                    .is_some()
+            {
                 return Err(CatalogWriteError::Refused("activation_blocked"));
             }
-            transition(tx,"generation",id,step,json!(error),|| {
-                live(tx,&generation.agent_id)?;
-                let allowed = match step {
-                    "ready" => matches!(generation.state.as_str(),"approved" | "installed"),
-                    "active" => generation.state == "ready",
-                    "degraded" => generation.state == "active",
-                    _ => false,
-                };
-                if !allowed { return Err(CatalogWriteError::Refused("invalid_transition")); }
-                if step == "active" {
-                    // An agent may have only one active generation (a unique index
-                    // enforces it), so first mark the current one superseded,
-                    // whether it is active or degraded. Its row and closure are
-                    // kept so consumers can finish switching away from its packages.
-                    tx.execute("UPDATE catalog_generation SET state='superseded' WHERE agent_id=?1 AND state IN ('active','degraded')",[&generation.agent_id]).map_err(store_error)?;
-                }
-                tx.execute("UPDATE catalog_generation SET state=?1,error=?2,activated_at_ms=CASE WHEN ?1='active' THEN ?3 ELSE activated_at_ms END WHERE generation_id=?4",params![step,error.map(|e|e.to_string()),now,id]).map_err(store_error)?;
-                read_generation(tx,id).map_err(store_error)
+            transition(tx, "generation", id, step, json!(error), || {
+                live(tx, &generation.agent_id)?;
+                step_generation(
+                    tx,
+                    &generation,
+                    Some(&generation.agent_id),
+                    step,
+                    error,
+                    now,
+                )
             })
         })
     }
+}
+
+pub(crate) fn step_generation(
+    tx: &Transaction<'_>,
+    generation: &CatalogGeneration,
+    agent: Option<&str>,
+    step: &str,
+    error: Option<Value>,
+    now: i64,
+) -> Result<CatalogGeneration, CatalogWriteError> {
+    let allowed = match step {
+        "ready" => matches!(generation.state.as_str(), "approved" | "installed"),
+        "active" => generation.state == "ready",
+        "degraded" => generation.state == "active",
+        _ => false,
+    };
+    if !allowed {
+        return Err(CatalogWriteError::Refused("invalid_transition"));
+    }
+    if step == "active" {
+        // Keep the old closure so consumers can finish switching away from it.
+        let target = if agent.is_some() { "agent" } else { "install" };
+        tx.execute("UPDATE catalog_generation SET state='superseded' WHERE target=?1 AND agent_id IS ?2 AND state IN ('active','degraded')", params![target, agent]).map_err(store_error)?;
+    }
+    tx.execute("UPDATE catalog_generation SET state=?1,error=?2,activated_at_ms=CASE WHEN ?1='active' THEN ?3 ELSE activated_at_ms END WHERE generation_id=?4",params![step,error.map(|e|e.to_string()),now,generation.generation_id]).map_err(store_error)?;
+    read_generation(tx, &generation.generation_id).map_err(store_error)
 }
 
 fn installable(

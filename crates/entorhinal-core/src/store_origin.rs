@@ -48,6 +48,8 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "consent_feed_cursor",
     "consent_grant",
     "agent_audit",
+    "catalog_install_ack",
+    "catalog_install_approval",
     "catalog_generation",
     "catalog_prepared",
     "catalog_plan",

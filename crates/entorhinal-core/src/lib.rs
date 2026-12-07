@@ -27,6 +27,7 @@ pub mod catalog_blob;
 pub mod catalog_defaults;
 pub mod catalog_freshness;
 pub mod catalog_grants;
+pub mod catalog_install_target;
 pub mod catalog_installed;
 pub mod catalog_resolution;
 pub mod catalog_trust;
@@ -286,7 +287,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 40] = [
+const MIGRATIONS: [Migration; 41] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -446,6 +447,10 @@ const MIGRATIONS: [Migration; 40] = [
     Migration {
         version: 40,
         statements: catalog_agent::V40_CATALOG_CARD_PROOF,
+    },
+    Migration {
+        version: 41,
+        statements: catalog_install_target::V41_CATALOG_INSTALL_TARGET,
     },
 ];
 
@@ -2325,6 +2330,48 @@ mod tests {
             "schema version {}",
             MIGRATIONS.last().unwrap().version
         )));
+    }
+
+    #[test]
+    fn catalog_install_target_upgrades_v40_and_preserves_agent_generation() {
+        use crate::catalog_agent::{tests, CatalogSpec, CatalogTarget};
+        let scratch = TestStore::new("catalog-install-target-upgrade");
+        let descriptor = legacy_descriptor(&scratch, "before-computer-pins.db");
+        let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..40]).unwrap();
+        let agent = tests::agent(&old);
+        old.catalog_create_plan(
+            "agent-plan",
+            &agent,
+            CatalogTarget::Agent(agent.clone()),
+            "install",
+            CatalogSpec {
+                package: "@example/skill-test".into(),
+                range: "*".into(),
+            },
+            100,
+        )
+        .unwrap();
+        old.db.with_conn_fenced(|tx| {
+            tx.execute("INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,installed_by,card_id)
+                VALUES('agent-generation',?1,'agent-plan','active','[]','old',100,110,'agent_request','old-card')", [&agent])?;
+            Ok(())
+        }).unwrap();
+        let prior = old.catalog_generation("agent-generation", &agent).unwrap();
+        drop(old);
+        let upgraded = RegistryStore::open(&descriptor).unwrap();
+        assert_eq!(
+            upgraded
+                .catalog_generation("agent-generation", &agent)
+                .unwrap(),
+            prior
+        );
+        assert!(upgraded.catalog_install_generations().unwrap().is_empty());
+        assert_eq!(upgraded.catalog_install_revision().unwrap(), 0);
+        assert_eq!(
+            upgraded.catalog_install_selection().unwrap(),
+            Default::default()
+        );
+        assert!(upgraded.verify().unwrap().ok);
     }
 
     #[test]

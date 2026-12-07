@@ -23,7 +23,6 @@ pub const PUBLISHER_TRUST: &str = "catalog.publisher_trust";
 pub const WRITES: &[&str] = &[ADD, REPIN, REMOVE, PUBLISHER_TRUST];
 pub(super) const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(25);
 const CONFIRM_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-const PLUGIN_CONSUMER: &str = "ck-catalog-consumer-plugin/v1";
 
 impl From<CatalogError> for HandlerError {
     fn from(error: CatalogError) -> Self {
@@ -347,10 +346,9 @@ impl ProjectsHandler {
         let admitted = catalog.modules.iter().any(|entry| {
             entry.module_id == module_id
                 && entry.capabilities.as_ref().is_some_and(|c| {
-                    c.provides.iter().any(|name| {
-                        name == PLUGIN_CONSUMER
-                            || crate::catalog_consumer::parse_kind(name).is_some()
-                    })
+                    c.provides
+                        .iter()
+                        .any(|name| crate::catalog_consumer::parse_kind(name).is_some())
                 })
         });
         if !admitted {

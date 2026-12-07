@@ -379,7 +379,11 @@ pub(crate) fn append(
     Ok(tx.last_insert_rowid())
 }
 
-fn cached(tx: &Connection, op: &str, key: Option<&str>) -> rusqlite::Result<Option<Vec<u8>>> {
+pub(crate) fn cached(
+    tx: &Connection,
+    op: &str,
+    key: Option<&str>,
+) -> rusqlite::Result<Option<Vec<u8>>> {
     // The op is part of the lookup: a request_key reused across DIFFERENT op
     // kinds must not serve the other op's cached reply as this op's result.
     key.and_then(|key| {
@@ -1735,6 +1739,8 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "user_expertise",
     "user_profile",
     "catalog_pin",
+    "catalog_install_pin",
+    "catalog_install_lock",
     "project_pack",
     "catalog_pin_set",
     "member_name",
@@ -1905,6 +1911,8 @@ pub(crate) fn replay_with_observer(
                 crate::hub_store::replay_membership(tx, &op, &image, position)?;
             } else if op == "catalog.pin" {
                 super::catalog_agent::replay_pin(tx, image)?;
+            } else if op == super::catalog_install_target::SET_OP {
+                super::catalog_install_target::replay(tx, image)?;
             } else if op == super::project_pack::SET_OP {
                 super::project_pack::replay(tx, image)?;
             } else if op == crate::user_profile::SET_OP {
@@ -2085,6 +2093,9 @@ fn replay(
     }
     if op == "catalog.pin" {
         return super::catalog_agent::replay_pin(tx, v);
+    }
+    if op == super::catalog_install_target::SET_OP {
+        return super::catalog_install_target::replay(tx, v);
     }
     if op == super::project_pack::SET_OP {
         return super::project_pack::replay(tx, v);

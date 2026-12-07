@@ -15,8 +15,10 @@ pub const SKILL: &str = "ck-catalog-consumer-skill/v1";
 pub const PERSONA: &str = "ck-catalog-consumer-persona/v1";
 pub const FLOW: &str = "ck-catalog-consumer-flow/v1";
 pub const MEMORY_PROFILE: &str = "ck-catalog-consumer-memory-profile/v1";
+pub const ROLE: &str = "ck-catalog-consumer-role/v1";
+pub const PLUGIN: &str = "ck-catalog-consumer-plugin/v1";
 #[cfg(test)]
-pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE];
+pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE, ROLE, PLUGIN];
 pub const SERVICE: &str = "catalog-consumer";
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
@@ -24,6 +26,8 @@ pub fn parse_kind(capability: &str) -> Option<Kind> {
         PERSONA => Some(Kind::Persona),
         FLOW => Some(Kind::Flow),
         MEMORY_PROFILE => Some(Kind::MemoryProfile),
+        ROLE => Some(Kind::Role),
+        PLUGIN => Some(Kind::Plugin),
         _ => None,
     }
 }
@@ -259,6 +263,21 @@ pub async fn prefetch(
     checks: &[ConsumerCheck],
     deadline: tokio::time::Instant,
 ) -> Result<(), HandlerError> {
+    prefetch_consumers(daemon, generation, packages, checks, deadline)
+        .await
+        .map(|_| ())
+}
+
+pub(super) async fn prefetch_consumers(
+    daemon: &dyn ConsumerDiscovery,
+    generation: &str,
+    packages: &[PreparedPackage],
+    checks: &[ConsumerCheck],
+    deadline: tokio::time::Instant,
+) -> Result<std::collections::BTreeSet<String>, HandlerError> {
+    if packages.is_empty() {
+        return Ok(Default::default());
+    }
     let consumers = tokio::time::timeout_at(deadline, discover(daemon, packages))
         .await
         .map_err(|e| unavailable("daemon", e))??;
@@ -284,5 +303,8 @@ pub async fn prefetch(
             return Err(unavailable(&consumer.module, "prefetch not ready"));
         }
     }
-    Ok(())
+    Ok(consumers
+        .into_iter()
+        .map(|consumer| consumer.module)
+        .collect())
 }

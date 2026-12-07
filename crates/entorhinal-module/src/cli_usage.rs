@@ -190,11 +190,14 @@ pub(super) fn face_rows(verbs: &[Verb]) -> String {
 }
 
 pub(super) fn catalog_usage(include_publish: bool) -> String {
-    let [registry, seed, publisher, publish, publish_release] = CATALOG;
-    let mut out = "ck packages — machine-local package registries\n\nusage: ck packages registry <verb> [--subc <connection file>] [--json]\n\n".to_owned();
+    let [registry, seed, install, remove, publisher, publish, publish_release] = CATALOG;
+    let mut out = "ck packages — package registries and computer installs\n\nusage: ck packages registry <verb> [--subc <connection file>] [--json]\n\n".to_owned();
     out.push_str(&face_rows(registry.children));
     out.push_str("\nRegistry writes require operator confirmation. Repin retains earlier keys; remove clears mappings and held state.\n\n");
     seed.face_rows(&mut out, "");
+    out.push('\n');
+    install.face_rows(&mut out, "ck packages ");
+    remove.face_rows(&mut out, "ck packages ");
     out.push('\n');
     publisher.face_rows(&mut out, "");
     if include_publish {
@@ -335,7 +338,7 @@ pub(super) const ROLES: &[Verb] = &[
     ),
 ];
 
-pub(super) const CATALOG: &[Verb; 5] = &[
+pub(super) const CATALOG: &[Verb; 7] = &[
     group("registry", "manage the machine's package registries", &[
         verb("add", "<url> (--scope <@scope>... | --default) --key-id <id> --public-key <64 hex>", "", "add a registry and pin its key after operator confirmation"),
         verb("repin", "<url> --key-id <id> --public-key <64 hex> [--valid-from <RFC 3339 Z>]", "", "pin a new registry key after operator confirmation, retaining earlier keys"),
@@ -343,6 +346,8 @@ pub(super) const CATALOG: &[Verb; 5] = &[
         verb("list", "", "", "list the machine's configured package registries"),
     ]),
     verb("seed", "<bundle file>", "\n\n", "Seed verifies offline starter content and initial statuses only: no pins, grants or confirmation."),
+    verb("install", "--computer <name>[@<version>]", "", "install a computer-wide role or plugin after operator confirmation"),
+    verb("remove", "--computer <name>", "", "remove a computer-wide role or plugin after operator confirmation"),
     group("publisher", "manage package publisher trust", &[
         verb("trust", "<fingerprint> --agent <agent_id>", "\n\n", "Publisher trust grants install only, using authenticated pins. It refuses manifest_unavailable until the pin source is supplied."),
     ]),

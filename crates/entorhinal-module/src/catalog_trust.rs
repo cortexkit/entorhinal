@@ -252,6 +252,12 @@ impl CatalogTrust {
     ) {
         self.store = StoreAccess::Weak(store);
     }
+    pub(crate) fn use_tracked_sql(
+        &mut self,
+        sql: std::sync::Arc<crate::move_driver::SqlOperations>,
+    ) {
+        self.sql = sql;
+    }
     fn store(&self) -> Result<RegistryStore, CatalogError> {
         match &self.store {
             StoreAccess::Held(store) => Ok(store.clone()),

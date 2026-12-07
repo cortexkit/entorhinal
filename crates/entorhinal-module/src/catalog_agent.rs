@@ -62,11 +62,17 @@ pub struct CatalogAgent {
     pub consumers: Arc<dyn ConsumerDiscovery>,
     pub sources: Arc<TrustFactory>,
     pub capabilities: Arc<dyn LocalCapabilities>,
-    running: Arc<Mutex<BTreeSet<String>>>,
+    pub(super) tasks: Arc<Mutex<CatalogTasks>>,
     #[cfg(test)]
     finished: Arc<tokio::sync::Notify>,
     #[cfg(test)]
     authorized: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+pub(super) struct CatalogTasks {
+    preparing: BTreeSet<String>,
+    pub install: Option<tokio::task::JoinHandle<()>>,
 }
 impl Default for CatalogAgent {
     fn default() -> Self {
@@ -76,7 +82,7 @@ impl Default for CatalogAgent {
             ))),
             sources: Arc::new(CatalogTrust::for_scope),
             capabilities: Arc::new(DaemonCapabilities::default()),
-            running: Arc::default(),
+            tasks: Arc::default(),
             #[cfg(test)]
             finished: Arc::default(),
             #[cfg(test)]
@@ -137,13 +143,19 @@ impl CatalogAgent {
         plan: entorhinal_core::catalog_agent::CatalogPlan,
         clock: fn() -> i64,
     ) {
-        if !self.running.lock().unwrap().insert(plan.plan_id.clone()) {
+        if !self
+            .tasks
+            .lock()
+            .unwrap()
+            .preparing
+            .insert(plan.plan_id.clone())
+        {
             return;
         }
         let consumers = self.consumers.clone();
         let sources = self.sources.clone();
         let capabilities = self.capabilities.clone();
-        let running = self.running.clone();
+        let tasks = self.tasks.clone();
         #[cfg(test)]
         let finished = self.finished.clone();
         tokio::spawn(async move {
@@ -187,7 +199,7 @@ impl CatalogAgent {
                 })
                 .await;
             }
-            running.lock().unwrap().remove(&plan.plan_id);
+            tasks.lock().unwrap().preparing.remove(&plan.plan_id);
             #[cfg(test)]
             finished.notify_one();
         });
@@ -197,7 +209,9 @@ impl CatalogAgent {
 #[cfg(test)]
 #[path = "catalog_agent_tests.rs"]
 mod tests;
-fn generation_reply(generation: &entorhinal_core::catalog_agent::CatalogGeneration) -> Value {
+pub(super) fn generation_reply(
+    generation: &entorhinal_core::catalog_agent::CatalogGeneration,
+) -> Value {
     let mut reply = serde_json::to_value(generation).unwrap();
     if let Some(object) = reply.as_object_mut() {
         object.remove("publisher_facts");
@@ -426,6 +440,16 @@ async fn prepare(
         }
         error
     })?;
+    if let Some(pin) = resolved.closure.iter().find(|pin| {
+        pin.kind == entorhinal_catalog::Kind::Plugin
+            || (pin.kind == entorhinal_catalog::Kind::Role && pin.root)
+    }) {
+        return Err(HandlerError {
+            code: "kind_not_allowed".into(),
+            message: "plugins and standalone roles belong on the computer install target".into(),
+            detail: Some(json!({"field":"spec.package","name":pin.name})),
+        });
+    }
     if let Some(conflict) =
         entorhinal_core::catalog_agent::kind_slot_conflict(&resolved.closure, &plan.spec.package)
     {

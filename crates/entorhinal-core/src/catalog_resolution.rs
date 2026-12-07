@@ -40,7 +40,7 @@ fn name_kind_mismatch() -> CatalogResolveError {
     CatalogResolveError::Refusal(json!({"code":"name_kind_mismatch","detail":{"field":"kind"}}))
 }
 
-fn persona_refs(manifest: &Manifest) -> Vec<BodyRef> {
+pub fn persona_refs(manifest: &Manifest) -> Vec<BodyRef> {
     if manifest.kind != Kind::Persona {
         return vec![];
     }

@@ -104,6 +104,42 @@ pub(super) async fn execute_release(
 
 pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let fail = || cli_usage::catalog_usage(false);
+    if matches!(command.verb.as_str(), "install" | "remove") {
+        let [flag, subject] = command.args.as_slice() else {
+            return Err(fail());
+        };
+        if flag != "--computer" {
+            return Err(fail());
+        }
+        let (name, version) = subject
+            .strip_prefix('@')
+            .and_then(|s| s.rsplit_once('@'))
+            .map_or((subject.as_str(), None), |(name, version)| {
+                (&subject[..name.len() + 1], Some(version))
+            });
+        let valid = entorhinal_catalog::names::map_name(name).is_ok_and(|n| n.canonical == name);
+        if !valid
+            || version.is_some_and(|v| {
+                command.verb == "remove"
+                    || v.parse::<entorhinal_catalog::semver::Version>().is_err()
+            })
+        {
+            return Err(fail());
+        }
+        let (add, remove) = if command.verb == "install" {
+            let mut add = json!({"name":name});
+            if let Some(version) = version {
+                add["version"] = json!(version);
+            }
+            (vec![add], vec![])
+        } else {
+            (vec![], vec![name])
+        };
+        return Ok((
+            crate::catalog_install_target::SET.into(),
+            json!({"request_key":super::project_request_key()?,"add":add,"remove":remove}),
+        ));
+    }
     if command.verb == "publisher" {
         if command.args.len() != 4 || command.args[0] != "trust" || command.args[2] != "--agent" {
             return Err(fail());
@@ -186,6 +222,29 @@ mod tests {
             Invocation::Command(c) => build(&c),
             _ => Err("not a command".into()),
         }
+    }
+
+    #[test]
+    fn catalog_install_target_cli_walks_both_computer_verbs() {
+        for verb in ["install", "remove"] {
+            let help = parse(Face::Catalog, &[verb.into(), "--help".into()]);
+            assert!(matches!(help, Invocation::Report(text) if text.contains("--computer")));
+        }
+        let (method, install) =
+            command(&["install", "--computer", "@scope/plugin-tools@1.2.3"]).unwrap();
+        assert_eq!(method, crate::catalog_install_target::SET);
+        assert_eq!(
+            install["add"],
+            json!([{"name":"@scope/plugin-tools","version":"1.2.3"}])
+        );
+        assert_eq!(install["remove"], json!([]));
+        let (method, remove) = command(&["remove", "--computer", "@scope/plugin-tools"]).unwrap();
+        assert_eq!(method, crate::catalog_install_target::SET);
+        assert_eq!(remove["remove"], json!(["@scope/plugin-tools"]));
+        assert_eq!(remove["add"], json!([]));
+        assert_ne!(install["request_key"], remove["request_key"]);
+        assert!(command(&["remove", "--computer", "@scope/plugin-tools@1.2.3"]).is_err());
+        assert!(command(&["install", "@scope/plugin-tools"]).is_err());
     }
 
     struct ReleaseCaller {

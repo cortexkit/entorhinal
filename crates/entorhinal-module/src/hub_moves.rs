@@ -304,6 +304,32 @@ pub(super) struct Node {
 }
 
 impl Node {
+    pub(super) fn valid_advertisement(&self, box_id: &str) -> bool {
+        self.v == 1
+            && self.box_id == box_id
+            && crate::hub_membership::box_id(box_id)
+            && self.valid_shared_ops()
+            && self
+                .participants
+                .windows(2)
+                .all(|pair| pair[0].module < pair[1].module)
+            && self.participants.iter().all(|p| {
+                !p.module.is_empty()
+                    && p.ref_kinds.windows(2).all(|pair| pair[0] < pair[1])
+                    && p.formats.as_ref().is_none_or(Formats::valid)
+            })
+    }
+
+    fn valid_shared_ops(&self) -> bool {
+        self.shared_ops.as_ref().is_none_or(|ops| {
+            ops.len() <= 64
+                && ops.windows(2).all(|pair| pair[0] < pair[1])
+                && ops.iter().all(|op| {
+                    (1..=128).contains(&op.len()) && op.bytes().all(|b| b.is_ascii_graphic())
+                })
+        })
+    }
+
     pub(super) fn supports(&self, participant: &MoveParticipant) -> bool {
         self.participants.iter().any(|p| {
             p.module == participant.module_id

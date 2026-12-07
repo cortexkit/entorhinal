@@ -29,6 +29,8 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "placement_state",
     "placement_fact",
     "project_pack",
+    "catalog_install_pin",
+    "catalog_install_lock",
 ];
 pub const AGENT_SHARED_TABLES: &[&str] = &["agent", "agent_name_claim"];
 pub const MEMBER_SHARED_TABLES: &[&str] = &["member_name", "member_box"];
@@ -238,8 +240,11 @@ impl SharedState {
     pub fn project_delta(&self, after: &Self, conn: &Connection) -> rusqlite::Result<ProjectEntry> {
         let mut tables = BTreeMap::new();
         for table in PROJECT_SHARED_TABLES {
-            // Pack writes have their own operation. A project delete cascades.
-            if *table == "project_pack" {
+            // These pins have their own operations. A project delete cascades to packs.
+            if matches!(
+                *table,
+                "project_pack" | "catalog_install_pin" | "catalog_install_lock"
+            ) {
                 continue;
             }
             let (_, keys) = columns(conn, table)?;
@@ -297,6 +302,8 @@ impl SharedState {
                             | "placement_state"
                             | "placement_fact"
                             | "project_pack"
+                            | "catalog_install_pin"
+                            | "catalog_install_lock"
                     ) || !self.0[**table].is_empty()
                 })
                 .map(|table| {
@@ -394,6 +401,7 @@ pub(crate) fn record_local_entry(
                     | "catalog.pin"
                     | "user.set"
                     | crate::project_pack::SET_OP
+                    | crate::catalog_install_target::SET_OP
             )
         {
             canonical_bytes(payload.get("entry").unwrap_or(&payload))
@@ -540,6 +548,16 @@ impl ProjectEntry {
             if self.op == "project.shared" && table == "project_pack" {
                 return Err(invalid("pack changes require project_pack.set"));
             }
+            if self.op == "project.shared"
+                && matches!(
+                    table.as_str(),
+                    "catalog_install_pin" | "catalog_install_lock"
+                )
+            {
+                return Err(invalid(
+                    "computer pin changes require catalog.install_target_set",
+                ));
+            }
             if !PROJECT_SHARED_TABLES.contains(&table.as_str()) {
                 return Err(invalid(format!("unknown shared table {table}")));
             }
@@ -548,6 +566,9 @@ impl ProjectEntry {
                 validate_row(row, &names, table)?;
                 if table == "project_pack" {
                     crate::project_pack::validate_snapshot_row(row, None)?;
+                }
+                if table == "catalog_install_pin" {
+                    crate::catalog_install_target::validate_snapshot_row(row)?;
                 }
             }
             for row in &changes.delete {
@@ -628,6 +649,7 @@ impl ProjectEntry {
             )?;
         }
         crate::catalog_agent::validate_pin_projection(tx)?;
+        crate::catalog_install_target::read(tx)?.digest()?;
         crate::user_profile::validate_projection(tx)?;
         // Which workspace a project belongs to is shared; `workspace_member` is
         // this machine's own index of it, so rebuild its local rows from the
@@ -827,6 +849,9 @@ mod tests {
                     "catalog_prepared",
                     "catalog_generation",
                     "catalog_transition",
+                    "catalog_install_ack",
+                    "catalog_install_approval",
+                    "catalog_install_marker",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.

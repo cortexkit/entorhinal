@@ -1691,10 +1691,13 @@ async fn hub_node_record_advertisement_keeps_legacy_bytes() {
         .unwrap_err();
     assert_eq!(error.code, "captured_node");
     let body = f.backend.advertised_node.lock().unwrap().take().unwrap();
-    assert_eq!(
-        entorhinal_catalog::jcs::to_string(&body).unwrap(),
-        NODE_WITHOUT_FORMATS
-    );
+    assert_eq!(body, node_with_shared_ops(NODE_WITHOUT_FORMATS));
+}
+
+fn node_with_shared_ops(record: &str) -> Value {
+    let mut body: Value = serde_json::from_str(record).unwrap();
+    body["shared_ops"] = json!([entorhinal_core::catalog_install_target::SET_OP]);
+    body
 }
 
 /// Collects what a scoped `tracing` subscriber prints, so a test can check
@@ -1767,10 +1770,7 @@ async fn hub_node_record_advertises_declared_formats() {
         .with_formats(runner_formats());
     let (body, logs) =
         advertise_described(&f, &mut InvalidFormats::new(), vec![("runner", reply)]).await;
-    assert_eq!(
-        entorhinal_catalog::jcs::to_string(&body).unwrap(),
-        NODE_WITH_FORMATS
-    );
+    assert_eq!(body, node_with_shared_ops(NODE_WITH_FORMATS));
     assert!(!logs.contains("WARN"), "unexpected warning: {logs}");
     let accepted = f.judge_node(body).await.unwrap();
     let node: Node = serde_json::from_value(accepted.body).unwrap();
@@ -1784,10 +1784,7 @@ async fn hub_node_record_drops_formats_beyond_record_limits() {
         .with_formats(Formats::new(BTreeMap::new(), vec!["session 2".into()]));
     let (body, logs) =
         advertise_described(&f, &mut InvalidFormats::new(), vec![("runner", reply)]).await;
-    assert_eq!(
-        entorhinal_catalog::jcs::to_string(&body).unwrap(),
-        NODE_WITHOUT_FORMATS
-    );
+    assert_eq!(body, node_with_shared_ops(NODE_WITHOUT_FORMATS));
     assert_eq!(logs.matches("WARN").count(), 1, "logs: {logs}");
     assert!(logs.contains("module=runner"), "logs: {logs}");
     f.judge_node(body).await.unwrap();

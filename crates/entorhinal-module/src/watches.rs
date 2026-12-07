@@ -45,6 +45,7 @@ struct CatalogHistory {
 }
 
 pub(crate) struct Watches {
+    catalog_install_revision: std::sync::atomic::AtomicI64,
     slots: Semaphore,
     per_route: Mutex<BTreeMap<RouteKey, usize>>,
     where_seq: AtomicU64,
@@ -87,6 +88,7 @@ impl Default for Watches {
             changed: Notify::new(),
             catalog: Mutex::default(),
             catalog_changed: Notify::new(),
+            catalog_install_revision: Default::default(),
             sessions_changed: broadcast::channel(HISTORY_LIMIT).0,
             fleet: tokio::sync::Mutex::new(None),
             #[cfg(test)]
@@ -102,6 +104,16 @@ impl Watches {
 
     pub(crate) fn catalog_changed(&self) -> &Notify {
         &self.catalog_changed
+    }
+
+    pub(crate) fn observe_catalog_install_revision(&self, revision: i64) {
+        if self
+            .catalog_install_revision
+            .swap(revision, Ordering::AcqRel)
+            != revision
+        {
+            self.catalog_changed.notify_waiters();
+        }
     }
 
     /// Called with committed snapshots, after the blocking SQL job has released
