@@ -636,13 +636,23 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
                 &connector["auth"],
                 "body.connector.auth",
                 &["method"],
-                &["oauth_profile"],
+                &["oauth_profile", "key_provider"],
             )?;
-            if !matches!(auth["method"].as_str(), Some("oauth" | "api_key" | "none")) {
+            let method = auth["method"].as_str();
+            if !matches!(method, Some("oauth" | "api_key" | "none")) {
                 return Err(manifest_invalid("body.connector.auth.method"));
             }
             if auth.get("oauth_profile").is_some_and(|v| !v.is_string()) {
                 return Err(manifest_invalid("body.connector.auth.oauth_profile"));
+            }
+            let key_provider = auth.get("key_provider");
+            let key_provider_valid = if method == Some("api_key") {
+                key_provider.is_some_and(Value::is_string)
+            } else {
+                key_provider.is_none()
+            };
+            if !key_provider_valid {
+                return Err(manifest_invalid("body.connector.auth.key_provider"));
             }
             let actions = closed_object(
                 &connector["actions"],

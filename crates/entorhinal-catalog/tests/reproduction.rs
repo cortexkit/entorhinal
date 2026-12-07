@@ -220,7 +220,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "f4c5674d3fdd7f7cfebdba1dca6e6466810b44a6e64ea6b2435b94ca9fa31941"
+        "ad4559d129480dbf9e1e9885ec5cca0413e90c3d1a64a2ad9d152a366afb8d52"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -232,6 +232,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
+    assert!(text.contains("39b1d0b3f27fa0de8f04ac83eea94346f01778af"));
+    assert!(text.contains("ck-catalog-v1-plugin-r3"));
     assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
     assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
     assert!(text.contains("3afba4a90d2ec2ecf039a7001f7997925b58bbb4"));
@@ -1007,10 +1009,14 @@ fn reproduce_role() {
 
 #[test]
 fn reproduce_plugin() {
+    assert_eq!(
+        c::sha256_hex(fs::read(dir().join("plugin.json")).unwrap()),
+        "030ebcbab230cb1d5287bcd0e3c1e1ceac442e4b525bae550c085e9c05e4219e"
+    );
     // The registry restricts connector publishers; the client checks the shape.
     reproduce_manifest_cases(
         "plugin.json",
-        30,
+        32,
         c::Kind::Plugin,
         Some("plugin_third_party_connector"),
     );

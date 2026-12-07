@@ -1,5 +1,7 @@
 Files copied byte for byte from test-vectors/ck-catalog-v1 in https://github.com/cortexkit/prefrontal.
-names.json and plugin.json come from Git commit 7f78c8bd2703b636ccfb6185d05f5905fc5befaf (tag ck-catalog-v1-plugin-r2).
+names.json comes from Git commit 7f78c8bd2703b636ccfb6185d05f5905fc5befaf (tag ck-catalog-v1-plugin-r2).
+plugin.json comes from Git commit 39b1d0b3f27fa0de8f04ac83eea94346f01778af (tag ck-catalog-v1-plugin-r3).
+  plugin.json SHA-256: 030ebcbab230cb1d5287bcd0e3c1e1ceac442e4b525bae550c085e9c05e4219e
 README.md, record.json, resolver.json, role.json and starter-bundle.json come from Git commit 06cdaff97893207e28a6ad196e74020b70524a8a (tag ck-catalog-v1-plugin).
 generate.ts and persona-v2.json come from Git commit 6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268 (tag ck-catalog-v1-persona-v2).
 generate.test.ts comes from Git commit 5e88294e11375382cb9fce0a6992df72fe271c69 (tag ck-catalog-v1-full-path-fields).
