@@ -80,6 +80,8 @@ pub enum Authorization {
     PublisherGrants {
         ids: Vec<String>,
     },
+    /// Direct operator approval, including a daemon-confirmed trusted app press.
+    Operator,
     /// Evidence on historical journal entries, not an available authorization.
     OwnHire,
 }
@@ -227,7 +229,7 @@ pub fn load_request(
 /// Only after this transaction commits may the caller acknowledge that page to
 /// Cingulate, so a crash cannot discard answers that were not saved locally.
 pub struct ConsentTransaction<'a, 'conn> {
-    tx: &'a Transaction<'conn>,
+    pub(crate) tx: &'a Transaction<'conn>,
 }
 impl ConsentTransaction<'_, '_> {
     /// Preserve the target approved on the card across retries and restarts.

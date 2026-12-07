@@ -577,6 +577,32 @@ A removal is a replacement generation: consumers remove their old work and
 acknowledge even if the new filtered closure is empty. The generation and its
 consumer acknowledgements are local to the computer and are not agent-move data.
 
+## Installing from the Alfonso app
+
+`catalog.app_install` installs a package for an Alfonso. Omit `version` to let
+the resolver select a version, or pass an exact version. Installs cannot replace
+or remove existing pins. Packages certified by the pinned CortexKit root need
+no publisher grant. Every other publisher in the resolved closure needs an
+install grant for that Alfonso that covers the package's capabilities.
+
+On `publisher_not_trusted`, show the returned publisher scope and fingerprint.
+If the person chooses to trust it, send `catalog.trust_publisher` with that
+fingerprint, the same `agent_id`, and the same `request_key` as the refused
+install. Trust always asks for the computer's confirmation, even in a trusted
+app. The verified plan must still be current and less than ten minutes old.
+Retry the install with its original arguments and key. If another publisher in
+the closure needs trust, repeat the trust step for that publisher. The grant is
+local to the computer and never authorizes an upgrade. Start with a new request
+key if the plan becomes stale; changing the arguments for a key is refused.
+
+The install itself asks for operator confirmation; a trusted Alfonso app press
+can satisfy that confirmation without another prompt. A successful retry
+returns the original package, version, and generation without installing twice.
+Packages whose consumers require an install card (for example, flows or a pack
+with picks) aren't available from the app yet. The app gets
+`app_install_needs_card` and the requesting consumer modules, without a prompt
+or pin change. Agent-requested installs still use their existing consent cards.
+
 ## Removing a package
 
 Run `ck packages remove <agent> <@scope/name>` on the computer holding the

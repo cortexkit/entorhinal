@@ -18,6 +18,8 @@ fn consumer_role() -> Value {
     json!({"role":"internal_service","service_id":catalog_consumer::SERVICE,"transport":"bulk","agent_facing":false,"operations":["catalog_consumer.check","catalog_consumer.prefetch"]})
 }
 struct TestCapabilities;
+#[path = "catalog_app_install/tests.rs"]
+mod app_install;
 #[path = "catalog_install_target_tests.rs"]
 mod install_target;
 impl LocalCapabilities for TestCapabilities {

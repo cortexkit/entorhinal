@@ -61,6 +61,7 @@ mod archive_targets;
 mod bus_changes;
 mod bus_health;
 mod catalog_agent;
+mod catalog_app_install;
 mod catalog_blob;
 mod catalog_builtin;
 mod catalog_card_status;
@@ -874,6 +875,8 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_ops::REPIN,
     catalog_ops::REMOVE,
     catalog_ops::PUBLISHER_TRUST,
+    catalog_app_install::APP_INSTALL,
+    catalog_app_install::TRUST_PUBLISHER,
     catalog_publish::PUBLISH,
     catalog_publish::PUBLISH_RELEASE,
     catalog_seed::SEED,
@@ -1019,6 +1022,10 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || hub_move::WRITES.contains(&method)
         || hub_join::WRITES.contains(&method)
         || catalog_ops::WRITES.contains(&method)
+        || matches!(
+            method,
+            catalog_app_install::APP_INSTALL | catalog_app_install::TRUST_PUBLISHER
+        )
         || matches!(
             method,
             catalog_publish::PUBLISH
@@ -1959,6 +1966,10 @@ impl ProjectsHandler {
         } else if request.method == catalog_ops::PUBLISHER_TRUST {
             self.catalog_publisher_trust(request.params, key, received)
                 .await
+        } else if request.method == catalog_app_install::APP_INSTALL {
+            Box::pin(self.catalog_app_install(request.params, key, received)).await
+        } else if request.method == catalog_app_install::TRUST_PUBLISHER {
+            Box::pin(self.catalog_trust_publisher(request.params, key, received)).await
         } else if catalog_ops::WRITES.contains(&request.method.as_str()) {
             self.catalog_registry_write(&request.method, request.params, key, received)
                 .await
@@ -2158,6 +2169,8 @@ impl ProjectsHandler {
             | catalog_ops::REPIN
             | catalog_ops::REMOVE
             | catalog_ops::PUBLISHER_TRUST
+            | catalog_app_install::APP_INSTALL
+            | catalog_app_install::TRUST_PUBLISHER
             | catalog_publish::PUBLISH
             | catalog_publish::PREVIEW_RELEASE
             | catalog_publish::PUBLISH_RELEASE
@@ -2926,6 +2939,8 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved answer and consumer facts for a catalog install consent card; Basal only."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
+                management_operation(catalog_app_install::APP_INSTALL, ManagementOperationKind::Mutate, "Install a package for an agent after publisher trust and operator or trusted app confirmation (Direct only)."),
+                management_operation(catalog_app_install::TRUST_PUBLISHER, ManagementOperationKind::Mutate, "Confirm publisher trust for a refused app install using its verified plan (Direct only, operator presence)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check the package folders in a local release, returning a sorted package list and its digest (Direct only)."),
                 management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm publication of a previewed release with one presence prompt, then sign and upload its packages and report each outcome (Direct only)."),
@@ -3221,13 +3236,13 @@ fn manifest() -> ModuleManifest {
         requires: Vec::new(),
         must_never_reach: Vec::new(),
     }))
-    // The daemon may confirm folder approvals and routine agent and profile
-    // edits without prompting on a route from a trusted Alfonso Desktop build.
+    // The daemon may confirm folder approvals, routine edits, and app installs
+    // without prompting on a route from a trusted Alfonso Desktop build.
     .confirm_operations(Some(
         CONFIRMED_FOLDER_WRITES
             .iter()
             .copied()
-            .chain(["set_workspace_root"])
+            .chain(["set_workspace_root", catalog_app_install::APP_INSTALL])
             .chain(ROUTINE_CONFIRM_OPERATIONS.iter().copied())
             .map(str::to_owned)
             .collect(),
@@ -4069,6 +4084,8 @@ mod tests {
                         | "unapprove_project"
                         | "set_workspace_root"
                         | workspace_approval::UNAPPROVE
+                        | catalog_app_install::APP_INSTALL
+                        | catalog_app_install::TRUST_PUBLISHER
                 )
                 || *method == "move_root_to_new_project"
                 || *method == "identity_log.enable"
@@ -5772,7 +5789,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_confirms_exactly_folder_operations_and_routine_agent_and_profile_edits() {
+    fn manifest_confirms_exactly_folder_operations_routine_edits_and_app_install() {
         let value = serde_json::to_value(manifest()).unwrap();
         let decoded: ModuleManifest = serde_json::from_value(value).unwrap();
         let mut operations = decoded.confirm_operations.unwrap();
@@ -5791,6 +5808,7 @@ mod tests {
                 "approve_root",
                 "approve_workspace_root",
                 "attach_root",
+                "catalog.app_install",
                 "register",
                 "set_workspace_root",
                 "user.set",

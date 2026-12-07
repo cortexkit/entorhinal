@@ -141,7 +141,7 @@ struct Spec {
     package: String,
     range: String,
 }
-fn failure(error: &HandlerError) -> Value {
+pub(super) fn failure(error: &HandlerError) -> Value {
     json!({"code":error.code,"message":error.message,"detail":error.detail})
 }
 impl From<crate::catalog_network::NetworkError> for HandlerError {
@@ -202,36 +202,16 @@ impl CatalogAgent {
         #[cfg(test)]
         let finished = self.finished.clone();
         tokio::spawn(async move {
-            let result = prepare(
+            let result = prepare_and_save(
                 &store,
                 &plan,
                 consumers.as_ref(),
                 &sources,
                 capabilities.as_ref(),
+                clock,
+                true,
             )
             .await;
-            let result = match result {
-                Ok(detail) => {
-                    let store = store.clone();
-                    let plan = plan.clone();
-                    catalog_sql::run(move || {
-                        store
-                            .catalog_save_prepared(&plan.plan_id, &plan.agent_id, &detail)
-                            .and_then(|()| {
-                                store.catalog_plan_ready(
-                                    &plan.plan_id,
-                                    &plan.agent_id,
-                                    detail.packages.into_iter().map(|p| p.pin).collect(),
-                                    clock(),
-                                )
-                            })
-                            .map(|_| ())
-                            .map_err(HandlerError::from)
-                    })
-                    .await
-                }
-                Err(e) => Err(e),
-            };
             if let Err(error) = result {
                 let store = store.clone();
                 let plan = plan.clone();
@@ -247,6 +227,34 @@ impl CatalogAgent {
             finished.notify_one();
         });
     }
+}
+
+pub(super) async fn prepare_and_save(
+    store: &RegistryStore,
+    plan: &entorhinal_core::catalog_agent::CatalogPlan,
+    daemon: &dyn ConsumerDiscovery,
+    factory: &Arc<TrustFactory>,
+    capabilities: &dyn LocalCapabilities,
+    clock: fn() -> i64,
+    validate_card: bool,
+) -> Result<(), HandlerError> {
+    let detail = prepare(store, plan, daemon, factory, capabilities).await?;
+    let store = store.clone();
+    let plan = plan.clone();
+    catalog_sql::run(move || {
+        if validate_card {
+            preview_card(&store, &plan, &detail)?;
+        }
+        store.catalog_save_prepared(&plan.plan_id, &plan.agent_id, &detail)?;
+        store.catalog_plan_ready(
+            &plan.plan_id,
+            &plan.agent_id,
+            detail.packages.into_iter().map(|p| p.pin).collect(),
+            clock(),
+        )?;
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -543,16 +551,11 @@ async fn prepare(
     let consumers = catalog_consumer::discover(daemon, &packages).await?;
     let checks =
         catalog_consumer::check(&consumers, &plan.plan_id, Some(&plan.agent_id), &packages).await?;
-    let detail = PreparedPlan {
+    Ok(PreparedPlan {
         packages,
         moves: serde_json::to_value(resolved.resolution.moves).unwrap(),
         checks,
-    };
-    let db = store.clone();
-    let preview_plan = plan.clone();
-    let preview_detail = detail.clone();
-    catalog_sql::run(move || preview_card(&db, &preview_plan, &preview_detail)).await?;
-    Ok(detail)
+    })
 }
 fn status_refusal(status: &Value) -> HandlerError {
     HandlerError {
@@ -895,7 +898,7 @@ impl ProjectsHandler {
             _ => Err(HandlerError::new("unknown_tool", "unknown catalog tool")),
         }
     }
-    async fn prefetch_catalog(
+    pub(super) async fn prefetch_catalog(
         &self,
         store: &RegistryStore,
         caller: &str,
