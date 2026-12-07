@@ -8,6 +8,8 @@ use crate::tool_provider::tests::{
     error_code, module_result as result, tool_result, Fixture as Tools,
 };
 use async_trait::async_trait;
+use entorhinal_core::catalog_agent::CatalogSpec;
+use serde_json::Map;
 use std::sync::atomic::{AtomicBool, Ordering};
 use subc_client_rs::{CatalogList, SupervisorListResponse};
 
@@ -323,19 +325,76 @@ impl Fixture {
         self.prepare_spec(self.spec(key)).await
     }
     async fn prepare_spec(&self, spec: Value) -> Value {
-        let prepared = tool_result(self.tools.call("catalog_prepare", spec).await);
-        assert_eq!(prepared["state"], "pending");
-        self.tools.handler.catalog_agent.finished.notified().await;
-        tool_result(
-            self.tools
-                .call("catalog_plan", json!({"plan_id":prepared["plan_id"]}))
-                .await,
+        let caller = spec["spec"]["target"]["agent_id"].as_str().unwrap();
+        // Distinct fixture keys let store/consent tests hold multiple plans for
+        // the same package and exercise upgrades and arbitrary resolver ranges.
+        let id = format!(
+            "plan:{}",
+            entorhinal_catalog::sha256_hex(
+                serde_json::to_vec(&json!([caller, spec["request_key"]])).unwrap()
+            )
+        );
+        let store = self.store();
+        let plan = install_tool::create_or_read_plan(
+            &store,
+            &id,
+            caller,
+            spec["spec"]["operation"].as_str().unwrap(),
+            serde_json::from_value::<CatalogSpec>(json!({
+                "package":spec["spec"]["package"], "range":spec["spec"]["range"]
+            }))
+            .unwrap(),
+            clock(),
         )
+        .unwrap();
+        if plan.state == "pending" {
+            let mut completion = self
+                .tools
+                .handler
+                .catalog_agent
+                .start(store.clone(), plan, clock);
+            let _ = completion.changed().await;
+        }
+        let plan = store.catalog_plan(&id, caller).unwrap();
+        let mut value = serde_json::to_value(&plan).unwrap();
+        if plan.state == "ready" {
+            let detail = store.catalog_prepared(&id, caller).unwrap();
+            value["closure"] = json!(detail.packages);
+            value["moves"] = detail.moves;
+        }
+        value
     }
     async fn install(&self, plan: &Value) -> subc_client_rs::HandlerOutcome {
+        let stamp = self.tools.stamp(0);
+        match Box::pin(self.tools.handler.install_catalog_plan(
+            &self.tools.agents[0],
+            &stamp,
+            plan["plan_id"].as_str().unwrap(),
+            Instant::now() + std::time::Duration::from_secs(110),
+        ))
+        .await
+        {
+            Ok(body) => subc_client_rs::HandlerOutcome::Response(body),
+            Err(error) => error.into_outcome(),
+        }
+    }
+    async fn install_package(&self, package: &str) -> subc_client_rs::HandlerOutcome {
         self.tools
-            .call("catalog_install", json!({"plan_id":plan["plan_id"]}))
+            .call("catalog_install", json!({"package":package}))
             .await
+    }
+    fn prepared_detail(&self, plan: &Value) -> PreparedPlan {
+        self.store()
+            .catalog_prepared(plan["plan_id"].as_str().unwrap(), &self.tools.agents[0])
+            .unwrap()
+    }
+    fn generations(&self) -> Vec<Value> {
+        self.store()
+            .catalog_agent_generations(&self.tools.agents[0])
+            .unwrap()
+            .iter()
+            .map(generation_reply)
+            .collect()
     }
     async fn op(
         &self,
@@ -757,138 +816,21 @@ fn catalog_prepare_kind_slot_rejects_second_memory_profile_and_persona_roots() {
 }
 
 #[tokio::test]
-async fn tool_result_limits_catalog_prepare_maximum_reply() {
+async fn catalog_install_tool_reply_excludes_large_consumer_sections() {
     use cortexkit_role_tool_provider::result::{
         legacy_model_visible_bytes, MAX_MODEL_VISIBLE_BYTES,
     };
     let f = Fixture::new().await;
-    let spec = f.spec(&"k".repeat(128));
-    let reply = tool_result(f.tools.call("catalog_prepare", spec).await);
-    f.tools.handler.catalog_agent.finished.notified().await;
-    assert_eq!(reply["plan_id"].as_str().unwrap().len(), 69);
-    assert_eq!(reply["state"], "pending");
-    let bytes = legacy_model_visible_bytes(&reply);
-    println!("catalog_prepare maximum reply: {bytes} model-visible bytes");
-    assert!(bytes <= MAX_MODEL_VISIBLE_BYTES - 16_384);
-}
-
-#[tokio::test]
-async fn tool_result_limits_catalog_install_maximum_reply() {
-    use cortexkit_role_tool_provider::result::{
-        legacy_model_visible_bytes, MAX_MODEL_VISIBLE_BYTES,
-    };
-    let f = Fixture::new().await;
-    let plan = f.prepare("maximum-install").await;
-    f.grant();
-    let mut reply = tool_result(f.install(&plan).await);
-    // Older stored plans can use the full consent-key limit, unlike generated ids.
-    reply["generation_id"] = json!(format!(
-        "generation:{}",
-        "\\".repeat(entorhinal_core::agent::limits::MAX_CATALOG_PLAN_ID_BYTES)
-    ));
-    reply["generation"] = json!(u64::MAX);
-    let bytes = legacy_model_visible_bytes(&reply);
-    println!("catalog_install maximum reply: {bytes} model-visible bytes");
-    assert!(bytes <= MAX_MODEL_VISIBLE_BYTES - 16_384);
-    encode_tool_reply(reply).unwrap();
-}
-
-#[tokio::test]
-async fn tool_result_limits_catalog_replies() {
-    use cortexkit_role_tool_provider::result::{
-        legacy_model_visible_bytes, MAX_MODEL_VISIBLE_BYTES,
-    };
-    let f = Fixture::new().await;
-    *f.consumers.consumer.check_reply.lock().unwrap() =
-        json!({"ok":true,"card_section":"x".repeat(20_807)});
-    let prepared = tool_result(f.tools.call("catalog_prepare", f.spec("size")).await);
-    f.tools.handler.catalog_agent.finished.notified().await;
-    let plan = tool_result(
-        f.tools
-            .call("catalog_plan", json!({"plan_id":prepared["plan_id"]}))
-            .await,
-    );
-    assert_eq!(plan["state"], "ready");
-    f.grant();
-    let installed = tool_result(f.install(&plan).await);
-    let generations = tool_result(f.tools.call("catalog_generation", json!({})).await);
-    assert_eq!(generations["generations"].as_array().unwrap().len(), 1);
-    let mut generation = f
-        .store()
-        .catalog_agent_generations(&f.tools.agents[0])
-        .unwrap()
-        .remove(0);
-    let pin = generation.closure[0].clone();
-    let mut last_fitting = 0;
-    for i in 1..300 {
-        let mut extra = pin.clone();
-        extra.name = format!("@example/package-{i}");
-        generation.closure.push(extra);
-        let reply = json!({"generations":[generation_reply(&generation)]});
-        let bytes = legacy_model_visible_bytes(&reply);
-        match encode_tool_reply(reply) {
-            Ok(_) => {
-                assert!(bytes <= MAX_MODEL_VISIBLE_BYTES);
-                last_fitting = bytes;
-            }
-            Err(error) => {
-                assert_eq!(error.code, "tool_result_too_large");
-                assert!(bytes > MAX_MODEL_VISIBLE_BYTES);
-                break;
-            }
-        }
-    }
-    assert!(
-        last_fitting > 65_000,
-        "exercise the last fitting package set"
-    );
-    assert!(
-        legacy_model_visible_bytes(&json!({"generations":[generation_reply(&generation)]}))
-            > MAX_MODEL_VISIBLE_BYTES
-    );
-    println!(
-        "catalog_generation largest fitting fixture closure: {last_fitting} model-visible bytes"
-    );
-    for (name, reply) in [
-        ("catalog_prepare", prepared),
-        ("catalog_plan", plan),
-        ("catalog_install", installed),
-        ("catalog_generation", generations),
-    ] {
-        let bytes = legacy_model_visible_bytes(&reply);
-        println!("{name}: {bytes} model-visible bytes");
-        assert!(bytes <= MAX_MODEL_VISIBLE_BYTES, "{name}: {bytes}");
-    }
-    // The full section fits the consent card, but not a tool reply.
+    // The section fits the consent card but would exceed the tool reply limit.
     let section = "é".repeat(35_000);
     *f.consumers.consumer.check_reply.lock().unwrap() = json!({"ok":true,"card_section":section});
-    let prepared = tool_result(f.tools.call("catalog_prepare", f.spec("oversized")).await);
-    assert_eq!(prepared["state"], "pending");
-    f.tools.handler.catalog_agent.finished.notified().await;
-    let plan = tool_result(
-        f.tools
-            .call("catalog_plan", json!({"plan_id":prepared["plan_id"]}))
-            .await,
-    );
-    assert_eq!(plan["state"], "ready");
-    let checks = json!([{"module_id":"prefrontal","kinds":["skill"],"card_section_bytes":70_000}]);
-    assert_eq!(plan["checks"], checks);
-    assert_eq!(
-        plan["card"]["scope"]["target"]["target"]["prepared"]["checks"],
-        checks
-    );
-    assert!(plan["card"].get("facts").is_none());
-    assert!(!plan.to_string().contains(&section));
-
-    let card_fixture = Fixture::new().await;
-    *card_fixture.consumers.consumer.check_reply.lock().unwrap() =
-        json!({"ok":true,"card_section":section});
-    let plan = card_fixture.prepare("large-card").await;
-    assert_eq!(
-        error_code(card_fixture.install(&plan).await),
-        "consent_pending"
-    );
-    let card = card_fixture
+    f.cingulate
+        .script("consent.await", Effect::Answer("approve_once"));
+    let reply = tool_result(f.install_package(NAME).await);
+    assert_eq!(reply["state"], "installed");
+    assert!(legacy_model_visible_bytes(&reply) <= MAX_MODEL_VISIBLE_BYTES - 16_384);
+    assert!(!reply.to_string().contains(&section));
+    let card = f
         .cingulate
         .calls()
         .into_iter()
@@ -919,11 +861,6 @@ async fn catalog_card_proof_check_vectors_sizes_and_restart() {
     *f.consumers.consumer.check_reply.lock().unwrap() = accepted["reply"].clone();
     let plan = f.prepare_flow("facts-pass-through").await;
     assert_eq!(plan["state"] == "ready", accepted["expect"]["ok"]);
-    assert_eq!(
-        plan["checks"][0]["card_section_bytes"],
-        accepted["reply"]["card_section"].as_str().unwrap().len()
-    );
-    assert!(plan["checks"][0].get("card_facts").is_none());
     drop(f.tools.handler.store.lock().unwrap().take());
     *f.tools.handler.store.lock().unwrap() =
         Some(RegistryStore::open(&f.tools.descriptor).unwrap());
@@ -1274,13 +1211,6 @@ async fn catalog_card_picks_served_vectors_match_published_files() {
         assert_eq!(refused["code"], code, "{name}: {refused}");
         assert_eq!(refused["detail"], detail, "{name}");
         assert_eq!(refusal(f.install(&plan).await), refused);
-        let reported = tool_result(
-            f.tools
-                .call("catalog_plan", json!({"plan_id":plan["plan_id"]}))
-                .await,
-        );
-        assert_eq!(reported["state"], "failed", "{name}");
-        assert_eq!(reported["refusal"], refused);
         assert!(f
             .store()
             .catalog_pins(&f.tools.agents[0])
@@ -1799,17 +1729,16 @@ async fn catalog_flow_fresh_stale_context_generation_and_ack() {
 }
 
 #[tokio::test]
-async fn catalog_prepare_install_card_pins_ready_ack_active() {
+async fn catalog_install_tool_card_pins_ready_ack_active() {
     let f = Fixture::new().await;
-    let plan = f.prepare("first").await;
-    assert_eq!(plan["state"], "ready", "{plan}");
-    assert_eq!(plan["closure"][0]["name"], NAME);
-    assert_eq!(plan["closure"][0]["trust"], "first_contact");
-    assert!(plan["moves"].is_object());
     f.cingulate
         .script("consent.await", Effect::Answer("approve_once"));
-    let installed = tool_result(f.install(&plan).await);
-    let generation = installed["generation_id"].as_str().unwrap();
+    let installed = tool_result(f.install_package(NAME).await);
+    let generation = installed["generation"].as_str().unwrap();
+    assert_eq!(
+        installed,
+        json!({"state":"installed","package":NAME,"version":"1.0.0","generation":generation})
+    );
     assert_eq!(f.cingulate.card_count(), 1);
     let card = f
         .cingulate
@@ -1822,10 +1751,8 @@ async fn catalog_prepare_install_card_pins_ready_ack_active() {
     assert_eq!(card["facts"][0]["label"], "Skills (prefrontal)");
     assert_eq!(
         f.store().catalog_pins(&f.tools.agents[0]).unwrap()[0].archive_sha256,
-        plan["closure"][0]["archive_sha256"]
+        card["scope"]["target"]["target"]["prepared"]["packages"][0]["archive_sha256"]
     );
-    let generations = tool_result(f.tools.call("catalog_generation", json!({})).await);
-    assert_eq!(generations["generations"][0]["state"], "ready");
     let read = result(
         f.op(
             crate::tests::reserved(crate::WRITER_MODULE),
@@ -1835,6 +1762,8 @@ async fn catalog_prepare_install_card_pins_ready_ack_active() {
         .await,
     );
     assert_eq!(read["ready"][0]["generation_id"], generation);
+    assert_eq!(read["ready"][0]["installed_by"], "agent_request");
+    assert_eq!(read["ready"][0]["card_id"], "el_1");
     assert_eq!(
         read["ready"][0]["pin_digest"],
         f.store().catalog_pin_digest(&f.tools.agents[0]).unwrap()
@@ -1867,12 +1796,10 @@ async fn catalog_prepare_install_card_pins_ready_ack_active() {
 /// no store handle while it waits: once the module closes its store, the file
 /// is free for another writer to open, and the abandoned install writes no pin.
 #[tokio::test]
-async fn catalog_install_card_wait_holds_no_store_handle() {
+async fn catalog_install_tool_card_wait_holds_no_store_handle() {
     let f = Fixture::new().await;
-    let plan = f.prepare("held-card").await;
-    assert_eq!(plan["state"], "ready", "{plan}");
     f.cingulate.script("consent.await", Effect::Hang);
-    let mut install = Box::pin(f.install(&plan));
+    let mut install = Box::pin(f.install_package(NAME));
     loop {
         tokio::select! {
             _ = &mut install => panic!("the install must wait for its card"),
@@ -1891,6 +1818,161 @@ async fn catalog_install_card_wait_holds_no_store_handle() {
     drop(reopened);
     drop(install);
     assert_eq!(f.cingulate.card_count(), 1);
+}
+
+#[tokio::test]
+async fn catalog_install_tool_served_vectors_resume_the_same_plan_and_card() {
+    use crate::served_vectors::published_file;
+    use std::time::Duration;
+    use subc_client_rs::HandlerOutcome;
+
+    let mut f = Fixture::new().await;
+    use_proof_fixture_agent(&mut f);
+    let requested = json!({"package":NAME,"version":"1.0.0"});
+    let mut samples = Vec::new();
+    let mut record =
+        |case, arguments: &Value, outcome| {
+            let HandlerOutcome::Response(reply) = outcome else {
+                panic!("expected a response for {case}")
+            };
+            samples.push(format!("  {}", json!({
+            "case":case,
+            "request_bytes":json!({"name":"catalog_install","arguments":arguments}).to_string(),
+            "outcome":"response",
+            "reply_bytes":String::from_utf8(reply.clone()).unwrap(),
+        })));
+            tool_result(HandlerOutcome::Response(reply))
+        };
+
+    let path = "/v1/packages/example/hello-skill/1.0.0/ck.json";
+    let response = f.registry.replies.lock().unwrap()[path].clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    f.registry.serve(
+        path,
+        Reply {
+            release: Some(release.clone()),
+            entered: Some(entered.clone()),
+            ..response.clone()
+        },
+    );
+
+    let stamp = f.tools.stamp(0);
+    let admission =
+        RouteAdmission::from_bind(Some(crate::tests::reserved("prefrontal")), Some(&stamp));
+    let mut first = Box::pin(f.tools.handler.execute_catalog_install(
+        requested.as_object().unwrap(),
+        admission,
+        Instant::now() + Duration::from_secs(3),
+    ));
+    tokio::select! {
+        _ = entered.notified() => {},
+        _ = &mut first => panic!("install returned before preparation reached the registry"),
+    }
+    let reply = record(
+        "preparing",
+        &requested,
+        HandlerOutcome::Response(first.await.unwrap()),
+    );
+    assert_eq!(
+        reply,
+        json!({"state":"preparing","package":NAME,"version":"1.0.0"})
+    );
+    assert_eq!(f.cingulate.card_count(), 0);
+
+    let awaiting = Arc::new(tokio::sync::Notify::new());
+    f.cingulate
+        .script("consent.await", Effect::SignalAndHang(awaiting.clone()));
+    let mut resumed = Box::pin(f.tools.call("catalog_install", requested.clone()));
+    f.registry.serve(path, response);
+    release.notify_one();
+    tokio::select! {
+        _ = awaiting.notified() => {},
+        outcome = &mut resumed => panic!("install returned before the consent wait: {outcome:?}"),
+    }
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(110_001)).await;
+    let reply = record("waiting_for_approval", &requested, resumed.await);
+    tokio::time::resume();
+    assert_eq!(reply, json!({"state":"waiting_for_approval"}));
+    assert_eq!(f.cingulate.card_count(), 1);
+    assert_eq!(
+        f.registry
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.as_str() == path)
+            .count(),
+        1
+    );
+
+    f.cingulate
+        .script("consent.await", Effect::Answer("approve_once"));
+    let reply = record(
+        "installed",
+        &requested,
+        f.tools.call("catalog_install", requested.clone()).await,
+    );
+    let generation = reply["generation"].as_str().unwrap();
+    let saved = f
+        .store()
+        .catalog_generation(generation, &f.tools.agents[0])
+        .unwrap();
+    assert_eq!(
+        saved.plan_id,
+        install_plan_id(&f.tools.agents[0], NAME, Some("1.0.0"))
+    );
+    assert_eq!(saved.card_id.as_deref(), Some("el_1"));
+    assert_eq!(
+        reply,
+        json!({"state":"installed","package":NAME,"version":"1.0.0","generation":generation})
+    );
+    assert_eq!(
+        tool_result(f.tools.call("catalog_install", requested.clone()).await),
+        reply
+    );
+    assert_eq!(f.cingulate.card_count(), 1);
+
+    assert_eq!(
+        f.cingulate
+            .calls()
+            .iter()
+            .filter(|c| c.method == "consent.request")
+            .count(),
+        1
+    );
+
+    // Omitted version is a separate plan even when latest selects the same release.
+    let latest = json!({"package":NAME});
+    f.cingulate.script("consent.await", Effect::Answer("deny"));
+    let reply = record(
+        "declined",
+        &latest,
+        f.tools.call("catalog_install", latest.clone()).await,
+    );
+    assert_eq!(reply, json!({"state":"declined"}));
+    assert_eq!(
+        tool_result(f.tools.call("catalog_install", latest.clone()).await),
+        reply
+    );
+    assert_eq!(f.cingulate.card_count(), 2);
+    // Exact versions get separate persisted plans, even when the version cannot be resolved.
+    let unavailable = json!({"package":NAME,"version":"1.2.0"});
+    assert_eq!(
+        error_code(f.tools.call("catalog_install", unavailable).await),
+        "no_matching_version"
+    );
+    let different = f
+        .store()
+        .catalog_plan(
+            &install_plan_id(&f.tools.agents[0], NAME, Some("1.2.0")),
+            &f.tools.agents[0],
+        )
+        .unwrap();
+    assert_eq!(different.spec.range, "=1.2.0");
+    assert_eq!(f.cingulate.card_count(), 2);
+    published_file("catalog-agent-tools-v1", "served.json", samples);
 }
 
 #[tokio::test]
@@ -1947,7 +2029,13 @@ async fn catalog_install_replacement_needs_upgrade_authority() {
     );
 
     assert_eq!(replacement["closure"][0]["trust"], "first_contact");
-    assert!(!replacement["card"]["options"]
+    let store = f.store();
+    let plan = store
+        .catalog_plan(replacement["plan_id"].as_str().unwrap(), &f.tools.agents[0])
+        .unwrap();
+    let card = preview_card(&store, &plan, &f.prepared_detail(&replacement)).unwrap();
+    drop(store);
+    assert!(!card["options"]
         .as_array()
         .unwrap()
         .iter()
@@ -2371,72 +2459,35 @@ async fn catalog_prefetch_refusal_holds_generation_for_retry() {
 }
 
 #[tokio::test]
-async fn catalog_prepare_idempotence_validation_and_admission() {
+async fn catalog_install_tool_validates_arguments_and_admission() {
     let f = Fixture::new().await;
-    let plan = f.prepare("repeat").await;
-    assert_eq!(
-        error_code(
-            f.tools
-                .call(
-                    "catalog_install",
-                    json!({"plan_id":plan["plan_id"],"request_key":"not-in-schema"})
-                )
-                .await
-        ),
-        "invalid_request"
-    );
-    let repeated = tool_result(f.tools.call("catalog_prepare", f.spec("repeat")).await);
-    assert_eq!(repeated["plan_id"], plan["plan_id"]);
-    let mut other = f.spec("repeat");
-    other["spec"]["range"] = json!("^2.0.0");
-    assert_eq!(
-        error_code(f.tools.call("catalog_prepare", other).await),
-        "request_key_conflict"
-    );
-    for (field, value, code) in [
-        ("package", json!("bad name"), "invalid_request"),
-        ("range", json!("not-semver"), "invalid_request"),
-        ("operation", json!("hire"), "operation_not_yet_supported"),
-        (
-            "target",
-            json!({"tier":"global"}),
-            "operation_not_yet_supported",
-        ),
-        (
-            "target",
-            json!({"agent_id":f.tools.agents[1]}),
-            "caller_forbidden",
-        ),
+    for args in [
+        json!({"package":"bad name"}),
+        json!({"package":NAME,"version":"^1.0.0"}),
+        json!({"package":NAME,"version":"1.0"}),
+        json!({"package":NAME,"version":"latest"}),
+        json!({"package":NAME,"version":null}),
+        json!({"package":NAME,"request_key":"caller-chosen"}),
+        json!({"package":NAME,"target":{"agent_id":f.tools.agents[1]}}),
+        json!({"plan_id":"old-plan"}),
     ] {
-        let mut args = f.spec("invalid");
-        args["spec"][field] = value;
         assert_eq!(
-            error_code(f.tools.call("catalog_prepare", args).await),
-            code
+            error_code(f.tools.call("catalog_install", args).await),
+            "invalid_request"
+        );
+    }
+    for tool in ["catalog_prepare", "catalog_plan", "catalog_generation"] {
+        assert_eq!(
+            error_code(f.tools.call(tool, json!({})).await),
+            "unknown_tool"
         );
     }
     f.tools.admit(None);
-    for (tool, args) in [
-        ("catalog_prepare", f.spec("no-stamp")),
-        ("catalog_plan", json!({"plan_id":plan["plan_id"]})),
-        ("catalog_install", json!({"plan_id":plan["plan_id"]})),
-        ("catalog_generation", json!({})),
-    ] {
-        assert_eq!(
-            error_code(f.tools.call(tool, args).await),
-            "caller_forbidden"
-        );
-    }
-    f.tools.admit(Some(&f.tools.stamp(1)));
     assert_eq!(
-        error_code(
-            f.tools
-                .call("catalog_plan", json!({"plan_id":plan["plan_id"]}))
-                .await
-        ),
+        error_code(f.install_package(NAME).await),
         "caller_forbidden"
     );
-    assert_eq!(error_code(f.install(&plan).await), "caller_forbidden");
+    assert_eq!(f.cingulate.card_count(), 0);
     for principal in [
         subc_protocol::Principal::Direct,
         subc_protocol::Principal::Unverified,
@@ -2615,11 +2666,7 @@ async fn catalog_third_party_scripts_force_card_despite_grant() {
 }
 
 #[tokio::test]
-async fn catalog_pending_and_corrupt_bytes_never_raise_card() {
-    let f = Fixture::new().await;
-    let created = tool_result(f.tools.call("catalog_prepare", f.spec("pending")).await);
-    assert_eq!(error_code(f.install(&created).await), "plan_not_ready");
-    f.tools.handler.catalog_agent.finished.notified().await;
+async fn catalog_install_tool_corrupt_bytes_never_raise_card() {
     let f = Fixture::new().await;
     let status = script_free_package(&f.registry);
     f.registry.serve(
@@ -2629,9 +2676,7 @@ async fn catalog_pending_and_corrupt_bytes_never_raise_card() {
         ),
         Reply::bytes(b"corrupt archive".to_vec()),
     );
-    let plan = f.prepare("corrupt").await;
-    assert_eq!(plan["state"], "failed");
-    assert_eq!(plan["refusal"]["code"], "record_mismatch");
+    assert_eq!(error_code(f.install_package(NAME).await), "record_mismatch");
     assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
     assert_eq!(f.cingulate.card_count(), 0);
 }
@@ -2809,13 +2854,10 @@ async fn catalog_generations_hide_superseded_and_activation_needs_no_network() {
         )
         .await,
     );
-    let generations = tool_result(f.tools.call("catalog_generation", json!({})).await);
-    assert_eq!(generations["generations"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        generations["generations"][0]["generation_id"],
-        new["generation_id"]
-    );
-    assert_eq!(generations["generations"][0]["state"], "active");
+    let generations = f.generations();
+    assert_eq!(generations.len(), 1);
+    assert_eq!(generations[0]["generation_id"], new["generation_id"]);
+    assert_eq!(generations[0]["state"], "active");
     let core = result(
         f.op(
             crate::tests::reserved(crate::WRITER_MODULE),
@@ -2973,8 +3015,8 @@ async fn catalog_all_agent_roles_need_authorized_nonflow_nonworker_stamps() {
         let stamp = f.tools.stamp(role);
         f.tools.admit(Some(&stamp));
         assert_eq!(
-            tool_result(f.tools.call("catalog_generation", json!({})).await),
-            json!({"generations":[]})
+            error_code(f.tools.call("catalog_install", json!({})).await),
+            "invalid_request"
         );
         let mut unauthorized = stamp.clone();
         unauthorized.owner_authorized = false;
@@ -2988,7 +3030,7 @@ async fn catalog_all_agent_roles_need_authorized_nonflow_nonworker_stamps() {
         for stamp in [unauthorized, flow, worker, run] {
             f.tools.admit(Some(&stamp));
             assert_eq!(
-                error_code(f.tools.call("catalog_generation", json!({})).await),
+                error_code(f.install_package(NAME).await),
                 "caller_forbidden"
             );
         }
@@ -3009,13 +3051,12 @@ async fn catalog_losing_one_of_two_checked_consumers_holds_generation() {
     *f.consumers.extra.lock().unwrap() = Some(extra.clone());
     let plan = f.prepare("two-consumers").await;
     assert_eq!(plan["state"], "ready", "{plan}");
-    assert_eq!(
-        plan["checks"],
-        json!([
-            {"module_id":"prefrontal","kinds":["skill"],"card_section_bytes":22},
-            {"module_id":"zeta","kinds":["skill"],"card_section_bytes":23}
-        ])
-    );
+    let detail = f.prepared_detail(&plan);
+    assert_eq!(detail.checks.len(), 2);
+    assert_eq!(detail.checks[0].module_id, "prefrontal");
+    assert_eq!(detail.checks[0].card_section, "Verified skill section");
+    assert_eq!(detail.checks[1].module_id, "zeta");
+    assert_eq!(detail.checks[1].card_section, "Additional skill checks");
     *f.consumers.extra.lock().unwrap() = None;
     let installed = tool_result(f.install(&plan).await);
     let id = installed["generation_id"].as_str().unwrap();
@@ -3206,14 +3247,11 @@ async fn catalog_status_news_views_and_prepare_named_refusal() {
     assert!(generation_reply(&before_news)
         .get("pinned_status")
         .is_none());
-    let withdrawn = tool_result(f.tools.call("catalog_generation", json!({})).await);
-    assert_eq!(withdrawn["generations"][0]["state"], "ready");
+    let withdrawn = f.generations();
+    assert_eq!(withdrawn[0]["state"], "ready");
+    assert_eq!(withdrawn[0]["pinned_status"][0]["state"], "withdrawn");
     assert_eq!(
-        withdrawn["generations"][0]["pinned_status"][0]["state"],
-        "withdrawn"
-    );
-    assert_eq!(
-        withdrawn["generations"][0]["pinned_status"][0]["reason"],
+        withdrawn[0]["pinned_status"][0]["reason"],
         "registry security notice"
     );
     result(
@@ -3258,11 +3296,11 @@ async fn catalog_status_news_views_and_prepare_named_refusal() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn catalog_prepare_sql_is_off_runtime_and_bounded() {
+async fn catalog_install_tool_preparation_sql_is_off_runtime_and_bounded() {
     use crate::catalog_sql::tests::{finish, poll, responsive, started, tracked, HeldSql};
     let f = finish(Fixture::new()).await;
     let held = HeldSql::new(f.store()).await;
-    let (request, entered) = tracked(f.tools.call("catalog_prepare", f.spec("held-create")));
+    let (request, entered) = tracked(f.install_package(NAME));
     let mut request = Box::pin(request);
     started(request.as_mut(), &entered).await;
     assert!(poll(request.as_mut()).is_pending());
@@ -3271,12 +3309,12 @@ async fn catalog_prepare_sql_is_off_runtime_and_bounded() {
     let answer = poll(request.as_mut());
     held.finish().await;
     assert!(
-        matches!(answer, std::task::Poll::Ready(outcome) if error_code(outcome.clone()) == "catalog_timeout")
+        matches!(answer, std::task::Poll::Ready(outcome) if tool_result(outcome.clone()) == json!({"state":"preparing","package":NAME}))
     );
     drop(request);
-    let plan = finish(f.prepare("held-create")).await;
-    assert_eq!(plan["state"], "ready", "{plan}");
-    assert_eq!(plan["closure"][0]["name"], NAME);
+    f.grant();
+    let reply = tool_result(finish(f.install_package(NAME)).await);
+    assert_eq!(reply["state"], "installed");
 }
 
 #[tokio::test(start_paused = true)]

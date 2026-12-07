@@ -546,17 +546,15 @@ Tests: `agent_principal_matrix_precedes_decode_keys_and_cached_replies_before_an
 
 ## Agent tools and permissions
 
-The tools (`projects_create_workspace`, `projects_register`,
-`catalog_prepare`, `catalog_plan`, `catalog_install`,
-`catalog_generation`) are served through `tool-provider/v1`, with the caller
+The tools (`projects_create_workspace`, `projects_register` and
+`catalog_install`) are served through `tool-provider/v1`, with the caller
 taken from the daemon's scope stamp. Their rules are in
 [consent-contract.md](consent-contract.md).
 `tool.catalog` accepts `params.tools` to select enabled tools and `params.direct` to limit which of those tools are offered directly to the model.
-Catalog tools are available to all live agent roles, and only for the calling agent:
-`catalog_prepare` must target the caller, and `catalog_plan`, `catalog_install` and
-`catalog_generation` act only on the caller's own plans and generations. Preparation
-is asynchronous, installation reuses the consent coordinator, and generation reads
-omit superseded generations, which are local bookkeeping. See [catalog.md](catalog.md#agent-tools-and-consumer-protocol)
+`catalog_install {package, version?}` is available to all live agent roles and
+installs only for the calling agent. It waits for preparation and consent within
+the call deadline; identical arguments resume the same plan and card.
+See [catalog.md](catalog.md#agent-tools-and-consumer-protocol)
 for schemas, consumer kinds, refusals, idempotence and capability-token declarations.
 
 All agent tool replies use legacy JSON and are checked against the tool-provider
@@ -574,18 +572,10 @@ retain their existing 512-byte identity limit. If the root's path-derived
 project ID is already an alias for a registered project, that project's ID
 must also fit 512 bytes because the collision warning includes it. These additional tool-only size
 checks refuse `invalid_request` before a consent card or mutation. Existing
-identity validation codes still apply. `catalog_install` accepts a `plan_id` of
-1–128 printable ASCII bytes, the same limit as its consent request key.
+identity validation codes still apply.
 Existing records and management reads are not shortened or rewritten.
 A cached outcome stored before these caps could in principle still exceed the
 limit on replay; the safety guard and tool-naming warning also cover that path.
-
-Catalog plans and generations are complete, internally related records (package
-closures, checks, moves and consent previews). They are not split across pages.
-Plan replies carry `module_id`, `kinds` and `card_section_bytes` for each check;
-only the consent card for the person shows the full consumer sections.
-If `catalog_plan` or `catalog_generation` refuses `tool_result_too_large`, prepare
-a smaller package dependency set with fewer packages, checks or moves.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|

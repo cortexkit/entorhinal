@@ -838,7 +838,10 @@ async fn hub_catalog_agent_install_preserves_local_generation() {
 
 #[tokio::test]
 async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
-    use crate::catalog_agent::tests::{fixture_consumers, removal_fixture_pin};
+    use crate::catalog_agent::{
+        install_plan_id,
+        tests::{fixture_consumers, removal_fixture_pin},
+    };
     use crate::fake_cingulate::{Effect, FakeCingulate};
     use crate::tool_provider::tests::tool_result;
     use entorhinal_core::catalog_agent::{
@@ -885,7 +888,7 @@ async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
                 "install",
                 CatalogSpec {
                     package: package.name.clone(),
-                    range: "^1.0.0".into(),
+                    range: format!("={}", package.version),
                 },
                 100,
             )
@@ -913,25 +916,16 @@ async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
         store.catalog_plan_ready(id, &agent, pins, 200).unwrap();
     };
 
-    for (id, pin, pins, authorization) in [
-        (
-            "plan:always-publisher",
-            &first,
-            vec![first.clone()],
-            "agent_request",
-        ),
-        (
-            "plan:subsequent-install",
-            &second,
-            vec![first.clone(), second.clone()],
-            "grant",
-        ),
+    for (pin, pins, authorization) in [
+        (&first, vec![first.clone()], "agent_request"),
+        (&second, vec![first.clone(), second.clone()], "grant"),
     ] {
-        prepare(id, pin, pins.clone());
-        let body = json!({"name":"catalog_install","arguments":{"plan_id":id}}).to_string();
+        let id = install_plan_id(&agent, &pin.name, Some(&pin.version));
+        prepare(&id, pin, pins.clone());
+        let body = json!({"name":"catalog_install","arguments":{"package":pin.name,"version":pin.version}}).to_string();
         let reply = tool_result(handler.handle_served_request(body.as_bytes(), ROUTE).await);
         let generation = store
-            .catalog_generation(reply["generation_id"].as_str().unwrap(), &agent)
+            .catalog_generation(reply["generation"].as_str().unwrap(), &agent)
             .unwrap();
         assert_eq!(generation.installed_by.as_deref(), Some(authorization));
         let grants = store.publisher_grants().unwrap();

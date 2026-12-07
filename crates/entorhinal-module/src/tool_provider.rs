@@ -44,10 +44,9 @@ const TOOLS: &[AgentTool] = &[
     AgentTool { name: "projects_register", role: "assistant", writes: true,
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"] },
-    AgentTool {name:"catalog_prepare",role:"*",writes:true,description:"Prepare a verified package closure for your own agent in the background; returns a local plan immediately.",fields:&["spec"]},
-    AgentTool {name:"catalog_plan",role:"*",writes:false,description:"Read your catalog plan's state, exact package digests, consumer checks, moves and named refusal.",fields:&["plan_id"]},
-    AgentTool {name:"catalog_install",role:"*",writes:true,description:"Approve and install your ready catalog plan; retrying the plan returns the same generation.",fields:&["plan_id"]},
-    AgentTool {name:"catalog_generation",role:"*",writes:false,description:"Read your current and pending local package generations and consumer readiness errors.",fields:&[]},
+    AgentTool { name: "catalog_install", role: "*", writes: true,
+        description: "Install a catalog package (skill, flow, persona or memory pack) for yourself. After it's installed, find a skill with knowhow and turn on a flow from your flows; a persona or memory pack takes effect only when the person picks it. The person approves the install on a card first. Give the package name, and a version only if you need one. If the reply says preparing or waiting for approval, call again with the same arguments later.",
+        fields: &["package"] },
 ];
 
 impl AgentTool {
@@ -61,8 +60,8 @@ impl AgentTool {
         if self.name == "projects_register" {
             properties.insert("domain".into(),json!({"type":"string","description":"Optional canonical memory domain (@scope/name), included in consent."}));
         }
-        if self.name == "catalog_prepare" {
-            properties.insert("spec".into(),json!({"type":"object","properties":{"operation":{"type":"string","enum":["install","upgrade"]},"target":{"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"],"additionalProperties":false},"package":{"type":"string"},"range":{"type":"string"}},"required":["operation","target","package","range"],"additionalProperties":false}));
+        if self.name == "catalog_install" {
+            properties.insert("version".into(), json!({"type":"string"}));
         }
         if self.writes && self.name != "catalog_install" {
             // Some regex engines let `$` precede a final newline. The negative
@@ -90,9 +89,7 @@ impl AgentTool {
         // checks the caller's role from the daemon's scope stamp.
         let capability = match self.name {
             "projects_create_workspace" | "projects_register" => Some(ASSISTANT_CAPABILITY_TAG),
-            "catalog_prepare" | "catalog_plan" | "catalog_install" | "catalog_generation" => {
-                Some(CATALOG_INSTALL_CAPABILITY_TAG)
-            }
+            "catalog_install" => Some(CATALOG_INSTALL_CAPABILITY_TAG),
             _ => None,
         };
         if let Some(capability) = capability {
@@ -375,7 +372,7 @@ impl ProjectsHandler {
             .and_then(Value::as_str)
             .ok_or_else(|| HandlerError::new("invalid_request", "tool name must be a string"))?;
         let deadline = tokio::time::Instant::now()
-            + if name.starts_with("catalog_") {
+            + if name == "catalog_install" {
                 std::time::Duration::from_secs(110)
             } else {
                 crate::consent_client::CALL_BUDGET
@@ -427,25 +424,10 @@ impl ProjectsHandler {
                 ));
             }
         }
-        if !tool.writes || tool.name.starts_with("catalog_") {
-            validate_arguments(tool, arguments)?;
-        }
         if tool.name == "catalog_install" {
-            let id = arguments["plan_id"].as_str().expect("validated plan id");
-            if id.len() > entorhinal_core::agent::limits::MAX_CATALOG_PLAN_ID_BYTES
-                || id.is_empty()
-                || !id.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
-            {
-                return Err(HandlerError::new(
-                    "invalid_request_key",
-                    "plan_id must be 1–128 printable ASCII bytes",
-                ));
-            }
-        }
-        if tool.name.starts_with("catalog_") {
-            return self
-                .execute_catalog_tool(tool.name, arguments.clone(), admission, deadline)
-                .await;
+            validate_arguments(tool, arguments)?;
+            // The preparation and consent waits do not belong on the shared dispatcher stack.
+            return Box::pin(self.execute_catalog_install(arguments, admission, deadline)).await;
         }
         self.execute_agent_tool(tool, arguments.clone(), admission, deadline)
             .await

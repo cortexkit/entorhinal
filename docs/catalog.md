@@ -626,37 +626,36 @@ still changes the computer-wide install target.
 
 ## Agent tools and consumer protocol
 
-These tools are on `tool-provider/v1`, not management aliases. Every agent role
+The install tool is on `tool-provider/v1`, not a management alias. Every agent role
 may install only for its own daemon-stamped identity. Worker scopes, flow scopes,
 unowned scopes, nondelegating runs, terminal agents and claims held elsewhere are
 refused by the existing agent-tool admission rules. Caller/role arguments grant
 no authority.
 
-- `catalog_prepare {spec, request_key}` accepts
-  `spec: {operation: "install" | "upgrade", target: {agent_id}, package, range}`.
-  The target must equal the stamped caller; hire and tier installs refuse
-  `operation_not_yet_supported`. Invalid names and ranges fail before a job starts.
-  The result is `{plan_id, state:"pending"}` without waiting for any network work.
-  The same agent/request key and spec return the same plan; another spec is
-  `request_key_conflict`. Repeating a pending prepare after restart resumes it.
+- `catalog_install {package, version?}` installs an `@scope/name` for the calling
+  agent. Give an exact `version` or omit it to select the newest eligible stable
+  release. Prereleases require an exact `version`.
+  The caller, package and version (or its absence) identify one plan. Call again
+  with identical arguments to resume preparation or an unanswered card without
+  starting a second plan or raising a second card.
 - The background job refreshes every involved scope's authenticated status feed,
   enumerates bounded candidates, verifies records/manifests/archives through
   `verify_version`, publishes verified archives to the blob store, and runs the
   pure local resolver. It never holds a store write lock across network requests.
   There are at most 256 package names and 1024 verified candidate versions per job.
-- `catalog_plan {plan_id}` returns pending, failed with a named refusal, or ready
-  with the exact closure, publisher trust, moves, check byte counts and a consent
-  preview without the consumer sections.
-  Migration 12 stores the verified metadata, capability ceilings, moves and checked
-  consumer sections in machine-local `catalog_prepared`, outside replay/export.
-  A consumer may also supply a `card_facts` object (at most 16,384 canonical JSON bytes), stored with its section and readable through the machine-local `catalog.card_status {card_id}` proof query.
-- `catalog_install {plan_id}` accepts only ready plans; otherwise it
-  refuses `plan_not_ready` or `plan_failed`. Idempotence is **per plan_id**; no
-  additional request key is accepted. Approval binds exact closure digests,
-  the base pin digest and the consumer text. Both base pins and held closure status
-  are revalidated inside the shared writer transaction (`plan_stale`).
-- `catalog_generation {}` reads the caller's current and pending local generations.
-  It never exposes the old `superseded` bookkeeping rows.
+- The call waits for preparation and, when ready, raises a consent card and waits
+  for the answer unless a publisher grant already covers the installation.
+  At the deadline it returns `preparing` (with the package and
+  requested version, if any) or `waiting_for_approval`. Terminal replies are
+  `installed` (with package, exact version and generation ID), `declined`, or a named
+  refusal. Approval binds exact closure digests, the base pin digest and the
+  consumer text. Both base pins and held closure status are revalidated inside
+  the shared writer transaction (`plan_stale`).
+- Machine-local `catalog_prepared` stores verified metadata, capability ceilings,
+  moves and checked consumer sections outside replay/export. A consumer may also
+  supply a `card_facts` object (at most 16,384 canonical JSON bytes), stored with
+  its section and readable through the machine-local `catalog.card_status {card_id}`
+  proof query.
 
 Consumer discovery reads the daemon's supervisor list and catalog, then opens the
 enabled, ready modules' `catalog-consumer` internal service. Each of the four kind
@@ -796,8 +795,11 @@ ready or whose held status blocks activation. Both operations use local state
 only: no registry, daemon discovery or consumer request runs on this path. Core
 retains its last active generation when Entorhinal is unavailable at session start.
 
-All three generation surfaces (`catalog_generation`, `catalog.agent_generation`,
-and a successful `catalog.ack_activation`) use one generation serializer. Each
+Both generation surfaces (`catalog.agent_generation` and a successful
+`catalog.ack_activation`) use one generation serializer. An agent install
+authorized by a card sets `installed_by: "agent_request"` and the approved
+`card_id` on the generation. An install covered by a publisher grant sets
+`installed_by: "grant"` and omits `card_id`. Each
 closure entry adds `publisher: {fingerprint, scope, first_party}` while retaining
 `publisher_fingerprint`. `scope` is the installed package scope (for example,
 `@cortexkit`); `first_party` is the root-certificate result recorded for that local
