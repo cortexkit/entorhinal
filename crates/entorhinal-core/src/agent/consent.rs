@@ -147,10 +147,24 @@ impl RequestState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordedSettlement {
-    pub state: String,
+    pub state: Box<str>,
     pub choice: Option<String>,
     pub elicitation_id: String,
     pub settled_at_ms: i64,
+    // Keep pick metadata out of the inline settlement carried by ordinary
+    // request futures. Most consent cards carry no picks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<Box<RecordedPicks>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedPicks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selections: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

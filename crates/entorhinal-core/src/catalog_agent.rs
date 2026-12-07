@@ -43,12 +43,29 @@ pub struct ConsumerCheck {
     pub card_section: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_facts: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picks: Option<CardPicks>,
 }
+
+mod card_picks;
+pub use card_picks::CardPicks;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedPlan {
     pub packages: Vec<PreparedPackage>,
     pub moves: Value,
     pub checks: Vec<ConsumerCheck>,
+}
+
+impl PreparedPlan {
+    pub fn picks(&self) -> Option<(&str, &CardPicks)> {
+        self.checks.iter().find_map(|check| {
+            check
+                .picks
+                .as_ref()
+                .map(|picks| (check.module_id.as_str(), picks))
+        })
+    }
 }
 
 fn prepared(conn: &Connection, id: &str) -> rusqlite::Result<PreparedPlan> {
@@ -426,6 +443,7 @@ pub struct CatalogInstallCard {
     pub version: String,
     pub facts: serde_json::Map<String, Value>,
     pub settlement: Option<crate::agent::consent::RecordedSettlement>,
+    pub picks: Option<(String, CardPicks)>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CatalogTarget {
@@ -756,14 +774,18 @@ impl RegistryStore {
                 .map_err(crate::shared_entry::decode_error)?;
             let version = detail
                 .packages
-                .into_iter()
+                .iter()
                 .find(|package| package.pin.name == spec.package)
                 .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?
                 .pin
-                .version;
+                .version
+                .clone();
             Ok(Some(CatalogInstallCard {
                 name: spec.package,
                 version,
+                picks: detail
+                    .picks()
+                    .map(|(module, picks)| (module.into(), picks.clone())),
                 facts: detail
                     .checks
                     .into_iter()
@@ -1108,15 +1130,19 @@ impl JournalWriter<'_> {
             let (always, installed_by, card_id) = match &commit.authorization {
                 crate::agent::consent::Authorization::Card { id, answer } => {
                     let saved = crate::agent::consent::load_request(tx, &commit.request.identity)?;
-                    if !saved.and_then(|r| r.settlement).is_some_and(|s| {
+                    let settlement = saved.and_then(|r| r.settlement).filter(|s| {
                         s.elicitation_id == *id
-                            && s.state == "answered"
+                            && s.state.as_ref() == "answered"
                             && s.choice.as_ref() == Some(answer)
-                    }) {
+                    });
+                    let Some(settlement) = settlement else {
                         return Err(crate::mutations::domain(
                             "consent_lost",
                             "approval was not recorded",
                         ));
+                    };
+                    if let Some((_, picks)) = detail.picks() {
+                        picks.verify(&settlement)?;
                     }
                     let always = match answer.as_str() {
                         "approve_once" => false,
@@ -1136,7 +1162,7 @@ impl JournalWriter<'_> {
                     (always, "agent_request", Some(id))
                 }
                 crate::agent::consent::Authorization::PublisherGrants { .. } => {
-                    if crate::catalog_grants::coverage(
+                    if detail.picks().is_some() || crate::catalog_grants::coverage(
                         &packages,
                         &crate::catalog_grants::read_grants(tx)?,
                         operation,

@@ -539,7 +539,7 @@ no authority.
   preview without the consumer sections.
   Migration 12 stores the verified metadata, capability ceilings, moves and checked
   consumer sections in machine-local `catalog_prepared`, outside replay/export.
-  A consumer may also supply a `card_facts` object (at most 4,096 canonical JSON bytes), stored with its section and readable by Basal through the machine-local `catalog.card_status {card_id}` proof query.
+  A consumer may also supply a `card_facts` object (at most 16,384 canonical JSON bytes), stored with its section and readable through the machine-local `catalog.card_status {card_id}` proof query.
 - `catalog_install {plan_id}` accepts only ready plans; otherwise it
   refuses `plan_not_ready` or `plan_failed`. Idempotence is **per plan_id**; no
   additional request key is accepted. Approval binds exact closure digests,
@@ -570,7 +570,7 @@ A kind capability without the role cannot open a route: preparation fails, or an
 approved generation stays held, with `consumer_unavailable`, the module id and
 the daemon's original route refusal code/detail. Missing roles never imply success.
 
-- `catalog_consumer.check {plan_id, packages}` receives only that consumer's kinds,
+- `catalog_consumer.check {plan_id, packages, agent_id?}` receives only that consumer's kinds,
   with exact pin identities, publisher fingerprint/trust and verified capabilities.
   It returns `{ok:true, card_section:"human text"}` or
   `{ok:false, refusals:[{package, version, code, message}]}`. A non-string or blank
@@ -592,11 +592,15 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   inventory and match the listed SHA-256. An absent archive is `blob_not_found`;
   an unlisted path is `member_not_found` with `detail.field: "path"`; a corrupted
   archive or mismatched member is `blob_corrupt`.
-- `catalog_consumer.prefetch {generation_id, packages}` returns `{ready:true}` only
+- `catalog_consumer.prefetch {generation_id, packages, agent_id?}` returns `{ready:true}` only
   after durable caching and verification. Every checked consumer must still be
   present with its checked kinds, and every current covering consumer must report
   ready. Otherwise the generation stays approved with a named error; retrying the
   install retries prefetch without another card or pin write.
+
+Both consumer calls carry the plan or generation's `agent_id` for an agent
+target. Computer-wide calls omit the field. The [v1.1 served samples](../test-vectors/catalog-consumer-v1/)
+include both request shapes.
 
 The composite consent card is the one approval request the operator sees for an
 install. It combines every participating consumer's card section into a single
@@ -613,9 +617,40 @@ is offered only for installs, never for a closure containing root-certified
 `@cortexkit` packages. It records one install-only, self-placement grant per
 publisher, with that publisher's union of verified capability tokens as the ceiling.
 Coverage is evaluated by the shared `coverage()` function, including mandatory
-approval for scripts, and rechecked before commit. Fully covered closures install
-without a card. Consent settlements are recorded before acknowledgement using the
+approval for scripts, and rechecked before commit. Fully covered closures without
+install-card picks install without a card. Consent settlements are recorded before acknowledgement using the
 existing consent coordinator; terminal retries replay the committed outcome once.
+
+#### Install-card picks for automation packs
+
+Alongside `card_section` and `card_facts`, the flow consumer can offer `card_picks`
+as `{sections:[{key, kind, label, provider_module?, reads?, min, max, options:[{id,label}]}]}`.
+`reads` is an opaque token, not display text. A fixed notice destination does not
+need a picker section. A card can hold 1–16 sections and 1–500 options per section,
+with at most 500 options across the card. Labels are plain text (up to 200 UTF-8
+bytes) and serialized picks take at most 256 KiB. Going over a size bound refuses
+the plan as `card_picks_too_large` with `detail.field: "card_picks"`.
+
+Entorhinal stores the picks unchanged with the checked plan and the pending card
+target. The outgoing `consent.request` params add `card_picks`, `picks_digest`
+(the lowercase SHA-256 of their RFC 8785 canonical JSON), and `require_presence: true`.
+These fields are sent only if Cingulate declares `consent-card-picks/v1`; otherwise
+the install refuses `consent_picks_unsupported` without filing a card. Neither a
+publisher grant nor a previous install supplies the picks or the person's check.
+
+Decline needs no picks or presence check. To authorize an install, the recorded
+approval must carry `presence: "verified"`, the matching card digest, and a
+`selections` object with every section key, even when a section has zero picks.
+Each value is an array of distinct offered IDs with a count between that
+section's `min` and `max`. Entorhinal refuses an invalid settlement without
+installing and reports `presence_required`, `card_changed`, or `pick_invalid`
+with `detail.section` on the plan. The picks and their labels are not included
+in the agent's plan preview.
+
+`catalog.card_status` admits `reserved:basal` and `reserved:prefrontal`. On a
+verified, approved card, only the module whose check supplied the picks can see
+`selections: {<module id>: {<section key>: [id]}}`; Basal still sees the existing
+`facts` without selections on pack cards. See the [served samples](../test-vectors/catalog-card-picks-v1/).
 
 ### Local capability declarations
 

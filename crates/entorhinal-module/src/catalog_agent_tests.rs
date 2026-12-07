@@ -145,6 +145,7 @@ struct FakeConsumers {
     capability: Mutex<String>,
     extra: Mutex<Option<Arc<FakeConsumer>>>,
     has_role: AtomicBool,
+    cingulate_picks: AtomicBool,
 }
 #[async_trait]
 impl ConsumerDiscovery for FakeConsumers {
@@ -172,6 +173,9 @@ impl ConsumerDiscovery for FakeConsumers {
         };
         if self.extra.lock().unwrap().is_some() {
             modules.push(json!({"module_id":"zeta","ready":true,"roles":roles,"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL],"requires":[]}}));
+        }
+        if self.cingulate_picks.load(Ordering::SeqCst) {
+            modules.push(json!({"module_id":"cingulate","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":[crate::consent::CARD_PICKS_CAPABILITY],"requires":[]}}));
         }
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
     }
@@ -281,6 +285,7 @@ impl Fixture {
             capability: Mutex::new(catalog_consumer::SKILL.into()),
             extra: Mutex::default(),
             has_role: AtomicBool::new(true),
+            cingulate_picks: AtomicBool::new(false),
         });
         tools.handler.catalog_agent.consumers = consumers.clone();
         tools.handler.catalog_agent.capabilities = Arc::new(TestCapabilities);
@@ -642,8 +647,8 @@ async fn catalog_card_proof_check_vectors_sizes_and_restart() {
         Some(3)
     );
 
-    let oversized = card_proof_case("card_facts_over_4_kib");
     let check = |facts: Value| json!({"ok":true,"card_section":"Review flow","card_facts":facts});
+    let oversized = card_proof_case("card_facts_over_16_kib");
     for (key, reply, code, field) in [
         (
             "over-vector",
@@ -652,8 +657,8 @@ async fn catalog_card_proof_check_vectors_sizes_and_restart() {
             oversized["expect"]["field"].as_str().unwrap(),
         ),
         (
-            "4097-bytes",
-            check(json!({"p":"é".repeat(2044) + "x"})),
+            "16385-bytes",
+            check(json!({"p":"é".repeat(8188) + "x"})),
             "card_facts_too_large",
             "card_facts",
         ),
@@ -670,12 +675,12 @@ async fn catalog_card_proof_check_vectors_sizes_and_restart() {
             "card_facts",
         ),
     ] {
-        if key == "4097-bytes" {
+        if matches!(key, "16385-bytes" | "over-vector") {
             assert_eq!(
                 entorhinal_catalog::jcs::to_string(&reply["card_facts"])
                     .unwrap()
                     .len(),
-                4097
+                16_385
             );
         }
         *f.consumers.consumer.check_reply.lock().unwrap() = reply;
@@ -687,16 +692,25 @@ async fn catalog_card_proof_check_vectors_sizes_and_restart() {
     }
     // Canonical JSON drops the fractional zero on 1.0; the value fits even though
     // serializing the consumer object as received would exceed the limit.
-    let boundary = check(json!({"n":1.0,"p":"é".repeat(2041)}));
+    let boundary = check(json!({"n":1.0,"p":"é".repeat(8185)}));
     assert_eq!(
         entorhinal_catalog::jcs::to_string(&boundary["card_facts"])
             .unwrap()
             .len(),
-        4096
+        16_384
     );
-    assert!(boundary["card_facts"].to_string().len() > 4096);
+    assert!(boundary["card_facts"].to_string().len() > 16_384);
     *f.consumers.consumer.check_reply.lock().unwrap() = boundary;
-    assert_eq!(f.prepare_flow("4096-bytes").await["state"], "ready");
+    assert_eq!(f.prepare_flow("16384-bytes").await["state"], "ready");
+    let at_limit = card_proof_case("card_facts_at_16_kib");
+    assert_eq!(
+        entorhinal_catalog::jcs::to_string(&at_limit["reply"]["card_facts"])
+            .unwrap()
+            .len(),
+        16_384
+    );
+    *f.consumers.consumer.check_reply.lock().unwrap() = at_limit["reply"].clone();
+    assert_eq!(f.prepare_flow("at-limit-vector").await["state"], "ready");
     assert_eq!(f.cingulate.card_count(), 0);
 }
 
@@ -738,6 +752,304 @@ fn use_proof_fixture_agent(f: &mut Fixture) {
     crate::served_vectors::seed_agent(&conn, id, "Catalog proof assistant", None, false, false);
     f.tools.agents[0] = id.into();
     f.tools.admit(Some(&f.tools.stamp(0)));
+}
+
+fn card_picks_case(name: &str) -> Value {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/card-picks.json"
+    ))
+    .unwrap();
+    vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == name)
+        .unwrap_or_else(|| panic!("missing pick vector {name}"))
+        .clone()
+}
+
+fn enable_card_picks(f: &Fixture) {
+    f.consumers.cingulate_picks.store(true, Ordering::SeqCst);
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        card_picks_case("check_answer_with_picks")["reply"].clone();
+}
+
+#[test]
+fn catalog_card_picks_empty_optional_section_is_explicit() {
+    use entorhinal_core::{
+        agent::consent::{RecordedPicks, RecordedSettlement},
+        catalog_agent::CardPicks,
+    };
+
+    let vector = card_picks_case("approve_answer_empty_optional_section");
+    let picks = CardPicks::from_check(&vector["served_card"]["card_picks"]).unwrap();
+    let digest = vector["request"]["picks_digest"].as_str().unwrap();
+    assert_eq!(picks.picks_digest, digest);
+    let mut answer = RecordedSettlement {
+        state: "answered".into(),
+        choice: Some("approve_once".into()),
+        elicitation_id: "el_1".into(),
+        settled_at_ms: 100,
+        picks: Some(Box::new(RecordedPicks {
+            picks_digest: Some(digest.into()),
+            presence: Some("verified".into()),
+            selections: Some(vector["request"]["selections"].clone()),
+        })),
+    };
+    assert_eq!(
+        picks.verify(&answer).unwrap(),
+        &vector["request"]["selections"]
+    );
+    answer
+        .picks
+        .as_mut()
+        .unwrap()
+        .selections
+        .as_mut()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("digest");
+    assert!(
+        matches!(picks.verify(&answer), Err(entorhinal_core::RegistryError::Domain {code, detail: Some(detail), .. }) if code == "pick_invalid" && detail == json!({"section":"digest"}))
+    );
+}
+
+#[tokio::test]
+async fn catalog_card_picks_bound_refusals_file_no_card() {
+    let f = Fixture::flow().await;
+    let check = card_picks_case("check_answer_with_picks")["reply"].clone();
+    let mut cases: Vec<(&str, Value)> = [
+        "card_picks_too_many_sections",
+        "card_picks_too_many_options",
+    ]
+    .into_iter()
+    .map(|case| (case, card_picks_case(case)["reply"].clone()))
+    .collect();
+    for (name, field) in [("label-utf8-bytes", "label"), ("reads-utf8-bytes", "reads")] {
+        let mut reply = check.clone();
+        reply["card_picks"]["sections"][0][field] = json!("é".repeat(101));
+        cases.push((name, reply));
+    }
+    let mut reply = check.clone();
+    reply["card_picks"]["sections"][0]["options"][0]["label"] = json!("é".repeat(101));
+    cases.push(("option-label-utf8-bytes", reply));
+    let mut reply = check.clone();
+    reply["card_picks"]["sections"][0]["options"][0]["id"] = json!("x".repeat(262_144));
+    cases.push(("compact-json-bytes", reply));
+    for (name, reply) in cases {
+        *f.consumers.consumer.check_reply.lock().unwrap() = reply;
+        let failed = f.prepare_flow(name).await;
+        assert_eq!(failed["state"], "failed", "{name}: {failed}");
+        assert_eq!(failed["refusal"]["code"], "card_picks_too_large", "{name}");
+        assert_eq!(failed["refusal"]["detail"]["field"], "card_picks", "{name}");
+        assert_eq!(error_code(f.install(&failed).await), "plan_failed");
+    }
+    assert!(f.cingulate.calls().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_card_picks_cannot_use_an_old_cingulate_or_bypass_the_card_with_a_grant() {
+    let f = Fixture::new().await;
+    f.grant();
+    enable_card_picks(&f);
+    f.consumers.cingulate_picks.store(false, Ordering::SeqCst);
+    let plan = f.prepare("unsupported-picks").await;
+    assert_eq!(plan["closure"][0]["trust"], "trusted");
+    assert_eq!(
+        error_code(f.install(&plan).await),
+        "consent_picks_unsupported"
+    );
+    assert!(f.cingulate.calls().is_empty());
+    assert!(f
+        .store()
+        .catalog_pins(&f.tools.agents[0])
+        .unwrap()
+        .is_empty());
+    f.consumers.cingulate_picks.store(true, Ordering::SeqCst);
+    let plan = f.prepare("supported-picks").await;
+    assert_eq!(error_code(f.install(&plan).await), "consent_pending");
+    assert_eq!(f.cingulate.card_count(), 1);
+}
+
+fn record_picks_sample(records: &mut Vec<String>, name: &str, value: Value) {
+    let mut record = value;
+    record["case"] = json!(name);
+    records.push(serde_json::to_string_pretty(&record).unwrap());
+}
+
+#[tokio::test]
+async fn catalog_card_picks_served_vectors_match_published_files() {
+    use crate::catalog_card_status::METHOD;
+    use crate::served_vectors::{published_file, refusal};
+    use crate::tool_provider::tests::response_body;
+
+    let mut f = Fixture::flow().await;
+    use_proof_fixture_agent(&mut f);
+    enable_card_picks(&f);
+    let served = card_picks_case("served_card")["reply"].clone();
+    let approved_status = card_picks_case("card_status_approved")["reply"].clone();
+    let approved = card_picks_case("approve_answer")["request"].clone();
+    let digest = served["picks_digest"].as_str().unwrap();
+    let time = approved_status["answered_at_ms"].as_i64().unwrap();
+    f.cingulate.set_now(time);
+
+    let mut records = Vec::new();
+    for (i, name) in [
+        "pick_invalid_unknown_id",
+        "pick_invalid_duplicate_id",
+        "pick_invalid_too_many_picks",
+        "pick_invalid_missing_required_section",
+        "unknown_section",
+        "card_changed",
+        "presence_required",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let plan = f.prepare_flow(name).await;
+        assert_eq!(error_code(f.install(&plan).await), "consent_pending");
+        let id = format!("el_{}", i + 1);
+        let mut settlement = f.cingulate.record(&id);
+        settlement["state"] = json!("answered");
+        settlement["answered_choice_id"] = json!("approve_once");
+        settlement["answered_at_ms"] = json!(time);
+        settlement["presence"] = json!("verified");
+        settlement["selections"] = approved["selections"].clone();
+        let (code, detail) = match name {
+            "presence_required" => {
+                settlement.as_object_mut().unwrap().remove("presence");
+                ("presence_required", Value::Null)
+            }
+            "card_changed" => {
+                settlement["picks_digest"] =
+                    card_picks_case(name)["served_card"]["picks_digest"].clone();
+                assert_ne!(settlement["picks_digest"], digest);
+                ("card_changed", Value::Null)
+            }
+            "unknown_section" => {
+                settlement["selections"]["extra"] = json!([]);
+                ("pick_invalid", json!({"section":"extra"}))
+            }
+            _ => {
+                let case = card_picks_case(name);
+                settlement["selections"] = case["request"]["selections"].clone();
+                assert_eq!(case["expect"]["code"], "pick_invalid");
+                ("pick_invalid", case["expect"]["detail"].clone())
+            }
+        };
+        // A forged requester record bypasses the fake's answer validator so the
+        // test exercises Entorhinal's own authorization check.
+        f.cingulate
+            .script("consent.get", Effect::Record(settlement.clone()));
+        let refused = refusal(f.install(&plan).await);
+        assert_eq!(refused["code"], code, "{name}: {refused}");
+        assert_eq!(refused["detail"], detail, "{name}");
+        assert_eq!(refusal(f.install(&plan).await), refused);
+        let reported = tool_result(
+            f.tools
+                .call("catalog_plan", json!({"plan_id":plan["plan_id"]}))
+                .await,
+        );
+        assert_eq!(reported["state"], "failed", "{name}");
+        assert_eq!(reported["refusal"], refused);
+        assert!(f
+            .store()
+            .catalog_pins(&f.tools.agents[0])
+            .unwrap()
+            .is_empty());
+        for module in ["prefrontal", "basal"] {
+            let status = result(
+                f.op(
+                    crate::tests::reserved(module),
+                    METHOD,
+                    json!({"card_id":id}),
+                )
+                .await,
+            );
+            assert_ne!(status["state"], "approved");
+            assert!(status.get("selections").is_none());
+        }
+        if matches!(name, "pick_invalid_unknown_id" | "presence_required") {
+            record_picks_sample(
+                &mut records,
+                code,
+                json!({"settlement":settlement,"outcome":"refusal","refusal":refused}),
+            );
+        }
+    }
+
+    let plan = f.prepare_flow("picks-decline").await;
+    f.cingulate.script("consent.await", Effect::Answer("deny"));
+    assert_eq!(error_code(f.install(&plan).await), "consent_declined");
+    let plan = f.prepare_flow("picks-approve").await;
+    assert_eq!(error_code(f.install(&plan).await), "consent_pending");
+    let card_id = format!("el_{}", f.cingulate.card_count());
+    let card = f
+        .cingulate
+        .calls()
+        .into_iter()
+        .rev()
+        .find(|call| call.method == "consent.request")
+        .unwrap()
+        .params;
+    assert_eq!(card["card_picks"], served["card_picks"]);
+    assert_eq!(card["picks_digest"], digest);
+    assert_eq!(card["require_presence"], true);
+    assert!(card
+        .pointer("/scope/target/target/prepared/checks/0/picks")
+        .is_none());
+    record_picks_sample(
+        &mut records,
+        "card_request",
+        json!({"method":"consent.request","params":card}),
+    );
+
+    let ids = &approved["selections"];
+    assert_eq!(
+        f.cingulate.answer_picks(&card_id, digest, ids, false),
+        Err("elicitation_presence_required")
+    );
+    f.cingulate
+        .answer_picks(&card_id, digest, ids, true)
+        .unwrap();
+    let settlement = f.cingulate.record(&card_id);
+    assert_eq!(settlement["selections"], *ids);
+    assert_eq!(settlement["presence"], "verified");
+    let reply = response_body(f.install(&plan).await);
+    record_picks_sample(
+        &mut records,
+        "approved",
+        json!({"settlement":settlement,"outcome":"response","reply_bytes":String::from_utf8(reply).unwrap()}),
+    );
+    assert_eq!(f.store().catalog_pins(&f.tools.agents[0]).unwrap().len(), 1);
+    drop(f.tools.handler.store.lock().unwrap().take());
+    *f.tools.handler.store.lock().unwrap() =
+        Some(RegistryStore::open(&f.tools.descriptor).unwrap());
+
+    let mut expected = approved_status;
+    expected["subject"] = json!({"name":FLOW_NAME,"version":"1.0.0"});
+    for module in ["prefrontal", "basal"] {
+        let status = record_proof_reply(
+            &f,
+            &mut records,
+            module,
+            module,
+            METHOD,
+            json!({"card_id":card_id}),
+        )
+        .await;
+        assert_eq!(status, expected, "{module}");
+        expected.as_object_mut().unwrap().remove("selections");
+    }
+    let calls = f.consumers.consumer.calls.lock().unwrap();
+    assert!(calls
+        .iter()
+        .any(|(method, _)| method == "catalog_consumer.prefetch"));
+    assert!(calls
+        .iter()
+        .all(|(_, params)| params["agent_id"] == f.tools.agents[0]));
+    published_file("catalog-card-picks-v1", "records.json", records);
 }
 
 #[tokio::test]
@@ -824,15 +1136,26 @@ async fn catalog_card_proof_served_vectors_match_published_files() {
     assert_card_status_vector("card_status_unknown", reply);
     assert_eq!(f.store().generation().unwrap(), generation_before);
     assert_eq!(f.cingulate.calls().len(), consent_calls_before);
-    for unauthorized in [
-        crate::tests::reserved("prefrontal"),
-        crate::tests::reserved("basal-ganglia"),
-    ] {
-        assert_eq!(
-            error_code(f.op(unauthorized, METHOD, approved_id.clone()).await),
-            "caller_forbidden"
-        );
-    }
+    let prefrontal = result(
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            METHOD,
+            approved_id.clone(),
+        )
+        .await,
+    );
+    assert_card_status_vector("card_status_approved", prefrontal);
+    assert_eq!(
+        error_code(
+            f.op(
+                crate::tests::reserved("basal-ganglia"),
+                METHOD,
+                approved_id.clone()
+            )
+            .await
+        ),
+        "caller_forbidden"
+    );
     assert_eq!(
         error_code(
             f.op(

@@ -697,7 +697,7 @@ impl CatalogMove {
         let consumers = catalog_consumer::discover(self.consumers.as_ref(), &packages)
             .await
             .map_err(unavailable)?;
-        let checks = catalog_consumer::check(&consumers, &plan_id, &packages)
+        let checks = catalog_consumer::check(&consumers, &plan_id, Some(agent), &packages)
             .await
             .map_err(unavailable)?;
         let worker_plan = plan_id.clone();
@@ -771,6 +771,7 @@ impl CatalogMove {
         catalog_consumer::prefetch(
             self.consumers.as_ref(),
             &generation_id,
+            Some(agent),
             &packages,
             &checks,
             Instant::now() + Duration::from_secs(25),

@@ -73,6 +73,9 @@ struct Request {
     requested_schema: Option<Value>,
     binding: Option<Value>,
     at_console: Option<String>,
+    card_picks: Option<Value>,
+    picks_digest: Option<String>,
+    require_presence: Option<bool>,
 }
 
 pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
@@ -87,6 +90,7 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     }
     let request: Request =
         serde_json::from_value(body.clone()).map_err(|_| "elicitation_invalid_request")?;
+    decode_picks(&body, &request)?;
     if request
         .at_console
         .as_ref()
@@ -195,4 +199,97 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     let mut result = body;
     result.as_object_mut().unwrap().remove("requestedSchema");
     Ok(result)
+}
+
+// Requester contract 0.34.0: the digest is opaque and presence is independent
+// of picks. Keep these checks separate from Entorhinal's consumer parser.
+fn decode_picks(body: &Value, request: &Request) -> Result<(), &'static str> {
+    let invalid = "elicitation_invalid_request";
+    let large = "elicitation_card_picks_too_large";
+    if body.get("require_presence").is_some() && request.require_presence.is_none() {
+        return Err(invalid);
+    }
+    let Some(picks) = &request.card_picks else {
+        return if body.get("card_picks").is_none() && body.get("picks_digest").is_none() {
+            Ok(())
+        } else {
+            Err(invalid)
+        };
+    };
+    if !request.picks_digest.as_deref().is_some_and(|s| {
+        (1..=128).contains(&s.len()) && s.bytes().all(|b| (b' '..=b'~').contains(&b))
+    }) {
+        return Err(invalid);
+    }
+    let sections = picks["sections"].as_array().ok_or(invalid)?;
+    if picks.as_object().is_none_or(|o| o.len() != 1) || sections.is_empty() {
+        return Err(invalid);
+    }
+    if sections.len() > 16 || picks.to_string().len() > 262_144 {
+        return Err(large);
+    }
+    let token = |text: &Value| {
+        text.as_str().is_some_and(|s| {
+            (1..=64).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b"abcdefghijklmnopqrstuvwxyz0123456789_-.".contains(&b))
+        })
+    };
+    let label = |text: &Value| -> Result<(), &'static str> {
+        let s = text.as_str().ok_or(invalid)?;
+        if s.len() > 200 {
+            return Err(large);
+        }
+        if s.is_empty() || s.trim() != s || s.chars().any(char::is_control) {
+            return Err(invalid);
+        }
+        Ok(())
+    };
+    let mut keys = std::collections::HashSet::new();
+    let mut total = 0;
+    for section in sections {
+        let obj = section.as_object().ok_or(invalid)?;
+        if obj.keys().any(|k| {
+            ![
+                "key",
+                "kind",
+                "label",
+                "provider_module",
+                "reads",
+                "min",
+                "max",
+                "options",
+            ]
+            .contains(&k.as_str())
+        }) || !token(&section["key"])
+            || !keys.insert(section["key"].as_str().ok_or(invalid)?)
+            || !token(&section["kind"])
+            || obj.get("provider_module").is_some_and(|v| !token(v))
+            || obj.get("reads").is_some_and(|v| !token(v))
+        {
+            return Err(invalid);
+        }
+        label(&section["label"])?;
+        let options = section["options"].as_array().ok_or(invalid)?;
+        total += options.len();
+        if total > 500 {
+            return Err(large);
+        }
+        let min = section["min"].as_u64().ok_or(invalid)?;
+        let max = section["max"].as_u64().ok_or(invalid)?;
+        if options.is_empty() || min > max || max > options.len() as u64 {
+            return Err(invalid);
+        }
+        let mut ids = std::collections::HashSet::new();
+        for option in options {
+            if option.as_object().is_none_or(|o| o.len() != 2)
+                || !token(&option["id"])
+                || !ids.insert(option["id"].as_str().ok_or(invalid)?)
+            {
+                return Err(invalid);
+            }
+            label(&option["label"])?;
+        }
+    }
+    Ok(())
 }

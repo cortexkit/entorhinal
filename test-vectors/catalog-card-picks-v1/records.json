@@ -1,0 +1,667 @@
+[
+{
+  "case": "pick_invalid",
+  "outcome": "refusal",
+  "refusal": {
+    "code": "pick_invalid",
+    "detail": {
+      "section": "calendar"
+    },
+    "message": "selection does not match the offered picks"
+  },
+  "settlement": {
+    "answered_at_ms": 1798000000000,
+    "answered_choice_id": "approve_once",
+    "binding": {
+      "agent_id": "agent_0000000000000002",
+      "args_digest": "2dfcd2922f074078b7a376802446c30fc38dbe82991ea4da0cb6806bcb24e092",
+      "request_key": "plan:397d4233eedcb0fa670459d1c9ff2a43cc5abdc96522e5f7e8048e45b5ff96f5",
+      "tool": "catalog_install"
+    },
+    "card_picks": {
+      "sections": [
+        {
+          "key": "calendar",
+          "kind": "ability",
+          "label": "Calendars this pack may read",
+          "max": 3,
+          "min": 1,
+          "options": [
+            {
+              "id": "also-bound",
+              "label": "Work calendar"
+            },
+            {
+              "id": "cal-personal",
+              "label": "Personal (iCloud)"
+            },
+            {
+              "id": "cal-shared",
+              "label": "Shared calendar"
+            }
+          ],
+          "provider_module": "cerebellum"
+        },
+        {
+          "key": "digest",
+          "kind": "destination",
+          "label": "Room for the daily digest",
+          "max": 1,
+          "min": 1,
+          "options": [
+            {
+              "id": "room-planning",
+              "label": "Planning"
+            },
+            {
+              "id": "room-updates",
+              "label": "Updates"
+            }
+          ]
+        }
+      ]
+    },
+    "created_at_ms": 1798000000000,
+    "dedup_key": "ent1:6ea8a23c9962ebfeefff9907435fe75019c8f7a7a0660eb059c5b88ed274645d",
+    "default": "deny",
+    "elicitation_id": "el_1",
+    "expires_at_ms": 1798000600000,
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Flows (prefrontal)",
+        "value": "Test-vector review for Board tidy."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "grant",
+        "id": "approve_always_publisher",
+        "label": "Always allow installs from these publishers for this agent"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306",
+    "presence": "verified",
+    "prompt": "Catalog proof assistant requests permission to install catalog packages plan:397d4233eedcb0fa670459d1c9ff2a43cc5abdc96522e5f7e8048e45b5ff96f5.",
+    "requester_ref": "ent1:6ea8a23c9962ebfeefff9907435fe75019c8f7a7a0660eb059c5b88ed274645d",
+    "require_presence": true,
+    "scope": {
+      "action": "catalog_install",
+      "target": {
+        "operation": "install",
+        "target": {
+          "base_pin_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "plan_id": "plan:397d4233eedcb0fa670459d1c9ff2a43cc5abdc96522e5f7e8048e45b5ff96f5",
+          "prepared": {
+            "checks": [
+              {
+                "card_facts": {
+                  "agent_id": "test-agent",
+                  "audience": {
+                    "id": "test-agent",
+                    "kind": "agent"
+                  },
+                  "basal_id": "cortexkit--flow-board-tidy",
+                  "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+                  "version": 3
+                },
+                "card_section": "Test-vector review for Board tidy.",
+                "kinds": [
+                  "flow"
+                ],
+                "module_id": "prefrontal"
+              }
+            ],
+            "moves": {
+              "@example/hello-flow": {
+                "direction": "added",
+                "from": null,
+                "to": "1.0.0"
+              }
+            },
+            "packages": [
+              {
+                "archive_sha256": "89d6bee3b0bdffaf7646d000e4d98f60181df12e4894159b7cdba5e3ed6a4639",
+                "capabilities": [
+                  "cap/example.read@1"
+                ],
+                "has_scripts": true,
+                "kind": "flow",
+                "manifest_sha256": "ec44fe2e3a506ed0d632a67e1ec6c6a243eb2a180f7d6e321815ca7b4a35042d",
+                "name": "@example/hello-flow",
+                "publisher_fingerprint": "e59aba440dbdcfead40e3951057f266b2319ba945125a5d551c369b8daa2423d",
+                "range": "^1.0.0",
+                "root": true,
+                "root_certified": false,
+                "trust": "first_contact",
+                "version": "1.0.0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "selections": {
+      "calendar": [
+        "cal-unknown"
+      ],
+      "digest": [
+        "room-updates"
+      ]
+    },
+    "state": "answered",
+    "target": {
+      "kind": "catalog_plan",
+      "label": "plan:397d4233eedcb0fa670459d1c9ff2a43cc5abdc96522e5f7e8048e45b5ff96f5"
+    },
+    "title": "Catalog proof assistant: install catalog packages plan:397d4233eedcb0fa670459d1c9ff2a43cc5abdc96522e5f7e8048e45b5ff96f5",
+    "urgency": "high"
+  }
+},
+{
+  "case": "presence_required",
+  "outcome": "refusal",
+  "refusal": {
+    "code": "presence_required",
+    "detail": null,
+    "message": "installation requires a verified presence check"
+  },
+  "settlement": {
+    "answered_at_ms": 1798000000000,
+    "answered_choice_id": "approve_once",
+    "binding": {
+      "agent_id": "agent_0000000000000002",
+      "args_digest": "672d88bd7c45bd3a136b60c59c441b94c6233c7e68c77b8a346669c25e155303",
+      "request_key": "plan:97109816276fc0fb062aa17bd006e76977332c00cf8fc3fef637c6d82a8c104e",
+      "tool": "catalog_install"
+    },
+    "card_picks": {
+      "sections": [
+        {
+          "key": "calendar",
+          "kind": "ability",
+          "label": "Calendars this pack may read",
+          "max": 3,
+          "min": 1,
+          "options": [
+            {
+              "id": "also-bound",
+              "label": "Work calendar"
+            },
+            {
+              "id": "cal-personal",
+              "label": "Personal (iCloud)"
+            },
+            {
+              "id": "cal-shared",
+              "label": "Shared calendar"
+            }
+          ],
+          "provider_module": "cerebellum"
+        },
+        {
+          "key": "digest",
+          "kind": "destination",
+          "label": "Room for the daily digest",
+          "max": 1,
+          "min": 1,
+          "options": [
+            {
+              "id": "room-planning",
+              "label": "Planning"
+            },
+            {
+              "id": "room-updates",
+              "label": "Updates"
+            }
+          ]
+        }
+      ]
+    },
+    "created_at_ms": 1798000000000,
+    "dedup_key": "ent1:9d035138b5afe3bea0d6832f5b800f523a934d018d9dc87d687012598d2e2d6d",
+    "default": "deny",
+    "elicitation_id": "el_7",
+    "expires_at_ms": 1798000600000,
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Flows (prefrontal)",
+        "value": "Test-vector review for Board tidy."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "grant",
+        "id": "approve_always_publisher",
+        "label": "Always allow installs from these publishers for this agent"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306",
+    "prompt": "Catalog proof assistant requests permission to install catalog packages plan:97109816276fc0fb062aa17bd006e76977332c00cf8fc3fef637c6d82a8c104e.",
+    "requester_ref": "ent1:9d035138b5afe3bea0d6832f5b800f523a934d018d9dc87d687012598d2e2d6d",
+    "require_presence": true,
+    "scope": {
+      "action": "catalog_install",
+      "target": {
+        "operation": "install",
+        "target": {
+          "base_pin_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "plan_id": "plan:97109816276fc0fb062aa17bd006e76977332c00cf8fc3fef637c6d82a8c104e",
+          "prepared": {
+            "checks": [
+              {
+                "card_facts": {
+                  "agent_id": "test-agent",
+                  "audience": {
+                    "id": "test-agent",
+                    "kind": "agent"
+                  },
+                  "basal_id": "cortexkit--flow-board-tidy",
+                  "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+                  "version": 3
+                },
+                "card_section": "Test-vector review for Board tidy.",
+                "kinds": [
+                  "flow"
+                ],
+                "module_id": "prefrontal"
+              }
+            ],
+            "moves": {
+              "@example/hello-flow": {
+                "direction": "added",
+                "from": null,
+                "to": "1.0.0"
+              }
+            },
+            "packages": [
+              {
+                "archive_sha256": "89d6bee3b0bdffaf7646d000e4d98f60181df12e4894159b7cdba5e3ed6a4639",
+                "capabilities": [
+                  "cap/example.read@1"
+                ],
+                "has_scripts": true,
+                "kind": "flow",
+                "manifest_sha256": "ec44fe2e3a506ed0d632a67e1ec6c6a243eb2a180f7d6e321815ca7b4a35042d",
+                "name": "@example/hello-flow",
+                "publisher_fingerprint": "e59aba440dbdcfead40e3951057f266b2319ba945125a5d551c369b8daa2423d",
+                "range": "^1.0.0",
+                "root": true,
+                "root_certified": false,
+                "trust": "first_contact",
+                "version": "1.0.0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "selections": {
+      "calendar": [
+        "cal-personal",
+        "also-bound"
+      ],
+      "digest": [
+        "room-updates"
+      ]
+    },
+    "state": "answered",
+    "target": {
+      "kind": "catalog_plan",
+      "label": "plan:97109816276fc0fb062aa17bd006e76977332c00cf8fc3fef637c6d82a8c104e"
+    },
+    "title": "Catalog proof assistant: install catalog packages plan:97109816276fc0fb062aa17bd006e76977332c00cf8fc3fef637c6d82a8c104e",
+    "urgency": "high"
+  }
+},
+{
+  "case": "card_request",
+  "method": "consent.request",
+  "params": {
+    "binding": {
+      "agent_id": "agent_0000000000000002",
+      "args_digest": "45ae33443a5e63d8239acbb9b9fe54bb2f1a09916199cd1340d5c6dc77d36015",
+      "request_key": "plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5",
+      "tool": "catalog_install"
+    },
+    "card_picks": {
+      "sections": [
+        {
+          "key": "calendar",
+          "kind": "ability",
+          "label": "Calendars this pack may read",
+          "max": 3,
+          "min": 1,
+          "options": [
+            {
+              "id": "also-bound",
+              "label": "Work calendar"
+            },
+            {
+              "id": "cal-personal",
+              "label": "Personal (iCloud)"
+            },
+            {
+              "id": "cal-shared",
+              "label": "Shared calendar"
+            }
+          ],
+          "provider_module": "cerebellum"
+        },
+        {
+          "key": "digest",
+          "kind": "destination",
+          "label": "Room for the daily digest",
+          "max": 1,
+          "min": 1,
+          "options": [
+            {
+              "id": "room-planning",
+              "label": "Planning"
+            },
+            {
+              "id": "room-updates",
+              "label": "Updates"
+            }
+          ]
+        }
+      ]
+    },
+    "dedup_key": "ent1:ce5e5d92316414c356bf91be4e4e9b6cc20c58fff869fdc3366b0f3d60d59655",
+    "default": "deny",
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Flows (prefrontal)",
+        "value": "Test-vector review for Board tidy."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "grant",
+        "id": "approve_always_publisher",
+        "label": "Always allow installs from these publishers for this agent"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306",
+    "prompt": "Catalog proof assistant requests permission to install catalog packages plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5.",
+    "requester_ref": "ent1:ce5e5d92316414c356bf91be4e4e9b6cc20c58fff869fdc3366b0f3d60d59655",
+    "require_presence": true,
+    "scope": {
+      "action": "catalog_install",
+      "target": {
+        "operation": "install",
+        "target": {
+          "base_pin_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "plan_id": "plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5",
+          "prepared": {
+            "checks": [
+              {
+                "card_facts": {
+                  "agent_id": "test-agent",
+                  "audience": {
+                    "id": "test-agent",
+                    "kind": "agent"
+                  },
+                  "basal_id": "cortexkit--flow-board-tidy",
+                  "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+                  "version": 3
+                },
+                "card_section": "Test-vector review for Board tidy.",
+                "kinds": [
+                  "flow"
+                ],
+                "module_id": "prefrontal"
+              }
+            ],
+            "moves": {
+              "@example/hello-flow": {
+                "direction": "added",
+                "from": null,
+                "to": "1.0.0"
+              }
+            },
+            "packages": [
+              {
+                "archive_sha256": "89d6bee3b0bdffaf7646d000e4d98f60181df12e4894159b7cdba5e3ed6a4639",
+                "capabilities": [
+                  "cap/example.read@1"
+                ],
+                "has_scripts": true,
+                "kind": "flow",
+                "manifest_sha256": "ec44fe2e3a506ed0d632a67e1ec6c6a243eb2a180f7d6e321815ca7b4a35042d",
+                "name": "@example/hello-flow",
+                "publisher_fingerprint": "e59aba440dbdcfead40e3951057f266b2319ba945125a5d551c369b8daa2423d",
+                "range": "^1.0.0",
+                "root": true,
+                "root_certified": false,
+                "trust": "first_contact",
+                "version": "1.0.0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "target": {
+      "kind": "catalog_plan",
+      "label": "plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5"
+    },
+    "title": "Catalog proof assistant: install catalog packages plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5",
+    "urgency": "high"
+  }
+},
+{
+  "case": "approved",
+  "outcome": "response",
+  "reply_bytes": "{\"generation\":7,\"generation_id\":\"generation:plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5\",\"noop\":false}",
+  "settlement": {
+    "answered_at_ms": 1798000000000,
+    "answered_choice_id": "approve_once",
+    "binding": {
+      "agent_id": "agent_0000000000000002",
+      "args_digest": "45ae33443a5e63d8239acbb9b9fe54bb2f1a09916199cd1340d5c6dc77d36015",
+      "request_key": "plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5",
+      "tool": "catalog_install"
+    },
+    "card_picks": {
+      "sections": [
+        {
+          "key": "calendar",
+          "kind": "ability",
+          "label": "Calendars this pack may read",
+          "max": 3,
+          "min": 1,
+          "options": [
+            {
+              "id": "also-bound",
+              "label": "Work calendar"
+            },
+            {
+              "id": "cal-personal",
+              "label": "Personal (iCloud)"
+            },
+            {
+              "id": "cal-shared",
+              "label": "Shared calendar"
+            }
+          ],
+          "provider_module": "cerebellum"
+        },
+        {
+          "key": "digest",
+          "kind": "destination",
+          "label": "Room for the daily digest",
+          "max": 1,
+          "min": 1,
+          "options": [
+            {
+              "id": "room-planning",
+              "label": "Planning"
+            },
+            {
+              "id": "room-updates",
+              "label": "Updates"
+            }
+          ]
+        }
+      ]
+    },
+    "created_at_ms": 1798000000000,
+    "dedup_key": "ent1:ce5e5d92316414c356bf91be4e4e9b6cc20c58fff869fdc3366b0f3d60d59655",
+    "default": "deny",
+    "elicitation_id": "el_9",
+    "expires_at_ms": 1798000600000,
+    "expires_in_ms": 600000,
+    "facts": [
+      {
+        "label": "Flows (prefrontal)",
+        "value": "Test-vector review for Board tidy."
+      }
+    ],
+    "kind": "consent",
+    "late_execution": "notify_only",
+    "material_damage": false,
+    "on_expiry": "deny",
+    "options": [
+      {
+        "effect": "grant",
+        "id": "approve_once",
+        "label": "Approve once"
+      },
+      {
+        "effect": "grant",
+        "id": "approve_always_publisher",
+        "label": "Always allow installs from these publishers for this agent"
+      },
+      {
+        "effect": "decline",
+        "id": "deny",
+        "label": "Deny"
+      }
+    ],
+    "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306",
+    "presence": "verified",
+    "prompt": "Catalog proof assistant requests permission to install catalog packages plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5.",
+    "requester_ref": "ent1:ce5e5d92316414c356bf91be4e4e9b6cc20c58fff869fdc3366b0f3d60d59655",
+    "require_presence": true,
+    "scope": {
+      "action": "catalog_install",
+      "target": {
+        "operation": "install",
+        "target": {
+          "base_pin_digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+          "plan_id": "plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5",
+          "prepared": {
+            "checks": [
+              {
+                "card_facts": {
+                  "agent_id": "test-agent",
+                  "audience": {
+                    "id": "test-agent",
+                    "kind": "agent"
+                  },
+                  "basal_id": "cortexkit--flow-board-tidy",
+                  "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+                  "version": 3
+                },
+                "card_section": "Test-vector review for Board tidy.",
+                "kinds": [
+                  "flow"
+                ],
+                "module_id": "prefrontal"
+              }
+            ],
+            "moves": {
+              "@example/hello-flow": {
+                "direction": "added",
+                "from": null,
+                "to": "1.0.0"
+              }
+            },
+            "packages": [
+              {
+                "archive_sha256": "89d6bee3b0bdffaf7646d000e4d98f60181df12e4894159b7cdba5e3ed6a4639",
+                "capabilities": [
+                  "cap/example.read@1"
+                ],
+                "has_scripts": true,
+                "kind": "flow",
+                "manifest_sha256": "ec44fe2e3a506ed0d632a67e1ec6c6a243eb2a180f7d6e321815ca7b4a35042d",
+                "name": "@example/hello-flow",
+                "publisher_fingerprint": "e59aba440dbdcfead40e3951057f266b2319ba945125a5d551c369b8daa2423d",
+                "range": "^1.0.0",
+                "root": true,
+                "root_certified": false,
+                "trust": "first_contact",
+                "version": "1.0.0"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "selections": {
+      "calendar": [
+        "cal-personal",
+        "also-bound"
+      ],
+      "digest": [
+        "room-updates"
+      ]
+    },
+    "state": "answered",
+    "target": {
+      "kind": "catalog_plan",
+      "label": "plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5"
+    },
+    "title": "Catalog proof assistant: install catalog packages plan:ffaa4275f1e9991c58603a9fd573f26c889f9d83b29bbbca121d0247fb8a68a5",
+    "urgency": "high"
+  }
+},
+  {"case":"prefrontal","request_bytes":"{\"method\":\"catalog.card_status\",\"params\":{\"card_id\":\"el_9\"}}","outcome":"response","reply_bytes":"{\"result\":{\"answered_at_ms\":1798000000000,\"facts\":{\"prefrontal\":{\"agent_id\":\"test-agent\",\"audience\":{\"id\":\"test-agent\",\"kind\":\"agent\"},\"basal_id\":\"cortexkit--flow-board-tidy\",\"code_hash\":\"db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909\",\"version\":3}},\"selections\":{\"prefrontal\":{\"calendar\":[\"cal-personal\",\"also-bound\"],\"digest\":[\"room-updates\"]}},\"state\":\"approved\",\"subject\":{\"name\":\"@example/hello-flow\",\"version\":\"1.0.0\"}}}"},
+  {"case":"basal","request_bytes":"{\"method\":\"catalog.card_status\",\"params\":{\"card_id\":\"el_9\"}}","outcome":"response","reply_bytes":"{\"result\":{\"answered_at_ms\":1798000000000,\"facts\":{\"prefrontal\":{\"agent_id\":\"test-agent\",\"audience\":{\"id\":\"test-agent\",\"kind\":\"agent\"},\"basal_id\":\"cortexkit--flow-board-tidy\",\"code_hash\":\"db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909\",\"version\":3}},\"state\":\"approved\",\"subject\":{\"name\":\"@example/hello-flow\",\"version\":\"1.0.0\"}}}"}
+]

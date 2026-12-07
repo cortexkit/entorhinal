@@ -43,6 +43,8 @@ struct Card {
     expires: i64,
     state: String,
     choice: Option<String>,
+    verified_presence: bool,
+    selections: Option<Value>,
     settled: Option<i64>,
     cursor: Option<i64>,
     acked: bool,
@@ -103,8 +105,59 @@ impl FakeCingulate {
             .as_array()
             .unwrap()
             .iter()
-            .any(|o| o["id"] == choice));
+            .any(|o| o["id"] == choice
+                && (o["effect"] == "decline"
+                    || (s.cards[id].body.get("card_picks").is_none()
+                        && s.cards[id].body["require_presence"] != true))));
         settle(&mut s, id, "answered", Some(choice.into()));
+    }
+    pub fn answer_picks(
+        &self,
+        id: &str,
+        digest: &str,
+        selections: &Value,
+        verified_presence: bool,
+    ) -> Result<(), &'static str> {
+        let mut s = self.state.lock().unwrap();
+        sweep(&mut s);
+        let card = s.cards.get_mut(id).unwrap();
+        if card.state != "pending" || card.body.get("card_picks").is_none() {
+            return Err("elicitation_invalid_choice");
+        }
+        if card.body["picks_digest"] != digest {
+            return Err("elicitation_card_changed");
+        }
+        let sections = card.body["card_picks"]["sections"].as_array().unwrap();
+        if selections
+            .as_object()
+            .is_none_or(|obj| obj.len() != sections.len())
+            || sections.iter().any(|section| {
+                let key = section["key"].as_str().unwrap();
+                selections[key].as_array().is_none_or(|ids| {
+                    let mut unique = std::collections::HashSet::new();
+                    let count = ids.len() as u64;
+                    count < section["min"].as_u64().unwrap()
+                        || count > section["max"].as_u64().unwrap()
+                        || ids.iter().any(|id| {
+                            !id.as_str().is_some_and(|id| unique.insert(id))
+                                || !section["options"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .any(|option| &option["id"] == id)
+                        })
+                })
+            })
+        {
+            return Err("elicitation_pick_invalid");
+        }
+        if card.body["require_presence"] == true && !verified_presence {
+            return Err("elicitation_presence_required");
+        }
+        card.verified_presence = card.body["require_presence"] == true;
+        card.selections = Some(selections.clone());
+        settle(&mut s, id, "answered", Some("approve_once".into()));
+        Ok(())
     }
     pub fn record(&self, id: &str) -> Value {
         let s = self.state.lock().unwrap();
@@ -196,6 +249,11 @@ impl ConsentRoute for FakeRoute {
         sweep(&mut s);
         if let Some(Effect::Answer(choice)) = effect.as_ref() {
             let id = params["elicitation_id"].as_str().unwrap();
+            assert!(
+                *choice == "deny"
+                    || (s.cards[id].body["require_presence"] != true
+                        && s.cards[id].body.get("card_picks").is_none())
+            );
             settle(&mut s, id, "answered", Some((*choice).into()));
         }
         let result = execute(&mut s, &self.owner, method, params)?;
@@ -241,6 +299,12 @@ fn project(id: &str, c: &Card, detach: bool) -> Value {
     }
     if let Some(time) = c.settled {
         o.insert("answered_at_ms".into(), json!(time));
+    }
+    if c.verified_presence {
+        o.insert("presence".into(), json!("verified"));
+    }
+    if let Some(selections) = &c.selections {
+        o.insert("selections".into(), selections.clone());
     }
     if detach && c.detached {
         o.insert("detached".into(), json!(true));
@@ -298,6 +362,8 @@ fn execute(
                     expires,
                     state: "pending".into(),
                     choice: None,
+                    verified_presence: false,
+                    selections: None,
                     settled: None,
                     cursor: None,
                     acked: false,

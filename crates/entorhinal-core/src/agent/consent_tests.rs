@@ -154,6 +154,7 @@ fn settlement_capture_matches_binding_and_page_failure_rolls_back_cursor() {
         choice: Some("approve_once".into()),
         elicitation_id: "card".into(),
         settled_at_ms: 200,
+        picks: None,
     };
     for (digest, scope, epoch) in [
         ("wrong", "scope", 1),

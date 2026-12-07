@@ -7,12 +7,13 @@ use crate::{encode_result, HandlerError, ProjectsHandler};
 pub(super) const METHOD: &str = "catalog.card_status";
 
 pub(super) fn admit(principal: Option<&Principal>) -> Result<(), HandlerError> {
-    if matches!(principal, Some(Principal::Reserved { module_id }) if module_id == "basal") {
+    if matches!(principal, Some(Principal::Reserved { module_id }) if matches!(module_id.as_str(), "basal" | "prefrontal"))
+    {
         return Ok(());
     }
     Err(HandlerError::new(
         "caller_forbidden",
-        "catalog.card_status requires reserved:basal",
+        "catalog.card_status requires reserved:basal or reserved:prefrontal",
     ))
 }
 
@@ -23,16 +24,35 @@ struct Request {
 }
 
 impl ProjectsHandler {
-    pub(super) fn catalog_card_status(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
+    pub(super) fn catalog_card_status(
+        &self,
+        params: Value,
+        principal: Option<&Principal>,
+    ) -> Result<Vec<u8>, HandlerError> {
         let Request { card_id } = serde_json::from_value(params).map_err(crate::invalid_params)?;
         let Some(card) = self.with_store(|store| store.catalog_install_card(&card_id))? else {
             return encode_result(json!({"state":"unknown"}));
         };
+        let mut selections = None;
         let (state, answered_at) = match &card.settlement {
             None => ("pending", None),
-            Some(answer) => match (answer.state.as_str(), answer.choice.as_deref()) {
+            Some(answer) => match (answer.state.as_ref(), answer.choice.as_deref()) {
                 ("answered", Some("approve_once" | "approve_always_publisher")) => {
-                    ("approved", Some(answer.settled_at_ms))
+                    match &card.picks {
+                        None => ("approved", Some(answer.settled_at_ms)),
+                        Some((module, picks)) => match picks.verify(answer) {
+                            Ok(selected) => {
+                                if matches!(principal, Some(Principal::Reserved { module_id }) if module_id == module && module_id != "basal")
+                                {
+                                    selections = Some(json!({(module):selected}));
+                                }
+                                ("approved", Some(answer.settled_at_ms))
+                            }
+                            // A settlement that cannot approve an install cannot
+                            // prove approval to its consumers either.
+                            Err(_) => ("expired", None),
+                        },
+                    }
                 }
                 ("answered", Some("deny")) => ("declined", Some(answer.settled_at_ms)),
                 // Expiry, withdrawal or an unrecognized answer proves no approval.
@@ -46,6 +66,9 @@ impl ProjectsHandler {
         });
         if let Some(time) = answered_at {
             reply["answered_at_ms"] = json!(time);
+        }
+        if let Some(selections) = selections {
+            reply["selections"] = selections;
         }
         encode_result(reply)
     }

@@ -1,0 +1,2735 @@
+{
+  "schema": "ck-catalog-v1/card-picks",
+  "cases": [
+    {
+      "name": "check_answer_with_picks",
+      "method": "catalog_consumer.check",
+      "reply": {
+        "ok": true,
+        "card_section": "Test-vector review for Board tidy.",
+        "card_facts": {
+          "basal_id": "cortexkit--flow-board-tidy",
+          "version": 3,
+          "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+          "audience": {
+            "kind": "agent",
+            "id": "test-agent"
+          },
+          "agent_id": "test-agent"
+        },
+        "card_picks": {
+          "sections": [
+            {
+              "kind": "ability",
+              "key": "calendar",
+              "label": "Calendars this pack may read",
+              "provider_module": "cerebellum",
+              "min": 1,
+              "max": 3,
+              "options": [
+                {
+                  "id": "also-bound",
+                  "label": "Work calendar"
+                },
+                {
+                  "id": "cal-personal",
+                  "label": "Personal (iCloud)"
+                },
+                {
+                  "id": "cal-shared",
+                  "label": "Shared calendar"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-planning",
+                  "label": "Planning"
+                },
+                {
+                  "id": "room-updates",
+                  "label": "Updates"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "served_card",
+      "reply": {
+        "card_picks": {
+          "sections": [
+            {
+              "kind": "ability",
+              "key": "calendar",
+              "label": "Calendars this pack may read",
+              "provider_module": "cerebellum",
+              "min": 1,
+              "max": 3,
+              "options": [
+                {
+                  "id": "also-bound",
+                  "label": "Work calendar"
+                },
+                {
+                  "id": "cal-personal",
+                  "label": "Personal (iCloud)"
+                },
+                {
+                  "id": "cal-shared",
+                  "label": "Shared calendar"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-planning",
+                  "label": "Planning"
+                },
+                {
+                  "id": "room-updates",
+                  "label": "Updates"
+                }
+              ]
+            }
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      }
+    },
+    {
+      "name": "approve_answer",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "cal-personal",
+            "also-bound"
+          ],
+          "digest": [
+            "room-updates"
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "approve_answer_empty_optional_section",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "cal-personal",
+            "also-bound"
+          ],
+          "digest": []
+        },
+        "picks_digest": "41f487f2a9b09e8919acbc7c7ef28187d68b1772fd7eea0f82d906cb66fe50d9"
+      },
+      "expect": {
+        "ok": true
+      },
+      "served_card": {
+        "card_picks": {
+          "sections": [
+            {
+              "kind": "ability",
+              "key": "calendar",
+              "label": "Calendars this pack may read",
+              "provider_module": "cerebellum",
+              "min": 1,
+              "max": 3,
+              "options": [
+                {
+                  "id": "also-bound",
+                  "label": "Work calendar"
+                },
+                {
+                  "id": "cal-personal",
+                  "label": "Personal (iCloud)"
+                },
+                {
+                  "id": "cal-shared",
+                  "label": "Shared calendar"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest",
+              "label": "Room for the daily digest",
+              "min": 0,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-planning",
+                  "label": "Planning"
+                },
+                {
+                  "id": "room-updates",
+                  "label": "Updates"
+                }
+              ]
+            }
+          ]
+        },
+        "picks_digest": "41f487f2a9b09e8919acbc7c7ef28187d68b1772fd7eea0f82d906cb66fe50d9"
+      }
+    },
+    {
+      "name": "decline_answer",
+      "request": {
+        "choice": "decline"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "card_changed",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "cal-personal",
+            "also-bound"
+          ],
+          "digest": [
+            "room-updates"
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      },
+      "expect": {
+        "code": "card_changed",
+        "detail": {}
+      },
+      "served_card": {
+        "card_picks": {
+          "sections": [
+            {
+              "kind": "ability",
+              "key": "calendar",
+              "label": "Calendars this pack may read",
+              "provider_module": "cerebellum",
+              "min": 1,
+              "max": 2,
+              "options": [
+                {
+                  "id": "also-bound",
+                  "label": "Work calendar"
+                },
+                {
+                  "id": "cal-shared",
+                  "label": "Shared calendar"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-planning",
+                  "label": "Planning"
+                },
+                {
+                  "id": "room-updates",
+                  "label": "Updates"
+                }
+              ]
+            }
+          ]
+        },
+        "picks_digest": "51be55472f4f9f7b79166b5ad94f0f6d9d472a5985c630818112d249762cdff3"
+      }
+    },
+    {
+      "name": "pick_invalid_unknown_id",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "cal-unknown"
+          ],
+          "digest": [
+            "room-updates"
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      },
+      "expect": {
+        "code": "pick_invalid",
+        "detail": {
+          "section": "calendar"
+        }
+      }
+    },
+    {
+      "name": "pick_invalid_duplicate_id",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "also-bound",
+            "also-bound"
+          ],
+          "digest": [
+            "room-updates"
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      },
+      "expect": {
+        "code": "pick_invalid",
+        "detail": {
+          "section": "calendar"
+        }
+      }
+    },
+    {
+      "name": "pick_invalid_too_many_picks",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "cal-personal",
+            "also-bound"
+          ],
+          "digest": [
+            "room-planning",
+            "room-updates"
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      },
+      "expect": {
+        "code": "pick_invalid",
+        "detail": {
+          "section": "digest"
+        }
+      }
+    },
+    {
+      "name": "pick_invalid_missing_required_section",
+      "request": {
+        "choice": "approve",
+        "selections": {
+          "calendar": [
+            "cal-personal",
+            "also-bound"
+          ]
+        },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306"
+      },
+      "expect": {
+        "code": "pick_invalid",
+        "detail": {
+          "section": "digest"
+        }
+      }
+    },
+    {
+      "name": "card_picks_too_many_sections",
+      "method": "catalog_consumer.check",
+      "reply": {
+        "ok": true,
+        "card_section": "Test-vector review for Board tidy.",
+        "card_facts": {
+          "basal_id": "cortexkit--flow-board-tidy",
+          "version": 3,
+          "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+          "audience": {
+            "kind": "agent",
+            "id": "test-agent"
+          },
+          "agent_id": "test-agent"
+        },
+        "card_picks": {
+          "sections": [
+            {
+              "kind": "ability",
+              "key": "calendar",
+              "label": "Calendars this pack may read",
+              "provider_module": "cerebellum",
+              "min": 1,
+              "max": 3,
+              "options": [
+                {
+                  "id": "also-bound",
+                  "label": "Work calendar"
+                },
+                {
+                  "id": "cal-personal",
+                  "label": "Personal (iCloud)"
+                },
+                {
+                  "id": "cal-shared",
+                  "label": "Shared calendar"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-planning",
+                  "label": "Planning"
+                },
+                {
+                  "id": "room-updates",
+                  "label": "Updates"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-1",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-1",
+                  "label": "Room 1"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-2",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-2",
+                  "label": "Room 2"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-3",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-3",
+                  "label": "Room 3"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-4",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-4",
+                  "label": "Room 4"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-5",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-5",
+                  "label": "Room 5"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-6",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-6",
+                  "label": "Room 6"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-7",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-7",
+                  "label": "Room 7"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-8",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-8",
+                  "label": "Room 8"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-9",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-9",
+                  "label": "Room 9"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-10",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-10",
+                  "label": "Room 10"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-11",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-11",
+                  "label": "Room 11"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-12",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-12",
+                  "label": "Room 12"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-13",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-13",
+                  "label": "Room 13"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-14",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-14",
+                  "label": "Room 14"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest-15",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-15",
+                  "label": "Room 15"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "code": "card_picks_too_large",
+        "detail": {
+          "field": "card_picks"
+        }
+      }
+    },
+    {
+      "name": "card_picks_too_many_options",
+      "method": "catalog_consumer.check",
+      "reply": {
+        "ok": true,
+        "card_section": "Test-vector review for Board tidy.",
+        "card_facts": {
+          "basal_id": "cortexkit--flow-board-tidy",
+          "version": 3,
+          "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+          "audience": {
+            "kind": "agent",
+            "id": "test-agent"
+          },
+          "agent_id": "test-agent"
+        },
+        "card_picks": {
+          "sections": [
+            {
+              "kind": "ability",
+              "key": "calendar",
+              "label": "Calendars this pack may read",
+              "provider_module": "cerebellum",
+              "min": 1,
+              "max": 3,
+              "options": [
+                {
+                  "id": "also-bound",
+                  "label": "Work calendar"
+                },
+                {
+                  "id": "cal-personal",
+                  "label": "Personal (iCloud)"
+                },
+                {
+                  "id": "cal-shared",
+                  "label": "Shared calendar"
+                },
+                {
+                  "id": "cal-extra-1",
+                  "label": "Calendar 1"
+                },
+                {
+                  "id": "cal-extra-2",
+                  "label": "Calendar 2"
+                },
+                {
+                  "id": "cal-extra-3",
+                  "label": "Calendar 3"
+                },
+                {
+                  "id": "cal-extra-4",
+                  "label": "Calendar 4"
+                },
+                {
+                  "id": "cal-extra-5",
+                  "label": "Calendar 5"
+                },
+                {
+                  "id": "cal-extra-6",
+                  "label": "Calendar 6"
+                },
+                {
+                  "id": "cal-extra-7",
+                  "label": "Calendar 7"
+                },
+                {
+                  "id": "cal-extra-8",
+                  "label": "Calendar 8"
+                },
+                {
+                  "id": "cal-extra-9",
+                  "label": "Calendar 9"
+                },
+                {
+                  "id": "cal-extra-10",
+                  "label": "Calendar 10"
+                },
+                {
+                  "id": "cal-extra-11",
+                  "label": "Calendar 11"
+                },
+                {
+                  "id": "cal-extra-12",
+                  "label": "Calendar 12"
+                },
+                {
+                  "id": "cal-extra-13",
+                  "label": "Calendar 13"
+                },
+                {
+                  "id": "cal-extra-14",
+                  "label": "Calendar 14"
+                },
+                {
+                  "id": "cal-extra-15",
+                  "label": "Calendar 15"
+                },
+                {
+                  "id": "cal-extra-16",
+                  "label": "Calendar 16"
+                },
+                {
+                  "id": "cal-extra-17",
+                  "label": "Calendar 17"
+                },
+                {
+                  "id": "cal-extra-18",
+                  "label": "Calendar 18"
+                },
+                {
+                  "id": "cal-extra-19",
+                  "label": "Calendar 19"
+                },
+                {
+                  "id": "cal-extra-20",
+                  "label": "Calendar 20"
+                },
+                {
+                  "id": "cal-extra-21",
+                  "label": "Calendar 21"
+                },
+                {
+                  "id": "cal-extra-22",
+                  "label": "Calendar 22"
+                },
+                {
+                  "id": "cal-extra-23",
+                  "label": "Calendar 23"
+                },
+                {
+                  "id": "cal-extra-24",
+                  "label": "Calendar 24"
+                },
+                {
+                  "id": "cal-extra-25",
+                  "label": "Calendar 25"
+                },
+                {
+                  "id": "cal-extra-26",
+                  "label": "Calendar 26"
+                },
+                {
+                  "id": "cal-extra-27",
+                  "label": "Calendar 27"
+                },
+                {
+                  "id": "cal-extra-28",
+                  "label": "Calendar 28"
+                },
+                {
+                  "id": "cal-extra-29",
+                  "label": "Calendar 29"
+                },
+                {
+                  "id": "cal-extra-30",
+                  "label": "Calendar 30"
+                },
+                {
+                  "id": "cal-extra-31",
+                  "label": "Calendar 31"
+                },
+                {
+                  "id": "cal-extra-32",
+                  "label": "Calendar 32"
+                },
+                {
+                  "id": "cal-extra-33",
+                  "label": "Calendar 33"
+                },
+                {
+                  "id": "cal-extra-34",
+                  "label": "Calendar 34"
+                },
+                {
+                  "id": "cal-extra-35",
+                  "label": "Calendar 35"
+                },
+                {
+                  "id": "cal-extra-36",
+                  "label": "Calendar 36"
+                },
+                {
+                  "id": "cal-extra-37",
+                  "label": "Calendar 37"
+                },
+                {
+                  "id": "cal-extra-38",
+                  "label": "Calendar 38"
+                },
+                {
+                  "id": "cal-extra-39",
+                  "label": "Calendar 39"
+                },
+                {
+                  "id": "cal-extra-40",
+                  "label": "Calendar 40"
+                },
+                {
+                  "id": "cal-extra-41",
+                  "label": "Calendar 41"
+                },
+                {
+                  "id": "cal-extra-42",
+                  "label": "Calendar 42"
+                },
+                {
+                  "id": "cal-extra-43",
+                  "label": "Calendar 43"
+                },
+                {
+                  "id": "cal-extra-44",
+                  "label": "Calendar 44"
+                },
+                {
+                  "id": "cal-extra-45",
+                  "label": "Calendar 45"
+                },
+                {
+                  "id": "cal-extra-46",
+                  "label": "Calendar 46"
+                },
+                {
+                  "id": "cal-extra-47",
+                  "label": "Calendar 47"
+                },
+                {
+                  "id": "cal-extra-48",
+                  "label": "Calendar 48"
+                },
+                {
+                  "id": "cal-extra-49",
+                  "label": "Calendar 49"
+                },
+                {
+                  "id": "cal-extra-50",
+                  "label": "Calendar 50"
+                },
+                {
+                  "id": "cal-extra-51",
+                  "label": "Calendar 51"
+                },
+                {
+                  "id": "cal-extra-52",
+                  "label": "Calendar 52"
+                },
+                {
+                  "id": "cal-extra-53",
+                  "label": "Calendar 53"
+                },
+                {
+                  "id": "cal-extra-54",
+                  "label": "Calendar 54"
+                },
+                {
+                  "id": "cal-extra-55",
+                  "label": "Calendar 55"
+                },
+                {
+                  "id": "cal-extra-56",
+                  "label": "Calendar 56"
+                },
+                {
+                  "id": "cal-extra-57",
+                  "label": "Calendar 57"
+                },
+                {
+                  "id": "cal-extra-58",
+                  "label": "Calendar 58"
+                },
+                {
+                  "id": "cal-extra-59",
+                  "label": "Calendar 59"
+                },
+                {
+                  "id": "cal-extra-60",
+                  "label": "Calendar 60"
+                },
+                {
+                  "id": "cal-extra-61",
+                  "label": "Calendar 61"
+                },
+                {
+                  "id": "cal-extra-62",
+                  "label": "Calendar 62"
+                },
+                {
+                  "id": "cal-extra-63",
+                  "label": "Calendar 63"
+                },
+                {
+                  "id": "cal-extra-64",
+                  "label": "Calendar 64"
+                },
+                {
+                  "id": "cal-extra-65",
+                  "label": "Calendar 65"
+                },
+                {
+                  "id": "cal-extra-66",
+                  "label": "Calendar 66"
+                },
+                {
+                  "id": "cal-extra-67",
+                  "label": "Calendar 67"
+                },
+                {
+                  "id": "cal-extra-68",
+                  "label": "Calendar 68"
+                },
+                {
+                  "id": "cal-extra-69",
+                  "label": "Calendar 69"
+                },
+                {
+                  "id": "cal-extra-70",
+                  "label": "Calendar 70"
+                },
+                {
+                  "id": "cal-extra-71",
+                  "label": "Calendar 71"
+                },
+                {
+                  "id": "cal-extra-72",
+                  "label": "Calendar 72"
+                },
+                {
+                  "id": "cal-extra-73",
+                  "label": "Calendar 73"
+                },
+                {
+                  "id": "cal-extra-74",
+                  "label": "Calendar 74"
+                },
+                {
+                  "id": "cal-extra-75",
+                  "label": "Calendar 75"
+                },
+                {
+                  "id": "cal-extra-76",
+                  "label": "Calendar 76"
+                },
+                {
+                  "id": "cal-extra-77",
+                  "label": "Calendar 77"
+                },
+                {
+                  "id": "cal-extra-78",
+                  "label": "Calendar 78"
+                },
+                {
+                  "id": "cal-extra-79",
+                  "label": "Calendar 79"
+                },
+                {
+                  "id": "cal-extra-80",
+                  "label": "Calendar 80"
+                },
+                {
+                  "id": "cal-extra-81",
+                  "label": "Calendar 81"
+                },
+                {
+                  "id": "cal-extra-82",
+                  "label": "Calendar 82"
+                },
+                {
+                  "id": "cal-extra-83",
+                  "label": "Calendar 83"
+                },
+                {
+                  "id": "cal-extra-84",
+                  "label": "Calendar 84"
+                },
+                {
+                  "id": "cal-extra-85",
+                  "label": "Calendar 85"
+                },
+                {
+                  "id": "cal-extra-86",
+                  "label": "Calendar 86"
+                },
+                {
+                  "id": "cal-extra-87",
+                  "label": "Calendar 87"
+                },
+                {
+                  "id": "cal-extra-88",
+                  "label": "Calendar 88"
+                },
+                {
+                  "id": "cal-extra-89",
+                  "label": "Calendar 89"
+                },
+                {
+                  "id": "cal-extra-90",
+                  "label": "Calendar 90"
+                },
+                {
+                  "id": "cal-extra-91",
+                  "label": "Calendar 91"
+                },
+                {
+                  "id": "cal-extra-92",
+                  "label": "Calendar 92"
+                },
+                {
+                  "id": "cal-extra-93",
+                  "label": "Calendar 93"
+                },
+                {
+                  "id": "cal-extra-94",
+                  "label": "Calendar 94"
+                },
+                {
+                  "id": "cal-extra-95",
+                  "label": "Calendar 95"
+                },
+                {
+                  "id": "cal-extra-96",
+                  "label": "Calendar 96"
+                },
+                {
+                  "id": "cal-extra-97",
+                  "label": "Calendar 97"
+                },
+                {
+                  "id": "cal-extra-98",
+                  "label": "Calendar 98"
+                },
+                {
+                  "id": "cal-extra-99",
+                  "label": "Calendar 99"
+                },
+                {
+                  "id": "cal-extra-100",
+                  "label": "Calendar 100"
+                },
+                {
+                  "id": "cal-extra-101",
+                  "label": "Calendar 101"
+                },
+                {
+                  "id": "cal-extra-102",
+                  "label": "Calendar 102"
+                },
+                {
+                  "id": "cal-extra-103",
+                  "label": "Calendar 103"
+                },
+                {
+                  "id": "cal-extra-104",
+                  "label": "Calendar 104"
+                },
+                {
+                  "id": "cal-extra-105",
+                  "label": "Calendar 105"
+                },
+                {
+                  "id": "cal-extra-106",
+                  "label": "Calendar 106"
+                },
+                {
+                  "id": "cal-extra-107",
+                  "label": "Calendar 107"
+                },
+                {
+                  "id": "cal-extra-108",
+                  "label": "Calendar 108"
+                },
+                {
+                  "id": "cal-extra-109",
+                  "label": "Calendar 109"
+                },
+                {
+                  "id": "cal-extra-110",
+                  "label": "Calendar 110"
+                },
+                {
+                  "id": "cal-extra-111",
+                  "label": "Calendar 111"
+                },
+                {
+                  "id": "cal-extra-112",
+                  "label": "Calendar 112"
+                },
+                {
+                  "id": "cal-extra-113",
+                  "label": "Calendar 113"
+                },
+                {
+                  "id": "cal-extra-114",
+                  "label": "Calendar 114"
+                },
+                {
+                  "id": "cal-extra-115",
+                  "label": "Calendar 115"
+                },
+                {
+                  "id": "cal-extra-116",
+                  "label": "Calendar 116"
+                },
+                {
+                  "id": "cal-extra-117",
+                  "label": "Calendar 117"
+                },
+                {
+                  "id": "cal-extra-118",
+                  "label": "Calendar 118"
+                },
+                {
+                  "id": "cal-extra-119",
+                  "label": "Calendar 119"
+                },
+                {
+                  "id": "cal-extra-120",
+                  "label": "Calendar 120"
+                },
+                {
+                  "id": "cal-extra-121",
+                  "label": "Calendar 121"
+                },
+                {
+                  "id": "cal-extra-122",
+                  "label": "Calendar 122"
+                },
+                {
+                  "id": "cal-extra-123",
+                  "label": "Calendar 123"
+                },
+                {
+                  "id": "cal-extra-124",
+                  "label": "Calendar 124"
+                },
+                {
+                  "id": "cal-extra-125",
+                  "label": "Calendar 125"
+                },
+                {
+                  "id": "cal-extra-126",
+                  "label": "Calendar 126"
+                },
+                {
+                  "id": "cal-extra-127",
+                  "label": "Calendar 127"
+                },
+                {
+                  "id": "cal-extra-128",
+                  "label": "Calendar 128"
+                },
+                {
+                  "id": "cal-extra-129",
+                  "label": "Calendar 129"
+                },
+                {
+                  "id": "cal-extra-130",
+                  "label": "Calendar 130"
+                },
+                {
+                  "id": "cal-extra-131",
+                  "label": "Calendar 131"
+                },
+                {
+                  "id": "cal-extra-132",
+                  "label": "Calendar 132"
+                },
+                {
+                  "id": "cal-extra-133",
+                  "label": "Calendar 133"
+                },
+                {
+                  "id": "cal-extra-134",
+                  "label": "Calendar 134"
+                },
+                {
+                  "id": "cal-extra-135",
+                  "label": "Calendar 135"
+                },
+                {
+                  "id": "cal-extra-136",
+                  "label": "Calendar 136"
+                },
+                {
+                  "id": "cal-extra-137",
+                  "label": "Calendar 137"
+                },
+                {
+                  "id": "cal-extra-138",
+                  "label": "Calendar 138"
+                },
+                {
+                  "id": "cal-extra-139",
+                  "label": "Calendar 139"
+                },
+                {
+                  "id": "cal-extra-140",
+                  "label": "Calendar 140"
+                },
+                {
+                  "id": "cal-extra-141",
+                  "label": "Calendar 141"
+                },
+                {
+                  "id": "cal-extra-142",
+                  "label": "Calendar 142"
+                },
+                {
+                  "id": "cal-extra-143",
+                  "label": "Calendar 143"
+                },
+                {
+                  "id": "cal-extra-144",
+                  "label": "Calendar 144"
+                },
+                {
+                  "id": "cal-extra-145",
+                  "label": "Calendar 145"
+                },
+                {
+                  "id": "cal-extra-146",
+                  "label": "Calendar 146"
+                },
+                {
+                  "id": "cal-extra-147",
+                  "label": "Calendar 147"
+                },
+                {
+                  "id": "cal-extra-148",
+                  "label": "Calendar 148"
+                },
+                {
+                  "id": "cal-extra-149",
+                  "label": "Calendar 149"
+                },
+                {
+                  "id": "cal-extra-150",
+                  "label": "Calendar 150"
+                },
+                {
+                  "id": "cal-extra-151",
+                  "label": "Calendar 151"
+                },
+                {
+                  "id": "cal-extra-152",
+                  "label": "Calendar 152"
+                },
+                {
+                  "id": "cal-extra-153",
+                  "label": "Calendar 153"
+                },
+                {
+                  "id": "cal-extra-154",
+                  "label": "Calendar 154"
+                },
+                {
+                  "id": "cal-extra-155",
+                  "label": "Calendar 155"
+                },
+                {
+                  "id": "cal-extra-156",
+                  "label": "Calendar 156"
+                },
+                {
+                  "id": "cal-extra-157",
+                  "label": "Calendar 157"
+                },
+                {
+                  "id": "cal-extra-158",
+                  "label": "Calendar 158"
+                },
+                {
+                  "id": "cal-extra-159",
+                  "label": "Calendar 159"
+                },
+                {
+                  "id": "cal-extra-160",
+                  "label": "Calendar 160"
+                },
+                {
+                  "id": "cal-extra-161",
+                  "label": "Calendar 161"
+                },
+                {
+                  "id": "cal-extra-162",
+                  "label": "Calendar 162"
+                },
+                {
+                  "id": "cal-extra-163",
+                  "label": "Calendar 163"
+                },
+                {
+                  "id": "cal-extra-164",
+                  "label": "Calendar 164"
+                },
+                {
+                  "id": "cal-extra-165",
+                  "label": "Calendar 165"
+                },
+                {
+                  "id": "cal-extra-166",
+                  "label": "Calendar 166"
+                },
+                {
+                  "id": "cal-extra-167",
+                  "label": "Calendar 167"
+                },
+                {
+                  "id": "cal-extra-168",
+                  "label": "Calendar 168"
+                },
+                {
+                  "id": "cal-extra-169",
+                  "label": "Calendar 169"
+                },
+                {
+                  "id": "cal-extra-170",
+                  "label": "Calendar 170"
+                },
+                {
+                  "id": "cal-extra-171",
+                  "label": "Calendar 171"
+                },
+                {
+                  "id": "cal-extra-172",
+                  "label": "Calendar 172"
+                },
+                {
+                  "id": "cal-extra-173",
+                  "label": "Calendar 173"
+                },
+                {
+                  "id": "cal-extra-174",
+                  "label": "Calendar 174"
+                },
+                {
+                  "id": "cal-extra-175",
+                  "label": "Calendar 175"
+                },
+                {
+                  "id": "cal-extra-176",
+                  "label": "Calendar 176"
+                },
+                {
+                  "id": "cal-extra-177",
+                  "label": "Calendar 177"
+                },
+                {
+                  "id": "cal-extra-178",
+                  "label": "Calendar 178"
+                },
+                {
+                  "id": "cal-extra-179",
+                  "label": "Calendar 179"
+                },
+                {
+                  "id": "cal-extra-180",
+                  "label": "Calendar 180"
+                },
+                {
+                  "id": "cal-extra-181",
+                  "label": "Calendar 181"
+                },
+                {
+                  "id": "cal-extra-182",
+                  "label": "Calendar 182"
+                },
+                {
+                  "id": "cal-extra-183",
+                  "label": "Calendar 183"
+                },
+                {
+                  "id": "cal-extra-184",
+                  "label": "Calendar 184"
+                },
+                {
+                  "id": "cal-extra-185",
+                  "label": "Calendar 185"
+                },
+                {
+                  "id": "cal-extra-186",
+                  "label": "Calendar 186"
+                },
+                {
+                  "id": "cal-extra-187",
+                  "label": "Calendar 187"
+                },
+                {
+                  "id": "cal-extra-188",
+                  "label": "Calendar 188"
+                },
+                {
+                  "id": "cal-extra-189",
+                  "label": "Calendar 189"
+                },
+                {
+                  "id": "cal-extra-190",
+                  "label": "Calendar 190"
+                },
+                {
+                  "id": "cal-extra-191",
+                  "label": "Calendar 191"
+                },
+                {
+                  "id": "cal-extra-192",
+                  "label": "Calendar 192"
+                },
+                {
+                  "id": "cal-extra-193",
+                  "label": "Calendar 193"
+                },
+                {
+                  "id": "cal-extra-194",
+                  "label": "Calendar 194"
+                },
+                {
+                  "id": "cal-extra-195",
+                  "label": "Calendar 195"
+                },
+                {
+                  "id": "cal-extra-196",
+                  "label": "Calendar 196"
+                },
+                {
+                  "id": "cal-extra-197",
+                  "label": "Calendar 197"
+                },
+                {
+                  "id": "cal-extra-198",
+                  "label": "Calendar 198"
+                },
+                {
+                  "id": "cal-extra-199",
+                  "label": "Calendar 199"
+                },
+                {
+                  "id": "cal-extra-200",
+                  "label": "Calendar 200"
+                },
+                {
+                  "id": "cal-extra-201",
+                  "label": "Calendar 201"
+                },
+                {
+                  "id": "cal-extra-202",
+                  "label": "Calendar 202"
+                },
+                {
+                  "id": "cal-extra-203",
+                  "label": "Calendar 203"
+                },
+                {
+                  "id": "cal-extra-204",
+                  "label": "Calendar 204"
+                },
+                {
+                  "id": "cal-extra-205",
+                  "label": "Calendar 205"
+                },
+                {
+                  "id": "cal-extra-206",
+                  "label": "Calendar 206"
+                },
+                {
+                  "id": "cal-extra-207",
+                  "label": "Calendar 207"
+                },
+                {
+                  "id": "cal-extra-208",
+                  "label": "Calendar 208"
+                },
+                {
+                  "id": "cal-extra-209",
+                  "label": "Calendar 209"
+                },
+                {
+                  "id": "cal-extra-210",
+                  "label": "Calendar 210"
+                },
+                {
+                  "id": "cal-extra-211",
+                  "label": "Calendar 211"
+                },
+                {
+                  "id": "cal-extra-212",
+                  "label": "Calendar 212"
+                },
+                {
+                  "id": "cal-extra-213",
+                  "label": "Calendar 213"
+                },
+                {
+                  "id": "cal-extra-214",
+                  "label": "Calendar 214"
+                },
+                {
+                  "id": "cal-extra-215",
+                  "label": "Calendar 215"
+                },
+                {
+                  "id": "cal-extra-216",
+                  "label": "Calendar 216"
+                },
+                {
+                  "id": "cal-extra-217",
+                  "label": "Calendar 217"
+                },
+                {
+                  "id": "cal-extra-218",
+                  "label": "Calendar 218"
+                },
+                {
+                  "id": "cal-extra-219",
+                  "label": "Calendar 219"
+                },
+                {
+                  "id": "cal-extra-220",
+                  "label": "Calendar 220"
+                },
+                {
+                  "id": "cal-extra-221",
+                  "label": "Calendar 221"
+                },
+                {
+                  "id": "cal-extra-222",
+                  "label": "Calendar 222"
+                },
+                {
+                  "id": "cal-extra-223",
+                  "label": "Calendar 223"
+                },
+                {
+                  "id": "cal-extra-224",
+                  "label": "Calendar 224"
+                },
+                {
+                  "id": "cal-extra-225",
+                  "label": "Calendar 225"
+                },
+                {
+                  "id": "cal-extra-226",
+                  "label": "Calendar 226"
+                },
+                {
+                  "id": "cal-extra-227",
+                  "label": "Calendar 227"
+                },
+                {
+                  "id": "cal-extra-228",
+                  "label": "Calendar 228"
+                },
+                {
+                  "id": "cal-extra-229",
+                  "label": "Calendar 229"
+                },
+                {
+                  "id": "cal-extra-230",
+                  "label": "Calendar 230"
+                },
+                {
+                  "id": "cal-extra-231",
+                  "label": "Calendar 231"
+                },
+                {
+                  "id": "cal-extra-232",
+                  "label": "Calendar 232"
+                },
+                {
+                  "id": "cal-extra-233",
+                  "label": "Calendar 233"
+                },
+                {
+                  "id": "cal-extra-234",
+                  "label": "Calendar 234"
+                },
+                {
+                  "id": "cal-extra-235",
+                  "label": "Calendar 235"
+                },
+                {
+                  "id": "cal-extra-236",
+                  "label": "Calendar 236"
+                },
+                {
+                  "id": "cal-extra-237",
+                  "label": "Calendar 237"
+                },
+                {
+                  "id": "cal-extra-238",
+                  "label": "Calendar 238"
+                },
+                {
+                  "id": "cal-extra-239",
+                  "label": "Calendar 239"
+                },
+                {
+                  "id": "cal-extra-240",
+                  "label": "Calendar 240"
+                },
+                {
+                  "id": "cal-extra-241",
+                  "label": "Calendar 241"
+                },
+                {
+                  "id": "cal-extra-242",
+                  "label": "Calendar 242"
+                },
+                {
+                  "id": "cal-extra-243",
+                  "label": "Calendar 243"
+                },
+                {
+                  "id": "cal-extra-244",
+                  "label": "Calendar 244"
+                },
+                {
+                  "id": "cal-extra-245",
+                  "label": "Calendar 245"
+                },
+                {
+                  "id": "cal-extra-246",
+                  "label": "Calendar 246"
+                },
+                {
+                  "id": "cal-extra-247",
+                  "label": "Calendar 247"
+                },
+                {
+                  "id": "cal-extra-248",
+                  "label": "Calendar 248"
+                },
+                {
+                  "id": "cal-extra-249",
+                  "label": "Calendar 249"
+                },
+                {
+                  "id": "cal-extra-250",
+                  "label": "Calendar 250"
+                },
+                {
+                  "id": "cal-extra-251",
+                  "label": "Calendar 251"
+                },
+                {
+                  "id": "cal-extra-252",
+                  "label": "Calendar 252"
+                },
+                {
+                  "id": "cal-extra-253",
+                  "label": "Calendar 253"
+                },
+                {
+                  "id": "cal-extra-254",
+                  "label": "Calendar 254"
+                },
+                {
+                  "id": "cal-extra-255",
+                  "label": "Calendar 255"
+                },
+                {
+                  "id": "cal-extra-256",
+                  "label": "Calendar 256"
+                },
+                {
+                  "id": "cal-extra-257",
+                  "label": "Calendar 257"
+                },
+                {
+                  "id": "cal-extra-258",
+                  "label": "Calendar 258"
+                },
+                {
+                  "id": "cal-extra-259",
+                  "label": "Calendar 259"
+                },
+                {
+                  "id": "cal-extra-260",
+                  "label": "Calendar 260"
+                },
+                {
+                  "id": "cal-extra-261",
+                  "label": "Calendar 261"
+                },
+                {
+                  "id": "cal-extra-262",
+                  "label": "Calendar 262"
+                },
+                {
+                  "id": "cal-extra-263",
+                  "label": "Calendar 263"
+                },
+                {
+                  "id": "cal-extra-264",
+                  "label": "Calendar 264"
+                },
+                {
+                  "id": "cal-extra-265",
+                  "label": "Calendar 265"
+                },
+                {
+                  "id": "cal-extra-266",
+                  "label": "Calendar 266"
+                },
+                {
+                  "id": "cal-extra-267",
+                  "label": "Calendar 267"
+                },
+                {
+                  "id": "cal-extra-268",
+                  "label": "Calendar 268"
+                },
+                {
+                  "id": "cal-extra-269",
+                  "label": "Calendar 269"
+                },
+                {
+                  "id": "cal-extra-270",
+                  "label": "Calendar 270"
+                },
+                {
+                  "id": "cal-extra-271",
+                  "label": "Calendar 271"
+                },
+                {
+                  "id": "cal-extra-272",
+                  "label": "Calendar 272"
+                },
+                {
+                  "id": "cal-extra-273",
+                  "label": "Calendar 273"
+                },
+                {
+                  "id": "cal-extra-274",
+                  "label": "Calendar 274"
+                },
+                {
+                  "id": "cal-extra-275",
+                  "label": "Calendar 275"
+                },
+                {
+                  "id": "cal-extra-276",
+                  "label": "Calendar 276"
+                },
+                {
+                  "id": "cal-extra-277",
+                  "label": "Calendar 277"
+                },
+                {
+                  "id": "cal-extra-278",
+                  "label": "Calendar 278"
+                },
+                {
+                  "id": "cal-extra-279",
+                  "label": "Calendar 279"
+                },
+                {
+                  "id": "cal-extra-280",
+                  "label": "Calendar 280"
+                },
+                {
+                  "id": "cal-extra-281",
+                  "label": "Calendar 281"
+                },
+                {
+                  "id": "cal-extra-282",
+                  "label": "Calendar 282"
+                },
+                {
+                  "id": "cal-extra-283",
+                  "label": "Calendar 283"
+                },
+                {
+                  "id": "cal-extra-284",
+                  "label": "Calendar 284"
+                },
+                {
+                  "id": "cal-extra-285",
+                  "label": "Calendar 285"
+                },
+                {
+                  "id": "cal-extra-286",
+                  "label": "Calendar 286"
+                },
+                {
+                  "id": "cal-extra-287",
+                  "label": "Calendar 287"
+                },
+                {
+                  "id": "cal-extra-288",
+                  "label": "Calendar 288"
+                },
+                {
+                  "id": "cal-extra-289",
+                  "label": "Calendar 289"
+                },
+                {
+                  "id": "cal-extra-290",
+                  "label": "Calendar 290"
+                },
+                {
+                  "id": "cal-extra-291",
+                  "label": "Calendar 291"
+                },
+                {
+                  "id": "cal-extra-292",
+                  "label": "Calendar 292"
+                },
+                {
+                  "id": "cal-extra-293",
+                  "label": "Calendar 293"
+                },
+                {
+                  "id": "cal-extra-294",
+                  "label": "Calendar 294"
+                },
+                {
+                  "id": "cal-extra-295",
+                  "label": "Calendar 295"
+                },
+                {
+                  "id": "cal-extra-296",
+                  "label": "Calendar 296"
+                },
+                {
+                  "id": "cal-extra-297",
+                  "label": "Calendar 297"
+                },
+                {
+                  "id": "cal-extra-298",
+                  "label": "Calendar 298"
+                },
+                {
+                  "id": "cal-extra-299",
+                  "label": "Calendar 299"
+                },
+                {
+                  "id": "cal-extra-300",
+                  "label": "Calendar 300"
+                },
+                {
+                  "id": "cal-extra-301",
+                  "label": "Calendar 301"
+                },
+                {
+                  "id": "cal-extra-302",
+                  "label": "Calendar 302"
+                },
+                {
+                  "id": "cal-extra-303",
+                  "label": "Calendar 303"
+                },
+                {
+                  "id": "cal-extra-304",
+                  "label": "Calendar 304"
+                },
+                {
+                  "id": "cal-extra-305",
+                  "label": "Calendar 305"
+                },
+                {
+                  "id": "cal-extra-306",
+                  "label": "Calendar 306"
+                },
+                {
+                  "id": "cal-extra-307",
+                  "label": "Calendar 307"
+                },
+                {
+                  "id": "cal-extra-308",
+                  "label": "Calendar 308"
+                },
+                {
+                  "id": "cal-extra-309",
+                  "label": "Calendar 309"
+                },
+                {
+                  "id": "cal-extra-310",
+                  "label": "Calendar 310"
+                },
+                {
+                  "id": "cal-extra-311",
+                  "label": "Calendar 311"
+                },
+                {
+                  "id": "cal-extra-312",
+                  "label": "Calendar 312"
+                },
+                {
+                  "id": "cal-extra-313",
+                  "label": "Calendar 313"
+                },
+                {
+                  "id": "cal-extra-314",
+                  "label": "Calendar 314"
+                },
+                {
+                  "id": "cal-extra-315",
+                  "label": "Calendar 315"
+                },
+                {
+                  "id": "cal-extra-316",
+                  "label": "Calendar 316"
+                },
+                {
+                  "id": "cal-extra-317",
+                  "label": "Calendar 317"
+                },
+                {
+                  "id": "cal-extra-318",
+                  "label": "Calendar 318"
+                },
+                {
+                  "id": "cal-extra-319",
+                  "label": "Calendar 319"
+                },
+                {
+                  "id": "cal-extra-320",
+                  "label": "Calendar 320"
+                },
+                {
+                  "id": "cal-extra-321",
+                  "label": "Calendar 321"
+                },
+                {
+                  "id": "cal-extra-322",
+                  "label": "Calendar 322"
+                },
+                {
+                  "id": "cal-extra-323",
+                  "label": "Calendar 323"
+                },
+                {
+                  "id": "cal-extra-324",
+                  "label": "Calendar 324"
+                },
+                {
+                  "id": "cal-extra-325",
+                  "label": "Calendar 325"
+                },
+                {
+                  "id": "cal-extra-326",
+                  "label": "Calendar 326"
+                },
+                {
+                  "id": "cal-extra-327",
+                  "label": "Calendar 327"
+                },
+                {
+                  "id": "cal-extra-328",
+                  "label": "Calendar 328"
+                },
+                {
+                  "id": "cal-extra-329",
+                  "label": "Calendar 329"
+                },
+                {
+                  "id": "cal-extra-330",
+                  "label": "Calendar 330"
+                },
+                {
+                  "id": "cal-extra-331",
+                  "label": "Calendar 331"
+                },
+                {
+                  "id": "cal-extra-332",
+                  "label": "Calendar 332"
+                },
+                {
+                  "id": "cal-extra-333",
+                  "label": "Calendar 333"
+                },
+                {
+                  "id": "cal-extra-334",
+                  "label": "Calendar 334"
+                },
+                {
+                  "id": "cal-extra-335",
+                  "label": "Calendar 335"
+                },
+                {
+                  "id": "cal-extra-336",
+                  "label": "Calendar 336"
+                },
+                {
+                  "id": "cal-extra-337",
+                  "label": "Calendar 337"
+                },
+                {
+                  "id": "cal-extra-338",
+                  "label": "Calendar 338"
+                },
+                {
+                  "id": "cal-extra-339",
+                  "label": "Calendar 339"
+                },
+                {
+                  "id": "cal-extra-340",
+                  "label": "Calendar 340"
+                },
+                {
+                  "id": "cal-extra-341",
+                  "label": "Calendar 341"
+                },
+                {
+                  "id": "cal-extra-342",
+                  "label": "Calendar 342"
+                },
+                {
+                  "id": "cal-extra-343",
+                  "label": "Calendar 343"
+                },
+                {
+                  "id": "cal-extra-344",
+                  "label": "Calendar 344"
+                },
+                {
+                  "id": "cal-extra-345",
+                  "label": "Calendar 345"
+                },
+                {
+                  "id": "cal-extra-346",
+                  "label": "Calendar 346"
+                },
+                {
+                  "id": "cal-extra-347",
+                  "label": "Calendar 347"
+                },
+                {
+                  "id": "cal-extra-348",
+                  "label": "Calendar 348"
+                },
+                {
+                  "id": "cal-extra-349",
+                  "label": "Calendar 349"
+                },
+                {
+                  "id": "cal-extra-350",
+                  "label": "Calendar 350"
+                },
+                {
+                  "id": "cal-extra-351",
+                  "label": "Calendar 351"
+                },
+                {
+                  "id": "cal-extra-352",
+                  "label": "Calendar 352"
+                },
+                {
+                  "id": "cal-extra-353",
+                  "label": "Calendar 353"
+                },
+                {
+                  "id": "cal-extra-354",
+                  "label": "Calendar 354"
+                },
+                {
+                  "id": "cal-extra-355",
+                  "label": "Calendar 355"
+                },
+                {
+                  "id": "cal-extra-356",
+                  "label": "Calendar 356"
+                },
+                {
+                  "id": "cal-extra-357",
+                  "label": "Calendar 357"
+                },
+                {
+                  "id": "cal-extra-358",
+                  "label": "Calendar 358"
+                },
+                {
+                  "id": "cal-extra-359",
+                  "label": "Calendar 359"
+                },
+                {
+                  "id": "cal-extra-360",
+                  "label": "Calendar 360"
+                },
+                {
+                  "id": "cal-extra-361",
+                  "label": "Calendar 361"
+                },
+                {
+                  "id": "cal-extra-362",
+                  "label": "Calendar 362"
+                },
+                {
+                  "id": "cal-extra-363",
+                  "label": "Calendar 363"
+                },
+                {
+                  "id": "cal-extra-364",
+                  "label": "Calendar 364"
+                },
+                {
+                  "id": "cal-extra-365",
+                  "label": "Calendar 365"
+                },
+                {
+                  "id": "cal-extra-366",
+                  "label": "Calendar 366"
+                },
+                {
+                  "id": "cal-extra-367",
+                  "label": "Calendar 367"
+                },
+                {
+                  "id": "cal-extra-368",
+                  "label": "Calendar 368"
+                },
+                {
+                  "id": "cal-extra-369",
+                  "label": "Calendar 369"
+                },
+                {
+                  "id": "cal-extra-370",
+                  "label": "Calendar 370"
+                },
+                {
+                  "id": "cal-extra-371",
+                  "label": "Calendar 371"
+                },
+                {
+                  "id": "cal-extra-372",
+                  "label": "Calendar 372"
+                },
+                {
+                  "id": "cal-extra-373",
+                  "label": "Calendar 373"
+                },
+                {
+                  "id": "cal-extra-374",
+                  "label": "Calendar 374"
+                },
+                {
+                  "id": "cal-extra-375",
+                  "label": "Calendar 375"
+                },
+                {
+                  "id": "cal-extra-376",
+                  "label": "Calendar 376"
+                },
+                {
+                  "id": "cal-extra-377",
+                  "label": "Calendar 377"
+                },
+                {
+                  "id": "cal-extra-378",
+                  "label": "Calendar 378"
+                },
+                {
+                  "id": "cal-extra-379",
+                  "label": "Calendar 379"
+                },
+                {
+                  "id": "cal-extra-380",
+                  "label": "Calendar 380"
+                },
+                {
+                  "id": "cal-extra-381",
+                  "label": "Calendar 381"
+                },
+                {
+                  "id": "cal-extra-382",
+                  "label": "Calendar 382"
+                },
+                {
+                  "id": "cal-extra-383",
+                  "label": "Calendar 383"
+                },
+                {
+                  "id": "cal-extra-384",
+                  "label": "Calendar 384"
+                },
+                {
+                  "id": "cal-extra-385",
+                  "label": "Calendar 385"
+                },
+                {
+                  "id": "cal-extra-386",
+                  "label": "Calendar 386"
+                },
+                {
+                  "id": "cal-extra-387",
+                  "label": "Calendar 387"
+                },
+                {
+                  "id": "cal-extra-388",
+                  "label": "Calendar 388"
+                },
+                {
+                  "id": "cal-extra-389",
+                  "label": "Calendar 389"
+                },
+                {
+                  "id": "cal-extra-390",
+                  "label": "Calendar 390"
+                },
+                {
+                  "id": "cal-extra-391",
+                  "label": "Calendar 391"
+                },
+                {
+                  "id": "cal-extra-392",
+                  "label": "Calendar 392"
+                },
+                {
+                  "id": "cal-extra-393",
+                  "label": "Calendar 393"
+                },
+                {
+                  "id": "cal-extra-394",
+                  "label": "Calendar 394"
+                },
+                {
+                  "id": "cal-extra-395",
+                  "label": "Calendar 395"
+                },
+                {
+                  "id": "cal-extra-396",
+                  "label": "Calendar 396"
+                },
+                {
+                  "id": "cal-extra-397",
+                  "label": "Calendar 397"
+                },
+                {
+                  "id": "cal-extra-398",
+                  "label": "Calendar 398"
+                },
+                {
+                  "id": "cal-extra-399",
+                  "label": "Calendar 399"
+                },
+                {
+                  "id": "cal-extra-400",
+                  "label": "Calendar 400"
+                },
+                {
+                  "id": "cal-extra-401",
+                  "label": "Calendar 401"
+                },
+                {
+                  "id": "cal-extra-402",
+                  "label": "Calendar 402"
+                },
+                {
+                  "id": "cal-extra-403",
+                  "label": "Calendar 403"
+                },
+                {
+                  "id": "cal-extra-404",
+                  "label": "Calendar 404"
+                },
+                {
+                  "id": "cal-extra-405",
+                  "label": "Calendar 405"
+                },
+                {
+                  "id": "cal-extra-406",
+                  "label": "Calendar 406"
+                },
+                {
+                  "id": "cal-extra-407",
+                  "label": "Calendar 407"
+                },
+                {
+                  "id": "cal-extra-408",
+                  "label": "Calendar 408"
+                },
+                {
+                  "id": "cal-extra-409",
+                  "label": "Calendar 409"
+                },
+                {
+                  "id": "cal-extra-410",
+                  "label": "Calendar 410"
+                },
+                {
+                  "id": "cal-extra-411",
+                  "label": "Calendar 411"
+                },
+                {
+                  "id": "cal-extra-412",
+                  "label": "Calendar 412"
+                },
+                {
+                  "id": "cal-extra-413",
+                  "label": "Calendar 413"
+                },
+                {
+                  "id": "cal-extra-414",
+                  "label": "Calendar 414"
+                },
+                {
+                  "id": "cal-extra-415",
+                  "label": "Calendar 415"
+                },
+                {
+                  "id": "cal-extra-416",
+                  "label": "Calendar 416"
+                },
+                {
+                  "id": "cal-extra-417",
+                  "label": "Calendar 417"
+                },
+                {
+                  "id": "cal-extra-418",
+                  "label": "Calendar 418"
+                },
+                {
+                  "id": "cal-extra-419",
+                  "label": "Calendar 419"
+                },
+                {
+                  "id": "cal-extra-420",
+                  "label": "Calendar 420"
+                },
+                {
+                  "id": "cal-extra-421",
+                  "label": "Calendar 421"
+                },
+                {
+                  "id": "cal-extra-422",
+                  "label": "Calendar 422"
+                },
+                {
+                  "id": "cal-extra-423",
+                  "label": "Calendar 423"
+                },
+                {
+                  "id": "cal-extra-424",
+                  "label": "Calendar 424"
+                },
+                {
+                  "id": "cal-extra-425",
+                  "label": "Calendar 425"
+                },
+                {
+                  "id": "cal-extra-426",
+                  "label": "Calendar 426"
+                },
+                {
+                  "id": "cal-extra-427",
+                  "label": "Calendar 427"
+                },
+                {
+                  "id": "cal-extra-428",
+                  "label": "Calendar 428"
+                },
+                {
+                  "id": "cal-extra-429",
+                  "label": "Calendar 429"
+                },
+                {
+                  "id": "cal-extra-430",
+                  "label": "Calendar 430"
+                },
+                {
+                  "id": "cal-extra-431",
+                  "label": "Calendar 431"
+                },
+                {
+                  "id": "cal-extra-432",
+                  "label": "Calendar 432"
+                },
+                {
+                  "id": "cal-extra-433",
+                  "label": "Calendar 433"
+                },
+                {
+                  "id": "cal-extra-434",
+                  "label": "Calendar 434"
+                },
+                {
+                  "id": "cal-extra-435",
+                  "label": "Calendar 435"
+                },
+                {
+                  "id": "cal-extra-436",
+                  "label": "Calendar 436"
+                },
+                {
+                  "id": "cal-extra-437",
+                  "label": "Calendar 437"
+                },
+                {
+                  "id": "cal-extra-438",
+                  "label": "Calendar 438"
+                },
+                {
+                  "id": "cal-extra-439",
+                  "label": "Calendar 439"
+                },
+                {
+                  "id": "cal-extra-440",
+                  "label": "Calendar 440"
+                },
+                {
+                  "id": "cal-extra-441",
+                  "label": "Calendar 441"
+                },
+                {
+                  "id": "cal-extra-442",
+                  "label": "Calendar 442"
+                },
+                {
+                  "id": "cal-extra-443",
+                  "label": "Calendar 443"
+                },
+                {
+                  "id": "cal-extra-444",
+                  "label": "Calendar 444"
+                },
+                {
+                  "id": "cal-extra-445",
+                  "label": "Calendar 445"
+                },
+                {
+                  "id": "cal-extra-446",
+                  "label": "Calendar 446"
+                },
+                {
+                  "id": "cal-extra-447",
+                  "label": "Calendar 447"
+                },
+                {
+                  "id": "cal-extra-448",
+                  "label": "Calendar 448"
+                },
+                {
+                  "id": "cal-extra-449",
+                  "label": "Calendar 449"
+                },
+                {
+                  "id": "cal-extra-450",
+                  "label": "Calendar 450"
+                },
+                {
+                  "id": "cal-extra-451",
+                  "label": "Calendar 451"
+                },
+                {
+                  "id": "cal-extra-452",
+                  "label": "Calendar 452"
+                },
+                {
+                  "id": "cal-extra-453",
+                  "label": "Calendar 453"
+                },
+                {
+                  "id": "cal-extra-454",
+                  "label": "Calendar 454"
+                },
+                {
+                  "id": "cal-extra-455",
+                  "label": "Calendar 455"
+                },
+                {
+                  "id": "cal-extra-456",
+                  "label": "Calendar 456"
+                },
+                {
+                  "id": "cal-extra-457",
+                  "label": "Calendar 457"
+                },
+                {
+                  "id": "cal-extra-458",
+                  "label": "Calendar 458"
+                },
+                {
+                  "id": "cal-extra-459",
+                  "label": "Calendar 459"
+                },
+                {
+                  "id": "cal-extra-460",
+                  "label": "Calendar 460"
+                },
+                {
+                  "id": "cal-extra-461",
+                  "label": "Calendar 461"
+                },
+                {
+                  "id": "cal-extra-462",
+                  "label": "Calendar 462"
+                },
+                {
+                  "id": "cal-extra-463",
+                  "label": "Calendar 463"
+                },
+                {
+                  "id": "cal-extra-464",
+                  "label": "Calendar 464"
+                },
+                {
+                  "id": "cal-extra-465",
+                  "label": "Calendar 465"
+                },
+                {
+                  "id": "cal-extra-466",
+                  "label": "Calendar 466"
+                },
+                {
+                  "id": "cal-extra-467",
+                  "label": "Calendar 467"
+                },
+                {
+                  "id": "cal-extra-468",
+                  "label": "Calendar 468"
+                },
+                {
+                  "id": "cal-extra-469",
+                  "label": "Calendar 469"
+                },
+                {
+                  "id": "cal-extra-470",
+                  "label": "Calendar 470"
+                },
+                {
+                  "id": "cal-extra-471",
+                  "label": "Calendar 471"
+                },
+                {
+                  "id": "cal-extra-472",
+                  "label": "Calendar 472"
+                },
+                {
+                  "id": "cal-extra-473",
+                  "label": "Calendar 473"
+                },
+                {
+                  "id": "cal-extra-474",
+                  "label": "Calendar 474"
+                },
+                {
+                  "id": "cal-extra-475",
+                  "label": "Calendar 475"
+                },
+                {
+                  "id": "cal-extra-476",
+                  "label": "Calendar 476"
+                },
+                {
+                  "id": "cal-extra-477",
+                  "label": "Calendar 477"
+                },
+                {
+                  "id": "cal-extra-478",
+                  "label": "Calendar 478"
+                },
+                {
+                  "id": "cal-extra-479",
+                  "label": "Calendar 479"
+                },
+                {
+                  "id": "cal-extra-480",
+                  "label": "Calendar 480"
+                },
+                {
+                  "id": "cal-extra-481",
+                  "label": "Calendar 481"
+                },
+                {
+                  "id": "cal-extra-482",
+                  "label": "Calendar 482"
+                },
+                {
+                  "id": "cal-extra-483",
+                  "label": "Calendar 483"
+                },
+                {
+                  "id": "cal-extra-484",
+                  "label": "Calendar 484"
+                },
+                {
+                  "id": "cal-extra-485",
+                  "label": "Calendar 485"
+                },
+                {
+                  "id": "cal-extra-486",
+                  "label": "Calendar 486"
+                },
+                {
+                  "id": "cal-extra-487",
+                  "label": "Calendar 487"
+                },
+                {
+                  "id": "cal-extra-488",
+                  "label": "Calendar 488"
+                },
+                {
+                  "id": "cal-extra-489",
+                  "label": "Calendar 489"
+                },
+                {
+                  "id": "cal-extra-490",
+                  "label": "Calendar 490"
+                },
+                {
+                  "id": "cal-extra-491",
+                  "label": "Calendar 491"
+                },
+                {
+                  "id": "cal-extra-492",
+                  "label": "Calendar 492"
+                },
+                {
+                  "id": "cal-extra-493",
+                  "label": "Calendar 493"
+                },
+                {
+                  "id": "cal-extra-494",
+                  "label": "Calendar 494"
+                },
+                {
+                  "id": "cal-extra-495",
+                  "label": "Calendar 495"
+                },
+                {
+                  "id": "cal-extra-496",
+                  "label": "Calendar 496"
+                }
+              ]
+            },
+            {
+              "kind": "destination",
+              "key": "digest",
+              "label": "Room for the daily digest",
+              "min": 1,
+              "max": 1,
+              "options": [
+                {
+                  "id": "room-planning",
+                  "label": "Planning"
+                },
+                {
+                  "id": "room-updates",
+                  "label": "Updates"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": {
+        "code": "card_picks_too_large",
+        "detail": {
+          "field": "card_picks"
+        }
+      }
+    },
+    {
+      "name": "card_status_approved",
+      "method": "catalog.card_status",
+      "reply": {
+        "state": "approved",
+        "subject": {
+          "name": "@cortexkit/flow-board-tidy",
+          "version": "1.0.0"
+        },
+        "answered_at_ms": 1798000000000,
+        "facts": {
+          "prefrontal": {
+            "basal_id": "cortexkit--flow-board-tidy",
+            "version": 3,
+            "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+            "audience": {
+              "kind": "agent",
+              "id": "test-agent"
+            },
+            "agent_id": "test-agent"
+          }
+        },
+        "selections": {
+          "prefrontal": {
+            "calendar": [
+              "cal-personal",
+              "also-bound"
+            ],
+            "digest": [
+              "room-updates"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "pack_binding_request",
+      "method": "package.pack_binding",
+      "request": {
+        "package": "cortexkit--flow-board-tidy",
+        "version": 3,
+        "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
+        "agent_id": "test-agent",
+        "abilities": {
+          "cap/calendar.read@1": {
+            "state": "granted",
+            "scope": {
+              "calendars": [
+                "cal-personal",
+                "also-bound"
+              ]
+            }
+          }
+        },
+        "destinations": {
+          "digest": {
+            "kind": "room",
+            "room_id": "room-updates"
+          },
+          "alert": {
+            "kind": "notice",
+            "severity_max": "attention"
+          }
+        }
+      }
+    }
+  ]
+}

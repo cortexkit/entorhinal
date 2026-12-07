@@ -11,7 +11,9 @@ use std::{
 use cortexkit_role_tool_provider::catalog::composition_digest;
 use entorhinal_core::{
     agent::{
-        consent::{ConsentRequest, RecordedSettlement, RequestIdentity, RequestState},
+        consent::{
+            ConsentRequest, RecordedPicks, RecordedSettlement, RequestIdentity, RequestState,
+        },
         AgentMutationError,
     },
     RegistryStore,
@@ -154,9 +156,30 @@ pub(super) fn render_card(
                     domain_error("consumer_contract_violation", "missing human card sections")
                 })?;
         card["facts"] = catalog_facts(&checks)?;
+        add_catalog_picks(&mut card, &checks);
         check_catalog_card_size(&card)?;
     }
     Ok(card)
+}
+
+pub(super) const CARD_PICKS_CAPABILITY: &str = "consent-card-picks/v1";
+
+fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent::ConsumerCheck]) {
+    let Some(picks) = checks.iter().find_map(|check| check.picks.as_ref()) else {
+        return;
+    };
+    card["card_picks"] = picks.card_picks.clone();
+    card["picks_digest"] = json!(picks.picks_digest);
+    card["require_presence"] = json!(true);
+    // The full checked plan is kept locally; the card needs only one copy of
+    // the picks, in the fields that the answering UI receives.
+    if let Some(checks) = card["scope"]["target"]["target"]["prepared"]["checks"].as_array_mut() {
+        for check in checks {
+            if let Some(check) = check.as_object_mut() {
+                check.remove("picks");
+            }
+        }
+    }
 }
 
 pub(super) const CATALOG_CARD_MAX_BYTES: usize = 1_310_720;
@@ -331,7 +354,7 @@ fn recorded_decision(row: &ConsentRequest, now: i64) -> Option<ConsentDecision> 
     if now.saturating_sub(answer.settled_at_ms) >= RETENTION_MS {
         return Some(ConsentDecision::Refused("consent_lost"));
     }
-    Some(match (answer.state.as_str(), answer.choice.as_deref()) {
+    Some(match (answer.state.as_ref(), answer.choice.as_deref()) {
         ("answered", Some("approve_once")) => ConsentDecision::Approved(answer.clone()),
         ("answered", Some("approve_always_workspace" | "approve_always_publisher")) => {
             // The executor checks the approval against the saved action's grant
@@ -594,8 +617,18 @@ fn settlement(record: &Value) -> Option<RecordedSettlement> {
     if !matches!(state, "answered" | "expired" | "withdrawn") {
         return None;
     }
+    let picks = ["picks_digest", "presence", "selections"]
+        .into_iter()
+        .any(|field| record.get(field).is_some())
+        .then(|| {
+            Box::new(RecordedPicks {
+                picks_digest: record["picks_digest"].as_str().map(str::to_owned),
+                presence: record["presence"].as_str().map(str::to_owned),
+                selections: record.get("selections").cloned(),
+            })
+        });
     Some(RecordedSettlement {
-        state: state.to_owned(),
+        state: state.into(),
         choice: if state == "answered" {
             Some(record["answered_choice_id"].as_str()?.to_owned())
         } else {
@@ -603,6 +636,7 @@ fn settlement(record: &Value) -> Option<RecordedSettlement> {
         },
         elicitation_id: record["elicitation_id"].as_str()?.to_owned(),
         settled_at_ms: record["answered_at_ms"].as_i64()?,
+        picks,
     })
 }
 

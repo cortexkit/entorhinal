@@ -5,7 +5,7 @@ use crate::log_client::{
 use crate::{HandlerError, WRITER_MODULE};
 use async_trait::async_trait;
 use entorhinal_catalog::Kind;
-use entorhinal_core::catalog_agent::{ConsumerCheck, PreparedPackage};
+use entorhinal_core::catalog_agent::{CardPicks, ConsumerCheck, PreparedPackage};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
 use subc_client_rs::{CatalogList, SupervisorListResponse};
@@ -18,6 +18,7 @@ pub const MEMORY_PROFILE: &str = "ck-catalog-consumer-memory-profile/v1";
 #[cfg(test)]
 pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE];
 pub const SERVICE: &str = "catalog-consumer";
+const CARD_FACTS_MAX_BYTES: usize = 16_384;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
         SKILL => Some(Kind::Skill),
@@ -186,17 +187,29 @@ async fn call(
         .cloned()
         .ok_or_else(|| unavailable(&consumer.module, "invalid reply"))
 }
+fn with_agent(mut params: Value, agent_id: Option<&str>) -> Value {
+    if let Some(agent_id) = agent_id {
+        params["agent_id"] = json!(agent_id);
+    }
+    params
+}
+
 pub async fn check(
     consumers: &[Consumer],
     plan_id: &str,
+    agent_id: Option<&str>,
     packages: &[PreparedPackage],
 ) -> Result<Vec<ConsumerCheck>, HandlerError> {
     let mut checks = Vec::new();
+    let mut has_picks = false;
     for consumer in consumers {
         let reply = call(
             consumer,
             "catalog_consumer.check",
-            json!({"plan_id":plan_id,"packages":subset(consumer,packages)}),
+            with_agent(
+                json!({"plan_id":plan_id,"packages":subset(consumer,packages)}),
+                agent_id,
+            ),
             tokio::time::Instant::now() + std::time::Duration::from_secs(20),
         )
         .await?;
@@ -230,11 +243,11 @@ pub async fn check(
                 let object = facts.as_object().ok_or_else(&contract_error)?;
                 let canonical =
                     entorhinal_catalog::jcs::to_string(facts).map_err(|_| contract_error())?;
-                if canonical.len() > 4096 {
+                if canonical.len() > CARD_FACTS_MAX_BYTES {
                     return Err(HandlerError {
                         code: "card_facts_too_large".into(),
                         message: format!(
-                            "{} returned more than 4096 bytes of card_facts",
+                            "{} returned more than {CARD_FACTS_MAX_BYTES} bytes of card_facts",
                             consumer.module
                         ),
                         detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
@@ -243,11 +256,23 @@ pub async fn check(
                 Ok(object.clone())
             })
             .transpose()?;
+        let picks = reply
+            .get("card_picks")
+            .map(CardPicks::from_check)
+            .transpose()?;
+        if picks.is_some() && std::mem::replace(&mut has_picks, true) {
+            return Err(HandlerError {
+                code: "consumer_contract_violation".into(),
+                message: "more than one consumer supplied install-card picks".into(),
+                detail: Some(json!({"module_id":consumer.module,"field":"card_picks"})),
+            });
+        }
         checks.push(ConsumerCheck {
             module_id: consumer.module.clone(),
             kinds: consumer.kinds.clone(),
             card_section: section,
             card_facts,
+            picks,
         });
     }
     Ok(checks)
@@ -255,6 +280,7 @@ pub async fn check(
 pub async fn prefetch(
     daemon: &dyn ConsumerDiscovery,
     generation: &str,
+    agent_id: Option<&str>,
     packages: &[PreparedPackage],
     checks: &[ConsumerCheck],
     deadline: tokio::time::Instant,
@@ -276,7 +302,10 @@ pub async fn prefetch(
         let reply = call(
             consumer,
             "catalog_consumer.prefetch",
-            json!({"generation_id":generation,"packages":subset(consumer,packages)}),
+            with_agent(
+                json!({"generation_id":generation,"packages":subset(consumer,packages)}),
+                agent_id,
+            ),
             deadline,
         )
         .await?;

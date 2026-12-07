@@ -192,8 +192,8 @@ fn reproduce_readme() {
             let path = dir().join(cols[1]);
             let expected = if cols[1] == "card-proof.json" {
                 // The upstream README predates the card proof revision that
-                // pins Basal's integer version. SOURCE.txt names the newer tag.
-                "94f2034b45fb2adf7c33f59390e439ce1ff836218e8e38ba661430a653527cc3"
+                // raises the card facts limit. SOURCE.txt names the newer tag.
+                "9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1"
             } else {
                 cols[2].trim_matches('`')
             };
@@ -209,11 +209,18 @@ fn reproduce_readme() {
     assert_eq!(checked, 14);
 }
 #[test]
+fn reproduce_card_picks_pin() {
+    assert_eq!(
+        c::sha256_hex(fs::read(dir().join("card-picks.json")).unwrap()),
+        "2d6fcc25e50b1c157dee25f2e1d8ea089a5b15a304fc0835add4bf319cbc13be"
+    );
+}
+#[test]
 fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "dc88482f7c07d137d599f19f99f74041f33e2945d57133e449b82d1add89e57e"
+        "f4c5674d3fdd7f7cfebdba1dca6e6466810b44a6e64ea6b2435b94ca9fa31941"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -227,6 +234,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
     assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
     assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
+    assert!(text.contains("3afba4a90d2ec2ecf039a7001f7997925b58bbb4"));
+    assert!(text.contains("ck-catalog-v1-card-picks-r2"));
 }
 #[test]
 fn reproduce_generator() {

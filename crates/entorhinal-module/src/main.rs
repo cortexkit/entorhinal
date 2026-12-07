@@ -2104,7 +2104,9 @@ impl ProjectsHandler {
             catalog_ops::LIST => self.catalog_registry_list(request.params),
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
             catalog_installed::METHOD => self.catalog_installed(request.params),
-            catalog_card_status::METHOD => self.catalog_card_status(request.params),
+            catalog_card_status::METHOD => {
+                self.catalog_card_status(request.params, admission.principal.as_ref())
+            }
             catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION => {
                 self.catalog_activation(&request.method, request.params, key)
             }

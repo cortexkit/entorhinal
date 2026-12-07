@@ -6994,10 +6994,14 @@ async fn catalog_consumer_v1_requests_match_published_files() {
     let consumers = crate::catalog_consumer::discover(&discovery, &packages)
         .await
         .unwrap();
-    let checks =
-        crate::catalog_consumer::check(&consumers, "plan:catalog-consumer-v1-fake", &packages)
-            .await
-            .unwrap();
+    let checks = crate::catalog_consumer::check(
+        &consumers,
+        "plan:catalog-consumer-v1-fake",
+        None,
+        &packages,
+    )
+    .await
+    .unwrap();
     let check_requests = catalog_consumer_vector_requests(&discovery, "catalog_consumer.check");
 
     // Each route must receive one package, and its kind must match its capability.
@@ -7020,6 +7024,7 @@ async fn catalog_consumer_v1_requests_match_published_files() {
     let refusal = crate::catalog_consumer::check(
         &refusal_consumers,
         "plan:catalog-consumer-v1-fake",
+        None,
         &packages,
     )
     .await
@@ -7034,6 +7039,7 @@ async fn catalog_consumer_v1_requests_match_published_files() {
     crate::catalog_consumer::prefetch(
         &discovery,
         "generation:catalog-consumer-v1-fake",
+        None,
         &packages,
         &checks,
         tokio::time::Instant::now() + std::time::Duration::from_secs(20),
@@ -7069,6 +7075,45 @@ async fn catalog_consumer_v1_requests_match_published_files() {
             "requests":prefetch_requests
         }),
     );
+
+    let agent = Some("agent_0000000000000002");
+    let discovery = catalog_consumer_vector_discovery(accepted_reply.clone());
+    let consumers = crate::catalog_consumer::discover(&discovery, &packages)
+        .await
+        .unwrap();
+    let checks = crate::catalog_consumer::check(
+        &consumers,
+        "plan:catalog-consumer-v1-fake",
+        agent,
+        &packages,
+    )
+    .await
+    .unwrap();
+    crate::catalog_consumer::prefetch(
+        &discovery,
+        "generation:catalog-consumer-v1-fake",
+        agent,
+        &packages,
+        &checks,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    for (name, method, reply) in [
+        ("check-agent.json", "catalog_consumer.check", accepted_reply),
+        (
+            "prefetch-agent.json",
+            "catalog_consumer.prefetch",
+            prefetch_reply,
+        ),
+    ] {
+        let requests = catalog_consumer_vector_requests(&discovery, method);
+        assert_eq!(requests.len(), 2);
+        assert!(requests
+            .iter()
+            .all(|request| request["params"]["agent_id"].as_str() == agent));
+        publish_catalog_consumer_vector(name, json!({"accepted_reply":reply,"requests":requests}));
+    }
 }
 
 #[tokio::test]

@@ -474,7 +474,8 @@ async fn prepare(
         packages.push(package);
     }
     let consumers = catalog_consumer::discover(daemon, &packages).await?;
-    let checks = catalog_consumer::check(&consumers, &plan.plan_id, &packages).await?;
+    let checks =
+        catalog_consumer::check(&consumers, &plan.plan_id, Some(&plan.agent_id), &packages).await?;
     let detail = PreparedPlan {
         packages,
         moves: serde_json::to_value(resolved.resolution.moves).unwrap(),
@@ -689,6 +690,36 @@ impl ProjectsHandler {
                     let mut value = serde_json::to_value(&plan).unwrap();
                     if plan.state == "ready" {
                         let detail = store.catalog_prepared(&id, &caller)?;
+                        if detail.picks().is_some() {
+                            use entorhinal_core::agent::consent::RequestIdentity;
+                            let identity = RequestIdentity {
+                                agent_id: caller.clone(),
+                                tool: "catalog_install".into(),
+                                request_key: id.clone(),
+                            };
+                            if let Some(refusal) = store
+                                .consent_request(&identity)?
+                                .and_then(|row| row.outcome)
+                                .and_then(|mut outcome| outcome.get_mut("error").map(Value::take))
+                                .filter(|error| {
+                                    matches!(
+                                        error["code"].as_str(),
+                                        Some(
+                                            "presence_required"
+                                                | "pick_invalid"
+                                                | "card_changed"
+                                                | "consent_picks_unsupported"
+                                        )
+                                    )
+                                })
+                            {
+                                // The terminal write refusal is the source of
+                                // truth for both install replay and plan status.
+                                value["state"] = json!("failed");
+                                value["refusal"] = refusal;
+                                return encode_tool_reply(value);
+                            }
+                        }
                         value["closure"] = json!(detail.packages);
                         value["moves"] = detail.moves.clone();
                         let checks = json!(detail
@@ -703,9 +734,10 @@ impl ProjectsHandler {
                         let mut card = preview_card(&store, &plan, &detail)?;
                         // The preview repeats the full check data in its scope and
                         // human-readable facts. Only Cingulate needs that text.
-                        card.as_object_mut()
-                            .expect("rendered consent card")
-                            .remove("facts");
+                        let body = card.as_object_mut().expect("rendered consent card");
+                        for field in ["facts", "card_picks", "picks_digest"] {
+                            body.remove(field);
+                        }
                         card["scope"]["target"]["target"]["prepared"]["checks"] = checks.clone();
                         value["checks"] = checks;
                         value["card"] = card;
@@ -724,12 +756,14 @@ impl ProjectsHandler {
                 // The install may wait minutes for a consent card; it opens the
                 // store for each stretch of work instead of holding this handle.
                 drop(store);
-                self.install_catalog_plan(
+                // Only install calls need the large consent and write future.
+                // Keep it off the stack of the shared request dispatcher.
+                Box::pin(self.install_catalog_plan(
                     caller,
                     stamp,
                     arguments["plan_id"].as_str().expect("validated plan id"),
                     deadline,
-                )
+                ))
                 .await
             }
             _ => Err(HandlerError::new("unknown_tool", "unknown catalog tool")),
@@ -759,6 +793,7 @@ impl ProjectsHandler {
         let result = catalog_consumer::prefetch(
             self.catalog_agent.consumers.as_ref(),
             generation_id,
+            Some(caller),
             &detail.packages,
             &detail.checks,
             deadline,
@@ -937,6 +972,46 @@ impl ProjectsHandler {
         };
         let detail: PreparedPlan = serde_json::from_value(plan.target["prepared"].clone())
             .map_err(crate::invalid_params)?;
+        let needs_picks = detail.picks().is_some();
+        if needs_picks && saved.is_none() {
+            let catalog =
+                tokio::time::timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
+                    .await
+                    .map_err(|_| {
+                        HandlerError::new("catalog_timeout", "Cingulate capability check timed out")
+                    })?
+                    .map_err(|_| {
+                        HandlerError::new(
+                            "consent_unavailable",
+                            "cannot check Cingulate capabilities",
+                        )
+                    })?;
+            if !catalog.modules.iter().any(|entry| {
+                entry.module_id == "cingulate"
+                    && entry.capabilities.as_ref().is_some_and(|caps| {
+                        caps.provides
+                            .iter()
+                            .any(|name| name == crate::consent::CARD_PICKS_CAPABILITY)
+                    })
+            }) {
+                return self
+                    .refuse_catalog_write(
+                        &store,
+                        &row,
+                        &plan.target,
+                        Authorization::Card {
+                            id: String::new(),
+                            answer: "deny".into(),
+                        },
+                        HandlerError::new(
+                            "consent_picks_unsupported",
+                            "Cingulate does not support install-card picks",
+                        ),
+                        deadline,
+                    )
+                    .await;
+            }
+        }
         let db = store.clone();
         let plan_id = id.to_owned();
         let agent = caller.to_owned();
@@ -961,7 +1036,8 @@ impl ProjectsHandler {
             })
             .await?;
 
-        let covered = saved.is_none()
+        let covered = !needs_picks
+            && saved.is_none()
             && entorhinal_core::catalog_grants::coverage(
                 &detail
                     .packages
@@ -1075,7 +1151,13 @@ impl ProjectsHandler {
             Err(e)
                 if matches!(
                     e.code.as_str(),
-                    "plan_stale" | "gone" | "invalid_reply" | "consent_lost"
+                    "plan_stale"
+                        | "gone"
+                        | "invalid_reply"
+                        | "consent_lost"
+                        | "presence_required"
+                        | "pick_invalid"
+                        | "card_changed"
                 ) =>
             {
                 self.refuse_catalog_write(&store, &row, &plan.target, authorization, e, deadline)
