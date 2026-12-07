@@ -432,7 +432,7 @@ async fn catalog_app_install_review_first_press_does_not_install_and_approve_wri
     let id = &review["review_id"];
     assert_eq!(
         review["subject"],
-        json!({"name":FLOW_NAME,"version":"1.0.0"})
+        json!({"name":FLOW_NAME,"version":"1.0.0","kind":"flow"})
     );
     assert_eq!(
         review["sections"],

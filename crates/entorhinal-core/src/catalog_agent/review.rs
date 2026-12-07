@@ -74,6 +74,9 @@ impl CatalogReview {
                 sha256_hex(canonical.as_bytes())
             }
         };
+        // The prepared pin already binds the kind. Derive the display field
+        // without changing the digest used to resume a checked install.
+        content["subject"]["kind"] = json!(package.pin.kind);
         Ok(Self {
             id,
             digest,

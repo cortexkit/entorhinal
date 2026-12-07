@@ -1430,7 +1430,10 @@ impl JournalWriter<'_> {
                         return Err(crate::mutations::domain("plan_stale", "checked hire plan changed"));
                     }
                     review_approval = Some(review::prepare_approved_review(tx, &commit.request.identity, &active, &plan.spec.package, &detail, install.approval(), now)?);
-                    (false, "hire", Some(install.ask_id))
+                    match install.ask_id()? {
+                        Some(id) => (false, "hire", Some(id.to_owned())),
+                        None => (false, "person", Some(active)),
+                    }
                 }
                 crate::agent::consent::Authorization::Operator if app => {
                     if operation != crate::catalog_grants::Operation::Install

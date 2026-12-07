@@ -601,7 +601,7 @@ without another prompt. A successful retry returns the original package, version
 and generation without installing twice.
 
 When a consumer supplies facts or picks, Install returns
-`{state: "review", review_id, review_digest, subject: {name, version}, publisher,
+`{state: "review", review_id, review_digest, subject: {name, version, kind}, publisher,
 sections, picks?, presence}`. No pins change and no approval is recorded.
 `sections` is the same list of `{label, value}` rows as the install card, with
 one row per consumer sorted by module ID. Each value is the consumer's exact
@@ -630,7 +630,9 @@ Agent-requested installs still use their existing consent cards.
 ## Hiring with a catalog persona
 
 Prefrontal calls `catalog.hire_prepare {package, version?, project_id,
-request_key, agent_id?}` before filing the hire ask. The root must be a persona.
+request_key, agent_id?}` before showing the review in a hire ask or in the
+desktop app. A non-persona root refuses `kind_not_allowed` with
+`detail: {field: "spec.package", name, kind}`.
 Entorhinal resolves and fetches its closure, checks it with consumers using the
 new Alfonso's id, and returns the app-install review shape plus `agent_id`.
 It records the review without creating an agent or installing pins. If no id
@@ -643,14 +645,20 @@ A package from an outside publisher without covering trust refuses
 `publisher_not_trusted` before a review is issued. The hire ask cannot grant
 publisher trust. Root-certified CortexKit packages do not need a grant.
 
-The hire ask shows the review and carries the person's approval. To install,
-Prefrontal calls `agent.create` with the usual create fields for that project
-and `install: {review_id, review_digest, ask_id, selections?}`. If it also
-sends `agent_id`, the id must match the review. Entorhinal checks the closure,
-consumer facts and picks again before creating anything. `review_changed`
-includes the current review in `detail`; show it and ask again. An expired
-review refuses `review_expired`; start with a fresh prepare key. There is no
-separate presence prompt for the hire.
+Only `reserved:prefrontal` can call `agent.create` with an install. Send the
+usual create fields for that project and
+`install: {review_id, review_digest, approval, selections?}`. Use
+`approval: {ask_id: "…"}` when the hire ask carries the person's approval, or
+`approval: {app: true}` when the person pressed Approve in the desktop app.
+Existing callers can still send `install.ask_id` instead of `install.approval`;
+exactly one must be present. If `agent_id` is supplied, it must match the review.
+
+Entorhinal checks the closure, consumer facts and picks again before creating
+anything. On `review_changed`, show the replacement review from `detail` and
+ask for approval again. On `review_expired`, start with a fresh prepare key.
+An ask approval needs no separate presence prompt. App approval needs a
+computer confirmation only if the review has picks (`presence: true`), even
+from a trusted app. A declined confirmation creates no Alfonso or pins.
 
 The ordinary identity write (including its residence claim on a hub) lands
 first. A second shared write records the pins; its local transaction also
@@ -658,14 +666,43 @@ records the generation and approves the review. Another computer can briefly
 see the identity without the pins. If the second write fails, retry the same
 `agent.create` arguments and key: the create replays and the install resumes.
 The successful create reply adds `install: {state: "installed", package,
-version, generation}`. The generation records `installed_by: "hire"` and the
-hire `ask_id` as its `card_id`. For consumer facts and selections, pass the
-**review id** to `catalog.card_status`.
+version, generation}`. An ask approval records `installed_by: "hire"` and the
+ask id as `card_id`. App approval records `installed_by: "person"` and the
+review id as `card_id`. For consumer facts and selections, pass the **review
+id** to `catalog.card_status` in either case.
 
 As with other installs, prefetch must finish before the generation is ready
 for Prefrontal to activate. A prefetch failure leaves the identity and pins
 installed, but the generation is not ready. An identical create retry runs
 prefetch again.
+
+#### Create-with-install errors
+
+Treat the codes below as final for the submitted hire, or retry with the
+**same arguments and request key** as indicated. Codes that can occur after
+the identity write belong in the retry group even if they can also occur
+earlier. For `request_key_conflict`, retry only the original arguments for
+that key; submitting the conflicting change again cannot resume an install.
+If the pin write keeps failing on retry after the Alfonso was created, it
+remains created without the persona's pins; Prefrontal can see that from
+`agent.resolve` together with the missing generation.
+
+| Disposition | Codes | Meaning |
+|---|---|---|
+| Final: nothing created | `caller_forbidden`, `flow_scope_not_admitted` | The route cannot start this hire. |
+| Final: nothing created | `invalid_request`, `invalid_request_key`, `request_key_required`, `invalid_name`, `invalid_tag`, `invalid_role_shape`, `name_conflict`, `not_found`, `unresolved_workspace`, `invalid_supervisor`, `agent_project_taken`, `agent_id_taken` | The request, name, agent id, or placement failed validation. |
+| Final: nothing created | `review_changed`, `review_expired`, `pick_invalid`, `publisher_not_trusted`, `operator_declined` | The review, selections, publisher trust, or person's approval does not authorize creation. |
+| Final: nothing created | `consumer_refused`, `consumer_contract_violation`, `card_facts_too_large`, `card_picks_too_large` | A consumer refused the closure or could not supply a valid review. |
+| Final: nothing created | `resolution_failed`, `resolution_limit`, `package_not_found`, `no_matching_version`, `version_unknown`, `range_invalid`, `version_invalid`, `range_conflict`, `dependency_cycle`, `body_ref_missing`, `kind_mismatch`, `kind_not_allowed`, `delegate_missing`, `delegate_ambiguous`, `version_revoked`, `version_tombstoned` | The shared resolver or verifier refused the recomputed closure before creation. |
+| Final: nothing created | `name_invalid`, `name_not_canonical`, `name_kind_mismatch`, `signature_invalid`, `key_unknown`, `key_revoked`, `key_not_valid`, `record_mismatch`, `archive_invalid`, `archive_too_large`, `manifest_too_large`, `path_invalid`, `path_too_long`, `path_not_ustar`, `manifest_invalid`, `capability_name_mismatch`, `files_mismatch`, `flow_id_mismatch`, `digest_mismatch`, `json_too_large`, `status_invalid`, `status_terminal`, `feed_rollback`, `statement_invalid`, `key_conflict`, `key_reused` | The shared verifier refused registry content before creation. `record_invalid` is listed below because it also comes from the hub writer. |
+| Retry with the same request | `consent_pending`, `operator_confirmation_busy`, `operator_presence_unavailable`, `consumer_unavailable`, `catalog_timeout`, `entropy_unavailable` | Try again after the pending work or unavailable check clears. |
+| Retry with the same request | `scope_unmapped`, `registry_unknown`, `registry_changed`, `registry_not_allowlisted`, `registry_url_invalid`, `registry_redirect_invalid`, `registry_redirect_limit`, `registry_http_error`, `registry_transport`, `registry_timeout`, `publish_unavailable`, `status_key_unavailable`, `status_unavailable`, `status_sequence_conflict`, `feed_after_unavailable`, `cortexkit_root_unavailable` | Registry configuration, network, or service failures; retry the original request once the cause is fixed. |
+| Retry with the same request | `activation_gap`, `authority_not_cut_over`, `store_from_another_machine`, `store_unavailable`, `store_error`, `storage_error`, `identity_log_contended`, `identity_log_enabling`, `identity_log_stalled` | The registry or identity writer is unavailable or not ready. |
+| Retry with the same request | `hub_not_ready`, `hub_unavailable`, `hub_sql_timeout`, `hub_membership_stale`, `hub_bucket_reset`, `hub_write_superseded`, `hub_write_unsettled`, `head_moved`, `revision_moved`, `epoch_key_unavailable`, `credential_unavailable`, `vault_unavailable`, `writer_unknown`, `residence_create_episode_closed`, `record_invalid`, `record_too_large`, `payload_too_large` | A hub failure may have interrupted the create, its residence claim, or the pin write. |
+| Retry with the same request | `request_key_conflict`, `invalid_params`, `invalid_reply`, `encode_failed`, `consent_lost`, `plan_stale`, `plan_not_ready`, `plan_failed`, `invalid_transition`, `card_changed`, `role_mismatch`, `kind_slot_taken`, `gone` | Entorhinal could not use the saved approval, finish writing the pins, or return the reply. These codes do not prove that the identity is absent. |
+
+If an unlisted backend error occurs, retry conservatively with the same
+request; do not assume nothing was created.
 
 ## Removing a package
 

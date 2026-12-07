@@ -317,7 +317,9 @@ fn take_hire_create(
     }
     let digest = crate::catalog_agent::hire_args_digest(params)?;
     let fields = params.as_object_mut().expect("install is an object member");
-    let _: crate::catalog_agent::CatalogHireInstall = decode(fields.remove("install").unwrap())?;
+    let install: crate::catalog_agent::CatalogHireInstall =
+        decode(fields.remove("install").unwrap())?;
+    install.ask_id()?;
     let agent_id = fields.remove("agent_id").map(decode).transpose()?;
     Ok(Some(RelayedHire { digest, agent_id }))
 }

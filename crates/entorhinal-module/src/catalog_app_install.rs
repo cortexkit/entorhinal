@@ -18,7 +18,7 @@ use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
 
 // Deliberately absent from the daemon's trusted-app confirmation bypass list.
-const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
+pub(super) const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -223,7 +223,7 @@ impl ProjectsHandler {
             };
             let agent = db.agent_row(agent)?.ok_or_else(|| HandlerError::new("gone", "agent disappeared"))?;
             let pins = plan.closure.as_deref().unwrap_or_default();
-            let summary = install_summary(&agent.name, &plan.spec.package, pins);
+            let summary = install_summary(&agent.name, &plan.spec.package, pins.iter());
             Ok((target, summary, review, detail))
         }).await?;
 
@@ -253,7 +253,7 @@ impl ProjectsHandler {
             APP_INSTALL
         };
         let guard = self
-            .confirm_app_install(key, received, &summary, operation)
+            .confirm_catalog_install(key, received, &summary, operation)
             .await?;
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut target = json!({"target":target});
@@ -325,7 +325,7 @@ impl ProjectsHandler {
         .await
     }
 
-    async fn confirm_app_install(
+    pub(super) async fn confirm_catalog_install(
         &self,
         key: RouteKey,
         received: Instant,
@@ -383,16 +383,16 @@ pub(super) fn operator_request(
     }
 }
 
-fn install_summary(
+pub(super) fn install_summary<'a>(
     agent: &str,
     subject: &str,
-    pins: &[entorhinal_core::catalog_agent::CatalogPin],
+    pins: impl ExactSizeIterator<Item = &'a entorhinal_core::catalog_agent::CatalogPin>,
 ) -> String {
     let agent = agent.chars().take(64).collect::<String>();
+    let count = pins.len().saturating_sub(1);
     let labels = std::iter::once(subject)
         .chain(
-            pins.iter()
-                .filter(|pin| pin.name != subject)
+            pins.filter(|pin| pin.name != subject)
                 .map(|p| p.name.as_str()),
         )
         .collect::<Vec<_>>()
@@ -402,6 +402,5 @@ fn install_summary(
         return summary;
     }
     let subject = subject.chars().take(105).collect::<String>();
-    let count = pins.len().saturating_sub(1);
     format!("Install {subject} (+{count} in closure) for {agent}")
 }

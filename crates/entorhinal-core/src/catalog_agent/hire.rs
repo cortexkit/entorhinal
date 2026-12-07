@@ -71,10 +71,61 @@ pub struct CatalogHireInstall {
     pub review_id: String,
     pub review_digest: String,
     pub selections: Option<Value>,
-    pub ask_id: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ask_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    approval: Option<HireApproval>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum HireApproval {
+    Ask { ask_id: String },
+    App { app: bool },
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    de: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(de).map(Some)
 }
 
 impl CatalogHireInstall {
+    /// An absent ask id here denotes a validated app approval, not a missing approval.
+    pub fn ask_id(&self) -> Result<Option<&str>, AgentMutationError> {
+        let ask_id = match (&self.ask_id, &self.approval) {
+            (Some(id), None) | (None, Some(HireApproval::Ask { ask_id: id })) => id,
+            (None, Some(HireApproval::App { app: true })) => return Ok(None),
+            (None, Some(HireApproval::App { app: false })) => {
+                return Err(AgentMutationError::new(
+                    "invalid_request",
+                    "install.approval.app must be true",
+                ));
+            }
+            _ => {
+                return Err(AgentMutationError::new(
+                    "invalid_request",
+                    "provide exactly one of install.ask_id or install.approval",
+                ));
+            }
+        };
+        if ask_id.trim().is_empty() {
+            return Err(AgentMutationError::new(
+                "invalid_request",
+                "install.ask_id must not be empty",
+            ));
+        }
+        Ok(Some(ask_id))
+    }
+
     pub fn approval(&self) -> CatalogReviewApproval {
         CatalogReviewApproval {
             id: self.review_id.clone(),

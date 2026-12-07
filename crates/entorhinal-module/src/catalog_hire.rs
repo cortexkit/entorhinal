@@ -17,8 +17,11 @@ use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
 
 use crate::{
-    catalog_agent, catalog_app_install::operator_request, catalog_sql, consent, encode_result,
-    invalid_params, HandlerError, ProjectsHandler, RouteKey, WireRequest,
+    agent_ops::ConfirmationGuard,
+    catalog_agent,
+    catalog_app_install::{install_summary, operator_request, APPROVE_REVIEW_WITH_PICKS},
+    catalog_sql, consent, encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey,
+    WireRequest,
 };
 
 pub(super) use entorhinal_core::catalog_agent::HIRE_PREPARE as METHOD;
@@ -213,7 +216,18 @@ impl ProjectsHandler {
             )),
         )
         .await
-        .map_err(|_| catalog_sql::expired("hire preparation"))??;
+        .map_err(|_| catalog_sql::expired("hire preparation"))?
+        .map_err(|mut error| {
+            let detail = error
+                .detail
+                .as_mut()
+                .filter(|_| error.code == "kind_not_allowed")
+                .and_then(|reply| reply.get_mut("detail"));
+            if let Some(detail) = detail {
+                error.detail = Some(detail.take());
+            }
+            error
+        })?;
         catalog_sql::until(deadline, "hire publisher trust", move || {
             let grants = consent::open_store(&slot)?.publisher_grants()?;
             if let Some(package) = app_untrusted_package(&prepared.packages, &grants, &plan.agent_id, &plan.spec.package) {
@@ -236,14 +250,23 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_hire("agent.create", key)?;
-        let install: CatalogHireInstall =
-            serde_json::from_value(request.params["install"].clone()).map_err(invalid_params)?;
-        if install.ask_id.trim().is_empty() {
+        let fields = &request.params["install"];
+        let has_approval = fields.get("approval").is_some();
+        if fields.is_object() && has_approval == fields.get("ask_id").is_some() {
             return Err(HandlerError::new(
                 "invalid_request",
-                "install.ask_id must not be empty",
+                "provide exactly one of install.ask_id or install.approval",
             ));
         }
+        let install: CatalogHireInstall =
+            serde_json::from_value(fields.clone()).map_err(|error| {
+                if has_approval {
+                    HandlerError::new("invalid_request", error.to_string())
+                } else {
+                    invalid_params(error)
+                }
+            })?;
+        install.ask_id()?;
         let request_key = checked_key(&request.params)?.to_owned();
         let identity = lease_identity(&request_key, "agent.create");
         identity.validate()?;
@@ -260,15 +283,16 @@ impl ProjectsHandler {
             Ok(consent::open_store(&db)?.catalog_hire_install_request(&lookup, &expected)?)
         })
         .await?;
-        let receipt = match saved {
-            Some(row) => row,
+        let (receipt, write_start, guard) = match saved {
+            Some(row) => (row, received, None),
             None => {
                 Box::pin(self.check_hire_approval(
                     &request.params,
                     &request_key,
                     digest,
                     &install,
-                    deadline,
+                    key,
+                    received,
                 ))
                 .await?
             }
@@ -276,7 +300,7 @@ impl ProjectsHandler {
 
         // The ordinary create writer also resumes an uncertain hub create and
         // its residence claim. The checked receipt makes the second write replayable.
-        let bytes = self.write_wait(request, key, received).await?;
+        let bytes = self.write_wait(request, key, write_start).await?;
         let mut envelope: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
         let agent = &receipt.identity.agent_id;
         if envelope["result"]["agent"]["agent_id"].as_str() != Some(agent) {
@@ -285,10 +309,12 @@ impl ProjectsHandler {
                 "request key belongs to a different create",
             ));
         }
+        let deadline = write_start + Duration::from_secs(60);
         let outcome = match receipt.outcome {
             Some(outcome) => outcome,
             None => Box::pin(self.write_hire_install(receipt, install, deadline)).await?,
         };
+        drop(guard);
         let generation = outcome["generation_id"]
             .as_str()
             .ok_or_else(|| HandlerError::new("invalid_reply", "missing install generation id"))?;
@@ -304,11 +330,13 @@ impl ProjectsHandler {
     async fn check_hire_approval(
         &self,
         create: &Value,
-        key: &str,
+        request_key: &str,
         args_digest: String,
         install: &CatalogHireInstall,
-        deadline: Instant,
-    ) -> Result<ConsentRequest, HandlerError> {
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<(ConsentRequest, Instant, Option<ConfirmationGuard>), HandlerError> {
+        let deadline = received + Duration::from_secs(60);
         let db = Arc::downgrade(&self.store);
         let id = install.review_id.clone();
         let offer = catalog_sql::until(deadline, "hire offer", move || {
@@ -338,20 +366,20 @@ impl ProjectsHandler {
         let clock = self.clock;
         offer.review.check_expiry(clock())?;
         let db = Arc::downgrade(&self.store);
-        let create = create.clone();
+        let create_params = create.clone();
         let id = agent.clone();
         catalog_sql::until(deadline, "hire identity", move || {
             let store = consent::open_store(&db)?;
             store.catalog_hire_check_id(&id)?;
-            Ok(store.precheck_catalog_hire_create(create, clock())?)
+            Ok(store.precheck_catalog_hire_create(create_params, clock())?)
         })
         .await?;
         let detail =
             Box::pin(self.prepare_hire_closure(agent, &offer.spec.package, deadline)).await?;
         let db = Arc::downgrade(&self.store);
-        let request_key = key.to_owned();
-        let install = install.clone();
-        catalog_sql::until(deadline, "hire approval", move || {
+        let review_id = install.review_id.clone();
+        let review_digest = install.review_digest.clone();
+        let (offer, detail) = catalog_sql::until(deadline, "refresh hire review", move || {
             let store = consent::open_store(&db)?;
             let CatalogHireOffer {
                 request,
@@ -366,19 +394,52 @@ impl ProjectsHandler {
                 clock(),
                 consent::CARD_LIFETIME_MS,
             )?;
-            if current.id != install.review_id || current.digest != install.review_digest {
+            if current.id != review_id || current.digest != review_digest {
                 return Err(changed(&request.identity.agent_id, &current));
             }
-            Ok(store.catalog_stage_hire(
-                &offer,
-                &request_key,
-                args_digest,
-                &install,
-                &detail,
-                clock(),
-            )?)
+            Ok((offer, detail))
         })
-        .await
+        .await?;
+        let (write_start, guard) = if offer.review.presence && install.ask_id()?.is_none() {
+            install.approval().check_selections(&detail)?;
+            let summary = install_summary(
+                create["name"]
+                    .as_str()
+                    .unwrap_or(&offer.request.identity.agent_id),
+                &offer.spec.package.package,
+                detail.packages.iter().map(|package| &package.pin),
+            );
+            let guard = Box::pin(self.confirm_catalog_install(
+                key,
+                received,
+                &summary,
+                APPROVE_REVIEW_WITH_PICKS,
+            ))
+            .await?;
+            (Instant::now(), Some(guard))
+        } else {
+            (received, None)
+        };
+        let db = Arc::downgrade(&self.store);
+        let request_key = request_key.to_owned();
+        let install = install.clone();
+        let receipt = catalog_sql::until(
+            write_start + Duration::from_secs(60),
+            "hire approval",
+            move || {
+                let store = consent::open_store(&db)?;
+                Ok(store.catalog_stage_hire(
+                    &offer,
+                    &request_key,
+                    args_digest,
+                    &install,
+                    &detail,
+                    clock(),
+                )?)
+            },
+        )
+        .await?;
+        Ok((receipt, write_start, guard))
     }
 
     async fn write_hire_install(

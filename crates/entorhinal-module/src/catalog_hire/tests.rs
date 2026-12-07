@@ -2,6 +2,9 @@ use super::*;
 use crate::catalog_hire::METHOD;
 use entorhinal_core::catalog_agent::CatalogHireInstall;
 
+#[path = "wire_refusals.rs"]
+mod wire_refusals;
+
 const PERSONA: &str = "@cortexkit/hire-persona";
 const OUTSIDE: &str = "@example/hire-persona";
 const AGENT: &str = "agent_5f00000000000001";
@@ -185,6 +188,124 @@ async fn catalog_hire_resumes_after_pin_write_failure() {
     );
 }
 
+fn app_create(review: &Value, key: &str) -> Value {
+    let mut input = create(review, key);
+    let install = input["install"].as_object_mut().unwrap();
+    install.remove("ask_id");
+    install.insert("approval".into(), json!({"app":true}));
+    input
+}
+
+fn assert_app_provenance(f: &Fixture, install: &Value, review: &Value) {
+    let saved = f
+        .store()
+        .catalog_generation(
+            install["generation"].as_str().unwrap(),
+            review["agent_id"].as_str().unwrap(),
+        )
+        .unwrap();
+    assert_eq!(saved.installed_by.as_deref(), Some("person"));
+    assert_eq!(saved.card_id.as_deref(), review["review_id"].as_str());
+}
+
+#[tokio::test]
+async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
+    let mut f = fixture().await;
+    let confirm = Arc::new(AppConfirmation::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        card_picks_case("check_answer_with_picks")["reply"].clone();
+    let mut records = Vec::new();
+    let prepare = request(PERSONA, "app-hire-prepare-picks", None);
+    let review = record(
+        "prepare_app_picks",
+        METHOD,
+        &prepare,
+        hire(&f, METHOD, prepare.clone()).await,
+        &mut records,
+    )["result"]
+        .clone();
+    let mut input = app_create(&review, "app-hire-picks");
+    input["install"]["selections"] =
+        card_picks_case("approve_answer")["request"]["selections"].clone();
+    let before = f.store().generation().unwrap();
+    confirm.decline.store(true, Ordering::SeqCst);
+    let decline = record(
+        "app_picks_declined",
+        "agent.create",
+        &input,
+        hire(&f, "agent.create", input.clone()).await,
+        &mut records,
+    );
+    assert_eq!(decline["code"], "operator_declined");
+    assert_eq!(confirm.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.store().generation().unwrap(), before);
+    assert!(f.store().agent_row(AGENT).unwrap().is_none());
+    assert!(f.store().catalog_pins(AGENT).unwrap().is_empty());
+    assert!(f
+        .store()
+        .catalog_hire_install_request(
+            "app-hire-picks",
+            &entorhinal_core::catalog_agent::hire_args_digest(&input).unwrap(),
+        )
+        .unwrap()
+        .is_none());
+
+    confirm.decline.store(false, Ordering::SeqCst);
+    let installed = record(
+        "app_picks_installed",
+        "agent.create",
+        &input,
+        hire(&f, "agent.create", input.clone()).await,
+        &mut records,
+    )["result"]
+        .clone();
+    assert_eq!(installed["install"]["state"], "installed");
+    assert_app_provenance(&f, &installed["install"], &review);
+    assert_eq!(result(hire(&f, "agent.create", input).await), installed);
+    assert_eq!(
+        *confirm.calls.lock().unwrap(),
+        vec![
+            (
+                Some(APPROVE_REVIEW_WITH_PICKS.into()),
+                format!("Install {PERSONA} for Catalog hire"),
+            );
+            2
+        ],
+    );
+
+    let mut f = fixture().await;
+    let confirm = Arc::new(AppConfirmation::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let prepare = request(PERSONA, "app-hire-prepare-no-picks", None);
+    let no_picks = record(
+        "prepare_app_no_picks",
+        METHOD,
+        &prepare,
+        hire(&f, METHOD, prepare.clone()).await,
+        &mut records,
+    )["result"]
+        .clone();
+    let input = app_create(&no_picks, "app-hire-no-picks");
+    confirm.decline.store(true, Ordering::SeqCst);
+    let installed = record(
+        "app_no_picks_installed",
+        "agent.create",
+        &input,
+        hire(&f, "agent.create", input.clone()).await,
+        &mut records,
+    );
+    assert_eq!(
+        installed["result"]["install"]["state"], "installed",
+        "{installed}"
+    );
+    assert_app_provenance(&f, &installed["result"]["install"], &no_picks);
+    assert!(confirm.calls.lock().unwrap().is_empty());
+
+    normalize_review_ids(&mut records, &[review, no_picks]);
+    published_file("catalog-hire-v1", "app-approval.json", records);
+}
+
 #[tokio::test]
 async fn catalog_hire_records_match_published_files() {
     let mut f = fixture().await;
@@ -207,6 +328,7 @@ async fn catalog_hire_records_match_published_files() {
     )["result"]
         .clone();
     assert_eq!(shown["agent_id"], AGENT);
+    assert_eq!(shown["subject"]["kind"], "persona");
     assert_eq!(offered(&f, first).await, shown);
     assert!(f.store().agent_row(AGENT).unwrap().is_none());
     let reuse = request(PERSONA, "hire-prepare-reuse", Some(AGENT));
@@ -297,9 +419,18 @@ async fn catalog_hire_records_match_published_files() {
     assert_eq!(changed["detail"]["agent_id"], OTHER);
     assert_ne!(changed["detail"]["review_digest"], other["review_digest"]);
     assert!(f.store().agent_row(OTHER).unwrap().is_none());
+    let skill = request(NAME, "hire-skill", Some(OTHER));
+    let wrong_kind = record(
+        "kind_not_allowed",
+        METHOD,
+        &skill,
+        hire(&f, METHOD, skill.clone()).await,
+        &mut records,
+    );
+    assert_eq!(wrong_kind["code"], "kind_not_allowed");
     assert_eq!(
-        error_code(hire(&f, METHOD, request(NAME, "hire-skill", Some(OTHER))).await),
-        "kind_not_allowed"
+        wrong_kind["detail"],
+        json!({"field":"spec.package","name":NAME,"kind":"skill"})
     );
     let outside = request(OUTSIDE, "hire-outside", Some(OTHER));
     assert_eq!(
@@ -327,16 +458,20 @@ async fn catalog_hire_records_match_published_files() {
     );
     assert!(f.store().agent_row(OTHER).unwrap().is_none());
 
-    for (number, review) in [shown, fresh, other, changed["detail"].clone()]
-        .iter()
-        .enumerate()
-    {
+    normalize_review_ids(
+        &mut records,
+        &[shown, fresh, other, changed["detail"].clone()],
+    );
+    published_file("catalog-hire-v1", "hire.json", records);
+}
+
+fn normalize_review_ids(records: &mut [String], reviews: &[Value]) {
+    for (number, review) in reviews.iter().enumerate() {
         // Only review ids are random; the fixture fixes the drawn Alfonso id.
         let id = review["review_id"].as_str().unwrap();
         assert!(id.starts_with("review-") && id.len() == 39);
-        for record in &mut records {
+        for record in &mut *records {
             *record = record.replace(id, &format!("review-<generated-{}>", number + 1));
         }
     }
-    published_file("catalog-hire-v1", "hire.json", records);
 }

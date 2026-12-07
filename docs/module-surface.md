@@ -524,7 +524,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.changes` | query | Identity changes after a cursor, optionally waiting up to 25 seconds for the next one. |
 | `agent.preview_repair_workspaces` | query | Preview what `agent.repair_workspaces` would change, including any refusal. |
 | `agent.preview_avatar_manifest` | query | Validate and preview an avatar manifest, whose genomes come from the avatar owner's export tool, listing each agent by name. Without `replace`, agents that already have an avatar are listed as skipped. |
-| `agent.create` | mutate | Create an agent. Prefrontal can include `install: {review_id, review_digest, ask_id, selections?}` from `catalog.hire_prepare`. The agent uses the review's id; an explicit `agent_id` must match it. Success adds `install: {state: "installed", package, version, generation}`. An identical retry resumes a failed install or prefetch. |
+| `agent.create` | mutate | Create an agent. `reserved:prefrontal` can include `install: {review_id, review_digest, approval, selections?}` from `catalog.hire_prepare`. Use `approval: {ask_id}` for a hire ask or `approval: {app: true}` for desktop approval; legacy `install.ask_id` is accepted instead of `approval`. Desktop approval with picks requires computer confirmation. An explicit `agent_id` must match the review's `agent_id`. Success adds `install: {state: "installed", package, version, generation}`. An identical retry resumes a failed install or prefetch; see the [hire error table](catalog.md#create-with-install-errors). |
 | `agent.rename` | mutate | Rename an agent. |
 | `agent.update_tag` | mutate | Change an agent's tag. |
 | `agent.set_labels` | mutate | Replace an agent's labels. |

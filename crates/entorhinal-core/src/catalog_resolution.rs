@@ -247,10 +247,12 @@ impl RegistryStore {
                             json!({"code":"kind_slot_taken","detail":conflict}),
                         ));
                     }
-                    if matches!(subject, CatalogSubject::Hire(_))
-                        && !closure.iter().any(|pin| pin.name == requested && pin.kind == Kind::Persona)
-                    {
-                        return Err(CatalogResolveError::Refusal(json!({"code":"kind_not_allowed","detail":{"field":"spec.package","name":requested}})));
+                    if matches!(subject, CatalogSubject::Hire(_)) {
+                        let root = closure.iter().find(|pin| pin.name == requested)
+                            .ok_or_else(|| refusal("package_not_found"))?;
+                        if root.kind != Kind::Persona {
+                            return Err(CatalogResolveError::Refusal(json!({"code":"kind_not_allowed","detail":{"field":"spec.package","name":requested,"kind":root.kind}})));
+                        }
                     }
                     // Standalone memory profiles are not resolved for agent roots;
                     // a persona may still bring its agent profile as a dependency.
