@@ -4,7 +4,8 @@ use crate::catalog_app_install::{APP_INSTALL, TRUST_PUBLISHER};
 use crate::served_vectors::{published_file, refusal};
 use entorhinal_catalog::{archive, sha256_hex};
 use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest, APP_PLAN_TTL_MS};
-use subc_client_rs::HandlerOutcome;
+use subc_client_rs::{HandlerOutcome, ModuleHandler, RouteBindRequest, RouteHandle};
+use subc_protocol::{BindIdentity, RouteTarget};
 
 #[path = "../catalog_hire/tests.rs"]
 mod hire;
@@ -15,8 +16,23 @@ const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
 
 #[derive(Default)]
 struct AppConfirmation {
-    calls: Mutex<Vec<(Option<String>, String)>>,
-    decline: AtomicBool,
+    calls: Mutex<Vec<(Option<String>, String, RouteKey)>>,
+    refusal: Mutex<Option<OperatorConfirmError>>,
+}
+
+impl AppConfirmation {
+    fn answer(
+        &self,
+        summary: &str,
+        route: RouteKey,
+        operation: Option<&str>,
+    ) -> Result<(), OperatorConfirmError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((operation.map(str::to_owned), summary.into(), route));
+        self.refusal.lock().unwrap().map_or(Ok(()), Err)
+    }
 }
 
 #[async_trait]
@@ -24,29 +40,18 @@ impl OperatorConfirmer for AppConfirmation {
     async fn confirm_operator(
         &self,
         summary: &str,
-        _: RouteKey,
+        route: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        self.calls.lock().unwrap().push((None, summary.into()));
-        if self.decline.load(Ordering::SeqCst) {
-            return Err(OperatorConfirmError::Declined);
-        }
-        Ok(())
+        self.answer(summary, route, None)
     }
 
     async fn confirm_operation(
         &self,
         summary: &str,
-        _: RouteKey,
+        route: RouteKey,
         op: &str,
     ) -> Result<(), OperatorConfirmError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((Some(op.into()), summary.into()));
-        if self.decline.load(Ordering::SeqCst) {
-            return Err(OperatorConfirmError::Declined);
-        }
-        Ok(())
+        self.answer(summary, route, Some(op))
     }
 }
 
@@ -360,6 +365,78 @@ async fn catalog_app_install_checks_dependencies_before_review() {
     assert_eq!(refused["code"], "publisher_not_trusted", "{refused}");
     assert!(confirm.calls.lock().unwrap().is_empty());
     assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_app_install_phone_confirmation_is_bound_and_unavailability_refuses() {
+    let mut f = Fixture::new().await;
+    let confirm = configure_app(&mut f);
+    serve_first_party(&mut f, false);
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::PresenceUnavailable);
+
+    let handler = &f.tools.handler;
+    let handle = RouteHandle::detached(47, 6);
+    handler
+        .on_bind(
+            &RouteBindRequest::new(
+                handle,
+                RouteTarget::ToolProvider {
+                    module_id: crate::MODULE_ID.into(),
+                },
+                BindIdentity::new("fed-phone:012345", "peer"),
+            )
+            .with_principal(crate::tests::reserved("callosum")),
+        )
+        .await;
+    let key = crate::route_key(&handle);
+    let install = |params| async move {
+        handler
+            .handle_served_request(
+                &serde_json::to_vec(&json!({"method":APP_INSTALL,"params":params})).unwrap(),
+                key,
+            )
+            .await
+    };
+
+    assert_eq!(
+        error_code(install(install_args(ALFONSO, FIRST_PARTY, "phone-install")).await),
+        "operator_presence_unavailable"
+    );
+    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+    assert_eq!(confirm.calls.lock().unwrap().len(), 1);
+
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        card_picks_case("check_answer_with_picks")["reply"].clone();
+    let input = install_args(ALFONSO, FIRST_PARTY, "phone-review");
+    let review = result(install(input.clone()).await);
+    assert_eq!(review["state"], "review");
+    assert_eq!(review["presence"], true);
+    assert_eq!(confirm.calls.lock().unwrap().len(), 1);
+    let selections = &card_picks_case("approve_answer")["request"]["selections"];
+    let approve = approve_args(&input, &review, Some(selections));
+    assert_eq!(
+        error_code(install(approve).await),
+        "operator_presence_unavailable"
+    );
+    assert_eq!(
+        confirm
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(op, _, route)| (op.as_deref(), *route))
+            .collect::<Vec<_>>(),
+        [
+            (Some(APP_INSTALL), key),
+            (Some(APPROVE_REVIEW_WITH_PICKS), key)
+        ]
+    );
+    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+    assert!(f
+        .store()
+        .catalog_agent_generations(ALFONSO)
+        .unwrap()
+        .is_empty());
 }
 
 fn assert_review_id(id: &Value) -> &str {
@@ -876,7 +953,7 @@ async fn catalog_app_install_review_picks_presence_and_status_vectors() {
         .confirm_operations
         .unwrap()
         .contains(&APPROVE_REVIEW_WITH_PICKS.into()));
-    confirm.decline.store(true, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
     let approve = approve_args(&input, &review, Some(selections));
     let mut records = Vec::new();
     let declined = record(
@@ -899,7 +976,7 @@ async fn catalog_app_install_review_picks_presence_and_status_vectors() {
         &[],
     );
 
-    confirm.decline.store(false, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = None;
     assert_eq!(
         result(app(&f, APP_INSTALL, approve).await)["state"],
         "installed"
@@ -1085,7 +1162,8 @@ async fn catalog_app_install_trust_requires_current_same_agent_evidence() {
 }
 
 #[tokio::test]
-async fn catalog_app_install_requires_direct_approval_and_never_uses_install_trust_for_upgrades() {
+async fn catalog_app_install_rejects_executive_approval_and_never_uses_install_trust_for_upgrades()
+{
     let mut f = Fixture::new().await;
     let confirm = configure_app(&mut f);
     let target = &f.tools.agents[0];
@@ -1102,13 +1180,13 @@ async fn catalog_app_install_requires_direct_approval_and_never_uses_install_tru
         );
     }
     f.grant();
-    confirm.decline.store(true, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
     assert_eq!(
         error_code(app(&f, APP_INSTALL, request.clone()).await),
         "operator_declined"
     );
     assert!(f.store().catalog_pins(target).unwrap().is_empty());
-    confirm.decline.store(false, Ordering::SeqCst);
+    *confirm.refusal.lock().unwrap() = None;
     assert_eq!(
         result(app(&f, APP_INSTALL, request).await)["state"],
         "installed"

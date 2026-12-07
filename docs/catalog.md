@@ -611,7 +611,8 @@ On `publisher_not_trusted`, show the returned publisher scope and fingerprint.
 If the person chooses to trust it, send `catalog.trust_publisher` with that
 fingerprint, the same `agent_id`, and the same `request_key` as the refused
 install. Trust always asks for the computer's confirmation, even in a trusted
-app. The verified plan must still be current and less than ten minutes old.
+app, and is not admitted from the phone. The verified plan must still be
+current and less than ten minutes old.
 Retry the install with its original arguments and key. If another publisher in
 the closure needs trust, repeat the trust step for that publisher. The grant is
 local to the computer and never authorizes an upgrade. Start with a new request
@@ -651,9 +652,13 @@ returns a new review in `detail`. Redraw it and ask the person to approve the ne
 digest. A review expires ten minutes after the first offer, even if replaced;
 on `review_expired`, start again with a new key.
 
-`presence: true` means Approve requires a separate computer confirmation even
-from trusted Alfonso Desktop. A review without picks uses normal install
-confirmation. This method is Direct only; phone routes are not admitted.
+`presence: true` means Approve requires a separate operator check even from
+trusted Alfonso Desktop. A review without picks uses normal install
+confirmation. `catalog.app_install` is admitted from Direct and from a
+production phone's route opened by Callosum. The daemon asks that phone for
+its own presence check (such as Face ID) instead of prompting on the computer.
+If the phone's check is unavailable, the request refuses with
+`operator_presence_unavailable` and does not install.
 Approval records the pins, generation and review approval together and returns
 `{state: "installed", package, version, generation}`. The generation reports
 `installed_by: "person"` and uses the `review-…` id as its `card_id`.
