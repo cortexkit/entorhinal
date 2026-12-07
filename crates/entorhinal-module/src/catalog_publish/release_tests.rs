@@ -68,6 +68,94 @@ fn statuses(reply: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn catalog_publish_release_refuses_malformed_scope_before_vault() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    for (method, mut params) in [
+        (PREVIEW_RELEASE, preview_params(&path)),
+        (PUBLISH_RELEASE, publish_params(&path, &preview)),
+    ] {
+        params["scope"] = json!("@example--team");
+        let error = served(&f, method, params).await.unwrap_err();
+        assert_eq!(error.code, "invalid_params");
+        assert_eq!(error.detail, Some(json!({"field": "scope"})));
+    }
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_publish_release_missing_registered_key_refuses_before_prompt_or_upload() {
+    let mut f = Fixture::new(
+        FakeVault {
+            credential_ids: vec![],
+            ..FakeVault::new()
+        },
+        Ok(()),
+    );
+    let registry = f.registry(vec![]).await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let error = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "publisher_key_missing");
+    assert!(error
+        .message
+        .contains("ck account publisher-key --scope example"));
+    assert_eq!(
+        *f.vault.calls.lock().unwrap(),
+        [("public_key", EXAMPLE_CREDENTIAL_ID.to_owned())]
+    );
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(registry.uploads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_publish_release_missing_key_on_second_sign_prevents_every_upload() {
+    let mut f = Fixture::new(
+        FakeVault {
+            missing_sign_attempt: Some(2),
+            ..FakeVault::new()
+        },
+        Ok(()),
+    );
+    let registry = f.registry(vec![]).await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let error = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "publisher_key_missing");
+    assert!(error
+        .message
+        .contains("ck account publisher-key --scope example"));
+    assert_eq!(
+        *f.vault.calls.lock().unwrap(),
+        [
+            ("public_key", EXAMPLE_CREDENTIAL_ID.to_owned()),
+            ("sign", EXAMPLE_CREDENTIAL_ID.to_owned()),
+            ("sign", EXAMPLE_CREDENTIAL_ID.to_owned()),
+        ]
+    );
+    assert_eq!(f.vault.audited.lock().unwrap().len(), 1);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert!(registry.uploads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn publish_release_partial_upload_resumes_and_records_served_vectors() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let registry = f.registry(vec![

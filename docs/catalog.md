@@ -24,8 +24,8 @@ ck packages registry repin https://registry.example --key-id status-2 --public-k
 ck packages registry list [--json]
 ck packages registry remove https://registry.example
 ck packages publisher trust <fingerprint> --agent <agent_id>
-ck packages publish <package dir> --registry <url> --scope <scope>
-ck packages publish-release <release dir> --registry <url> --scope <scope>
+ck packages publish <package dir> --registry <url> --scope <name>
+ck packages publish-release <release dir> --registry <url> --scope <name>
 ```
 
 The CortexKit registry at `https://catalog.cortexkit.io` is built in: startup
@@ -89,6 +89,12 @@ the bundle file; seeding does not create an agent or activate its packages.
 
 ## Publishing
 
+Pass the bare scope name to either publishing command, for example `--scope acme`.
+The CLI also accepts the `@`-prefixed spelling and sends the canonical `@scope`
+either way. Use the bare form in PowerShell, where an unquoted leading `@` is
+splatting syntax. A scope name is 1–39 characters: lowercase ASCII letters and
+digits, with single hyphens between them.
+
 `catalog.publish` accepts the CLI-canonicalized absolute package directory, an
 allowlisted HTTPS registry URL, and the package's canonical `@scope`. Only a
 Direct operator route can invoke it; flow-scoped routes and other modules cannot.
@@ -108,8 +114,14 @@ The presence prompt names the package, version, kind and complete archive SHA-25
 A summary over 200 characters is refused, never truncated. Approval gates signing,
 not just upload. The published `cortexkit-claustrum-client` opens the vault route
 as `reserved:entorhinal` with the supervised launch identity. It reads public key
-metadata and signs the pure crate's `ck-record/v1` domain-separated JCS input with
-`signing:cortexkit-publish:1`. Entorhinal never requests or stores a private key.
+metadata and signs the `ck-record/v1` domain-separated JSON Canonicalization
+Scheme (JCS) input produced by `entorhinal-catalog`.
+`@cortexkit` keeps using `signing:cortexkit-publish:1`. For any other scope, run
+`ck account publisher-key --scope <name>` to provision `signing:catalog-publisher:<name>`
+and grant Entorhinal read and sign access to that key. If the vault reports the
+scope key missing on read or sign, publishing refuses with `publisher_key_missing`
+before uploading anything. A missing key on read is reported before the presence
+prompt. Entorhinal never requests or stores a private key.
 The client owns bounded transient/transport retries; an audit `store_error` is
 never accepted as a signature. Key-id mismatch or strict signature failure refuses
 before storage or upload.
@@ -147,11 +159,15 @@ publish and prints its packages and release digest. The digest covers the sorted
 list of package names, versions, kinds and archive hashes. If that list changes
 after preview, publication refuses before asking for approval.
 
-One presence prompt authorizes signing every archive in the preview. The module
-saves the signed records before uploading, then reports an outcome for each
-package. A failed upload does not undo successful ones. Rerunning the same CLI
-command with the same preview (or retrying with the same API request key) reuses
-saved signatures and skips acknowledged uploads without prompting again. If
+One presence prompt authorizes signing every archive in the preview. When a
+release outside `@cortexkit` has packages still to prepare, the module reads the
+public key once before any prompt. If the vault reports the key
+missing while signing a later package, the entire release refuses without
+uploading any package. Otherwise, the module saves the signed records before
+uploading, then reports an outcome for each package. A failed upload does not
+undo successful ones. Rerunning the same CLI command with the same preview
+(or retrying with the same API request key) reuses saved signatures and skips
+uploads the module already recorded as successful, without prompting again. If
 signing was interrupted, signing any missing statements requires fresh presence.
 Both release operations require an unscoped Direct route.
 

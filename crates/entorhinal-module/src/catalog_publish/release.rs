@@ -243,6 +243,7 @@ impl ProjectsHandler {
         self.admit(PREVIEW_RELEASE, key)?;
         let request: PreviewRequest =
             serde_json::from_value(params).map_err(crate::invalid_params)?;
+        SigningCredential::for_scope(&request.scope)?;
         absolute_directory(&request.release_dir, "release_dir")?;
         let (preview, _) = crate::catalog_sql::until(
             received + APPROVAL_BUDGET,
@@ -264,6 +265,7 @@ impl ProjectsHandler {
         let deadline = received + APPROVAL_BUDGET;
         let request: ReleaseRequest =
             serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let credential = SigningCredential::for_scope(&request.scope)?;
         if !(1..=128).contains(&request.request_key.len())
             || !request
                 .request_key
@@ -364,7 +366,8 @@ impl ProjectsHandler {
                 .as_ref()
                 .is_some_and(|input| matches!(input.cached, Ok(None)))
         };
-        if first || signing_inputs.iter().any(unsigned) {
+        let needs_prompt = first || signing_inputs.iter().any(unsigned);
+        if needs_prompt {
             let destination = &destination;
             authorization_step(
                 &mut guard,
@@ -383,6 +386,29 @@ impl ProjectsHandler {
                 ),
             )
             .await??;
+        }
+
+        let mut vault = if signing_inputs
+            .iter()
+            .flatten()
+            .any(|input| input.cached.is_ok())
+        {
+            match authorization_step(
+                &mut guard,
+                deadline,
+                self.catalog_publish.scoped_signing_vault(&credential),
+            )
+            .await?
+            {
+                Ok(vault) => vault.map(Ok),
+                Err(error) if error.code == PUBLISHER_KEY_MISSING => return Err(error),
+                Err(error) => Some(Err(error)),
+            }
+        } else {
+            None
+        };
+
+        if needs_prompt {
             let summary = release_summary(&request.scope, &preview.packages);
             authorization_step(
                 &mut guard,
@@ -407,7 +433,6 @@ impl ProjectsHandler {
 
         let signing = async {
             let mut work = Vec::with_capacity(staged.len());
-            let mut vault = None;
             for (package, input) in staged.iter().zip(signing_inputs) {
                 let Some(SigningInput { path, cached }) = input else {
                     work.push(None);
@@ -415,27 +440,27 @@ impl ProjectsHandler {
                 };
                 let prepared = match cached {
                     Ok(cached) => {
-                        match vault.get_or_insert_with(|| self.catalog_publish.resolver()) {
+                        match vault
+                            .get_or_insert_with(|| self.catalog_publish.signing_vault(&credential))
+                        {
                             Ok(vault) => {
-                                prepare(
-                                    vault.as_ref(),
-                                    path,
-                                    cached,
-                                    &package.checked,
-                                    &self.catalog_sql,
-                                )
-                                .await
+                                prepare(vault, path, cached, &package.checked, &self.catalog_sql)
+                                    .await
                             }
                             Err(error) => Err(error.clone()),
                         }
                     }
                     Err(error) => Err(error),
                 };
-                work.push(Some(prepared));
+                // A missing scope key blocks even packages signed earlier in the release.
+                match prepared {
+                    Err(error) if error.code == PUBLISHER_KEY_MISSING => return Err(error),
+                    prepared => work.push(Some(prepared)),
+                }
             }
-            work
+            Ok(work)
         };
-        let work = authorization_step(&mut guard, deadline, signing).await?;
+        let work = authorization_step(&mut guard, deadline, signing).await??;
 
         // The confirmation slot stays occupied like single publish, but each upload
         // uses its own network deadline, not the now-completed approval budget.

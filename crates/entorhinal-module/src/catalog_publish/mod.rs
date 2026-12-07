@@ -4,7 +4,7 @@ use crate::{
     HandlerError, ProjectsHandler, RouteKey,
 };
 use cortexkit_claustrum_client::{
-    ClaustrumCredentialResolver, CredentialResolver, CredentialResolverError,
+    ClaustrumCredentialResolver, CredentialPublicKey, CredentialResolver, CredentialResolverError,
 };
 use entorhinal_catalog as catalog;
 use serde::{Deserialize, Serialize};
@@ -26,9 +26,61 @@ pub const PREVIEW_RELEASE: &str = "catalog.preview_release";
 pub const PUBLISH_RELEASE: &str = "catalog.publish_release";
 pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 pub(crate) use release::MAX_PACKAGES;
-// This vault record id is used to read the public key and sign; scoped read/sign
-// grants authorize those operations.
 const CREDENTIAL_ID: &str = "signing:cortexkit-publish:1";
+const PUBLISHER_KEY_MISSING: &str = "publisher_key_missing";
+
+enum SigningCredential<'a> {
+    CortexKit,
+    Registered { scope: &'a str, id: String },
+}
+
+impl<'a> SigningCredential<'a> {
+    fn for_scope(scope: &'a str) -> Result<Self, HandlerError> {
+        if scope == "@cortexkit" {
+            return Ok(Self::CortexKit);
+        }
+        let valid = scope.strip_prefix('@').filter(|name| {
+            name.len() <= catalog::names::SCOPE_MAX
+                && name.split('-').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+        });
+        let scope = valid.ok_or_else(|| HandlerError {
+            code: "invalid_params".into(),
+            message: "scope must be @ followed by 1–39 lowercase ASCII letters or digits, with single hyphens between them".into(),
+            detail: Some(json!({"field": "scope"})),
+        })?;
+        Ok(Self::Registered {
+            scope,
+            id: format!("signing:catalog-publisher:{scope}"),
+        })
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Self::CortexKit => CREDENTIAL_ID,
+            Self::Registered { id, .. } => id,
+        }
+    }
+}
+
+struct SigningVault<'a> {
+    resolver: Arc<dyn CredentialResolver>,
+    credential: &'a SigningCredential<'a>,
+    public: Option<CredentialPublicKey>,
+}
+
+impl SigningVault<'_> {
+    async fn read_public_key(&self) -> Result<CredentialPublicKey, HandlerError> {
+        self.resolver
+            .public_key(self.credential.id())
+            .await
+            .map_err(|e| vault_error(self.credential, e))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Publisher {
@@ -110,7 +162,7 @@ fn refused(e: catalog::Refusal) -> HandlerError {
         detail: serde_json::to_value(e).ok(),
     }
 }
-fn vault_error(e: CredentialResolverError) -> HandlerError {
+fn vault_error(credential: &SigningCredential<'_>, e: CredentialResolverError) -> HandlerError {
     use cortexkit_claustrum_client::CredentialErrorClass;
     let code = match e.class {
         CredentialErrorClass::Transient => "store_error",
@@ -118,6 +170,12 @@ fn vault_error(e: CredentialResolverError) -> HandlerError {
         CredentialErrorClass::InvalidResponse => "invalid_reply",
         _ => e.code(),
     };
+    if let (SigningCredential::Registered { scope, .. }, "not_found") = (credential, code) {
+        return error(
+            PUBLISHER_KEY_MISSING,
+            format!("publisher key unavailable for @{scope}; run ck account publisher-key --scope {scope}"),
+        );
+    }
     let mut result = error(code, e.to_string());
     result.detail = Some(json!({"retryable": e.retryable()}));
     result
@@ -237,6 +295,7 @@ impl ProjectsHandler {
         self.admit(PUBLISH, key)?;
         let deadline = received + APPROVAL_BUDGET;
         let request: Request = serde_json::from_value(params).map_err(crate::invalid_params)?;
+        let credential = SigningCredential::for_scope(&request.scope)?;
         absolute_directory(&request.package_dir, "package_dir")?;
         let store = self.with_store(|s| Ok(s.clone()))?;
         let package_dir = request.package_dir.clone();
@@ -263,13 +322,22 @@ impl ProjectsHandler {
             .destination(&request.registry, &registries)?;
         let (mut guard, _serial) = self.publish_slot(key, deadline).await?;
         authorization_step(&mut guard, deadline, destination.check_name(&checked)).await??;
+        let vault = authorization_step(
+            &mut guard,
+            deadline,
+            self.catalog_publish.scoped_signing_vault(&credential),
+        )
+        .await??;
         authorization_step(
             &mut guard,
             deadline,
             self.operator_confirmer.confirm_operator(&summary, key),
         )
         .await??;
-        let vault = self.catalog_publish.resolver()?;
+        let vault = match vault {
+            Some(vault) => vault,
+            None => self.catalog_publish.signing_vault(&credential)?,
+        };
         let path = storage::path(
             &folder,
             &destination.registry,
@@ -286,7 +354,7 @@ impl ProjectsHandler {
         let signed = authorization_step(
             &mut guard,
             deadline,
-            prepare(vault.as_ref(), path, cached, &checked, &self.catalog_sql),
+            prepare(&vault, path, cached, &checked, &self.catalog_sql),
         )
         .await??;
         let (reply, _) = destination.upload(&signed, &archive).await?;
@@ -301,6 +369,29 @@ struct Destination {
 }
 
 impl Publisher {
+    fn signing_vault<'a>(
+        &self,
+        credential: &'a SigningCredential<'a>,
+    ) -> Result<SigningVault<'a>, HandlerError> {
+        Ok(SigningVault {
+            resolver: self.resolver()?,
+            credential,
+            public: None,
+        })
+    }
+
+    async fn scoped_signing_vault<'a>(
+        &self,
+        credential: &'a SigningCredential<'a>,
+    ) -> Result<Option<SigningVault<'a>>, HandlerError> {
+        if matches!(credential, SigningCredential::CortexKit) {
+            return Ok(None);
+        }
+        let mut vault = self.signing_vault(credential)?;
+        vault.public = Some(vault.read_public_key().await?);
+        Ok(Some(vault))
+    }
+
     fn destination(
         &self,
         registry: &str,
@@ -417,15 +508,22 @@ impl Publisher {
     }
 }
 async fn prepare(
-    vault: &dyn CredentialResolver,
+    vault: &SigningVault<'_>,
     path: PathBuf,
     cached: Option<Signed>,
     checked: &catalog::publish::CheckedArchive,
     sql: &Arc<crate::move_driver::SqlOperations>,
 ) -> Result<Signed, HandlerError> {
-    let public = vault.public_key(CREDENTIAL_ID).await.map_err(vault_error)?;
+    let read;
+    let public = match &vault.public {
+        Some(public) => public,
+        None => {
+            read = vault.read_public_key().await?;
+            &read
+        }
+    };
     if let Some(signed) = cached {
-        verify(&signed, checked, &public)?;
+        verify(&signed, checked, public)?;
         return Ok(signed);
     }
     if public.algorithm != cortexkit_claustrum_client::PublicKeyAlgorithm::Ed25519
@@ -441,16 +539,17 @@ async fn prepare(
     let canonical = canonical_record(&record)?;
     let input = catalog::signing_input("ck-record/v1", &canonical);
     let signature = vault
-        .sign(CREDENTIAL_ID, &input)
+        .resolver
+        .sign(vault.credential.id(), &input)
         .await
-        .map_err(vault_error)?;
+        .map_err(|e| vault_error(vault.credential, e))?;
     let signed = Signed {
         record,
         canonical,
         signature: signature.signature_hex,
         key_id: signature.key_id,
     };
-    verify(&signed, checked, &public)?;
+    verify(&signed, checked, public)?;
     let saved = signed.clone();
     crate::catalog_sql::run(sql.tracked(move || storage::save(&path, &saved))).await?;
     Ok(signed)

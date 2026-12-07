@@ -351,6 +351,6 @@ pub(super) const CATALOG: &[Verb; 7] = &[
     group("publisher", "manage package publisher trust", &[
         verb("trust", "<fingerprint> --agent <agent_id>", "\n\n", "Publisher trust grants install only, using authenticated pins. It refuses manifest_unavailable until the pin source is supplied."),
     ]),
-    verb("publish", "<package dir> --registry <url> --scope <scope>", "", "publish a package to a registry after operator confirmation").without_json(),
-    verb("publish-release", "<release-dir> --registry <url> --scope <scope>", "", "preview a release and publish its packages with one operator confirmation").without_json(),
+    verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after operator confirmation").without_json(),
+    verb("publish-release", "<release-dir> --registry <url> --scope <name>", "", "preview a release and publish its packages with one operator confirmation").without_json(),
 ];
