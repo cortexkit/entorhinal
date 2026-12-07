@@ -9,10 +9,11 @@ use tokio::{
     time::{sleep_until, Instant},
 };
 
-use super::{Failure, HealthGauges, Ordering, BUCKET_RESET};
+use super::{Failure, HealthGauges, Ordering, BUCKET_RESET, HUB_UNAVAILABLE};
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_HUB_UNAVAILABLE_BACKOFF: Duration = Duration::from_secs(5);
 
 pub(super) struct Subscription<T> {
     changes: Option<watch::Receiver<u64>>,
@@ -68,15 +69,15 @@ struct Outage {
 }
 
 impl Outage {
-    fn failed(&mut self, feed: &str, error: Failure) {
+    fn failed(&mut self, feed: &str, code: String) {
         self.failures += 1;
-        if self.previous.as_ref() == Some(&error.0) {
+        if self.previous.as_ref() == Some(&code) {
             return;
         }
-        tracing::warn!(target: "hub_transport", feed, code = error.0, "hub subscription unavailable");
+        tracing::warn!(target: "hub_transport", feed, code, "hub subscription unavailable");
         #[cfg(test)]
-        self.logged.push(format!("unavailable {}", error.0));
-        self.previous = Some(error.0);
+        self.logged.push(format!("unavailable {code}"));
+        self.previous = Some(code);
     }
 
     fn recovered(&mut self, feed: &str) {
@@ -93,6 +94,25 @@ impl Outage {
 type Open<T> =
     dyn FnMut(Option<u64>) -> BoxFuture<'static, Result<Subscription<T>, Failure>> + Send;
 
+struct Retry {
+    at: Instant,
+    hub_recovery: Option<watch::Receiver<u64>>,
+}
+
+impl Retry {
+    async fn wait(&mut self) {
+        if let Some(changes) = &mut self.hub_recovery {
+            tokio::select! {
+                () = sleep_until(self.at) => {}
+                // A closed watch is not a recovery. Fall back to the timer.
+                Ok(()) = changes.changed() => {}
+            }
+        } else {
+            sleep_until(self.at).await;
+        }
+    }
+}
+
 pub(crate) struct Feed<T> {
     health: Arc<HealthGauges>,
     kind: Kind,
@@ -101,7 +121,7 @@ pub(crate) struct Feed<T> {
     cursor: Option<u64>,
     durable_cursor: bool,
     backoff: Duration,
-    retry_at: Option<Instant>,
+    retry: Option<Retry>,
     outage: Outage,
     installs: u64,
     paused_for_move: bool,
@@ -164,7 +184,7 @@ impl<T> Feed<T> {
             cursor,
             durable_cursor: false,
             backoff: INITIAL_BACKOFF,
-            retry_at: None,
+            retry: None,
             outage: Outage::default(),
             installs,
             paused_for_move: false,
@@ -204,12 +224,6 @@ impl<T> Feed<T> {
         gauge.store(live, Ordering::Relaxed);
     }
 
-    fn failed(&mut self, error: Failure) {
-        self.set_live(false);
-        self.health.hub.failed();
-        self.outage.failed(self.name(), error);
-    }
-
     fn reached(&mut self) {
         self.set_live(true);
         self.health.hub.reached();
@@ -217,10 +231,23 @@ impl<T> Feed<T> {
         self.backoff = INITIAL_BACKOFF;
     }
 
-    fn retry_open(&mut self, error: Failure) {
+    fn retry_open(&mut self, Failure(code, hub_recovery): Failure) {
         self.subscription = None;
-        self.failed(error);
-        self.retry_at = Some(Instant::now() + self.backoff);
+        // After a daemon restart the local bus can answer before its hub link
+        // is back. With no established client to signal recovery, retry that
+        // local refusal sooner so feeds recover promptly.
+        let delay = if code == HUB_UNAVAILABLE {
+            self.backoff.min(MAX_HUB_UNAVAILABLE_BACKOFF)
+        } else {
+            self.backoff
+        };
+        self.set_live(false);
+        self.health.hub.failed();
+        self.outage.failed(self.name(), code);
+        self.retry = Some(Retry {
+            at: Instant::now() + delay,
+            hub_recovery,
+        });
         self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
     }
 
@@ -280,9 +307,9 @@ impl<T> Feed<T> {
 
     async fn next_event_inner(&mut self) -> FeedEvent<T> {
         loop {
-            if let Some(at) = self.retry_at {
-                sleep_until(at).await;
-                self.retry_at = None;
+            if let Some(retry) = &mut self.retry {
+                retry.wait().await;
+                self.retry = None;
             }
             if self.subscription.is_none() {
                 match (self.open)(self.cursor).await {

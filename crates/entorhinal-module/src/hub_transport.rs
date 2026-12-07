@@ -88,6 +88,7 @@ const LOG_STREAM: &str = "HUB_IDLOG";
 pub(super) const LOG_SUBJECT: &str = "ck.fleet.idlog";
 const BUCKET: &str = "residence";
 pub(super) const BUCKET_RESET: &str = "hub_bucket_reset";
+const HUB_UNAVAILABLE: &str = "hub_unavailable";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_KV_VALUE: i32 = 16 * 1024;
 const MAX_KV_BYTES: i64 = 64 * 1024 * 1024;
@@ -269,15 +270,23 @@ impl Gauges {
 }
 
 #[derive(Debug)]
-struct Failure(String);
+struct Failure(String, Option<watch::Receiver<u64>>);
 
 impl Failure {
-    fn code(code: &str) -> Self {
-        Self(code.into())
+    fn code(code: impl Into<String>) -> Self {
+        Self(code.into(), None)
     }
 
     fn kind(operation: &str, kind: impl std::fmt::Debug) -> Self {
-        Self(format!("{operation}:{kind:?}"))
+        Self::code(format!("{operation}:{kind:?}"))
+    }
+
+    fn with_hub_recovery(self, changes: &watch::Receiver<u64>) -> Self {
+        if self.0 == HUB_UNAVAILABLE {
+            Self(self.0, Some(changes.clone()))
+        } else {
+            self
+        }
     }
 }
 
@@ -312,7 +321,7 @@ impl Hub {
             .consumer()
             .await
             .map_err(|error| match error {
-                crate::log_client::TransportError::Refusal { code, .. } => Failure(code),
+                crate::log_client::TransportError::Refusal { code, .. } => Failure::code(code),
                 _ => Failure::code("daemon_unavailable"),
             })
     }
@@ -339,9 +348,9 @@ impl Hub {
     fn bus_failure(error: cortexkit_bus_client::Error) -> Failure {
         use cortexkit_bus_client::Error;
         match error {
-            Error::HubUnavailable(_) => Failure::code("hub_unavailable"),
+            Error::HubUnavailable(_) => Failure::code(HUB_UNAVAILABLE),
             Error::HubNotGranted => Failure::code("hub_not_granted"),
-            Error::Refused(code) => Failure(code),
+            Error::Refused(code) => Failure::code(code),
             Error::Reply(_) => Failure::code("invalid_credential_reply"),
             Error::Transport(_) => Failure::code("credential_unavailable"),
             _ => Failure::code("bus_connect_failed"),
@@ -441,9 +450,12 @@ impl Hub {
     async fn binding(&self) -> Result<Binding, Failure> {
         let bus = self.hub_client().await?;
         let mut changes = bus.connection_changes();
+        // Snapshot before checking the client so a concurrent recovery is
+        // visible to the retry even if it happens before the feed waits.
         changes.borrow_and_update();
-        let client = bus.client().map_err(|error| self.hub_failure(error))?;
-        let mut js = bus.jetstream().map_err(|error| self.hub_failure(error))?;
+        let failed = |error| self.hub_failure(error).with_hub_recovery(&changes);
+        let client = bus.client().map_err(failed)?;
+        let mut js = bus.jetstream().map_err(failed)?;
         let hub = bus.hub().map(|hub| crate::hub_move::HubRef {
             id: hub.id().to_owned(),
             generation: hub.generation(),
@@ -545,18 +557,25 @@ impl Hub {
         let bus = timeout_at(Instant::now() + REQUEST_TIMEOUT, self.hub_client())
             .await
             .map_err(|_| Failure::code("bus_connect_timeout"))??;
+        let mut changes = bus.connection_changes();
+        changes.borrow_and_update();
         if own_box.is_none() {
-            let js = bus.jetstream().map_err(|error| self.hub_failure(error))?;
+            let js = bus
+                .jetstream()
+                .map_err(|error| self.hub_failure(error).with_hub_recovery(&changes))?;
             let kv = js
                 .get_key_value(BUCKET)
                 .await
                 .map_err(|error| Failure::kind("kv_bucket", error.kind()))?;
             check_bucket_config(&kv).await?;
         }
-        let watch = bus.watch_bucket(BUCKET).await.map_err(|error| {
-            Self::observe_hub_error(&self.health, &error);
-            bucket_failure(error)
-        })?;
+        let watch = bus
+            .watch_bucket(BUCKET)
+            .await
+            .map_err(|error| match error {
+                BusError::HubUnavailable(_) => self.hub_failure(error).with_hub_recovery(&changes),
+                _ => bucket_failure(error),
+            })?;
         let deliveries =
             futures_util::stream::unfold((watch, own_box), |(mut watch, own_box)| async move {
                 let delivery = loop {
@@ -778,7 +797,7 @@ async fn check_bucket_config(kv: &kv::Store) -> Result<u64, Failure> {
 fn bucket_failure(error: BusError) -> Failure {
     match error {
         BusError::BucketReset { .. } => Failure::code(BUCKET_RESET),
-        _ => Failure::code(&format!("kv_watch:{error}")),
+        _ => Failure::code(format!("kv_watch:{error}")),
     }
 }
 

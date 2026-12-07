@@ -181,6 +181,69 @@ async fn hub_subscription_backoff_caps_and_logs_only_changes_and_recovery() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn hub_subscription_recovers_within_five_seconds_after_hub_unavailable() {
+    let health = Arc::new(HealthGauges::default());
+    let available = Arc::new(AtomicBool::new(false));
+    let opens_available = available.clone();
+    let mut feed = Feed::log(health, 9, move |_| {
+        let available = opens_available.load(Ordering::Relaxed);
+        async move {
+            if available {
+                Ok(Subscription::new(None, stream::iter([Ok((10, "live"))])))
+            } else {
+                Err(Failure::code("hub_unavailable"))
+            }
+        }
+    });
+
+    // Seven failures would reach the ordinary 60-second cap.
+    for _ in 0..7 {
+        assert!(matches!(feed.next_event().await, FeedEvent::Disconnected));
+    }
+    available.store(true, Ordering::Relaxed);
+
+    let event = tokio::time::timeout(Duration::from_secs(5), feed.next_event())
+        .await
+        .expect("feed did not retry within five seconds of hub recovery");
+    assert!(matches!(event, FeedEvent::Connected));
+    assert_eq!(feed.next().await, "live");
+    assert_eq!(
+        feed.logged(),
+        ["unavailable hub_unavailable", "recovered after 7"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_subscription_retries_on_connection_recovery_before_its_timer() {
+    let health = Arc::new(HealthGauges::default());
+    let (recovered, changes) = watch::channel(0);
+    let mut feed = Feed::log(health, 9, move |_| {
+        let changes = changes.clone();
+        async move {
+            if *changes.borrow() == 0 {
+                Err(Failure::code(HUB_UNAVAILABLE).with_hub_recovery(&changes))
+            } else {
+                Ok(Subscription::new(None, stream::iter([Ok((10, "live"))])))
+            }
+        }
+    });
+    assert!(matches!(feed.next_event().await, FeedEvent::Disconnected));
+
+    let ((), event) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            recovered.send_replace(1);
+        },
+        tokio::time::timeout(Duration::from_millis(500), feed.next_event()),
+    );
+    assert!(matches!(
+        event.expect("the recovery signal did not wake the feed before its one-second timer"),
+        FeedEvent::Connected
+    ));
+    assert_eq!(feed.next().await, "live");
+}
+
+#[tokio::test(start_paused = true)]
 async fn hub_tail_reopens_from_last_delivery_after_credential_replacement() {
     let health = Arc::new(HealthGauges::default());
     let (signal, changes) = watch::channel(0);
