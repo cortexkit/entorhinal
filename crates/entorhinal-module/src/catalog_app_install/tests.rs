@@ -6,6 +6,9 @@ use entorhinal_catalog::{archive, sha256_hex};
 use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest, APP_PLAN_TTL_MS};
 use subc_client_rs::HandlerOutcome;
 
+#[path = "../catalog_hire/tests.rs"]
+mod hire;
+
 const FIRST_PARTY: &str = "@cortexkit/alpha-skill";
 const ALFONSO: &str = "agent_a1f00001";
 const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
@@ -67,7 +70,7 @@ fn trust_args(agent: &str, request_key: &str) -> Value {
     json!({"agent_id":agent,"fingerprint":fingerprint(),"request_key":request_key})
 }
 
-fn serve_first_party(f: &mut Fixture, dependency: bool) {
+fn configure_first_party(f: &mut Fixture) {
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
     let status_key = &statements["keys"]["registry_status"][0];
@@ -112,7 +115,13 @@ fn serve_first_party(f: &mut Fixture, dependency: bool) {
         .serve("/v1/scopes/cortexkit/status", feed.clone());
     f.registry
         .serve("/v1/scopes/cortexkit/status?after=0", feed);
+}
 
+fn serve_first_party(f: &mut Fixture, dependency: bool) {
+    configure_first_party(f);
+    let statements = vectors("statements");
+    let publisher = &statements["keys"]["cortexkit_publish"][0];
+    let status_key = &statements["keys"]["registry_status"][0];
     let records = vectors("record");
     let template = &records["packages"]["skill"];
     let mut manifest: Value =

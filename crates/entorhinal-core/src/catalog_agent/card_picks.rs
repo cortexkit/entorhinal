@@ -135,16 +135,27 @@ impl CardPicks {
     /// or the answer feed. Cingulate retains only the card digest, not a second
     /// copy of the value echoed by the app.
     pub fn verify<'a>(&self, answer: &'a RecordedSettlement) -> Result<&'a Value, RegistryError> {
-        let answer = answer
+        if answer
             .picks
             .as_deref()
-            .filter(|picks| picks.presence.as_deref() == Some("verified"))
-            .ok_or_else(|| {
-                crate::mutations::domain(
-                    "presence_required",
-                    "installation requires a verified presence check",
-                )
-            })?;
+            .and_then(|picks| picks.presence.as_deref())
+            != Some("verified")
+        {
+            return Err(crate::mutations::domain(
+                "presence_required",
+                "installation requires a verified presence check",
+            ));
+        }
+        self.verify_recorded_selections(answer)
+    }
+
+    pub(super) fn verify_recorded_selections<'a>(
+        &self,
+        answer: &'a RecordedSettlement,
+    ) -> Result<&'a Value, RegistryError> {
+        let answer = answer.picks.as_deref().ok_or_else(|| {
+            crate::mutations::domain("card_changed", "missing approved card picks")
+        })?;
         if answer.picks_digest.as_deref() != Some(self.picks_digest.as_str()) {
             return Err(crate::mutations::domain(
                 "card_changed",

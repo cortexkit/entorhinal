@@ -73,6 +73,12 @@ mod card_picks;
 pub use card_picks::CardPicks;
 mod generation_write;
 pub use generation_write::CatalogGenerationWrite;
+mod hire;
+pub(crate) use hire::checked_hire_create_id;
+pub(crate) use hire::V44_CATALOG_HIRE;
+pub use hire::{
+    hire_args_digest, CatalogHireInstall, CatalogHireOffer, CatalogHireSpec, HIRE_PREPARE,
+};
 mod removal;
 pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};
 mod review;
@@ -514,6 +520,22 @@ pub struct CatalogInstallCard {
     pub settlement: Option<crate::agent::consent::RecordedSettlement>,
     pub picks: Option<(String, CardPicks)>,
     pub expires_at_ms: Option<i64>,
+    hire: bool,
+}
+
+impl CatalogInstallCard {
+    pub fn verify_picks<'a>(
+        &self,
+        picks: &CardPicks,
+        answer: &'a crate::agent::consent::RecordedSettlement,
+    ) -> Result<&'a Value, RegistryError> {
+        if self.hire {
+            // The hire ask is the approval. It did not take a separate presence check.
+            picks.verify_recorded_selections(answer)
+        } else {
+            picks.verify(answer)
+        }
+    }
 }
 
 fn install_card(
@@ -547,6 +569,7 @@ fn install_card(
             .collect(),
         settlement,
         expires_at_ms,
+        hire: false,
     })
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -848,8 +871,25 @@ impl RegistryStore {
         id: &str,
         caller: &str,
     ) -> Result<Value, CatalogWriteError> {
+        self.catalog_install_target_checked(id, caller, true)
+    }
+
+    pub fn catalog_hire_install_target(
+        &self,
+        id: &str,
+        caller: &str,
+    ) -> Result<Value, CatalogWriteError> {
+        self.catalog_install_target_checked(id, caller, false)
+    }
+
+    fn catalog_install_target_checked(
+        &self,
+        id: &str,
+        caller: &str,
+        check_status: bool,
+    ) -> Result<Value, CatalogWriteError> {
         self.catalog_transaction(|tx| {
-            let plan = installable(tx, id, caller)?;
+            let plan = installable_with_status(tx, id, caller, check_status)?;
             if plan.operation == "remove" {
                 return Err(CatalogWriteError::Refused("operation_not_yet_supported"));
             }
@@ -1200,6 +1240,15 @@ fn installable(
     id: &str,
     caller: &str,
 ) -> Result<CatalogPlan, CatalogWriteError> {
+    installable_with_status(conn, id, caller, true)
+}
+
+fn installable_with_status(
+    conn: &Connection,
+    id: &str,
+    caller: &str,
+    check_status: bool,
+) -> Result<CatalogPlan, CatalogWriteError> {
     let plan = read_plan(conn, id).map_err(store_error)?;
     owner(&plan.agent_id, caller)?;
     live(conn, caller)?;
@@ -1217,9 +1266,10 @@ fn installable(
         )
         .map_err(store_error)?;
     if current_digest(conn, caller).map_err(store_error)? != plan.base_pin_digest
-        || decode::<Value>(saved).map_err(store_error)?
-            != status_snapshot(conn, plan.closure.as_deref().unwrap_or_default())
-                .map_err(store_error)?
+        || check_status
+            && decode::<Value>(saved).map_err(store_error)?
+                != status_snapshot(conn, plan.closure.as_deref().unwrap_or_default())
+                    .map_err(store_error)?
     {
         return Err(CatalogWriteError::Refused("plan_stale"));
     }
@@ -1309,12 +1359,16 @@ impl JournalWriter<'_> {
                     });
                 }
             }
-            let plan = installable(tx, plan_id, caller).map_err(registry_error)?;
+            let hire = commit.request.identity.tool == hire::HIRE_INSTALL;
+            // A hire checked its catalog status before writing the identity.
+            // Resuming its fixed closure must not strand that identity.
+            let plan = installable_with_status(tx, plan_id, caller, !hire).map_err(registry_error)?;
             let detail = prepared(tx, plan_id)?;
             let expected =
                 json!({"plan_id":plan_id,"base_pin_digest":plan.base_pin_digest,"prepared":detail});
             let app = commit.request.identity.tool == APP_INSTALL;
-            if commit.action != (if app { APP_INSTALL } else { "catalog_install" })
+            let action = if app { APP_INSTALL } else if hire { hire::HIRE_INSTALL } else { "catalog_install" };
+            if commit.action != action
                 || commit.target["target"] != expected {
                 return Err(crate::mutations::domain(
                     "plan_stale",
@@ -1333,6 +1387,18 @@ impl JournalWriter<'_> {
             );
             let mut review_approval = None;
             let (always, installed_by, card_id) = match &commit.authorization {
+                crate::agent::consent::Authorization::Operator if hire => {
+                    let install: CatalogHireInstall = serde_json::from_value(commit.target["hire"].clone())
+                        .map_err(|_| crate::mutations::domain("plan_stale", "hire approval is missing"))?;
+                    let active = crate::agent::consent::load_request(tx, &commit.request.identity)?
+                        .and_then(|row| row.elicitation_id)
+                        .ok_or_else(|| crate::mutations::domain("plan_stale", "checked hire is missing"))?;
+                    if plan_id != CatalogHireInstall::plan_id(&commit.request.identity.request_key) {
+                        return Err(crate::mutations::domain("plan_stale", "checked hire plan changed"));
+                    }
+                    review_approval = Some(review::prepare_approved_review(tx, &commit.request.identity, &active, &plan.spec.package, &detail, install.approval(), now)?);
+                    (false, "hire", Some(install.ask_id))
+                }
                 crate::agent::consent::Authorization::Operator if app => {
                     if operation != crate::catalog_grants::Operation::Install
                         || app_install_plan_id(&commit.request.identity.request_key) != plan_id
@@ -1355,7 +1421,7 @@ impl JournalWriter<'_> {
                     }
                     (false, "person", active)
                 }
-                crate::agent::consent::Authorization::Card { id, answer } if !app => {
+                crate::agent::consent::Authorization::Card { id, answer } if !app && !hire => {
                     let saved = crate::agent::consent::load_request(tx, &commit.request.identity)?;
                     let settlement = saved.and_then(|r| r.settlement).filter(|s| {
                         s.elicitation_id == *id
@@ -1388,7 +1454,7 @@ impl JournalWriter<'_> {
                     };
                     (always, "agent_request", Some(id.clone()))
                 }
-                crate::agent::consent::Authorization::PublisherGrants { .. } if !app => {
+                crate::agent::consent::Authorization::PublisherGrants { .. } if !app && !hire => {
                     if detail.picks().is_some() || crate::catalog_grants::coverage(
                         &packages,
                         &crate::catalog_grants::read_grants(tx)?,
@@ -1426,7 +1492,7 @@ impl JournalWriter<'_> {
                     "checked closure changed",
                 ));
             }
-            let app_version = if app {
+            let installed_version = if app || hire {
                 Some(pins.iter().find(|pin| pin.name == plan.spec.package)
                     .ok_or_else(|| crate::mutations::domain("plan_stale", "requested package missing from closure"))?
                     .version.clone())
@@ -1475,10 +1541,10 @@ impl JournalWriter<'_> {
                     request_key: None,
                 },
                 now,
-                if app { "direct" } else { self.principal },
+                if app { "direct" } else if hire { "reserved:prefrontal" } else { self.principal },
             )?;
             action.value = json!({"generation_id":generation_id});
-            if let Some(version) = app_version {
+            if let Some(version) = installed_version {
                 action.value["package"] = json!(plan.spec.package);
                 action.value["version"] = json!(version);
             }

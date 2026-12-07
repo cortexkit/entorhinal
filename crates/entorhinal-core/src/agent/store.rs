@@ -296,6 +296,32 @@ fn decode<T: DeserializeOwned>(params: Value) -> Result<T, AgentMutationError> {
         .map_err(|error| AgentMutationError::new("invalid_request", error.to_string()))
 }
 
+struct RelayedHire {
+    digest: String,
+    agent_id: Option<String>,
+}
+
+fn take_hire_create(
+    op: &str,
+    params: &mut Value,
+    principal: &str,
+) -> Result<Option<RelayedHire>, AgentMutationError> {
+    if op != "agent.create" || params.get("install").is_none() {
+        return Ok(None);
+    }
+    if principal != "reserved:prefrontal" {
+        return Err(AgentMutationError::new(
+            "caller_forbidden",
+            "create with install requires reserved:prefrontal",
+        ));
+    }
+    let digest = crate::catalog_agent::hire_args_digest(params)?;
+    let fields = params.as_object_mut().expect("install is an object member");
+    let _: crate::catalog_agent::CatalogHireInstall = decode(fields.remove("install").unwrap())?;
+    let agent_id = fields.remove("agent_id").map(decode).transpose()?;
+    Ok(Some(RelayedHire { digest, agent_id }))
+}
+
 impl Mutation {
     fn decode(op: &str, params: Value) -> Result<Self, AgentMutationError> {
         Ok(match op {
@@ -937,6 +963,30 @@ fn summary(
 }
 
 impl RegistryStore {
+    /// Validate the normal create fields without borrowing the identity writer
+    /// across the catalog checks. The create transaction still checks them again.
+    pub fn precheck_catalog_hire_create(
+        &self,
+        mut params: Value,
+        now: i64,
+    ) -> Result<(), AgentMutationError> {
+        let op = "agent.create";
+        take_hire_create(op, &mut params, "reserved:prefrontal")?;
+        let request = Mutation::decode(op, params)?;
+        let key = required_key(&request)?;
+        if self.shared_request_cache(op, Some(key))?.is_some() {
+            return Err(AgentMutationError::new(
+                "request_key_conflict",
+                "request key belongs to a different create",
+            ));
+        }
+        self.read_agent(|conn| {
+            require_cutover(conn)?;
+            validate(conn, &request, now, None)?;
+            Ok(())
+        })
+    }
+
     /// Checks a write from a `Direct` caller before the operator is prompted,
     /// on the read connection, writing nothing (no id drawn, no claim, no
     /// pending row). If this request key already landed, its stored reply is
@@ -1031,7 +1081,7 @@ impl JournalWriter<'_> {
     pub fn probe_agent_mutation(
         &self,
         op: &str,
-        params: Value,
+        mut params: Value,
     ) -> Result<Option<Vec<u8>>, AgentMutationError> {
         if op == super::avatars::APPLY_METHOD {
             return self.probe_avatar_manifest(params);
@@ -1039,6 +1089,7 @@ impl JournalWriter<'_> {
         if op == super::carry::REPAIR_METHOD {
             return self.probe_repair(params);
         }
+        take_hire_create(op, &mut params, self.principal)?;
         let request = Mutation::decode(op, params)?;
         let key = request
             .meta()
@@ -1115,7 +1166,7 @@ impl JournalWriter<'_> {
     fn run_agent_mutation(
         &self,
         op: &str,
-        params: Value,
+        mut params: Value,
         now: i64,
         agent_id: Option<&str>,
         approval: Option<MutationApproval<'_>>,
@@ -1127,6 +1178,7 @@ impl JournalWriter<'_> {
             });
             return self.repair_agent_workspaces(params, now, single);
         }
+        let hire = take_hire_create(op, &mut params, self.principal)?;
         let request = Mutation::decode(op, params)?;
         let (_, actor) = request.meta();
         let key = required_key(&request)?;
@@ -1140,6 +1192,22 @@ impl JournalWriter<'_> {
                 _ => None,
             };
             let mut prepared = validate(tx, &request, now, avatar_generation)?;
+            let hire_agent = if let Some(hire) = &hire {
+                let id = crate::catalog_agent::checked_hire_create_id(tx, key, &hire.digest, now)?;
+                if hire
+                    .agent_id
+                    .as_ref()
+                    .is_some_and(|requested| *requested != id)
+                {
+                    return Err(AgentMutationError::new(
+                        "invalid_request",
+                        "agent_id does not match the hire review",
+                    ));
+                }
+                Some(id)
+            } else {
+                None
+            };
             if prepared.previous.is_none() && prepared.row.avatar.is_none() {
                 if let Some(avatar) = &self.create_avatar {
                     validate_agent_avatar(&avatar.genome, Some(&avatar.avatar_type))?;
@@ -1155,7 +1223,7 @@ impl JournalWriter<'_> {
                 }
             }
             let (row, claims, value, old_name) =
-                prepared.apply(tx, self, &request, now, agent_id)?;
+                prepared.apply(tx, self, &request, now, hire_agent.as_deref().or(agent_id))?;
             let mut entry = AgentChangeEntry::new(op, row, claims);
             if old_name.is_some() {
                 entry.old_display_name = old_name;

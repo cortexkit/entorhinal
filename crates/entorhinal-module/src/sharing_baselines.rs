@@ -563,6 +563,12 @@ fn add_catalog_install_proof_indexes(expected: &mut Vec<Vec<Value>>) {
         json!("consent_request"),
         json!("CREATE UNIQUE INDEX catalog_review_id ON consent_request(request_key) WHERE tool='catalog_review'"),
     ]);
+    expected.push(vec![
+        json!("index"),
+        json!("catalog_hire_request"),
+        json!("consent_request"),
+        json!("CREATE UNIQUE INDEX catalog_hire_request ON consent_request(tool, request_key)\n    WHERE tool IN ('catalog.hire_prepare','catalog.hire_install')"),
+    ]);
 }
 
 fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
