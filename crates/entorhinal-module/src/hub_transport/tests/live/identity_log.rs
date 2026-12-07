@@ -817,6 +817,7 @@ async fn hub_catalog_agent_install_preserves_local_generation() {
                     root_certified: false,
                 }],
                 moves: json!({}),
+                connect_ref: None,
                 checks: vec![],
             },
         )
@@ -963,6 +964,7 @@ async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
                         })
                         .collect(),
                     moves: json!({}),
+                    connect_ref: None,
                     checks: vec![],
                 },
             )

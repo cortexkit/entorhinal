@@ -114,6 +114,70 @@ impl OperatorConfirmer for Confirm {
 }
 
 #[tokio::test]
+async fn catalog_install_target_review_connection_needs_do_not_block_approval() {
+    let mut f = Fixture::new().await;
+    let plugin = configure(&mut f);
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    *plugin.check_reply.lock().unwrap() = json!({
+        "ok":true,"card_section":"Plugin review","needs":[{"provider":"notion"}]
+    });
+    let mut records = Vec::new();
+    let input = install("review-connect-plugin");
+    let review = result(
+        call(
+            &f,
+            &mut records,
+            "connect",
+            Principal::Direct,
+            SET,
+            input.clone(),
+        )
+        .await,
+    );
+    assert_eq!(review["state"], "review");
+    let connect_ref = review["needs"][0]["connect_ref"].as_str().unwrap();
+    assert_eq!(
+        review["needs"],
+        json!([{"provider":"notion","consumer":PLEXUS,"connect_ref":connect_ref}])
+    );
+    *plugin.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Plugin review"});
+
+    let installed = result(
+        call(
+            &f,
+            &mut records,
+            "approve",
+            Principal::Direct,
+            SET,
+            approve(&input, &review, Value::Null),
+        )
+        .await,
+    );
+    assert!(!installed.to_string().contains(connect_ref));
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+    let calls = plugin.calls.lock().unwrap();
+    let checks: Vec<_> = calls
+        .iter()
+        .filter(|(method, params)| {
+            method == "catalog_consumer.check"
+                && params["plan_id"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("install-preview:")
+        })
+        .collect();
+    assert_eq!(checks.len(), 3);
+    assert!(checks
+        .iter()
+        .all(|(_, params)| params["connect_ref"] == connect_ref));
+    assert!(calls
+        .iter()
+        .filter(|(method, _)| method == "catalog_consumer.prefetch")
+        .all(|(_, params)| params.get("connect_ref").is_none()));
+}
+
+#[tokio::test]
 async fn catalog_install_target_review_preview_approve_and_handoff_vectors() {
     let mut f = Fixture::new().await;
     let plugin = configure(&mut f);

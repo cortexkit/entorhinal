@@ -7,8 +7,8 @@ pub(super) use entorhinal_core::catalog_agent::{APP_INSTALL, TRUST_PUBLISHER};
 use entorhinal_core::{
     agent::consent::{Authorization, ConsentCommit, ConsentRequest, RequestIdentity, RequestState},
     catalog_agent::{
-        app_install_plan_id, app_trust_identity, review_expired, CatalogPlan, CatalogReview,
-        CatalogReviewApproval, CatalogSpec, CatalogTarget, PreparedPlan,
+        app_install_plan_id, app_trust_identity, mint_connect_ref, review_expired, CatalogPlan,
+        CatalogReview, CatalogReviewApproval, CatalogSpec, CatalogTarget, PreparedPlan,
     },
     catalog_grants::{app_untrusted_package, authorization_operation, Operation},
 };
@@ -50,6 +50,7 @@ struct AppPreparation {
     row: ConsentRequest,
     plan: CatalogPlan,
     current: Option<CatalogReview>,
+    saved_ref: Option<String>,
 }
 
 pub(super) fn review_changed(review: &CatalogReview) -> HandlerError {
@@ -183,14 +184,33 @@ impl ProjectsHandler {
             )?;
             // Creation replays its original response; prepare from the live row.
             let plan = db.catalog_plan(&id, agent)?;
+            if !approving && plan.state == "ready" && plan.app_install_expired(now) {
+                return Err(HandlerError::new(
+                    "plan_stale",
+                    "app install plan has expired",
+                ));
+            }
+            let saved_ref = if let Some(review) = &current {
+                review.connect_ref.clone()
+            } else if plan.state == "ready" {
+                db.catalog_prepared(&id, agent)?.connect_ref
+            } else {
+                None
+            };
             Ok(AppRequest::Prepare(Box::new(AppPreparation {
                 row,
                 plan,
                 current,
+                saved_ref,
             })))
         })
         .await?;
-        let AppPreparation { row, plan, current } = match loaded {
+        let AppPreparation {
+            row,
+            plan,
+            current,
+            saved_ref,
+        } = match loaded {
             AppRequest::Installed(outcome) => {
                 return self
                     .app_install_reply(&input.agent_id, &outcome, deadline)
@@ -199,10 +219,11 @@ impl ProjectsHandler {
             AppRequest::Offered(review) => return encode_result(review.reply()),
             AppRequest::Prepare(preparation) => *preparation,
         };
-        if plan.state == "pending" || approving {
+        if plan.state == "pending" || approving || (plan.state == "ready" && saved_ref.is_none()) {
+            let connect_ref = saved_ref.map_or_else(mint_connect_ref, Ok)?;
             timeout_at(
                 deadline,
-                Box::pin(self.prepare_app_install(&plan, approving)),
+                Box::pin(self.prepare_app_install(&plan, &connect_ref)),
             )
             .await
             .map_err(|_| catalog_sql::expired("app install preparation"))??;
@@ -219,7 +240,7 @@ impl ProjectsHandler {
             if !approving && plan.app_install_expired(clock()) {
                 return Err(HandlerError::new("plan_stale", "app install plan has expired"));
             }
-            let detail: PreparedPlan = serde_json::from_value(target["prepared"].clone()).map_err(super::invalid_params)?;
+            let detail = db.catalog_prepared(&id, agent)?;
             if authorization_operation("install", &db.catalog_pins(agent)?, plan.closure.as_deref().unwrap_or_default()) != Operation::Install {
                 return Err(HandlerError::new("operation_not_yet_supported", "app install cannot change existing pins"));
             }
@@ -292,10 +313,10 @@ impl ProjectsHandler {
     async fn prepare_app_install(
         &self,
         plan: &CatalogPlan,
-        approving: bool,
+        connect_ref: &str,
     ) -> Result<(), HandlerError> {
         let slot = std::sync::Arc::downgrade(&self.store);
-        if !approving {
+        if plan.state == "pending" {
             return catalog_agent::prepare_and_save(
                 &slot,
                 plan,
@@ -303,7 +324,7 @@ impl ProjectsHandler {
                 &self.catalog_agent.sources,
                 self.catalog_agent.capabilities.as_ref(),
                 self.clock,
-                false,
+                Some(connect_ref),
             )
             .await;
         }
@@ -313,12 +334,13 @@ impl ProjectsHandler {
             Ok(crate::consent::open_store(&db)?.catalog_pin_digest(&agent)?)
         })
         .await?;
-        let prepared = catalog_agent::prepare(
+        let prepared = catalog_agent::prepare_for_review(
             &slot,
             plan,
             self.catalog_agent.consumers.as_ref(),
             &self.catalog_agent.sources,
             self.catalog_agent.capabilities.as_ref(),
+            connect_ref,
         )
         .await?;
         let plan = plan.clone();

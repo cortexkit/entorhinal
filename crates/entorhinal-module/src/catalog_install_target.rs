@@ -9,8 +9,8 @@ use entorhinal_catalog::{
 };
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
 use entorhinal_core::catalog_agent::{
-    review_expired, CatalogGeneration, CatalogPin, CatalogReviewApproval, PreparedPackage,
-    PreparedPlan,
+    mint_connect_ref, review_expired, CatalogGeneration, CatalogPin, CatalogReviewApproval,
+    PreparedPackage, PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::{
     InstallGenerationFacts, InstallPin, InstallSelection, InstalledBy,
@@ -361,6 +361,20 @@ pub(super) struct Proposal {
     review_detail: Option<Box<PreparedPlan>>,
 }
 
+impl Proposal {
+    pub(super) fn connect_ref(&self) -> Option<&str> {
+        self.review_detail.as_ref()?.connect_ref.as_deref()
+    }
+
+    pub(super) fn omit_connection_needs(&mut self) {
+        if let Some(detail) = &mut self.review_detail {
+            for check in &mut detail.checks {
+                check.needs.clear();
+            }
+        }
+    }
+}
+
 pub(super) enum Precheck {
     Reply(Vec<u8>),
     Prompt(Box<Proposal>, Option<Box<ApprovedReview>>),
@@ -444,7 +458,12 @@ impl Work {
             .await
     }
 
-    pub(super) async fn propose(&self, change: Change, now: i64) -> Result<Proposal, HandlerError> {
+    pub(super) async fn propose(
+        &self,
+        change: Change,
+        now: i64,
+        connect_ref: Option<&str>,
+    ) -> Result<Proposal, HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
@@ -546,15 +565,29 @@ impl Work {
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let packages = prepared_packages(&selection, &candidates);
+        // The generation check covers the whole replacement. Review only
+        // the newly added packages so existing packages do not add Connect rows.
+        let added: Vec<_> = packages
+            .iter()
+            .filter(|pkg| {
+                !change.add.is_empty()
+                    && !old.closure.iter().any(|pin| {
+                        pin.name == pkg.pin.name && pin.archive_sha256 == pkg.pin.archive_sha256
+                    })
+            })
+            .cloned()
+            .collect();
+        let all_added = added.len() == packages.len();
         let checks = if packages.is_empty() {
             vec![]
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &packages).await?;
-            catalog_consumer::check(
+            catalog_consumer::check_with_ref(
                 &consumers,
                 &format!("install-preview:{digest}"),
                 None,
                 &packages,
+                if all_added { connect_ref } else { None },
             )
             .await?
         };
@@ -564,36 +597,31 @@ impl Work {
                 move |store| Ok(store.catalog_install_confirmation_stamp(&closure)?)
             })
             .await?;
-        let stamp = entorhinal_catalog::sha256_hex(json!([trust, packages, checks]).to_string());
+        let mut proof_checks = json!(checks);
+        // A provider can connect while the operator prompt is open.
+        for check in proof_checks.as_array_mut().expect("checks are an array") {
+            check
+                .as_object_mut()
+                .expect("check is an object")
+                .remove("needs");
+        }
+        let stamp =
+            entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
         let review_detail = if change.add.is_empty() {
             None
         } else {
-            // An install preview covers the entire replacement generation, but
-            // an install review must not ask about packages already on this computer's target.
-            let added: Vec<_> = packages
-                .iter()
-                .filter(|pkg| {
-                    !old.closure.iter().any(|pin| {
-                        pin.name == pkg.pin.name && pin.archive_sha256 == pkg.pin.archive_sha256
-                    })
-                })
-                .cloned()
-                .collect();
             let checks = if added.is_empty() {
                 vec![]
-            } else if added.len() == packages.len()
-                || !checks
-                    .iter()
-                    .any(|check| check.card_facts.is_some() || check.picks.is_some())
-            {
+            } else if all_added {
                 checks
             } else {
                 let consumers = catalog_consumer::discover(self.daemon.as_ref(), &added).await?;
-                catalog_consumer::check(
+                catalog_consumer::check_with_ref(
                     &consumers,
                     &format!("install-review-preview:{digest}"),
                     None,
                     &added,
+                    connect_ref,
                 )
                 .await?
             };
@@ -601,6 +629,7 @@ impl Work {
                 packages: packages.clone(),
                 checks,
                 moves: Value::Null,
+                connect_ref: connect_ref.map(str::to_owned),
             }))
         };
         let subject = change
@@ -750,6 +779,7 @@ impl Work {
                     packages,
                     checks,
                     moves: Value::Null,
+                    connect_ref: None,
                 },
                 consumers,
                 now,
@@ -913,7 +943,20 @@ impl ProjectsHandler {
                 return Ok(Precheck::Reply(encode_result(review.reply())?));
             }
         }
-        let proposal = Box::new(work.propose(change.clone(), now).await?);
+        let connect_ref = if change.add.is_empty() {
+            None
+        } else {
+            Some(
+                offered
+                    .as_ref()
+                    .and_then(|(_, review)| review.connect_ref.clone())
+                    .map_or_else(mint_connect_ref, Ok)?,
+            )
+        };
+        let mut proposal = Box::new(
+            work.propose(change.clone(), now, connect_ref.as_deref())
+                .await?,
+        );
         let approval = if let Some(detail) = &proposal.review_detail {
             if offered.is_some() || !detail.card_modules().is_empty() {
                 let _offer_lease = (!approving)
@@ -969,6 +1012,7 @@ impl ProjectsHandler {
         } else {
             None
         };
+        proposal.omit_connection_needs();
         Ok(Precheck::Prompt(proposal, approval))
     }
 

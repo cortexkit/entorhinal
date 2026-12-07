@@ -313,6 +313,7 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
             })
             .collect(),
         moves: Value::Null,
+        connect_ref: None,
         checks: vec![],
     };
     let g = "generation:install:both";

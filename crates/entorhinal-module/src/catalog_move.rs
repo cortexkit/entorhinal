@@ -754,6 +754,7 @@ impl CatalogMove {
                         &PreparedPlan {
                             packages: packages.clone(),
                             moves: json!([]),
+                            connect_ref: None,
                             checks: checks.clone(),
                         },
                     )

@@ -1,0 +1,86 @@
+[
+{
+  "requests": [
+    {
+      "consumer_module": "prefrontal",
+      "declared_capability": "ck-catalog-consumer-skill/v1",
+      "method": "catalog_consumer.check",
+      "params": {
+        "agent_id": "agent_a1f00001",
+        "connect_ref": "00000000000000000000000000000001",
+        "packages": [
+          {
+            "archive_sha256": "b7e039dfa8a5a8342e8ceb7e977418717f3115dae61568e98ea7778edc35b357",
+            "capabilities": [
+              "cap/example.read@1"
+            ],
+            "has_scripts": false,
+            "kind": "skill",
+            "manifest_sha256": "e01eafbf8559fd7d7a78e3f28612c59ef713cd0c86c9ff826e7589d2f0d4bca6",
+            "name": "@cortexkit/alpha-skill",
+            "publisher_fingerprint": "137af88167ddd3e764d8e0772c4c6fe5a9f0ce5ecc0eb891e2cc05b13b9d1b1b",
+            "range": "=1.0.0",
+            "root": true,
+            "root_certified": true,
+            "trust": "trusted",
+            "version": "1.0.0"
+          }
+        ],
+        "plan_id": "app-install:553abf24a3e9a9492065a88a96398d05b66a0cb2cbcf57e5f52705652a4d3ce3"
+      },
+      "reply": {
+        "card_section": "First consumer review.",
+        "needs": [
+          {
+            "provider": "google"
+          },
+          {
+            "provider": "google"
+          }
+        ],
+        "ok": true
+      }
+    },
+    {
+      "consumer_module": "zeta",
+      "declared_capability": "ck-catalog-consumer-skill/v1",
+      "method": "catalog_consumer.check",
+      "params": {
+        "agent_id": "agent_a1f00001",
+        "connect_ref": "00000000000000000000000000000001",
+        "packages": [
+          {
+            "archive_sha256": "b7e039dfa8a5a8342e8ceb7e977418717f3115dae61568e98ea7778edc35b357",
+            "capabilities": [
+              "cap/example.read@1"
+            ],
+            "has_scripts": false,
+            "kind": "skill",
+            "manifest_sha256": "e01eafbf8559fd7d7a78e3f28612c59ef713cd0c86c9ff826e7589d2f0d4bca6",
+            "name": "@cortexkit/alpha-skill",
+            "publisher_fingerprint": "137af88167ddd3e764d8e0772c4c6fe5a9f0ce5ecc0eb891e2cc05b13b9d1b1b",
+            "range": "=1.0.0",
+            "root": true,
+            "root_certified": true,
+            "trust": "trusted",
+            "version": "1.0.0"
+          }
+        ],
+        "plan_id": "app-install:553abf24a3e9a9492065a88a96398d05b66a0cb2cbcf57e5f52705652a4d3ce3"
+      },
+      "reply": {
+        "card_section": "Second consumer review.",
+        "needs": [
+          {
+            "provider": "notion"
+          },
+          {
+            "provider": "google"
+          }
+        ],
+        "ok": true
+      }
+    }
+  ]
+}
+]

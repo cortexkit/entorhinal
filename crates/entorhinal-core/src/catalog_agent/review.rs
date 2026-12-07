@@ -24,11 +24,20 @@ pub fn review_expired() -> RegistryError {
     )
 }
 
+pub fn mint_connect_ref() -> Result<String, RegistryError> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|_| domain("entropy_unavailable", "cannot allocate connect ref"))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+#[derive(Clone)]
 pub struct CatalogReview {
     pub id: String,
     pub digest: String,
     pub expires_at_ms: i64,
     pub presence: bool,
+    pub connect_ref: Option<String>,
     content: Value,
 }
 
@@ -65,6 +74,21 @@ impl CatalogReview {
             None => {
                 // Bind both the visible fields and the inputs consumers will
                 // later read as approval proof.
+                let mut prepared = json!(prepared);
+                // Connecting a provider does not change what the person approves.
+                prepared
+                    .as_object_mut()
+                    .expect("prepared plan is an object")
+                    .remove("connect_ref");
+                for check in prepared["checks"]
+                    .as_array_mut()
+                    .expect("checks are an array")
+                {
+                    check
+                        .as_object_mut()
+                        .expect("check is an object")
+                        .remove("needs");
+                }
                 let mut proof = json!({"agent_id":agent,"review":content,"prepared":prepared});
                 if let Some(hire) = &spec.hire {
                     proof["project_id"] = json!(hire.project_id);
@@ -77,11 +101,31 @@ impl CatalogReview {
         // The prepared pin already binds the kind. Derive the display field
         // without changing the digest used to resume a checked install.
         content["subject"]["kind"] = json!(package.pin.kind);
+        if let Some(connect_ref) = &prepared.connect_ref {
+            let mut needs: Vec<_> = prepared
+                .checks
+                .iter()
+                .flat_map(|check| {
+                    check
+                        .needs
+                        .iter()
+                        .map(|provider| (provider, &check.module_id))
+                })
+                .collect();
+            needs.sort_unstable();
+            needs.dedup();
+            if !needs.is_empty() {
+                content["needs"] = Value::Array(needs.into_iter().map(|(provider, consumer)| {
+                    json!({"provider":provider,"consumer":consumer,"connect_ref":connect_ref})
+                }).collect());
+            }
+        }
         Ok(Self {
             id,
             digest,
             expires_at_ms: spec.expires_at_ms,
             presence,
+            connect_ref: prepared.connect_ref.clone(),
             content,
         })
     }
@@ -236,8 +280,7 @@ impl RegistryStore {
         )?;
         review.check_expiry(now)?;
         if let Some(current) = current.filter(|current| current.digest == review.digest) {
-            review.id.clone_from(&current.id);
-            return Ok(review);
+            return Ok(current.clone());
         }
         let mut bytes = [0; 16];
         getrandom::getrandom(&mut bytes)

@@ -6,8 +6,8 @@ use entorhinal_core::{
         validate_project_id,
     },
     catalog_agent::{
-        hire_args_digest, review_expired, CatalogHireInstall, CatalogHireOffer, CatalogHireSpec,
-        CatalogPlan, CatalogReview, CatalogSpec, PreparedPlan,
+        hire_args_digest, mint_connect_ref, review_expired, CatalogHireInstall, CatalogHireOffer,
+        CatalogHireSpec, CatalogPlan, CatalogReview, CatalogSpec, PreparedPlan,
     },
     catalog_grants::app_untrusted_package,
 };
@@ -167,8 +167,13 @@ impl ProjectsHandler {
             args_digest,
             clock(),
         );
-        let detail =
-            Box::pin(self.prepare_hire_closure(&agent_id, &spec.package, deadline)).await?;
+        let detail = Box::pin(self.prepare_hire_closure(
+            &agent_id,
+            &spec.package,
+            deadline,
+            &mint_connect_ref()?,
+        ))
+        .await?;
         let db = Arc::downgrade(&self.store);
         let review = catalog_sql::until(deadline, "hire review", move || {
             let store = consent::open_store(&db)?;
@@ -190,6 +195,7 @@ impl ProjectsHandler {
         agent: &str,
         spec: &CatalogSpec,
         deadline: Instant,
+        connect_ref: &str,
     ) -> Result<PreparedPlan, HandlerError> {
         let slot = Arc::downgrade(&self.store);
         let plan = CatalogPlan {
@@ -213,6 +219,7 @@ impl ProjectsHandler {
                 self.catalog_agent.consumers.as_ref(),
                 &self.catalog_agent.sources,
                 self.catalog_agent.capabilities.as_ref(),
+                connect_ref,
             )),
         )
         .await
@@ -374,8 +381,17 @@ impl ProjectsHandler {
             Ok(store.precheck_catalog_hire_create(create_params, clock())?)
         })
         .await?;
+        let new_ref;
+        let connect_ref = match offer.review.connect_ref.as_deref() {
+            Some(saved) => saved,
+            None => {
+                new_ref = mint_connect_ref()?;
+                &new_ref
+            }
+        };
         let detail =
-            Box::pin(self.prepare_hire_closure(agent, &offer.spec.package, deadline)).await?;
+            Box::pin(self.prepare_hire_closure(agent, &offer.spec.package, deadline, connect_ref))
+                .await?;
         let db = Arc::downgrade(&self.store);
         let review_id = install.review_id.clone();
         let review_digest = install.review_digest.clone();

@@ -208,7 +208,7 @@ impl CatalogAgent {
                         &sources,
                         capabilities.as_ref(),
                         clock,
-                        true,
+                        None,
                     )
                     .await
                 }
@@ -239,9 +239,19 @@ pub(super) async fn prepare_and_save(
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
     clock: fn() -> i64,
-    validate_card: bool,
+    connect_ref: Option<&str>,
 ) -> Result<(), HandlerError> {
-    let detail = prepare(slot, plan, daemon, factory, capabilities).await?;
+    let detail = Box::pin(prepare_target(
+        slot,
+        plan,
+        daemon,
+        factory,
+        capabilities,
+        false,
+        connect_ref,
+    ))
+    .await?;
+    let validate_card = connect_ref.is_none();
     let slot = slot.clone();
     let plan = plan.clone();
     catalog_sql::run(move || {
@@ -330,12 +340,13 @@ fn kind_slot_error(
     }
 }
 
-pub(super) async fn prepare(
+pub(super) async fn prepare_for_review(
     slot: &crate::consent::StoreSlot,
     plan: &entorhinal_core::catalog_agent::CatalogPlan,
     daemon: &dyn ConsumerDiscovery,
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
+    connect_ref: &str,
 ) -> Result<PreparedPlan, HandlerError> {
     Box::pin(prepare_target(
         slot,
@@ -344,6 +355,7 @@ pub(super) async fn prepare(
         factory,
         capabilities,
         false,
+        Some(connect_ref),
     ))
     .await
 }
@@ -354,6 +366,7 @@ pub(super) async fn prepare_hire(
     daemon: &dyn ConsumerDiscovery,
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
+    connect_ref: &str,
 ) -> Result<PreparedPlan, HandlerError> {
     Box::pin(prepare_target(
         slot,
@@ -362,6 +375,7 @@ pub(super) async fn prepare_hire(
         factory,
         capabilities,
         true,
+        Some(connect_ref),
     ))
     .await
 }
@@ -373,6 +387,7 @@ async fn prepare_target(
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
     hire: bool,
+    connect_ref: Option<&str>,
 ) -> Result<PreparedPlan, HandlerError> {
     let db = slot.clone();
     let agent = plan.agent_id.clone();
@@ -599,12 +614,19 @@ async fn prepare_target(
         packages.push(package);
     }
     let consumers = catalog_consumer::discover(daemon, &packages).await?;
-    let checks =
-        catalog_consumer::check(&consumers, &plan.plan_id, Some(&plan.agent_id), &packages).await?;
+    let checks = catalog_consumer::check_with_ref(
+        &consumers,
+        &plan.plan_id,
+        Some(&plan.agent_id),
+        &packages,
+        connect_ref,
+    )
+    .await?;
     Ok(PreparedPlan {
         packages,
         moves: serde_json::to_value(resolved.resolution.moves).unwrap(),
         checks,
+        connect_ref: connect_ref.map(str::to_owned),
     })
 }
 

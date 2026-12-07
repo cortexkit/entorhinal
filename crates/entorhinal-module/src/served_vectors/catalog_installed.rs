@@ -189,6 +189,7 @@ async fn catalog_installed_uses_exact_certification_and_keeps_conflicting_kinds(
                     root_certified: true,
                 }],
                 moves: json!({}),
+                connect_ref: None,
                 checks: vec![],
             },
         )

@@ -542,7 +542,7 @@ is required if those facts change. The prompt approves the exact closure once;
 it does not confer a standing publisher grant. There is no agent write or
 trusted-desktop bypass.
 
-If the checks for newly added packages return `card_facts` or `card_picks`, the
+If the checks for newly added packages return card facts, picks, or connection needs, the
 first request returns the [app-install review shape](#installing-from-the-alfonso-app)
 without changing pins or prompting. The first requested addition is the review
 subject. Packages already in the locked closure do not supply review sections or
@@ -614,20 +614,30 @@ the closure needs trust, repeat the trust step for that publisher. The grant is
 local to the computer and never authorizes an upgrade. Start with a new request
 key if the plan becomes stale; changing the arguments for a key is refused.
 
-Packages with no consumer facts or picks install in one call after operator
+Packages with no consumer facts, picks, or connection needs install in one call after operator
 confirmation. A trusted Alfonso Desktop press can satisfy ordinary confirmation
 without another prompt. A successful retry returns the original package, version,
 and generation without installing twice.
 
-When a consumer supplies facts or picks, Install returns
+When a consumer supplies facts, picks, or connection needs, Install returns
 `{state: "review", review_id, review_digest, subject: {name, version, kind}, publisher,
-sections, picks?, presence}`. No pins change and no approval is recorded.
+sections, picks?, needs?, presence}`. No pins change and no approval is recorded.
 `sections` is the same list of `{label, value}` rows as the install card, with
 one row per consumer sorted by module ID. Each value is the consumer's exact
 `card_section` text. The app renders the rows and optional `picks` as supplied
 and adds no wording. Consumers' proof facts are not shown in the review. The
 SHA-256 `review_digest` binds the canonical review, including these rows, and the
 exact package closure. Retrying Install with the same key returns the saved review.
+
+`needs` contains `{provider, consumer, connect_ref}` rows for the app's Connect
+buttons. There is one row per provider and consumer module ID, sorted by provider
+then consumer. When there are no rows, `needs` is omitted. The same 32-character
+lowercase hexadecimal `connect_ref` goes to each consumer and is reused for
+approval rechecks and replacement reviews under the same request key. Use a new
+request key to start with a new reference. Neither the rows nor the reference
+are part of `review_digest`: connecting is not approval, and approval does not
+require connecting first. Computer-wide install and hire reviews use the same
+shape and rules.
 
 To approve, send the same install arguments and `request_key` with
 `approve: {review_digest, selections?}`. If there are picks, `selections` maps
@@ -799,11 +809,16 @@ A kind capability without the role cannot open a route: preparation fails, or an
 approved generation stays held, with `consumer_unavailable`, the module id and
 the daemon's original route refusal code/detail. Missing roles never imply success.
 
-- `catalog_consumer.check {plan_id, packages, agent_id?}` receives only that consumer's kinds,
+- `catalog_consumer.check {plan_id, packages, agent_id?, connect_ref?}` receives only that consumer's kinds,
   with exact pin identities, publisher fingerprint/trust and verified capabilities.
-  It returns `{ok:true, card_section:"human text"}` or
+  Review checks carry `connect_ref`, but no `install_id`. Checks outside review
+  preparation (such as reconciling another computer's selection) omit it.
+  The reply is `{ok:true, card_section:"human text", needs?: [{provider}]}` or
   `{ok:false, refusals:[{package, version, code, message}]}`. A non-string or blank
-  section is `consumer_contract_violation`, naming the module.
+  section or malformed `needs` is `consumer_contract_violation`, naming the module.
+  Each provider is a non-empty string of at most 128 UTF-8 bytes.
+  Keep the reference and connection status out of `card_section`, `card_facts`,
+  and `card_picks`; those fields describe what the person approves.
 - `catalog.read_blob {sha256, offset, length}` is available only to a daemon-stamped
   module that declares a catalog-consumer kind capability. It returns
   `{bytes, offset, total}`, where `bytes` is standard base64; requested `length` is

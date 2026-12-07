@@ -2917,16 +2917,17 @@ impl ProjectsHandler {
             let work = self.install_work();
             let recheck = timeout_at(
                 deadline,
-                Box::pin(work.propose(write.change.clone(), approved.now)),
+                Box::pin(work.propose(write.change.clone(), approved.now, approved.connect_ref())),
             );
             let guard = confirmation
                 .as_mut()
                 .expect("computer install requires a prompt");
-            let latest = tokio::select! {
+            let mut latest = tokio::select! {
                 biased;
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
                 result = recheck => result.map_err(|_| super::catalog_sql::expired("revalidate computer install target"))?.map_err(|_| stale())?,
             };
+            latest.omit_connection_needs();
             if latest != **approved {
                 return Err(stale());
             }

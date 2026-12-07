@@ -2380,6 +2380,7 @@ mod tests {
         let prior_detail = crate::catalog_agent::PreparedPlan {
             packages: vec![],
             moves: serde_json::json!({"fixture":true}),
+            connect_ref: None,
             checks: vec![],
         };
         old.catalog_save_prepared("agent-plan", &agent, &prior_detail)

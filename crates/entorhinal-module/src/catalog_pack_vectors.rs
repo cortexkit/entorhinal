@@ -174,6 +174,7 @@ async fn catalog_packs_v1_records_match_published_files() {
                     root_certified: false,
                 }],
                 moves: json!({}),
+                connect_ref: None,
                 checks: vec![],
             },
         )

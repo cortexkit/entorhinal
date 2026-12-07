@@ -274,6 +274,7 @@ fn propose(
                 packages,
                 checks: vec![],
                 moves: Value::Null,
+                connect_ref: None,
             },
         },
     })

@@ -243,6 +243,7 @@ fn consented_catalog_install_shared_pin_decodes_on_a_peer() {
                     root_certified: false,
                 }],
                 moves: json!({}),
+                connect_ref: None,
                 checks: Vec::new(),
             },
         )

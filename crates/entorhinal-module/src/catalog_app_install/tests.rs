@@ -555,6 +555,138 @@ async fn catalog_app_install_review_shows_basal_flow_section() {
 }
 
 #[tokio::test]
+async fn catalog_app_install_review_connect_needs_match_published_files() {
+    let mut f = Fixture::new().await;
+    configure_app(&mut f);
+    serve_first_party(&mut f, false);
+    *f.consumers.consumer.check_reply.lock().unwrap() = json!({
+        "ok": true, "card_section": "First consumer review.",
+        "needs": [{"provider":"google"}, {"provider":"google"}],
+    });
+    let extra_reply = json!({
+        "ok": true, "card_section": "Second consumer review.",
+        "needs": [{"provider":"notion"}, {"provider":"google"}],
+    });
+    let extra = Arc::new(FakeConsumer {
+        folder: f.consumers.consumer.folder.clone(),
+        check_reply: Mutex::new(extra_reply.clone()),
+        ready: AtomicBool::new(true),
+        prefetch_refusals: Mutex::default(),
+        calls: Mutex::default(),
+    });
+    *f.consumers.extra.lock().unwrap() = Some(extra.clone());
+
+    let mut records = Vec::new();
+    let input = install_args(ALFONSO, FIRST_PARTY, "review-connect");
+    let review = record(
+        "review_connect",
+        APP_INSTALL,
+        &input,
+        app(&f, APP_INSTALL, input.clone()).await,
+        &mut records,
+    );
+    let review = &review["result"];
+    assert_eq!(review["state"], "review", "needs alone must offer a review");
+    let connect_ref = assert_connect_ref(&review["needs"][0]["connect_ref"]);
+    assert_eq!(
+        review["needs"],
+        json!([
+            {"provider":"google", "consumer":crate::WRITER_MODULE, "connect_ref":connect_ref},
+            {"provider":"google", "consumer":"zeta", "connect_ref":connect_ref},
+            {"provider":"notion", "consumer":"zeta", "connect_ref":connect_ref},
+        ])
+    );
+    assert_eq!(result(app(&f, APP_INSTALL, input).await), *review);
+
+    let requests: Vec<_> = [
+        (crate::WRITER_MODULE, &f.consumers.consumer),
+        ("zeta", &extra),
+    ]
+    .into_iter()
+    .map(|(module, consumer)| {
+        let calls = consumer.calls.lock().unwrap();
+        let [(method, args)] = calls.as_slice() else {
+            panic!("expected one check through replay for {module}, got {calls:?}");
+        };
+        assert_eq!(method, "catalog_consumer.check");
+        assert_eq!(args["connect_ref"], connect_ref);
+        assert!(!args.as_object().unwrap().contains_key("install_id"));
+        let mut params = args.clone();
+        params["connect_ref"] = json!("00000000000000000000000000000001");
+        json!({
+            "consumer_module":module, "declared_capability":catalog_consumer::SKILL,
+            "method":method, "params":params,
+            "reply":consumer.check_reply.lock().unwrap().clone(),
+        })
+    })
+    .collect();
+    let another = install_args(ALFONSO, FIRST_PARTY, "review-connect-new-key");
+    let another = result(app(&f, APP_INSTALL, another).await);
+    assert_ne!(
+        assert_connect_ref(&another["needs"][0]["connect_ref"]),
+        connect_ref
+    );
+    assert_eq!(another["review_digest"], review["review_digest"]);
+
+    // Connecting can clear the consumer's needs without changing the approval.
+    for consumer in [&f.consumers.consumer, &extra] {
+        consumer
+            .check_reply
+            .lock()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("needs");
+    }
+    let approval = approve_args(
+        &install_args(ALFONSO, FIRST_PARTY, "review-connect"),
+        review,
+        None,
+    );
+    let installed = result(app(&f, APP_INSTALL, approval).await);
+    assert_eq!(installed["state"], "installed");
+    assert!(!installed.to_string().contains(connect_ref));
+    for consumer in [&f.consumers.consumer, &extra] {
+        let calls = consumer.calls.lock().unwrap();
+        let (_, recheck) = calls
+            .iter()
+            .rfind(|(method, _)| method == "catalog_consumer.check")
+            .unwrap();
+        assert_eq!(recheck["connect_ref"], connect_ref);
+        for (_, params) in calls
+            .iter()
+            .filter(|(method, _)| method == "catalog_consumer.prefetch")
+        {
+            assert!(!params.as_object().unwrap().contains_key("connect_ref"));
+        }
+    }
+
+    for record in &mut records {
+        *record = record.replace(connect_ref, "00000000000000000000000000000001");
+    }
+    publish_review(
+        "catalog-app-install-v1",
+        "review-connect.json",
+        records,
+        &[&review["review_id"]],
+    );
+    published_file(
+        "catalog-consumer-v1",
+        "check-review-connect.json",
+        vec![serde_json::to_string_pretty(&json!({"requests":requests})).unwrap()],
+    );
+}
+
+fn assert_connect_ref(value: &Value) -> &str {
+    let value = value.as_str().expect("check must carry a connect_ref");
+    assert_eq!(value.len(), 32);
+    assert!(value
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    value
+}
+
+#[tokio::test]
 async fn catalog_app_install_review_changed_replaces_the_offer() {
     let mut f = Fixture::new().await;
     let confirm = configure_app(&mut f);
@@ -585,6 +717,19 @@ async fn catalog_app_install_review_changed_replaces_the_offer() {
     assert_ne!(original_id, refreshed_id);
     assert_ne!(original["review_digest"], refreshed["review_digest"]);
     assert_eq!(refreshed["presence"], false);
+    {
+        let calls = f.consumers.consumer.calls.lock().unwrap();
+        let refs: Vec<_> = calls
+            .iter()
+            .filter(|(method, _)| method == "catalog_consumer.check")
+            .map(|(_, params)| assert_connect_ref(&params["connect_ref"]))
+            .collect();
+        assert_eq!(refs.len(), 2);
+        assert_eq!(
+            refs[0], refs[1],
+            "replacement review must reuse the first check's ref"
+        );
+    }
     assert_eq!(
         result(app(&f, APP_INSTALL, input.clone()).await),
         *refreshed

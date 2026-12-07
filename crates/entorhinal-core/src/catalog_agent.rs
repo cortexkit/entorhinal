@@ -67,6 +67,8 @@ pub struct ConsumerCheck {
     pub card_facts: Option<serde_json::Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picks: Option<CardPicks>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
 }
 
 /// Display rows shared by the install card and the app review.
@@ -116,20 +118,24 @@ mod removal;
 pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};
 mod review;
 pub(crate) use review::{approve_saved_review, V43_CATALOG_REVIEW};
-pub use review::{review_expired, CatalogReview, CatalogReviewApproval};
+pub use review::{mint_connect_ref, review_expired, CatalogReview, CatalogReviewApproval};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedPlan {
     pub packages: Vec<PreparedPackage>,
     pub moves: Value,
     pub checks: Vec<ConsumerCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ref: Option<String>,
 }
 
 impl PreparedPlan {
     pub fn card_modules(&self) -> BTreeSet<&str> {
         self.checks
             .iter()
-            .filter(|check| check.card_facts.is_some() || check.picks.is_some())
+            .filter(|check| {
+                check.card_facts.is_some() || check.picks.is_some() || !check.needs.is_empty()
+            })
             .map(|check| check.module_id.as_str())
             .collect()
     }
@@ -149,6 +155,16 @@ fn prepared(conn: &Connection, id: &str) -> rusqlite::Result<PreparedPlan> {
         [id],
         |r| r.get(0),
     )?)
+}
+
+fn install_target(plan: &CatalogPlan, detail: &PreparedPlan) -> Value {
+    let mut prepared = json!(detail);
+    // The local check and review use the reference, not the install write.
+    prepared
+        .as_object_mut()
+        .expect("prepared plan is an object")
+        .remove("connect_ref");
+    json!({"plan_id":plan.plan_id,"base_pin_digest":plan.base_pin_digest,"prepared":prepared})
 }
 
 pub(crate) const V12_CATALOG_AGENT: &str = r#"
@@ -926,7 +942,10 @@ impl RegistryStore {
             if plan.operation == "remove" {
                 return Err(CatalogWriteError::Refused("operation_not_yet_supported"));
             }
-            Ok(json!({"plan_id":id,"base_pin_digest":plan.base_pin_digest,"prepared":prepared(tx,id).map_err(store_error)?}))
+            Ok(install_target(
+                &plan,
+                &prepared(tx, id).map_err(store_error)?,
+            ))
         })
     }
 
@@ -1397,8 +1416,7 @@ impl JournalWriter<'_> {
             // Resuming its fixed closure must not strand that identity.
             let plan = installable_with_status(tx, plan_id, caller, !hire).map_err(registry_error)?;
             let detail = prepared(tx, plan_id)?;
-            let expected =
-                json!({"plan_id":plan_id,"base_pin_digest":plan.base_pin_digest,"prepared":detail});
+            let expected = install_target(&plan, &detail);
             let app = commit.request.identity.tool == APP_INSTALL;
             let action = if app { APP_INSTALL } else if hire { hire::HIRE_INSTALL } else { "catalog_install" };
             if commit.action != action

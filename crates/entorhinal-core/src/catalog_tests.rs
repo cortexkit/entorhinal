@@ -318,6 +318,7 @@ mod catalog_tests {
                         root_certified: false,
                     }],
                     moves: serde_json::json!({}),
+                    connect_ref: None,
                     checks: vec![],
                 },
             )

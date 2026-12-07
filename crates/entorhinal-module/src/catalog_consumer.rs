@@ -214,16 +214,30 @@ pub async fn check(
     agent_id: Option<&str>,
     packages: &[PreparedPackage],
 ) -> Result<Vec<ConsumerCheck>, HandlerError> {
+    check_with_ref(consumers, plan_id, agent_id, packages, None).await
+}
+
+pub async fn check_with_ref(
+    consumers: &[Consumer],
+    plan_id: &str,
+    agent_id: Option<&str>,
+    packages: &[PreparedPackage],
+    connect_ref: Option<&str>,
+) -> Result<Vec<ConsumerCheck>, HandlerError> {
     let mut checks = Vec::new();
     let mut has_picks = false;
     for consumer in consumers {
+        let mut params = with_agent(
+            json!({"plan_id":plan_id,"packages":subset(consumer,packages)}),
+            agent_id,
+        );
+        if let Some(connect_ref) = connect_ref {
+            params["connect_ref"] = json!(connect_ref);
+        }
         let reply = call(
             consumer,
             "catalog_consumer.check",
-            with_agent(
-                json!({"plan_id":plan_id,"packages":subset(consumer,packages)}),
-                agent_id,
-            ),
+            params,
             tokio::time::Instant::now() + std::time::Duration::from_secs(20),
         )
         .await?;
@@ -283,9 +297,64 @@ pub async fn check(
             card_section: section,
             card_facts,
             picks,
+            needs: check_needs(&reply, &consumer.module)?,
         });
     }
     Ok(checks)
+}
+
+fn check_needs(reply: &Value, module: &str) -> Result<Vec<String>, HandlerError> {
+    let Some(needs) = reply.get("needs") else {
+        return Ok(vec![]);
+    };
+    let malformed = || HandlerError {
+        code: "consumer_contract_violation".into(),
+        message: format!("{module} returned invalid connection needs"),
+        detail: Some(json!({"module_id":module,"field":"needs"})),
+    };
+    needs
+        .as_array()
+        .ok_or_else(&malformed)?
+        .iter()
+        .map(|need| {
+            need.get("provider")
+                .and_then(Value::as_str)
+                .filter(|provider| !provider.is_empty() && provider.len() <= 128)
+                .map(str::to_owned)
+                .ok_or_else(&malformed)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn catalog_consumer_check_validates_connection_needs() {
+    assert!(check_needs(&json!({}), "fake").unwrap().is_empty());
+    let provider = "é".repeat(64);
+    assert_eq!(
+        check_needs(&json!({"needs":[{"provider":provider}]}), "fake").unwrap(),
+        vec![provider]
+    );
+    for needs in [
+        Value::Null,
+        json!({"provider":"google"}),
+        json!(["google"]),
+        json!([{}]),
+        json!([{"provider":true}]),
+        json!([{"provider":""}]),
+        json!([{"provider":"é".repeat(65)}]),
+    ] {
+        match check_needs(&json!({"needs":needs}), "fake") {
+            Ok(_) => panic!("accepted malformed needs: {needs}"),
+            Err(error) => {
+                assert_eq!(error.code, "consumer_contract_violation");
+                assert_eq!(
+                    error.detail,
+                    Some(json!({"module_id":"fake","field":"needs"}))
+                );
+            }
+        }
+    }
 }
 pub async fn prefetch(
     daemon: &dyn ConsumerDiscovery,

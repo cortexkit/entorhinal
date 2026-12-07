@@ -49,6 +49,7 @@ fn install_card(picks: CardPicks) -> Value {
         card_section: "Use the selected calendars and chats".into(),
         card_facts: None,
         picks: Some(picks),
+        needs: vec![],
     };
     let context = CardContext {
         caller_label: "ALF".into(),

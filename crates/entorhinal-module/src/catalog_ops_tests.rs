@@ -539,6 +539,7 @@ async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch(
     let mut detail = PreparedPlan {
         packages: vec![package],
         moves: Value::Null,
+        connect_ref: None,
         checks,
     };
     db.execute(

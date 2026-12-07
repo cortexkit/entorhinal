@@ -5915,6 +5915,7 @@ async fn catalog_generation_v1_records_match_published_files() {
             },
         ],
         moves: json!({}),
+        connect_ref: None,
         checks: vec![],
     };
     store

@@ -209,6 +209,45 @@ fn assert_app_provenance(f: &Fixture, install: &Value, review: &Value) {
 }
 
 #[tokio::test]
+async fn catalog_hire_review_connection_needs_reuse_the_reference_on_approval() {
+    let f = fixture().await;
+    let consumer = &f.consumers.consumer;
+    *consumer.check_reply.lock().unwrap() = json!({
+        "ok":true,"card_section":"Persona review","needs":[{"provider":"google"}]
+    });
+    let prepare = request(PERSONA, "hire-connect", None);
+    let review = offered(&f, prepare.clone()).await;
+    let connect_ref = assert_connect_ref(&review["needs"][0]["connect_ref"]);
+    assert_eq!(
+        review["needs"],
+        json!([{"provider":"google","consumer":crate::WRITER_MODULE,"connect_ref":connect_ref}])
+    );
+    assert_eq!(offered(&f, prepare).await, review);
+
+    *consumer.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Persona review"});
+    let created = result(
+        hire(
+            &f,
+            "agent.create",
+            app_create(&review, "hire-connect-create"),
+        )
+        .await,
+    );
+    assert_eq!(created["install"]["state"], "installed");
+    assert_eq!(created["agent"]["agent_id"], review["agent_id"]);
+    assert!(!created.to_string().contains(connect_ref));
+    let calls = consumer.calls.lock().unwrap();
+    let checks: Vec<_> = calls
+        .iter()
+        .filter(|(method, _)| method == "catalog_consumer.check")
+        .collect();
+    assert_eq!(checks.len(), 2);
+    assert!(checks
+        .iter()
+        .all(|(_, params)| params["connect_ref"] == connect_ref));
+}
+
+#[tokio::test]
 async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
     let mut f = fixture().await;
     let confirm = Arc::new(AppConfirmation::default());
