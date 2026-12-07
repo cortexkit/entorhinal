@@ -550,12 +550,18 @@ fn add_v38_session_and_seed_schema(expected: &mut Vec<Vec<Value>>) {
     );
 }
 
-fn add_catalog_install_card_index(expected: &mut Vec<Vec<Value>>) {
+fn add_catalog_install_proof_indexes(expected: &mut Vec<Vec<Value>>) {
     expected.push(vec![
         json!("index"),
         json!("catalog_install_card_id"),
         json!("consent_request"),
         json!("CREATE INDEX catalog_install_card_id ON consent_request(elicitation_id) WHERE tool='catalog_install'"),
+    ]);
+    expected.push(vec![
+        json!("index"),
+        json!("catalog_review_id"),
+        json!("consent_request"),
+        json!("CREATE UNIQUE INDEX catalog_review_id ON consent_request(request_key) WHERE tool='catalog_review'"),
     ]);
 }
 
@@ -763,7 +769,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "{name}: session id index schema"
     );
     add_v38_session_and_seed_schema(&mut expected_schema);
-    add_catalog_install_card_index(&mut expected_schema);
+    add_catalog_install_proof_indexes(&mut expected_schema);
     let plan = expected_schema
         .iter_mut()
         .find(|item| item[1] == "catalog_plan")
