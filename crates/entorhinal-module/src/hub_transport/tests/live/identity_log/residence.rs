@@ -310,6 +310,49 @@ async fn hub_residence_where_many_mixed_sample() {
     );
 }
 
+#[tokio::test]
+async fn hub_residence_held_here_hub_sample() {
+    let Some(rig) = IdentityRig::new().await else {
+        return;
+    };
+    let node = &rig.b;
+    bind(&node.handler, subc_protocol::Principal::Direct);
+    migrate_identity(node, MIGRATED, "Local agent");
+    // Name this computer so the held reply carries its display name.
+    // Use a different author so a name keyed only by author cannot match the box ID.
+    record_display_name(node, &"b5".repeat(16), B, "Studio");
+    residence(
+        node,
+        Arc::new(Image(HashMap::from([(
+            MIGRATED.into(),
+            (Some(B.into()), 1),
+        )]))),
+    );
+    let mut seeded = record(B, B, 1, false);
+    seeded["seeded"] = json!(true);
+    let revision = put(&rig, MIGRATED, 0, B, seeded).await;
+    assert!(!applied(node, MIGRATED, revision).await.integrity_failed);
+    until(|| ready_for(node, MIGRATED)).await;
+    let sample = cutover_sample(&node.handler, "agent.where", json!({"agent_id": MIGRATED})).await;
+    let parsed: Value = serde_json::from_str(&sample).unwrap();
+    let result = &parsed["reply"]["result"];
+    assert_eq!(result["status"], "held_here");
+    assert_eq!(result["known"], true);
+    assert_eq!(result["holder"], B);
+    assert_eq!(result["holder_box"], B);
+    assert_eq!(result["holder_name"], "Studio");
+    assert_eq!(result["stale"], false);
+    assert!(
+        result.get("moving").is_none(),
+        "held reply must have no move: {result}"
+    );
+    published_file(
+        "agent-sessions-v1",
+        "where-held-here-hub.json",
+        vec![sample],
+    );
+}
+
 // The live rig opens the store itself. The test harness's startup handshake
 // (HELLO_ACK) carries no storage descriptor, so the handler can't open it there;
 // this wrapper hands the harness the handler with its store already in place.

@@ -195,6 +195,10 @@ a backfill makes the data local.
   `unclaimed` with `known: false`. Once residence knows its own box ID, the
   same agent is `held_here`; the remote agent is `held_elsewhere` without
   `holder_box`. All three rows have `stale: true`.
+- **`where-held-here-hub.json`**: one `agent.where` request for a live agent
+  this computer holds over the hub, with no move open. The reply is
+  `status: "held_here"` with `holder` and `holder_box` set to this
+  computer's box ID and `holder_name` set to its display name.
 - **`where-moving-hub-source.json`**: while the receiver has staged the move,
   the source reports top-level `held_here` with `moving.side: "source"` and
   `moving.step: "published"`.
@@ -363,6 +367,7 @@ not position.
 | `where-many-retired.json` | `5dcd90991b978c0d4ff8133adf67016a0c4529ba1dc774e288785eea306458f0` |
 | `session-residence-archived.json` | `609e68cfc2ee4ab81680028cd40751b36190f95c351aeecad4ef85a0373119b0` |
 | `where-archived-cut.json` | `22ceacf52c5057a742bf8f090fa98d6f7040cd78db20838547117a9c76937544` |
+| `where-held-here-hub.json` | `37643e6eb8d128a89a49fe171f13e5254f324c483a4580d7ce58142df520bc65` |
 
 ## Reproduce and verify
 
