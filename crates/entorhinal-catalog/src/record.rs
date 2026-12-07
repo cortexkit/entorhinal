@@ -448,6 +448,7 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
         ],
         Kind::Role => &["prompt", "implements", "capabilities"],
         Kind::Plugin => &["connector", "capability", "skills", "flows"],
+        Kind::Ability => &["ability", "capability"],
         Kind::MemoryProfile => {
             m.memory_profile()?;
             return Ok(m);
@@ -455,7 +456,10 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
     };
     if let Some(key) = body.keys().find(|k| !allowed.contains(&k.as_str())) {
         return Err(
-            if matches!(m.kind, Kind::Persona | Kind::Role | Kind::Plugin) {
+            if matches!(
+                m.kind,
+                Kind::Persona | Kind::Role | Kind::Plugin | Kind::Ability
+            ) {
                 manifest_invalid(format!("body.{key}"))
             } else {
                 err("body")
@@ -497,6 +501,7 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             }
         }
         Kind::Plugin => validate_plugin(&m, body)?,
+        Kind::Ability => validate_ability(&m)?,
         Kind::MemoryProfile => {}
     }
     Ok(m)
@@ -624,12 +629,7 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
                 &["manifest", "auth", "actions"],
                 &[],
             )?;
-            let listed = |value: &Value| {
-                value
-                    .as_str()
-                    .and_then(|path| m.files.iter().find(|file| file.path == path))
-            };
-            if listed(&connector["manifest"]).is_none() {
+            if listed_file(m, &connector["manifest"]).is_none() {
                 return Err(manifest_invalid("body.connector.manifest"));
             }
             let auth = closed_object(
@@ -673,34 +673,7 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
                 }
             }
 
-            let capability = closed_object(
-                capability,
-                "body.capability",
-                &["tag", "title", "summary", "guide"],
-                &[],
-            )?;
-            let tag = capability["tag"].as_str().unwrap_or_default();
-            let expected = tag
-                .rsplit_once("/v")
-                .and_then(|(_, version)| names::plugin_capability_tag(&m.name, version));
-            if expected.as_deref() != Some(tag) {
-                return Err(Refusal::field(
-                    RefusalCode::CapabilityNameMismatch,
-                    "body.capability.tag",
-                ));
-            }
-            if !capability["title"].as_str().is_some_and(|s| s.len() <= 40) {
-                return Err(manifest_invalid("body.capability.title"));
-            }
-            if !capability["summary"]
-                .as_str()
-                .is_some_and(|s| !s.contains(['\r', '\n']))
-            {
-                return Err(manifest_invalid("body.capability.summary"));
-            }
-            if listed(&capability["guide"]).is_none_or(|file| file.bytes > 16_384) {
-                return Err(manifest_invalid("body.capability.guide"));
-            }
+            validate_package_capability(m, capability, names::plugin_capability_tag)?;
         }
         (None, None) => {}
         _ => return Err(manifest_invalid("body.capability")),
@@ -713,6 +686,87 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
         validate_unique_strings(value, field, item, |name| {
             m.requires.packages.contains_key(name)
         })?;
+    }
+    Ok(())
+}
+
+fn validate_ability(m: &Manifest) -> Result<(), Refusal> {
+    let name = names::map_name(&m.name).expect("validated package name");
+    // Every ability name was first published under the ability prefix.
+    names::check_publish_kind_prefix(&name, m.kind, true)?;
+    let ability = closed_object(
+        &m.body["ability"],
+        "body.ability",
+        &["module", "manifest", "actions", "platforms"],
+        &[],
+    )?;
+    if !listed_file(m, &ability["module"]).is_some_and(|file| file.path.ends_with(".wasm")) {
+        return Err(manifest_invalid("body.ability.module"));
+    }
+    if !listed_file(m, &ability["manifest"])
+        .is_some_and(|file| file.path.rsplit('/').next() == Some("ability.json"))
+    {
+        return Err(manifest_invalid("body.ability.manifest"));
+    }
+    let actions = closed_object(
+        &ability["actions"],
+        "body.ability.actions",
+        &["reads", "acts"],
+        &[],
+    )?;
+    for key in ["reads", "acts"] {
+        if actions[key].as_u64().is_none() {
+            return Err(manifest_invalid(format!("body.ability.actions.{key}")));
+        }
+    }
+    let field = "body.ability.platforms";
+    let platforms = &ability["platforms"];
+    if platforms.as_array().is_none_or(Vec::is_empty) {
+        return Err(manifest_invalid(field));
+    }
+    validate_unique_strings(platforms, field, field, |platform| {
+        matches!(platform, "macos" | "linux" | "windows")
+    })?;
+    validate_package_capability(m, &m.body["capability"], names::ability_capability_tag)
+}
+
+fn listed_file<'a>(m: &'a Manifest, value: &Value) -> Option<&'a File> {
+    let path = value.as_str()?;
+    m.files.iter().find(|file| file.path == path)
+}
+
+fn validate_package_capability(
+    m: &Manifest,
+    capability: &Value,
+    derive_tag: fn(&str, &str) -> Option<String>,
+) -> Result<(), Refusal> {
+    let capability = closed_object(
+        capability,
+        "body.capability",
+        &["tag", "title", "summary", "guide"],
+        &[],
+    )?;
+    let tag = capability["tag"].as_str().unwrap_or_default();
+    let expected = tag
+        .rsplit_once("/v")
+        .and_then(|(_, version)| derive_tag(&m.name, version));
+    if expected.as_deref() != Some(tag) {
+        return Err(Refusal::field(
+            RefusalCode::CapabilityNameMismatch,
+            "body.capability.tag",
+        ));
+    }
+    if !capability["title"].as_str().is_some_and(|s| s.len() <= 40) {
+        return Err(manifest_invalid("body.capability.title"));
+    }
+    if !capability["summary"]
+        .as_str()
+        .is_some_and(|s| !s.contains(['\r', '\n']))
+    {
+        return Err(manifest_invalid("body.capability.summary"));
+    }
+    if listed_file(m, &capability["guide"]).is_none_or(|file| file.bytes > 16_384) {
+        return Err(manifest_invalid("body.capability.guide"));
     }
     Ok(())
 }

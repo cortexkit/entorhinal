@@ -228,6 +228,7 @@ pub enum Kind {
     Persona,
     Role,
     Plugin,
+    Ability,
     Skill,
     Flow,
     MemoryProfile,

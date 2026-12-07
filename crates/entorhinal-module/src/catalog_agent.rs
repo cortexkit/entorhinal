@@ -553,12 +553,16 @@ async fn prepare_target(
         error
     })?;
     if let Some(pin) = resolved.closure.iter().find(|pin| {
-        pin.kind == entorhinal_catalog::Kind::Plugin
-            || (pin.kind == entorhinal_catalog::Kind::Role && pin.root)
+        matches!(
+            pin.kind,
+            entorhinal_catalog::Kind::Plugin | entorhinal_catalog::Kind::Ability
+        ) || (pin.kind == entorhinal_catalog::Kind::Role && pin.root)
     }) {
         return Err(HandlerError {
             code: "kind_not_allowed".into(),
-            message: "plugins and standalone roles belong on the computer install target".into(),
+            message:
+                "plugins, abilities, and standalone roles belong on the computer install target"
+                    .into(),
             detail: Some(json!({"field":"spec.package","name":pin.name})),
         });
     }

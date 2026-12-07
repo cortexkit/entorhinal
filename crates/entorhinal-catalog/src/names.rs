@@ -92,6 +92,15 @@ pub(crate) fn canonical(s: &str) -> bool {
 
 /// Derive a plugin's tool-provider capability tag for a publisher-chosen version.
 pub fn plugin_capability_tag(package: &str, version: &str) -> Option<String> {
+    package_capability_tag(package, version, "plugin")
+}
+
+/// Derive an ability's tool-provider capability tag for a publisher-chosen version.
+pub fn ability_capability_tag(package: &str, version: &str) -> Option<String> {
+    package_capability_tag(package, version, "ability")
+}
+
+fn package_capability_tag(package: &str, version: &str, namespace: &str) -> Option<String> {
     let name = map_name(package).ok()?;
     if name.canonical != package
         || !matches!(version.as_bytes().first(), Some(b'1'..=b'9'))
@@ -99,9 +108,9 @@ pub fn plugin_capability_tag(package: &str, version: &str) -> Option<String> {
     {
         return None;
     }
-    let slug = name.name.strip_prefix("plugin-")?;
+    let slug = name.name.strip_prefix(namespace)?.strip_prefix('-')?;
     Some(format!(
-        "plugin:{}.{}/v{version}",
+        "{namespace}:{}.{}/v{version}",
         name.scope.replace('-', "_"),
         slug.replace('-', "_")
     ))
@@ -118,6 +127,7 @@ pub fn check_publish_kind_prefix(
         Kind::Persona => "persona-",
         Kind::Role => "role-",
         Kind::Plugin => "plugin-",
+        Kind::Ability => "ability-",
         Kind::Skill => "skill-",
         Kind::Flow => "flow-",
         Kind::MemoryProfile => "memory-",

@@ -750,6 +750,8 @@ struct ProjectsHandler {
     catalog_agent: catalog_agent::CatalogAgent,
     install_review_commit: Arc<tokio::sync::Mutex<()>>,
     #[cfg(test)]
+    install_platform_override: Option<&'static str>,
+    #[cfg(test)]
     install_review_commit_probe: Option<Arc<catalog_install_target::ReviewCommitProbe>>,
     catalog_publish: catalog_publish::Publisher,
     catalog_seeder: catalog_seed::Seeder,
@@ -1261,6 +1263,8 @@ impl ProjectsHandler {
             participant_discovery,
             catalog_agent: catalog_agent::CatalogAgent::default(),
             install_review_commit: Arc::default(),
+            #[cfg(test)]
+            install_platform_override: None,
             #[cfg(test)]
             install_review_commit_probe: None,
             catalog_publish: catalog_publish::Publisher::default(),
@@ -6086,6 +6090,7 @@ mod tests {
                 "ck-catalog-consumer-memory-profile/v1",
                 "ck-catalog-consumer-role/v1",
                 "ck-catalog-consumer-plugin/v1",
+                "ck-catalog-consumer-ability/v1",
             ]
         );
         for (name, kind) in catalog_consumer::CAPABILITIES.iter().zip([
@@ -6095,6 +6100,7 @@ mod tests {
             entorhinal_catalog::Kind::MemoryProfile,
             entorhinal_catalog::Kind::Role,
             entorhinal_catalog::Kind::Plugin,
+            entorhinal_catalog::Kind::Ability,
         ]) {
             assert_eq!(catalog_consumer::parse_kind(name), Some(kind));
         }

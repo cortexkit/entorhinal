@@ -14,6 +14,12 @@ held skill and flow generations. Agent moves carry pinned package bytes through 
 remains unavailable until the vault's signing key is provisioned. Core serves
 flows, and Prefrontal serves personas. Standalone agent memory-profile installs
 are not supported.
+
+The catalog recognizes `skill`, `flow`, `persona`, `memory-profile`, `role`,
+`plugin`, and `ability` packages. An ability lists its Wasm module, its
+`ability.json` manifest, its read and action counts, and the platforms it supports.
+Entorhinal checks the catalog metadata and files but does not parse `ability.json`.
+
 Flow bodies are `{manifest, script | module}`, with exactly one executable file.
 Entorhinal verifies either shape and stays engine-agnostic; the flow consumer's
 check refuses engines it cannot run, before any consent card is shown.
@@ -533,17 +539,27 @@ from the old packages. **Superseded is local bookkeeping,
 never a catalog wire state**; generation reads expose only the contract's
 installed/approved/ready/active/degraded states.
 
-## Computer-wide roles and plugins
+## Computer-wide roles, plugins, and abilities
 
 `ck packages install --computer @scope/plugin-name[@version]` and
 `ck packages remove --computer @scope/plugin-name` change the computer install
-target. The same commands work for roles. Only a Direct caller may issue
-`catalog.install_target_set`. Entorhinal verifies the proposal before asking
+target. The same commands work for roles and abilities. The operation,
+`catalog.install_target_set`, requires an operator-opened `Direct` route.
+Entorhinal verifies the proposal before asking
 for operator presence, releases the store and writer lock while waiting, and
 checks the selection and trust facts again before committing. A new approval
 is required if those facts change. The prompt approves the exact closure once;
 it does not confer a standing publisher grant. There is no agent write or
 trusted-desktop bypass.
+
+Abilities can only be installed on the computer target, not for an Alfonso.
+If the ability does not list this computer's platform (`macos`, `linux`, or
+`windows`), install planning refuses with `platform_unsupported`,
+`detail.field: "body.ability.platforms"`, and `detail.platform` set to the
+computer's platform. This happens before the install review; see the
+[served refusal](../test-vectors/catalog-install-target-v1/platform-unsupported.json).
+Cerebellum consumes abilities through `ck-catalog-consumer-ability/v1`. An
+installed ability is off for each Alfonso until enabled in Cerebellum.
 
 If the checks for newly added packages return card facts, picks, or connection needs, the
 first request returns the [app-install review shape](#installing-from-the-alfonso-app)
@@ -557,9 +573,9 @@ new request key. Invalid selections are refused before the prompt. After
 confirmation, the operation returns the ordinary `{generation, noop, pin_digest}`
 result. See the [served examples](../test-vectors/catalog-install-target-v1/reviews.json).
 
-The shared journal stores the exact role/plugin roots, their install provenance,
-and the exact dependency lock. Dependencies can be other kinds, but are never
-independent shared roots. Each computer verifies the locked identities and
+The shared journal stores the exact role, plugin, and ability roots, their
+install provenance, and the exact dependency lock. Dependencies can be other
+kinds, but are never independent shared roots. Each computer verifies the locked identities and
 archives against its own registry and publisher trust before running consumer
 checks and prefetch. A receiving computer does not inherit approval of a
 third-party publisher: preparation waits with `publisher_trust_required` until

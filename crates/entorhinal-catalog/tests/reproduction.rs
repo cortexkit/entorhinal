@@ -224,7 +224,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "2f1acc7a38209f38787715aeefeced747a5f1e6a6d62b0b81a30032477bfaa31"
+        "e126f81e257fd9bab757ce1c80b695ad20f0fd112b3cc2f73857114108fa0433"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -238,6 +238,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
     assert!(text.contains("62e153a47a37f308fa7d568ef204b637993f1e31"));
     assert!(text.contains("ck-catalog-v1-key-provider-format"));
+    assert!(text.contains("c145ab7fbc75a01fabfedc1d1d08a72fac3b7722"));
+    assert!(text.contains("ck-catalog-v1-ability"));
     assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
     assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
     assert!(text.contains("3afba4a90d2ec2ecf039a7001f7997925b58bbb4"));
@@ -1044,6 +1046,72 @@ fn reproduce_plugin() {
             "plugin:example_tools.linear_issues/v12",
         );
     assert!(record::parse_manifest(text.as_bytes()).is_ok());
+}
+
+#[test]
+fn reproduce_ability() {
+    let file = "ability-package.json";
+    assert_eq!(
+        c::sha256_hex(fs::read(dir().join(file)).unwrap()),
+        "298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95"
+    );
+    let vectors = load(file);
+    let cases = a(&vectors["cases"]);
+    assert_eq!(cases.len(), 21);
+    for case in cases {
+        let name = s(&case["name"]);
+        let text = s(&case["manifest_text"]);
+        let result = record::parse_manifest(text.as_bytes());
+        if name == "ability_capability_version_lowered" {
+            // A standalone manifest can only check the tag's shape. The registry
+            // compares its version against the name's publication history.
+            assert_eq!(case["previous_publish"], "ability_all_platforms");
+            assert_eq!(result.unwrap().kind, c::Kind::Ability);
+            continue;
+        }
+        if let Ok(manifest) = &result {
+            assert_eq!(manifest.kind, c::Kind::Ability, "{name}");
+            if let Some(browse) = case.get("browse_entry_ability") {
+                let ability = &manifest.body["ability"];
+                assert_eq!(
+                    *browse,
+                    json!({"reads":ability["actions"]["reads"],"acts":ability["actions"]["acts"],
+                           "platforms":ability["platforms"]})
+                );
+            }
+            let mut manifest: Value = serde_json::from_str(text).unwrap();
+            // Content belongs to Cerebellum. A catalog publisher checks the bytes
+            // and metadata without interpreting any ability-specific files.
+            let contents: [&[u8]; 3] = [b"wasm bytes", b"opaque manifest", b"guide bytes"];
+            let members: Vec<_> = a(&manifest["files"])
+                .iter()
+                .zip(contents)
+                .map(|(file, bytes)| (s(&file["path"]).to_owned(), bytes))
+                .collect();
+            for (file, (_, bytes)) in manifest["files"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(&members)
+            {
+                file["bytes"] = json!(bytes.len());
+                file["sha256"] = json!(c::sha256_hex(bytes));
+            }
+            let published = manifest.to_string();
+            let members = std::iter::once(Member::regular("ck.json", published.as_bytes()))
+                .chain(
+                    members
+                        .iter()
+                        .map(|(path, bytes)| Member::regular(path, bytes)),
+                )
+                .collect::<Vec<_>>();
+            let archive = archive::write(&members).unwrap();
+            let scope = s(&manifest["name"]).split_once('/').unwrap().0;
+            let checked = c::publish::check(&archive, scope).unwrap();
+            assert_eq!(checked.manifest.kind, c::Kind::Ability, "{name}");
+        }
+        assert_eq!(success(result), case["expect"], "{name}");
+    }
 }
 
 #[test]

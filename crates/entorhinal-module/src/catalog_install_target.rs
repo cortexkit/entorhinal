@@ -105,6 +105,7 @@ pub(super) struct Work {
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
     review_commit: Arc<tokio::sync::Mutex<()>>,
+    platform: &'static str,
 }
 
 type Candidates = BTreeMap<(String, String), (VerifiedPackage, bool)>;
@@ -220,7 +221,7 @@ fn package_pin(candidate: &VerifiedPackage, root: bool) -> Result<CatalogPin, Ha
 fn kind_refusal(name: &str, field: &str) -> HandlerError {
     HandlerError {
         code: "kind_not_allowed".into(),
-        message: "only roles and plugins can be direct computer installs".into(),
+        message: "only roles, plugins, and abilities can be direct computer installs".into(),
         detail: Some(json!({"field":field,"name":name})),
     }
 }
@@ -261,6 +262,7 @@ fn resolve(
     caps: &[String],
     statuses: &[Value],
     locked: Option<&InstallSelection>,
+    platform: &str,
 ) -> Result<Vec<CatalogPin>, HandlerError> {
     if roots.is_empty() {
         return Ok(vec![]);
@@ -268,7 +270,9 @@ fn resolve(
     let mut registry = BTreeMap::<_, Vec<_>>::new();
     for ((name, version), (package, _)) in candidates {
         let manifest = &package.manifest;
-        if roots.contains_key(name) && !matches!(manifest.kind, Kind::Role | Kind::Plugin) {
+        if roots.contains_key(name)
+            && !entorhinal_core::catalog_install_target::is_root_kind(manifest.kind)
+        {
             return Err(kind_refusal(name, "add"));
         }
         let state = match statuses
@@ -313,10 +317,21 @@ fn resolve(
         .picks
         .iter()
         .map(|(name, version)| {
-            package_pin(
-                &candidates[&(name.clone(), version.clone())].0,
-                roots.contains_key(name),
-            )
+            let package = &candidates[&(name.clone(), version.clone())].0;
+            if package.manifest.kind == Kind::Ability
+                && !package.manifest.body["ability"]["platforms"]
+                    .as_array()
+                    .expect("verified ability lists its platforms")
+                    .iter()
+                    .any(|supported| supported.as_str() == Some(platform))
+            {
+                return Err(HandlerError {
+                    code: "platform_unsupported".into(),
+                    message: "this ability does not support the computer's platform".into(),
+                    detail: Some(json!({"field":"body.ability.platforms","platform":platform})),
+                });
+            }
+            package_pin(package, roots.contains_key(name))
         })
         .collect()
 }
@@ -485,11 +500,10 @@ impl Work {
                     .any(|pin| pin.name == add.name && add.version.as_ref() == Some(&pin.version))
             });
         for remove in &change.remove {
-            if old
-                .closure
-                .iter()
-                .any(|pin| pin.name == *remove && !matches!(pin.kind, Kind::Role | Kind::Plugin))
-            {
+            if old.closure.iter().any(|pin| {
+                pin.name == *remove
+                    && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind)
+            }) {
                 return Err(kind_refusal(remove, "remove"));
             }
             roots.remove(remove);
@@ -537,6 +551,7 @@ impl Work {
             &caps,
             &self.statuses(&candidates).await?,
             None,
+            self.platform,
         )?;
         let pins = closure
             .iter()
@@ -722,6 +737,7 @@ impl Work {
             &caps,
             &self.statuses(&candidates).await?,
             Some(&selection),
+            self.platform,
         )? != selection.closure
         {
             return Err(HandlerError::new(
@@ -1017,6 +1033,10 @@ impl ProjectsHandler {
     }
 
     pub(super) fn install_work(&self) -> Work {
+        // Rust uses the catalog's platform names for macOS, Linux, and Windows.
+        let platform = std::env::consts::OS;
+        #[cfg(test)]
+        let platform = self.install_platform_override.unwrap_or(platform);
         Work {
             slot: Arc::downgrade(&self.store),
             sql: self.catalog_sql.clone(),
@@ -1024,6 +1044,7 @@ impl ProjectsHandler {
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),
             review_commit: self.install_review_commit.clone(),
+            platform,
         }
     }
 

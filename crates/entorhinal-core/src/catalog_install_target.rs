@@ -18,6 +18,16 @@ pub const SET_OP: &str = "catalog.install_target_set";
 pub(crate) const V46_CATALOG_INSTALL_REVIEW: &str =
     "ALTER TABLE catalog_install_approval ADD COLUMN card_id TEXT;";
 
+pub(crate) const V47_CATALOG_INSTALL_ABILITY: &str = r#"
+ALTER TABLE catalog_install_pin RENAME TO catalog_install_pin_v46;
+CREATE TABLE catalog_install_pin(
+ name TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('role','plugin','ability')),
+ role TEXT, manifest_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL, publisher_fingerprint TEXT NOT NULL,
+ installed_by TEXT NOT NULL CHECK(installed_by IN ('person','agent_request')), card_id TEXT, set_at_ms INTEGER NOT NULL);
+INSERT INTO catalog_install_pin SELECT * FROM catalog_install_pin_v46;
+DROP TABLE catalog_install_pin_v46;
+"#;
+
 pub(crate) const V41_CATALOG_INSTALL_TARGET: &str = r#"
 CREATE TABLE catalog_install_pin(
  name TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('role','plugin')),
@@ -148,6 +158,19 @@ fn invalid(message: &str) -> rusqlite::Error {
     )))
 }
 
+pub fn is_root_kind(kind: Kind) -> bool {
+    root_kind_name(kind).is_some()
+}
+
+fn root_kind_name(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Role => Some("role"),
+        Kind::Plugin => Some("plugin"),
+        Kind::Ability => Some("ability"),
+        _ => None,
+    }
+}
+
 impl InstallSelection {
     pub fn digest(&self) -> rusqlite::Result<String> {
         validate_pins(
@@ -167,7 +190,7 @@ impl InstallSelection {
             || self.closure.iter().filter(|p| p.root).count() != self.pins.len()
             || self.pins.is_empty() != self.closure.is_empty()
             || self.pins.iter().any(|p| {
-                !matches!(p.kind, Kind::Role | Kind::Plugin)
+                !is_root_kind(p.kind)
                     || p.set_at_ms < 0
                     || p.card_id.as_ref().is_some_and(String::is_empty)
             })
@@ -193,11 +216,8 @@ impl InstallPinSet {
                 params![
                     p.name,
                     p.version,
-                    if p.kind == Kind::Role {
-                        "role"
-                    } else {
-                        "plugin"
-                    },
+                    root_kind_name(p.kind)
+                        .ok_or_else(|| invalid("invalid computer install kind"))?,
                     p.role.map(MemoryRole::as_str),
                     p.manifest_sha256,
                     p.archive_sha256,
