@@ -103,7 +103,7 @@ impl ProjectsHandler {
             };
             let target_pack = match req.name.as_deref() {
                 Some(name) => Some(
-                    self.resolve_project_pack(name, req.version.as_deref())
+                    self.fetch_preview_root(name, req.version.as_deref())
                         .await?,
                 ),
                 None => None,

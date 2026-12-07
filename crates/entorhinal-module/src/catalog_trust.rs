@@ -459,7 +459,7 @@ impl CatalogTrust {
         version: &str,
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
-        let first_party = self.scope == "@cortexkit" && root.is_some();
+        let first_party = self.has_cortexkit_root();
         self.verify_version_with_root(name, version, root.as_deref(), |_| Ok(()))
             .await
             .map_err(|mut e| {
@@ -479,10 +479,16 @@ impl CatalogTrust {
         name: &str,
         version: &str,
         check: impl FnOnce(&record::VerifiedPackage) -> Result<(), CatalogError>,
-    ) -> Result<record::VerifiedPackage, NetworkError> {
+    ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
+        let first_party = self.has_cortexkit_root();
         self.verify_version_with_root(name, version, root.as_deref(), check)
             .await
+            .map(|verified| (verified, first_party))
+    }
+
+    fn has_cortexkit_root(&self) -> bool {
+        self.scope == "@cortexkit" && self.cortexkit_root.is_some()
     }
 
     pub(crate) async fn verify_default_pack(

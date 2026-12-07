@@ -1,4 +1,4 @@
-# Memory pack v1
+# Memory pack v1.4
 
 These are `context.session` requests and replies from the real handler on a
 scratch store. `project-pack-unset` has a project but no recorded pack;
@@ -7,6 +7,18 @@ scratch store. `project-pack-unset` has a project but no recorded pack;
 same local archive plus a blocking registry status. `agent-part-via-persona`
 shows an agent-role dependency pin beside its persona root and a project pack.
 `no-project` is an assistant and has no `project_pack` member.
+
+`project-pack-v1.4-certified` records `@cortexkit/memory-swe` with its exact
+`@cortexkit/memory-base` dependency; both archives are local and both publishers
+are certified. `project-pack-v1.4-third-party` records a third-party project pack
+with an empty resolved closure and an agent memory-profile pin. Both publishers
+give their scope and omit `first_party`. `project-pack-v1.4-unresolved` records
+an older project-pack record with local archive bytes but no recorded closure,
+before the first background fetch pass resolves it on this computer.
+
+The v1.4 publisher object also changes the existing `project-pack-set-missing`,
+`project-pack-set-local`, `project-pack-set-blocked`, and `agent-part-via-persona`
+samples. Other existing samples are byte-identical.
 
 `set-pack-reply` and `clear-pack-reply` are the results of served Direct writes
 with operator confirmation. The four remaining `set-pack-*` samples are
@@ -28,6 +40,7 @@ Regenerate the context, write and preview samples with these commands, then refr
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_records_match_published_files
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_4
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_write_served_samples_and_context
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_preview_served_samples
 ```

@@ -11,6 +11,8 @@ Registered roots use canonical paths (including macOS's `/private/var` spelling)
   agentless/unplaced project, unregistered folder, and a Git worktree.
 - `context-session.json`: live agents with and without a memory-profile pin, then
   the same pin after the registry revokes that version (`status` populated).
+  The pin includes the v1.4 `publisher` scope; this publisher has no held
+  CortexKit certification, so `first_party` is absent.
 - `context-session-populated.json`: a named remote holder during a source-side
   move, with `holder`, `holder_name`, `cut_id`, and `read_at_ms` populated, and
   two catalog generations (`active` and `ready`). A second record shows the

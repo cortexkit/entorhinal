@@ -47,6 +47,11 @@ impl PackIdentity {
                 detail: Some(json!({"name":record.name,"version":record.version})),
             });
         }
+        Self::from_package(package)
+    }
+
+    fn from_package(package: &record::VerifiedPackage) -> Result<Self, RegistryError> {
+        let record = &package.record;
         Ok(Self {
             name: record.name.clone(),
             version: record.version.clone(),
@@ -181,7 +186,7 @@ pub(crate) fn validate_snapshot_row(
     }
 }
 
-fn identity_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<PackIdentity> {
+pub(crate) fn identity_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<PackIdentity> {
     Ok(PackIdentity {
         name: row.get(0)?,
         version: row.get(1)?,
@@ -765,6 +770,9 @@ impl crate::JournalWriter<'_> {
 }
 
 pub mod defaults;
+mod resolution;
+pub use resolution::Dependency;
+pub(crate) use resolution::{read_dependencies, V41_PROJECT_PACK_RESOLUTION};
 
 #[cfg(test)]
 mod tests;

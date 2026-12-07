@@ -264,6 +264,81 @@ pub fn resolve(
     resolve_with_agent_roots(registry, root, caps, pins, [&root.package])
 }
 
+/// Resolve the package-only closure of a project pack. The pack is not an
+/// agent root, and Magic Context checks its own runtime capability needs.
+pub fn resolve_project_pack(
+    registry: &BTreeMap<String, Vec<RegistryVersion>>,
+    root: &Root,
+) -> Result<Resolution, ResolveError> {
+    let capabilities = registry
+        .values()
+        .flatten()
+        .flat_map(|version| version.requires.capabilities.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    resolve_with_agent_roots(registry, root, &capabilities, None, std::iter::empty())
+}
+
+#[cfg(test)]
+#[test]
+fn project_pack_resolver_preserves_package_constraints_without_agent_gates() {
+    fn pack(
+        version: &str,
+        role: MemoryRole,
+        requires: BTreeMap<String, String>,
+    ) -> RegistryVersion {
+        RegistryVersion {
+            version: version.into(),
+            kind: Kind::MemoryProfile,
+            role: Some(role),
+            status: State::Available,
+            requires: crate::record::Requires {
+                capabilities: vec!["memory-example".into()],
+                packages: requires,
+            },
+            refs: vec![],
+        }
+    }
+    let root = Root {
+        package: "@example/memory".into(),
+        range: "=1.0.0".into(),
+    };
+    let base = "@example/base";
+    let mut registry = BTreeMap::from([
+        (
+            root.package.clone(),
+            vec![pack(
+                "1.0.0",
+                MemoryRole::Project,
+                BTreeMap::from([(base.into(), "^1".into())]),
+            )],
+        ),
+        (
+            base.into(),
+            vec![
+                pack("2.0.0", MemoryRole::Base, BTreeMap::new()),
+                pack("1.1.0", MemoryRole::Base, BTreeMap::new()),
+            ],
+        ),
+    ]);
+    assert_eq!(
+        resolve_project_pack(&registry, &root).unwrap().picks,
+        BTreeMap::from([
+            (base.into(), "1.1.0".into()),
+            (root.package.clone(), "1.0.0".into()),
+        ])
+    );
+    registry.get_mut(base).unwrap()[1]
+        .requires
+        .packages
+        .insert(root.package.clone(), "^1".into());
+    assert!(matches!(
+        resolve_project_pack(&registry, &root),
+        Err(ResolveError::DependencyCycle { .. })
+    ));
+}
+
 fn resolve_with_agent_roots<'a>(
     registry: &BTreeMap<String, Vec<RegistryVersion>>,
     root: &Root,
