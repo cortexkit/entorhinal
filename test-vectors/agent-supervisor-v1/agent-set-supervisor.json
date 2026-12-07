@@ -1,0 +1,7 @@
+[
+  {"op":"agent.set_supervisor","request":{"agent_id":"agent_2020202020202020","request_key":"set","supervisor_agent_id":"agent_1010101010101010"},"principal":{"kind":"direct"},"reply":{"result":{"generation":6,"incarnation":"0123456789abcdef","supervisor_agent_id":"agent_1010101010101010"}}},
+  {"op":"agent.set_supervisor","request":{"agent_id":"agent_1010101010101010","request_key":"cycle","supervisor_agent_id":"agent_2020202020202020"},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"code":"supervisor_cycle","detail":null,"message":"supervisor link would create a cycle"}},
+  {"op":"agent.set_supervisor","request":{"agent_id":"agent_1010101010101010","request_key":"invalid","supervisor_agent_id":"agent_3030303030303030"},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"code":"invalid_supervisor","detail":null,"message":"supervisor must be another live workspace head in the same workspace"}},
+  {"op":"agent.dispose","request":{"agent_id":"agent_1010101010101010","request_key":"retire-owner"},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"code":"has_reports","detail":{"reports":["agent_2020202020202020","agent_3030303030303030"]},"message":"agent still has live reports"}},
+  {"op":"agent.set_supervisor","request":{"agent_id":"agent_2020202020202020","request_key":"clear","supervisor_agent_id":null},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"result":{"generation":7,"incarnation":"0123456789abcdef","supervisor_agent_id":null}}}
+]
