@@ -697,6 +697,361 @@ mod hub_move;
 mod residence;
 mod retirement;
 
+async fn catalog_agent_fixture(rig: &IdentityRig) -> String {
+    *rig.a.handler.hub_shared_log.lock().unwrap() = Some(rig.a.log.clone());
+    let agent = AgentOperation::create(44, "Catalog assistant".into());
+    let landed = agent.plan(&rig.a).append().await.unwrap().position.unwrap();
+    within(async {
+        tokio::join!(
+            through(&rig.a.handler, landed),
+            through(&rig.b.handler, landed)
+        );
+    })
+    .await;
+    residence::residence(&rig.a, Arc::default());
+    within(async {
+        while !rig.a.handler.residence().unwrap().ready() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    agent.new_id.unwrap()
+}
+
+#[tokio::test]
+async fn hub_catalog_agent_install_preserves_local_generation() {
+    use entorhinal_core::agent::consent::{
+        Authorization, ConsentCommit, ConsentRequest, RequestIdentity, RequestState,
+    };
+    use entorhinal_core::catalog_agent::{
+        CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan,
+    };
+    use entorhinal_core::catalog_grants::{Operation, PublisherGrant};
+    let Some(rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let agent = catalog_agent_fixture(&rig).await;
+    let store = rig.a.log.sql.test_store();
+    let peer = rig.b.log.sql.test_store();
+    let pin = crate::catalog_agent::tests::removal_fixture_pin(
+        &store,
+        "@example/hub-skill",
+        "1.0.0",
+        true,
+        &[],
+    );
+    let plan_id = "plan:hub-install";
+    store
+        .catalog_create_plan(
+            plan_id,
+            &agent,
+            CatalogTarget::Agent(agent.clone()),
+            "install",
+            CatalogSpec {
+                package: pin.name.clone(),
+                range: "^1.0.0".into(),
+            },
+            100,
+        )
+        .unwrap();
+    store
+        .catalog_save_prepared(
+            plan_id,
+            &agent,
+            &PreparedPlan {
+                packages: vec![PreparedPackage {
+                    pin: pin.clone(),
+                    trust: "trusted".into(),
+                    capabilities: vec![],
+                    has_scripts: false,
+                    root_certified: false,
+                }],
+                moves: json!({}),
+                checks: vec![],
+            },
+        )
+        .unwrap();
+    store
+        .catalog_plan_ready(plan_id, &agent, vec![pin.clone()], 200)
+        .unwrap();
+    store
+        .insert_publisher_grant(
+            &PublisherGrant {
+                id: "hub-grant".into(),
+                publisher_fingerprint: pin.publisher_fingerprint.clone(),
+                operation: Operation::Install,
+                placement_agent_id: agent.clone(),
+                ceiling: vec![],
+                card_ref: None,
+                granted_at_ms: 100,
+                revoked_at_ms: None,
+            },
+            &json!("fixture"),
+        )
+        .unwrap();
+    let target = store.catalog_install_target(plan_id, &agent).unwrap();
+    let commit = ConsentCommit {
+        request: ConsentRequest {
+            identity: RequestIdentity {
+                agent_id: agent.clone(),
+                tool: "catalog_install".into(),
+                request_key: plan_id.into(),
+            },
+            args_digest: "install-args".into(),
+            scope_ref: "scope".into(),
+            scope_epoch: 1,
+            created_at_ms: 700,
+            elicitation_id: None,
+            settlement: None,
+            state: RequestState::Awaiting,
+            outcome: None,
+        },
+        authorization: Authorization::PublisherGrants {
+            ids: vec!["hub-grant".into()],
+        },
+        action: "catalog_install".into(),
+        target: json!({"target":target}),
+        granted: None,
+        now_ms: 700,
+    };
+    let bytes = rig
+        .a
+        .handler
+        .catalog_install_write_wait(
+            plan_id.into(),
+            commit,
+            Instant::now() + Duration::from_secs(8),
+        )
+        .await
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&bytes).unwrap();
+    let id = reply["result"]["generation_id"].as_str().unwrap();
+    let generation = store
+        .catalog_generation(id, &agent)
+        .expect("returned install generation must exist on writer");
+    assert_eq!(generation.closure.as_slice(), std::slice::from_ref(&pin));
+    assert_eq!(generation.installed_by.as_deref(), Some("grant"));
+    within(async {
+        while peer.catalog_pins(&agent).unwrap().as_slice() != std::slice::from_ref(&pin) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(peer.catalog_agent_generations(&agent).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
+    use crate::catalog_agent::tests::{fixture_consumers, removal_fixture_pin};
+    use crate::fake_cingulate::{Effect, FakeCingulate};
+    use crate::tool_provider::tests::tool_result;
+    use entorhinal_core::catalog_agent::{
+        CatalogPin, CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan,
+    };
+
+    let Some(mut rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let agent = catalog_agent_fixture(&rig).await;
+    let store = rig.a.log.sql.test_store();
+    let peer = rig.b.log.sql.test_store();
+    let cingulate = FakeCingulate::new();
+    cingulate.set_now(700);
+    cingulate.script("consent.await", Effect::Answer("approve_always_publisher"));
+    let handler = &mut rig.a.handler;
+    handler.consent_connector = Arc::new(cingulate.clone());
+    handler.catalog_agent.consumers = fixture_consumers(&store);
+    let stamp = serde_json::from_value(json!({
+        "owner":{"kind":"reserved","module_id":"prefrontal"},
+        "ref":format!("head:{agent}"),"scope_epoch":1,"kind":"head",
+        "attributes":{"agent_id":agent},"owner_authorized":true,
+    }))
+    .unwrap();
+    const ROUTE: crate::RouteKey = (141, 1);
+    handler.route_admissions().insert(
+        ROUTE,
+        crate::RouteAdmission::from_bind(
+            Some(subc_protocol::Principal::Reserved {
+                module_id: "prefrontal".into(),
+            }),
+            Some(&stamp),
+        ),
+    );
+
+    let first = removal_fixture_pin(&store, "@example/first-skill", "1.0.0", true, &[]);
+    let second = removal_fixture_pin(&store, "@example/second-skill", "1.0.0", true, &[]);
+    let prepare = |id: &str, package: &CatalogPin, pins: Vec<CatalogPin>| {
+        store
+            .catalog_create_plan(
+                id,
+                &agent,
+                CatalogTarget::Agent(agent.clone()),
+                "install",
+                CatalogSpec {
+                    package: package.name.clone(),
+                    range: "^1.0.0".into(),
+                },
+                100,
+            )
+            .unwrap();
+        store
+            .catalog_save_prepared(
+                id,
+                &agent,
+                &PreparedPlan {
+                    packages: pins
+                        .iter()
+                        .map(|pin| PreparedPackage {
+                            pin: pin.clone(),
+                            trust: "first_contact".into(),
+                            capabilities: vec!["cap/example.read@1".into()],
+                            has_scripts: false,
+                            root_certified: false,
+                        })
+                        .collect(),
+                    moves: json!({}),
+                    checks: vec![],
+                },
+            )
+            .unwrap();
+        store.catalog_plan_ready(id, &agent, pins, 200).unwrap();
+    };
+
+    for (id, pin, pins, authorization) in [
+        (
+            "plan:always-publisher",
+            &first,
+            vec![first.clone()],
+            "agent_request",
+        ),
+        (
+            "plan:subsequent-install",
+            &second,
+            vec![first.clone(), second.clone()],
+            "grant",
+        ),
+    ] {
+        prepare(id, pin, pins.clone());
+        let body = json!({"name":"catalog_install","arguments":{"plan_id":id}}).to_string();
+        let reply = tool_result(handler.handle_served_request(body.as_bytes(), ROUTE).await);
+        let generation = store
+            .catalog_generation(reply["generation_id"].as_str().unwrap(), &agent)
+            .unwrap();
+        assert_eq!(generation.installed_by.as_deref(), Some(authorization));
+        let grants = store.publisher_grants().unwrap();
+        assert_eq!(
+            grants.len(),
+            1,
+            "approve_always_publisher must persist on the writer"
+        );
+        assert_eq!(grants[0].publisher_fingerprint, first.publisher_fingerprint);
+        assert_eq!(grants[0].ceiling, ["cap/example.read@1"]);
+        assert_eq!(
+            cingulate.card_count(),
+            1,
+            "the second install must reuse the first card's grant"
+        );
+        within(async {
+            while peer.catalog_pins(&agent).unwrap() != pins {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(peer.publisher_grants().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn hub_catalog_agent_remove_replicates_pins_and_preserves_local_generation() {
+    use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
+    use crate::catalog_agent::{REMOVE, REMOVE_PREVIEW};
+    use entorhinal_core::catalog_agent::PinWriteRequest;
+    struct Approve;
+    #[async_trait::async_trait]
+    impl OperatorConfirmer for Approve {
+        async fn confirm_operator(
+            &self,
+            summary: &str,
+            _: crate::RouteKey,
+        ) -> Result<(), OperatorConfirmError> {
+            assert_eq!(
+                summary,
+                "Remove @example/hub-skill 1.0.0 from Catalog assistant"
+            );
+            Ok(())
+        }
+    }
+    let Some(mut rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let agent = catalog_agent_fixture(&rig).await;
+    let store = rig.a.log.sql.test_store();
+    let peer = rig.b.log.sql.test_store();
+    const ROUTE: crate::RouteKey = (140, 1);
+    rig.a.handler.operator_confirmer = Arc::new(Approve);
+    rig.a.handler.route_admissions().insert(
+        ROUTE,
+        crate::RouteAdmission::from_bind(Some(subc_protocol::Principal::Direct), None),
+    );
+    let pin = crate::catalog_agent::tests::removal_fixture_pin(
+        &store,
+        "@example/hub-skill",
+        "1.0.0",
+        true,
+        &[],
+    );
+    rig.a
+        .handler
+        .catalog_pins_write_wait(
+            PinWriteRequest {
+                agent_id: agent.clone(),
+                pins: vec![pin.clone()],
+                request_key: None,
+            },
+            ROUTE,
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+    within(async {
+        while peer.catalog_pins(&agent).unwrap().as_slice() != std::slice::from_ref(&pin) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let preview = result(
+        rig.a
+            .handler
+            .handle_served_request(
+                &body(REMOVE_PREVIEW, json!({"agent_id":agent,"package":pin.name})),
+                ROUTE,
+            )
+            .await,
+    );
+    let reply = result(rig.a.handler.handle_served_request(&body(REMOVE,
+        json!({"agent_id":agent,"package":pin.name,"digest":preview["digest"],"request_key":"hub-remove"})), ROUTE).await);
+    let id = reply["generation_id"].as_str().unwrap();
+    let generation = store
+        .catalog_generation(id, &agent)
+        .expect("returned remove generation must exist on writer");
+    assert_eq!(generation.state, "ready");
+    assert!(generation.closure.is_empty());
+    assert_eq!(
+        store
+            .catalog_plan(&generation.plan_id, &agent)
+            .unwrap()
+            .operation,
+        "remove"
+    );
+    within(async {
+        while !peer.catalog_pins(&agent).unwrap().is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(peer.catalog_agent_generations(&agent).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn hub_catalog_install_target_waits_for_both_live_computers() {
     use crate::fleet_record::{self, Header};

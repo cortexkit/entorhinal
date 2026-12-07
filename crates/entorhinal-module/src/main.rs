@@ -877,6 +877,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
+    catalog_agent::REMOVE,
     "remove_root",
     "move_root_to_new_project",
     "attach_derived_parent",
@@ -1890,6 +1891,15 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_agent::REMOVE_PREVIEW {
+            return match self
+                .catalog_agent_remove_preview(request.params, key, received)
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == catalog_member::READ_MEMBER {
             return match self
                 .catalog_read_member(request.params, key, received)
@@ -1942,6 +1952,8 @@ impl ProjectsHandler {
                 .await
         } else if request.method == catalog_seed::SEED {
             self.catalog_seed(request.params, key, received).await
+        } else if request.method == catalog_agent::REMOVE {
+            self.catalog_agent_remove(request, key, received).await
         } else if request.method == catalog_ops::PUBLISHER_TRUST {
             self.catalog_publisher_trust(request.params, key, received)
                 .await
@@ -2905,6 +2917,8 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
+                management_operation(catalog_agent::REMOVE_PREVIEW, ManagementOperationKind::Query, "Preview the exact package drops from an agent and bind them to a digest. Direct only."),
+                management_operation(catalog_agent::REMOVE, ManagementOperationKind::Mutate, "Remove a pinned package and its unused dependencies after Direct operator confirmation."),
                 management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
                 management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved answer and consumer facts for a catalog install consent card; Basal only."),

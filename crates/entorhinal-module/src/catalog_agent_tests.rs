@@ -140,7 +140,7 @@ impl LogTransport for FakeConsumer {
         Ok(serde_json::to_vec(&json!({"result":result})).unwrap())
     }
 }
-struct FakeConsumers {
+pub(crate) struct FakeConsumers {
     consumer: Arc<FakeConsumer>,
     available: AtomicBool,
     ready: AtomicBool,
@@ -149,6 +149,23 @@ struct FakeConsumers {
     extra_capability: Mutex<String>,
     has_role: AtomicBool,
     cingulate_picks: AtomicBool,
+}
+pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
+    Arc::new(FakeConsumers {
+        consumer: Arc::new(FakeConsumer {
+            folder: store.store_folder().to_owned(),
+            check_reply: Mutex::new(json!({"ok":true,"card_section":"Verified skill section"})),
+            ready: AtomicBool::new(true),
+            calls: Mutex::default(),
+        }),
+        available: AtomicBool::new(true),
+        ready: AtomicBool::new(true),
+        capability: Mutex::new(catalog_consumer::SKILL.into()),
+        extra: Mutex::default(),
+        extra_capability: Mutex::new(catalog_consumer::SKILL.into()),
+        has_role: AtomicBool::new(true),
+        cingulate_picks: AtomicBool::new(false),
+    })
 }
 #[async_trait]
 impl ConsumerDiscovery for FakeConsumers {
@@ -275,22 +292,7 @@ impl Fixture {
             trust.clock = clock;
             Ok(trust)
         });
-        let consumer = Arc::new(FakeConsumer {
-            folder: store.store_folder().to_owned(),
-            check_reply: Mutex::new(json!({"ok":true,"card_section":"Verified skill section"})),
-            ready: AtomicBool::new(true),
-            calls: Mutex::default(),
-        });
-        let consumers = Arc::new(FakeConsumers {
-            consumer,
-            available: AtomicBool::new(true),
-            ready: AtomicBool::new(true),
-            capability: Mutex::new(catalog_consumer::SKILL.into()),
-            extra: Mutex::default(),
-            extra_capability: Mutex::new(catalog_consumer::SKILL.into()),
-            has_role: AtomicBool::new(true),
-            cingulate_picks: AtomicBool::new(false),
-        });
+        let consumers = fixture_consumers(&store);
         tools.handler.catalog_agent.consumers = consumers.clone();
         tools.handler.catalog_agent.capabilities = Arc::new(TestCapabilities);
         let cingulate = FakeCingulate::new();
@@ -397,6 +399,289 @@ fn kind_slot_pin(
         publisher_fingerprint: "33".repeat(32),
         root,
         range: root.then(|| "^1.0.0".into()),
+    }
+}
+
+pub(crate) fn removal_fixture_pin(
+    store: &RegistryStore,
+    name: &str,
+    version: &str,
+    root: bool,
+    dependencies: &[&str],
+) -> entorhinal_core::catalog_agent::CatalogPin {
+    let records = vectors("record");
+    let mut manifest: Value = serde_json::from_str(
+        records["packages"]["skill"]["manifest_text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    manifest["name"] = json!(name);
+    manifest["version"] = json!(version);
+    manifest["body"]["scripts"] = json!([]);
+    manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|file| file["path"] == "SKILL.md");
+    manifest["requires"]["packages"] = json!(dependencies
+        .iter()
+        .map(|&name| (name, "^1.0.0"))
+        .collect::<BTreeMap<_, _>>());
+    let blobs = crate::catalog_blob::BlobStore::new(store.store_folder()).unwrap();
+    let archive_bytes = format!("fixture archive for {name} {version}");
+    entorhinal_core::catalog_agent::CatalogPin {
+        manifest_sha256: blobs.publish(manifest.to_string().as_bytes()).unwrap(),
+        archive_sha256: blobs.publish(archive_bytes.as_bytes()).unwrap(),
+        publisher_fingerprint: records["keys"]["trusted"]["fingerprint"]
+            .as_str()
+            .unwrap()
+            .into(),
+        ..kind_slot_pin(name, version, entorhinal_catalog::Kind::Skill, root)
+    }
+}
+
+#[derive(Default)]
+struct RemovalConfirmation {
+    prompts: Mutex<Vec<String>>,
+    change_pins: Option<(
+        RegistryStore,
+        entorhinal_core::catalog_agent::PinWriteRequest,
+    )>,
+    decline: bool,
+}
+
+#[async_trait]
+impl crate::agent_ops::OperatorConfirmer for RemovalConfirmation {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        _: RouteKey,
+    ) -> Result<(), crate::agent_ops::OperatorConfirmError> {
+        self.prompts.lock().unwrap().push(summary.into());
+        if self.decline {
+            return Err(crate::agent_ops::OperatorConfirmError::Declined);
+        }
+        if let Some((store, change)) = &self.change_pins {
+            store
+                .with_principal("direct")
+                .catalog_set_pins(change.clone(), 20)
+                .unwrap();
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn catalog_agent_remove_keeps_exact_retained_pins_and_requires_presence() {
+    use entorhinal_core::catalog_agent::PinWriteRequest;
+    let mut f = Fixture::new().await;
+    let confirmer = Arc::new(RemovalConfirmation::default());
+    f.tools.handler.operator_confirmer = confirmer.clone();
+    let store = f.store();
+    let agent = &f.tools.agents[0];
+    let root_a = "@example/a-skill";
+    let root_b = "@example/b-skill";
+    let shared = "@example/shared-skill";
+    let unused = "@example/unused-skill";
+    let pin =
+        |name, version, root, deps: &[&str]| removal_fixture_pin(&store, name, version, root, deps);
+    let kept = vec![
+        pin(root_b, "1.2.3", true, &[shared]),
+        pin(shared, "1.1.1", false, &[]),
+    ];
+    let mut pins = kept.clone();
+    pins.extend([
+        pin(root_a, "1.0.0", true, &[shared, unused]),
+        pin(unused, "1.4.0", false, &[]),
+    ]);
+    store
+        .with_principal("direct")
+        .catalog_set_pins(
+            PinWriteRequest {
+                agent_id: agent.clone(),
+                pins,
+                request_key: None,
+            },
+            10,
+        )
+        .unwrap();
+    f.grant();
+    let grants = json!(store.publisher_grants().unwrap());
+    let query = |package| json!({"agent_id":agent,"package":package});
+    let forbid = Principal::Reserved {
+        module_id: crate::WRITER_MODULE.into(),
+    };
+    assert_eq!(
+        error_code(f.op(forbid.clone(), REMOVE_PREVIEW, query(root_a)).await),
+        "caller_forbidden"
+    );
+    let required = f.op(Principal::Direct, REMOVE_PREVIEW, query(shared)).await;
+    assert!(
+        matches!(required, subc_client_rs::HandlerOutcome::ErrorWithDetail { code, detail, .. }
+        if code == "package_required" && detail == json!({"required_by":[root_a,root_b]}))
+    );
+    assert_eq!(
+        error_code(
+            f.op(
+                Principal::Direct,
+                REMOVE_PREVIEW,
+                query("@example/absent-skill")
+            )
+            .await
+        ),
+        "package_not_installed"
+    );
+    let preview = result(f.op(Principal::Direct, REMOVE_PREVIEW, query(root_a)).await);
+    assert_eq!(
+        preview["drops"],
+        json!([{"name":root_a,"version":"1.0.0"},{"name":unused,"version":"1.4.0"}])
+    );
+    let request = json!({"agent_id":agent,"package":root_a,"digest":preview["digest"],"request_key":"remove-a"});
+    assert_eq!(
+        error_code(f.op(forbid, REMOVE, request.clone()).await),
+        "caller_forbidden"
+    );
+    assert!(confirmer.prompts.lock().unwrap().is_empty());
+    let decline = Arc::new(RemovalConfirmation {
+        decline: true,
+        ..Default::default()
+    });
+    f.tools.handler.operator_confirmer = decline.clone();
+    let refused = f.op(Principal::Direct, REMOVE, request.clone()).await;
+    assert!(!matches!(
+        refused,
+        subc_client_rs::HandlerOutcome::Response(_)
+    ));
+    assert_eq!(decline.prompts.lock().unwrap().len(), 1);
+    assert_eq!(store.catalog_pins(agent).unwrap().len(), 4);
+    assert!(store.catalog_agent_generations(agent).unwrap().is_empty());
+    f.tools.handler.operator_confirmer = confirmer.clone();
+    let removed = result(f.op(Principal::Direct, REMOVE, request.clone()).await);
+    assert_eq!(
+        result(f.op(Principal::Direct, REMOVE, request).await),
+        removed
+    );
+    let prompts = confirmer.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("@example/unused-skill 1.4.0"));
+    drop(prompts);
+    assert_eq!(store.catalog_pins(agent).unwrap(), kept);
+    assert_eq!(json!(store.publisher_grants().unwrap()), grants);
+    let id = removed["generation_id"].as_str().unwrap();
+    let g = store.catalog_generation(id, agent).unwrap();
+    assert_eq!(g.closure, kept);
+    assert_eq!(g.state, "ready");
+    assert_eq!(g.installed_by.as_deref(), Some("person"));
+    assert_eq!(
+        store.catalog_plan(&g.plan_id, agent).unwrap().operation,
+        "remove"
+    );
+    let calls = f.consumers.consumer.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "catalog_consumer.prefetch");
+    assert_eq!(
+        calls[0].1["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [root_b, shared]
+    );
+}
+
+#[tokio::test]
+async fn catalog_agent_remove_revalidates_under_the_write_lock_after_presence() {
+    use entorhinal_core::catalog_agent::PinWriteRequest;
+    let mut f = Fixture::new().await;
+    let store = f.store();
+    let agent = f.tools.agents[0].clone();
+    let before = removal_fixture_pin(&store, NAME, "1.0.0", true, &[]);
+    let installed = |pin| PinWriteRequest {
+        agent_id: agent.clone(),
+        pins: vec![pin],
+        request_key: None,
+    };
+    store
+        .with_principal("direct")
+        .catalog_set_pins(installed(before), 10)
+        .unwrap();
+    let latest = removal_fixture_pin(&store, NAME, "1.2.0", true, &[]);
+    let change = installed(latest.clone());
+    let confirmer = Arc::new(RemovalConfirmation {
+        change_pins: Some((store.clone(), change)),
+        ..Default::default()
+    });
+    f.tools.handler.operator_confirmer = confirmer.clone();
+    let query = json!({"agent_id":agent,"package":NAME});
+    let preview = result(f.op(Principal::Direct, REMOVE_PREVIEW, query.clone()).await);
+    let mut request = query;
+    request["digest"] = preview["digest"].clone();
+    request["request_key"] = json!("stale-remove");
+    let mut stale_before_prompt = request.clone();
+    stale_before_prompt["digest"] = json!("00".repeat(32));
+    assert_eq!(
+        error_code(f.op(Principal::Direct, REMOVE, stale_before_prompt).await),
+        "operator_approval_stale"
+    );
+    assert!(confirmer.prompts.lock().unwrap().is_empty());
+    assert_eq!(
+        error_code(f.op(Principal::Direct, REMOVE, request).await),
+        "operator_approval_stale"
+    );
+    assert_eq!(confirmer.prompts.lock().unwrap().len(), 1);
+    assert_eq!(store.catalog_pins(&agent).unwrap(), [latest]);
+    assert!(store.catalog_agent_generations(&agent).unwrap().is_empty());
+}
+
+#[test]
+fn catalog_agent_remove_card_lists_drops_without_grants_picks_or_facts() {
+    use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
+    let row = ConsentRequest {
+        identity: RequestIdentity {
+            agent_id: "ag-test".into(),
+            tool: "catalog_install".into(),
+            request_key: "remove-plan".into(),
+        },
+        args_digest: "args".into(),
+        scope_ref: "scope".into(),
+        scope_epoch: 1,
+        created_at_ms: 100,
+        elicitation_id: None,
+        settlement: None,
+        state: RequestState::Awaiting,
+        outcome: None,
+    };
+    let card = crate::consent::render_card(
+        &row,
+        &crate::consent::CardContext {
+            caller_label: "Example Alfonso".into(),
+            target_kind: "catalog_plan".into(),
+            target_label: "remove-plan".into(),
+            target_scope: json!({"operation":"remove","target":{"drops":[
+                {"name":"@example/hello-skill","version":"1.0.0"},
+                {"name":"@example/unused-skill","version":"1.2.3"}
+            ]}}),
+            approves_folder: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        card["title"],
+        "Remove @example/hello-skill 1.0.0 from Example Alfonso"
+    );
+    assert_eq!(card["prompt"], "Remove @example/hello-skill 1.0.0 from Example Alfonso. Also removes unused dependencies: @example/unused-skill 1.2.3");
+    assert_eq!(
+        card["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["approve_once", "deny"]
+    );
+    for field in ["facts", "card_picks", "picks_digest"] {
+        assert!(card.get(field).is_none());
     }
 }
 

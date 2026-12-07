@@ -10,6 +10,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod removal;
+pub(crate) use removal::retain_after_removal;
+
 #[derive(Clone, Debug)]
 pub enum CatalogSubject {
     Install(CatalogSpec),

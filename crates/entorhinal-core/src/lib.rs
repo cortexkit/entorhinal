@@ -2333,24 +2333,32 @@ mod tests {
     }
 
     #[test]
-    fn catalog_install_target_upgrades_v40_and_preserves_agent_generation() {
+    fn catalog_install_target_upgrades_v40_and_preserves_agent_plans() {
         use crate::catalog_agent::{tests, CatalogSpec, CatalogTarget};
         let scratch = TestStore::new("catalog-install-target-upgrade");
         let descriptor = legacy_descriptor(&scratch, "before-computer-pins.db");
         let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..40]).unwrap();
         let agent = tests::agent(&old);
-        old.catalog_create_plan(
-            "agent-plan",
-            &agent,
-            CatalogTarget::Agent(agent.clone()),
-            "install",
-            CatalogSpec {
-                package: "@example/skill-test".into(),
-                range: "*".into(),
-            },
-            100,
-        )
-        .unwrap();
+        let prior_plan = old
+            .catalog_create_plan(
+                "agent-plan",
+                &agent,
+                CatalogTarget::Agent(agent.clone()),
+                "install",
+                CatalogSpec {
+                    package: "@example/skill-test".into(),
+                    range: "*".into(),
+                },
+                100,
+            )
+            .unwrap();
+        let prior_detail = crate::catalog_agent::PreparedPlan {
+            packages: vec![],
+            moves: serde_json::json!({"fixture":true}),
+            checks: vec![],
+        };
+        old.catalog_save_prepared("agent-plan", &agent, &prior_detail)
+            .unwrap();
         old.db.with_conn_fenced(|tx| {
             tx.execute("INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,installed_by,card_id)
                 VALUES('agent-generation',?1,'agent-plan','active','[]','old',100,110,'agent_request','old-card')", [&agent])?;
@@ -2359,6 +2367,31 @@ mod tests {
         let prior = old.catalog_generation("agent-generation", &agent).unwrap();
         drop(old);
         let upgraded = RegistryStore::open(&descriptor).unwrap();
+        assert_eq!(
+            upgraded.catalog_plan("agent-plan", &agent).unwrap(),
+            prior_plan
+        );
+        assert_eq!(
+            upgraded.catalog_prepared("agent-plan", &agent).unwrap(),
+            prior_detail
+        );
+        assert_eq!(
+            upgraded
+                .catalog_create_plan(
+                    "remove-plan",
+                    &agent,
+                    CatalogTarget::Agent(agent.clone()),
+                    "remove",
+                    CatalogSpec {
+                        package: "@example/skill-test".into(),
+                        range: "*".into()
+                    },
+                    200,
+                )
+                .unwrap()
+                .operation,
+            "remove"
+        );
         assert_eq!(
             upgraded
                 .catalog_generation("agent-generation", &agent)

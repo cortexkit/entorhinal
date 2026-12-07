@@ -49,6 +49,10 @@ pub struct ConsumerCheck {
 
 mod card_picks;
 pub use card_picks::CardPicks;
+mod generation_write;
+pub use generation_write::CatalogGenerationWrite;
+mod removal;
+pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedPlan {
@@ -740,6 +744,9 @@ impl RegistryStore {
     ) -> Result<Value, CatalogWriteError> {
         self.catalog_transaction(|tx| {
             let plan = installable(tx, id, caller)?;
+            if plan.operation == "remove" {
+                return Err(CatalogWriteError::Refused("operation_not_yet_supported"));
+            }
             Ok(json!({"plan_id":id,"base_pin_digest":plan.base_pin_digest,"prepared":prepared(tx,id).map_err(store_error)?}))
         })
     }
@@ -850,7 +857,7 @@ impl RegistryStore {
         spec: CatalogSpec,
         now: i64,
     ) -> Result<CatalogPlan, CatalogWriteError> {
-        if !matches!(operation, "install" | "upgrade") {
+        if !matches!(operation, "install" | "upgrade" | "remove") {
             return Err(CatalogWriteError::Refused("operation_not_yet_supported"));
         }
         let CatalogTarget::Agent(agent) = target else {
@@ -1108,6 +1115,12 @@ impl JournalWriter<'_> {
                 .map_err(store_error)
                 .map_err(registry_error)?;
             owner(&candidate.agent_id, caller).map_err(registry_error)?;
+            if candidate.operation == "remove" {
+                return Err(crate::mutations::domain(
+                    "operation_not_yet_supported",
+                    "removal requires Direct operator approval",
+                ));
+            }
             live(tx, caller).map_err(registry_error)?;
             if candidate.state == "ready" {
                 let mut proposed = candidate.closure.clone().unwrap_or_default();
@@ -1221,23 +1234,7 @@ impl JournalWriter<'_> {
                     "checked closure changed",
                 ));
             }
-            let generation_id = format!("generation:{plan_id}");
-            let facts = publisher_facts(&pins, Some(&detail));
-            tx.execute(
-                "INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts,installed_by,card_id) VALUES(?1,?2,?3,'approved',?4,?5,?6,NULL,NULL,?7,?8,?9)",
-                params![
-                    generation_id,
-                    caller,
-                    plan_id,
-                    serde_json::to_string(&pins).unwrap(),
-                    pin_digest(&pins)?,
-                    now,
-                    serde_json::to_string(&facts).unwrap(),
-                    installed_by,
-                    card_id,
-                ],
-            )?;
-            if always {
+            let publisher_approval = always.then(|| {
                 let mut ceilings = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
                 for p in &detail.packages {
                     ceilings
@@ -1245,31 +1242,31 @@ impl JournalWriter<'_> {
                         .or_default()
                         .extend(p.capabilities.clone());
                 }
-                for (fingerprint, ceiling) in ceilings {
-                    let grant = crate::catalog_grants::PublisherGrant {
+                generation_write::PublisherApproval {
+                    authorization: commit.authorization.clone(),
+                    grants: ceilings.into_iter().map(|(fingerprint, ceiling)| crate::catalog_grants::PublisherGrant {
                         id: format!("publisher:{plan_id}:{fingerprint}"),
                         publisher_fingerprint: fingerprint,
                         operation: crate::catalog_grants::Operation::Install,
                         placement_agent_id: caller.clone(),
                         ceiling: ceiling.into_iter().collect(),
-                        card_ref: commit.request.elicitation_id.clone().or_else(|| {
-                            match &commit.authorization {
-                                crate::agent::consent::Authorization::Card { id, .. } => {
-                                    Some(id.clone())
-                                }
-                                _ => None,
-                            }
-                        }),
+                        card_ref: commit.request.elicitation_id.clone().or_else(|| card_id.cloned()),
                         granted_at_ms: now,
                         revoked_at_ms: None,
-                    };
-                    crate::catalog_grants::put_grant(
-                        tx,
-                        &grant,
-                        &json!({"requesting_agent_id":caller,"authorization":commit.authorization}),
-                    )?;
+                    }).collect(),
                 }
-            }
+            });
+            let generation_id = CatalogGenerationWrite {
+                plan_id: plan_id.into(),
+                agent_id: caller.clone(),
+                facts: publisher_facts(&pins, Some(&detail)),
+                pins: pins.clone(),
+                installed_by: installed_by.into(),
+                card_id: card_id.cloned(),
+                fast_lane: CatalogGenerationWrite::fast_lane(&detail),
+                removal_plan: None,
+                publisher_approval,
+            }.commit(tx, now)?;
             let mut action = write_pins(
                 tx,
                 &PinWriteRequest {
@@ -1280,11 +1277,6 @@ impl JournalWriter<'_> {
                 now,
                 self.principal,
             )?;
-            for package in &detail.packages {
-                if package.pin.kind == Kind::Flow && !package.capabilities.is_empty() {
-                    tx.execute("INSERT OR IGNORE INTO catalog_fast_lane(name,version,entered_at_ms) VALUES(?1,?2,?3)", params![package.pin.name,package.pin.version,now])?;
-                }
-            }
             action.value = json!({"generation_id":generation_id});
             Ok(action)
         })

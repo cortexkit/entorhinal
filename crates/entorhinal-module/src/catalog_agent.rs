@@ -1,12 +1,14 @@
-//! Package verification and consumer checks build a persistent plan after
-//! catalog_prepare returns. Consent and shared pin writes run only inside the
-//! subsequent inbound catalog_install call.
+//! Agent installs prepare a persistent plan before requesting consent in
+//! `catalog_install`. Direct operator removals preview exact pin drops before
+//! asking the operator to confirm in person. Both commit through the shared
+//! catalog pin writer.
 use crate::catalog_blob::CatalogError;
 use crate::catalog_consumer::{self, ConsumerDiscovery};
 use crate::catalog_sql;
 use crate::catalog_trust::CatalogTrust;
 use crate::{
-    encode_result, tool_provider::encode_tool_reply, HandlerError, ProjectsHandler, RouteAdmission,
+    encode_result, tool_provider::encode_tool_reply, HandlerError, Principal, ProjectsHandler,
+    RouteAdmission, RouteKey,
 };
 use entorhinal_catalog::{names, record::VerifiedPackage};
 use entorhinal_core::catalog_agent::{CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan};
@@ -24,6 +26,47 @@ pub(crate) type TrustFactory =
     dyn Fn(RegistryStore, &str) -> Result<CatalogTrust, CatalogError> + Send + Sync;
 pub const AGENT_GENERATION: &str = "catalog.agent_generation";
 pub const ACK_ACTIVATION: &str = "catalog.ack_activation";
+pub const REMOVE_PREVIEW: &str = "catalog.agent_remove_preview";
+pub const REMOVE: &str = "catalog.agent_remove";
+
+pub(super) fn admit_remove(admission: &RouteAdmission) -> Result<(), HandlerError> {
+    if matches!(admission.principal, Some(Principal::Direct))
+        && admission.scope.is_none()
+        && admission.flow_id.is_none()
+    {
+        Ok(())
+    } else {
+        Err(HandlerError::new(
+            "caller_forbidden",
+            "agent package removal requires a Direct operator",
+        ))
+    }
+}
+
+pub(super) fn check_remove_residence(
+    store: &RegistryStore,
+    residence: Option<&Arc<crate::hub_residence::Residence>>,
+    agent: &str,
+) -> Result<(), HandlerError> {
+    if let Some(residence) = residence {
+        let location = residence.with_context(|context| store.hub_agent_where(agent, context))?;
+        if location.archive_id.is_some() {
+            return Err(HandlerError::new("agent_archived", "the agent is archived"));
+        }
+        if location.known
+            && !location.stale
+            && location.status == "held_elsewhere"
+            && location.holder.is_some()
+            && location.epoch >= 1
+        {
+            return Err(HandlerError::new(
+                "held_elsewhere",
+                "remove packages on the agent's holding computer",
+            ));
+        }
+    }
+    Ok(())
+}
 pub trait LocalCapabilities: Send + Sync {
     fn tokens(&self, catalog: &subc_client_rs::CatalogList) -> Vec<String>;
 }
@@ -208,7 +251,7 @@ impl CatalogAgent {
 
 #[cfg(test)]
 #[path = "catalog_agent_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 pub(super) fn generation_reply(
     generation: &entorhinal_core::catalog_agent::CatalogGeneration,
 ) -> Value {
@@ -587,6 +630,65 @@ pub(super) async fn refresh(trust: &mut CatalogTrust) -> Result<(), HandlerError
 }
 
 impl ProjectsHandler {
+    #[inline(never)]
+    pub(super) fn catalog_agent_remove_preview(
+        &self,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<u8>, HandlerError>> {
+        Box::pin(async move {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Preview {
+                agent_id: String,
+                package: String,
+            }
+            admit_remove(&self.admission_for(key))?;
+            let args: Preview = serde_json::from_value(params).map_err(crate::invalid_params)?;
+            let store = self.with_store(|s| Ok(s.clone()))?;
+            let residence = self.residence();
+            catalog_sql::until(
+                received + super::catalog_ops::READ_BOUND,
+                REMOVE_PREVIEW,
+                move || {
+                    check_remove_residence(&store, residence.as_ref(), &args.agent_id)?;
+                    encode_result(store.catalog_remove_preview(&args.agent_id, &args.package)?)
+                },
+            )
+            .await
+        })
+    }
+
+    #[inline(never)]
+    pub(super) fn catalog_agent_remove(
+        &self,
+        request: super::WireRequest,
+        key: RouteKey,
+        received: Instant,
+    ) -> futures_util::future::BoxFuture<'_, Result<Vec<u8>, HandlerError>> {
+        Box::pin(async move {
+            let caller = request.params["agent_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            let reply = self.write_wait(request, key, received).await?;
+            let envelope: Value = serde_json::from_slice(&reply).map_err(crate::invalid_params)?;
+            let generation_id = envelope["result"]["generation_id"]
+                .as_str()
+                .ok_or_else(|| HandlerError::new("invalid_reply", "missing generation id"))?;
+            let store = self.with_store(|s| Ok(s.clone()))?;
+            self.prefetch_catalog(
+                &store,
+                &caller,
+                generation_id,
+                Instant::now() + super::catalog_ops::READ_BOUND,
+            )
+            .await?;
+            Ok(reply)
+        })
+    }
+
     pub(super) fn admit_catalog_activation(
         &self,
         key: crate::RouteKey,

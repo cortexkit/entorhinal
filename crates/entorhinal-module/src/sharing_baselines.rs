@@ -756,6 +756,14 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     );
     add_v38_session_and_seed_schema(&mut expected_schema);
     add_catalog_install_card_index(&mut expected_schema);
+    let plan = expected_schema
+        .iter_mut()
+        .find(|item| item[1] == "catalog_plan")
+        .unwrap();
+    plan[3] = json!(plan[3]
+        .as_str()
+        .unwrap()
+        .replace("'install','upgrade'", "'install','upgrade','remove'"));
     let mut install_objects = Vec::new();
     after_schema.retain(|item| {
         let install = item[1].as_str().unwrap().starts_with("catalog_install_")

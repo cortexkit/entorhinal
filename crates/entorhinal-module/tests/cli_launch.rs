@@ -113,6 +113,10 @@ fn cli_help_walks_every_verb_and_subverb_without_a_daemon() {
                         "{face} {args:?}: expected synopsis for {synopsis:?}, got {stdout:?}"
                     );
                     assert!(stdout.contains("\n\n"), "{face} {args:?}: no description");
+                    if face == "packages" && name == "remove" && path.len() == 1 {
+                        assert!(first_line.contains("<agent> <@scope/name>"));
+                        assert!(first_line.contains("--computer <name>"));
+                    }
                     assert!(
                         stdout.contains("--subc"),
                         "{face} {args:?}: no connection option"
