@@ -375,6 +375,39 @@ pub(crate) fn replay_pin(tx: &Transaction<'_>, value: Value) -> rusqlite::Result
     entry.restore(tx)
 }
 impl RegistryStore {
+    /// An archive may be inspected before any pin exists, but an existing
+    /// identity must not disagree with the digest of its embedded manifest.
+    pub fn catalog_manifest_mismatch(
+        &self,
+        archive: &str,
+        manifest: &str,
+    ) -> Result<bool, RegistryError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM catalog_pin WHERE archive_sha256=?1 AND manifest_sha256<>?2
+                    UNION ALL SELECT 1 FROM catalog_install_pin WHERE archive_sha256=?1 AND manifest_sha256<>?2
+                    UNION ALL SELECT 1 FROM catalog_install_lock
+                        WHERE json_extract(pin,'$.archive_sha256')=?1 AND json_extract(pin,'$.manifest_sha256')<>?2
+                    UNION ALL SELECT 1 FROM catalog_prepared, json_each(detail,'$.packages') AS p
+                        WHERE json_extract(p.value,'$.archive_sha256')=?1 AND json_extract(p.value,'$.manifest_sha256')<>?2
+                    UNION ALL SELECT 1 FROM project_pack WHERE archive_sha256=?1 AND manifest_sha256<>?2
+                    UNION ALL SELECT 1 FROM project_pack AS p JOIN project_pack_resolution AS r
+                        ON json_extract(r.pack_identity,'$.name')=p.name
+                        AND json_extract(r.pack_identity,'$.version')=p.version
+                        AND json_extract(r.pack_identity,'$.archive_sha256')=p.archive_sha256
+                        AND json_extract(r.pack_identity,'$.manifest_sha256')=p.manifest_sha256
+                        AND json_extract(r.pack_identity,'$.publisher_fingerprint')=p.publisher_fingerprint,
+                        json_each(r.dependencies) AS d
+                        WHERE json_extract(d.value,'$.identity.archive_sha256')=?1
+                        AND json_extract(d.value,'$.identity.manifest_sha256')<>?2
+                )",
+                params![archive, manifest],
+                |row| row.get(0),
+            )
+        })
+    }
+
     /// Tombstones forbid serving either object unless another version bound to
     /// the same digest is still usable. Include prepared closures so consumers
     /// can read verified bytes before the install commits its pins.

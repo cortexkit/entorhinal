@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     fake_daemon::{DaemonSnapshot, FakeDaemon},
+    log_client::{LogTransport, TransportError},
     tests::{flow_stamp, reserved, scratch_descriptor},
     RouteAdmission,
 };
@@ -308,18 +309,25 @@ async fn read_blob_requires_daemon_consumer_capability() {
 const GUIDE_PATH: &str = "guides/brief.md";
 const GUIDE: &[u8] = b"Read me.\n";
 
-fn member_consumer() -> Fixture {
+fn member_consumer_for(capability: &str) -> (Fixture, DaemonSnapshot) {
     let mut f = Fixture::new(Ok(()));
     f.bind(Some(reserved("plexus")), false);
-    f.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(
+    let daemon = DaemonSnapshot::new(
         1,
-        vec![],
+        vec![
+            json!({"module_id":"plexus","enabled":true,"state":"running","live":true,"health":"ok"}),
+        ],
         vec![
             json!({"module_id":"plexus","ready":true,"roles":[],"control_ops":[],
-            "capabilities":{"provides":["ck-catalog-consumer-plugin/v1"],"requires":[]}}),
+            "capabilities":{"provides":[capability],"requires":[]}}),
         ],
-    )));
-    f
+    );
+    f.handler.participant_discovery = Arc::new(FakeDaemon::new(daemon.clone()));
+    (f, daemon)
+}
+
+fn member_consumer() -> Fixture {
+    member_consumer_for(crate::catalog_consumer::PLUGIN).0
 }
 
 fn member_archive(bytes: &[u8]) -> Vec<u8> {
@@ -342,7 +350,7 @@ fn member_archive(bytes: &[u8]) -> Vec<u8> {
 
 #[tokio::test]
 async fn catalog_member_v1_records_match_published_files() {
-    use crate::{catalog_member::READ_MEMBER, served_vectors};
+    use crate::served_vectors;
     let f = member_consumer();
     let archive = member_archive(GUIDE);
     entorhinal_catalog::publish::check(&archive, "@example").unwrap();
@@ -361,11 +369,6 @@ async fn catalog_member_v1_records_match_published_files() {
             json!({"result":{"bytes":"bWU=","offset":5,"total":9}}),
         ),
         (
-            "member_not_found",
-            json!({"archive_sha256":digest,"path":"ck.json"}),
-            json!({"code":"member_not_found","detail":{"field":"path"}}),
-        ),
-        (
             "catalog_consumer_required",
             json!({"archive_sha256":digest,"path":GUIDE_PATH}),
             json!({"code":"catalog_consumer_required","detail":null}),
@@ -374,28 +377,194 @@ async fn catalog_member_v1_records_match_published_files() {
         if case == "catalog_consumer_required" {
             f.bind(Some(Principal::Direct), false);
         }
-        let request = json!({"method":READ_MEMBER,"params":params}).to_string();
-        let outcome = f
-            .handler
-            .handle_served_request(request.as_bytes(), ROUTE)
-            .await;
-        let (kind, reply) = match outcome {
-            HandlerOutcome::Response(bytes) => ("response", String::from_utf8(bytes).unwrap()),
-            other => ("error", served_vectors::refusal(other).to_string()),
-        };
-        let decoded: Value = serde_json::from_str(&reply).unwrap();
+        let (record, decoded) = member_record(&f, case, params).await;
         for (key, value) in expected.as_object().unwrap() {
             assert_eq!(decoded[key], *value, "{case}: {key}");
         }
-        records.push(format!(
-            "  {{\"case\":{},\"request_bytes\":{},\"outcome\":{},\"reply_bytes\":{}}}",
-            json!(case),
-            json!(request),
-            json!(kind),
-            json!(reply)
-        ));
+        records.push(record);
     }
+    // Keep the historical refusal in the published file. The live handler now
+    // serves ck.json; the new manifest vectors exercise that behavior instead.
+    let legacy = include_str!("../../../test-vectors/catalog-member-v1/records.json")
+        .lines()
+        .find(|line| line.starts_with("  {\"case\":\"member_not_found\","))
+        .unwrap()
+        .trim_end_matches(',');
+    records.insert(2, legacy.into());
     served_vectors::published_file("catalog-member-v1", "records.json", records);
+}
+
+async fn member_record(f: &Fixture, case: &str, params: Value) -> (String, Value) {
+    let request = json!({"method":crate::catalog_member::READ_MEMBER,"params":params}).to_string();
+    let outcome = f
+        .handler
+        .handle_served_request(request.as_bytes(), ROUTE)
+        .await;
+    let (kind, reply) = match outcome {
+        HandlerOutcome::Response(bytes) => ("response", String::from_utf8(bytes).unwrap()),
+        other => ("error", crate::served_vectors::refusal(other).to_string()),
+    };
+    let decoded = serde_json::from_str(&reply).unwrap();
+    let record = format!(
+        "  {{\"case\":{},\"request_bytes\":{},\"outcome\":{},\"reply_bytes\":{}}}",
+        json!(case),
+        json!(request),
+        json!(kind),
+        json!(reply)
+    );
+    (record, decoded)
+}
+
+struct ManifestCheck {
+    fixture: Fixture,
+    record: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl LogTransport for ManifestCheck {
+    async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+        use base64::Engine;
+        assert_eq!(method, "catalog_consumer.check");
+        let package = &params["packages"][0];
+        let (record, reply) = member_record(
+            &self.fixture,
+            "manifest_during_check",
+            json!({
+                "archive_sha256":package["archive_sha256"],"path":"ck.json",
+            }),
+        )
+        .await;
+        let reply = reply
+            .get("result")
+            .unwrap_or_else(|| panic!("expected ck.json, got {reply}"));
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(reply["bytes"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            entorhinal_catalog::sha256_hex(&bytes),
+            package["manifest_sha256"]
+        );
+        assert_eq!(reply["total"], bytes.len());
+        assert_eq!(reply["offset"], 0);
+        self.record.lock().unwrap().replace(record);
+        Ok(br#"{"result":{"ok":true,"card_section":"Manifest verified."}}"#.to_vec())
+    }
+}
+
+struct ManifestCheckDiscovery(DaemonSnapshot, Arc<ManifestCheck>);
+
+#[async_trait]
+impl crate::catalog_consumer::ConsumerDiscovery for ManifestCheckDiscovery {
+    async fn supervisor_list(
+        &self,
+    ) -> Result<subc_client_rs::SupervisorListResponse, TransportError> {
+        Ok(self.0.supervisor.clone())
+    }
+
+    async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
+        Ok(self.0.catalog.clone())
+    }
+
+    async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
+        assert_eq!(module, "plexus");
+        Ok(self.1.clone())
+    }
+}
+
+#[tokio::test]
+async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch() {
+    use crate::{catalog_consumer, catalog_member::READ_MEMBER, served_vectors::published_file};
+    use entorhinal_catalog::{archive, publish, sha256_hex, Kind};
+    use entorhinal_core::catalog_agent::{CatalogPin, PreparedPackage, PreparedPlan};
+    let (fixture, daemon) = member_consumer_for(catalog_consumer::SKILL);
+    let archive = member_archive(GUIDE);
+    publish::check(&archive, "@example").unwrap();
+    let manifest = archive::read(&archive).unwrap()["ck.json"];
+    let archive_sha256 = BlobStore::new(&fixture.root)
+        .unwrap()
+        .publish(&archive)
+        .unwrap();
+    let package = PreparedPackage {
+        pin: CatalogPin {
+            name: "@example/brief".into(),
+            version: "1.0.0".into(),
+            kind: Kind::Skill,
+            role: None,
+            manifest_sha256: sha256_hex(manifest),
+            archive_sha256,
+            publisher_fingerprint: "c".repeat(64),
+            root: true,
+            range: Some("*".into()),
+        },
+        trust: "trusted".into(),
+        capabilities: vec![],
+        has_scripts: false,
+        root_certified: false,
+    };
+    let route = Arc::new(ManifestCheck {
+        fixture,
+        record: Mutex::new(None),
+    });
+    let discovery = ManifestCheckDiscovery(daemon, route.clone());
+    let params = json!({"archive_sha256":package.pin.archive_sha256,"path":"ck.json"});
+    let db = rusqlite::Connection::open(route.fixture.root.join("store.db")).unwrap();
+    for table in [
+        "catalog_pin",
+        "catalog_install_pin",
+        "catalog_prepared",
+        "project_pack",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    let packages = std::slice::from_ref(&package);
+    let consumers = catalog_consumer::discover(&discovery, packages)
+        .await
+        .unwrap();
+    let checks = catalog_consumer::check(&consumers, "first-plan", None, packages)
+        .await
+        .unwrap();
+    published_file(
+        "catalog-member-v1",
+        "manifest-check.json",
+        vec![route.record.lock().unwrap().take().unwrap()],
+    );
+
+    db.execute("INSERT INTO catalog_plan(plan_id,agent_id,operation,spec,state,base_pin_digest,created_at_ms)
+        VALUES('prepared','test','install','{}','pending','',0)", []).unwrap();
+    let mut detail = PreparedPlan {
+        packages: vec![package],
+        moves: Value::Null,
+        checks,
+    };
+    db.execute(
+        "INSERT INTO catalog_prepared VALUES('prepared',?1)",
+        [serde_json::to_string(&detail).unwrap()],
+    )
+    .unwrap();
+    let slice = result(route.fixture.call(READ_MEMBER, json!({"archive_sha256":params["archive_sha256"],"path":"ck.json","offset":1,"length":4})).await);
+    use base64::Engine;
+    assert_eq!(
+        slice["bytes"],
+        base64::engine::general_purpose::STANDARD.encode(&manifest[1..5])
+    );
+    assert_eq!(slice["total"], manifest.len());
+
+    // Keep the archive and its digest valid, but record a different manifest digest.
+    detail.packages[0].pin.manifest_sha256 = "f".repeat(64);
+    db.execute(
+        "UPDATE catalog_prepared SET detail=?1 WHERE plan_id='prepared'",
+        [serde_json::to_string(&detail).unwrap()],
+    )
+    .unwrap();
+    let (record, reply) = member_record(&route.fixture, "manifest_digest_mismatch", params).await;
+    assert_eq!(reply["code"], "blob_corrupt");
+    published_file("catalog-member-v1", "manifest-mismatch.json", vec![record]);
+    assert_eq!(code(route.fixture.call(READ_MEMBER, json!({"archive_sha256":detail.packages[0].pin.archive_sha256,"path":"not-in-inventory"})).await), "member_not_found");
 }
 
 #[tokio::test]

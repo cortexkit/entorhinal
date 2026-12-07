@@ -844,6 +844,9 @@ mod tests {
                     // so it can resume installing default project memory packs.
                     "pack_seed_attempt",
                     "pack_seed_progress",
+                    // This computer's verified project pack dependencies and publisher evidence.
+                    "project_pack_resolution",
+                    "project_pack_certification",
                     "catalog_status",
                     // When this machine last confirmed a version's status, and
                     // which pinned flows it polls every ten minutes.

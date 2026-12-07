@@ -356,12 +356,12 @@ impl Worker {
                     .get(pack)
                     .is_none_or(|&(_, due)| due <= Instant::now())
             };
-            let result = crate::catalog_sql::run(self.sql.tracked(move || {
-                let packs = store.project_packs()?;
-                Ok::<_, crate::HandlerError>((packs, store.store_folder().to_owned()))
-            }))
+            let result = crate::catalog_sql::run(
+                self.sql
+                    .tracked(move || Ok::<_, crate::HandlerError>(store.project_packs()?)),
+            )
             .await;
-            let (packs, folder) = match result {
+            let packs = match result {
                 Ok(value) => value,
                 Err(error) => {
                     tracing::warn!(code = error.code, "project pack discovery failed");
@@ -378,15 +378,14 @@ impl Worker {
             retry.retain(|pack, _| packs.contains(pack));
             for pack in due {
                 let held = pack.clone();
-                let folder = folder.clone();
-                let result = match crate::catalog_sql::run(
-                    self.sql
-                        .tracked(move || Ok::<_, crate::HandlerError>(held.is_local(&folder))),
-                )
+                let Some(db) = self.store() else { break };
+                let result = match crate::catalog_sql::run(self.sql.tracked(move || {
+                    Ok::<_, crate::HandlerError>(db.project_pack_needs_fetch(&held)?)
+                }))
                 .await
                 {
-                    Ok(true) => Ok(()),
-                    Ok(false) => {
+                    Ok(false) => Ok(()),
+                    Ok(true) => {
                         crate::project_pack::fetch_recorded(
                             self.store.clone(),
                             &self.sources,

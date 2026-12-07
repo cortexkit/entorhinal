@@ -195,7 +195,10 @@ async fn project_pack_write_served_samples_and_context() {
     let read = f
         .success(READER, GET, json!({"project_id":"served-project"}))
         .await;
-    assert_eq!(session["project_pack"], read);
+    let mut expected = read.clone();
+    expected["pack"]["publisher"] = json!({"scope":"@example"});
+    expected["dependencies"] = json!([]);
+    assert_eq!(session["project_pack"], expected);
     assert_eq!(read["local"], true);
     assert_eq!(read["pack"], pack);
     assert!(store.verify().unwrap().ok);
@@ -373,7 +376,7 @@ async fn project_pack_remote_record_triggers_archive_fetch() {
             let session = f
                 .success(READER, "context.session", json!({"agent_id":HEAD}))
                 .await;
-            if session["project_pack"]["local"] == true {
+            if session["project_pack"]["dependencies"] == json!([]) {
                 break session;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -386,6 +389,8 @@ async fn project_pack_remote_record_triggers_archive_fetch() {
         result.expect("remote apply must wake the archive fetch before the next status poll");
     assert_eq!(missing["project_pack"]["state"], "set");
     assert_eq!(missing["project_pack"]["local"], false);
+    let mut pack = pack;
+    pack["publisher"] = json!({"scope":"@example"});
     assert_eq!(local["project_pack"]["pack"], pack);
     assert_eq!(local["project_pack"]["local"], true);
 }

@@ -104,6 +104,54 @@ fn verify_rebuild(store: &RegistryStore) {
 }
 
 #[test]
+fn project_pack_resolution_migration_upgrades_v41_and_preserves_legacy_shared_images() {
+    use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
+    let f = Fixture::new("pack-resolution-migration");
+    let folder = f.dir("legacy");
+    let descriptor = StorageDescriptor {
+        module_id: "entorhinal".into(),
+        storage_namespace: "pack-resolution-migration".into(),
+        isolation: Isolation::Module,
+        backend: StorageBackend::Sqlite {
+            path: format!("{folder}/store.db"),
+        },
+    };
+    let prior = &crate::MIGRATIONS[..41];
+    assert_eq!(prior.last().unwrap().version, 41);
+    assert_eq!(
+        prior.last().unwrap().statements,
+        crate::catalog_install_target::V41_CATALOG_INSTALL_TARGET
+    );
+    let old = RegistryStore::open_with_migrations(&descriptor, prior).unwrap();
+    register(&old);
+    let legacy = identity();
+    old.with_principal("test")
+        .set_project_pack_for_test(set(legacy.clone()))
+        .unwrap();
+    let before = old.read(SharedState::capture).unwrap();
+    let generation = old.generation().unwrap();
+    drop(old);
+
+    let store = RegistryStore::open(&descriptor).unwrap();
+    assert_eq!(store.catalog_install_revision().unwrap(), 0);
+    let pack = store.project_pack_identity(PROJECT).unwrap().unwrap();
+    assert_eq!(json!(pack), legacy);
+    assert_eq!(store.project_pack_dependencies(&pack).unwrap(), None);
+    store
+        .record_project_pack_resolution(&pack, false, &[])
+        .unwrap();
+    assert_eq!(store.generation().unwrap(), generation);
+    assert_eq!(store.read(SharedState::capture).unwrap(), before);
+    verify_rebuild(&store);
+    drop(store);
+    let reopened = RegistryStore::open(&descriptor).unwrap();
+    assert_eq!(
+        reopened.project_pack_dependencies(&pack).unwrap(),
+        Some(vec![])
+    );
+}
+
+#[test]
 fn project_pack_journal_sync_snapshot_clear_cascade_and_rebuild() {
     let local = Fixture::new("project-pack-local");
     let remote = Fixture::new("project-pack-remote");

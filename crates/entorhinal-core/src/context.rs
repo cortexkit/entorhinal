@@ -3,14 +3,20 @@
 //! the same implementation used by `RegistryStore::resolve`.
 use crate::{
     agent,
+    catalog_installed::publisher,
     claim_cache::agent_where_in,
     memory::load_document,
-    project_pack::{self, PackIdentity},
+    project_pack::{self, Dependency, PackIdentity},
     RegistryError, RegistryStore,
 };
 use entorhinal_catalog::sha256_hex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
+
+struct LocalPack {
+    identity: PackIdentity,
+    dependencies: Option<Vec<Dependency>>,
+}
 
 fn stamp(store: &RegistryStore, conn: &Connection, incarnation: &str) -> rusqlite::Result<Value> {
     let log_position: i64 = conn.query_row("SELECT CASE WHEN state='disabled' THEN 0 ELSE last_applied_position END FROM identity_log_state WHERE id=1", [], |r|r.get(0))?;
@@ -23,9 +29,11 @@ impl RegistryStore {
         // Read the folder's checkout facts from disk before the snapshot, as
         // `resolve` does, so no reader waits on the filesystem.
         let (path, mut checkouts) = self.resolve_path(folder, None)?;
-        self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
+        let (mut reply, pack) = self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
             self.context_project_in(conn, &path, checkouts, incarnation)
-        })
+        })?;
+        self.add_pack_locality(&mut reply, pack);
+        Ok(reply)
     }
     fn context_project_in(
         &self,
@@ -33,7 +41,7 @@ impl RegistryStore {
         path: &crate::ResolvePath,
         checkouts: &crate::binding::Checkouts,
         incarnation: &str,
-    ) -> Result<Value, RegistryError> {
+    ) -> Result<(Value, Option<LocalPack>), RegistryError> {
         let resolved = self.resolve_in(conn, path, None, checkouts)?;
         #[cfg(test)]
         checkpoint();
@@ -51,9 +59,9 @@ impl RegistryStore {
             let ids = conn.prepare("SELECT project_id FROM project_workspace WHERE workspace_id=?1 ORDER BY project_id COLLATE BINARY")?.query_map([w],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok::<_,rusqlite::Error>(sha256_hex(ids.join("\n")))
         }).transpose()?;
-        Ok(
-            json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"document":document,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?}),
-        )
+        let mut reply = json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"document":document,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?});
+        let pack = add_project_pack(conn, &mut reply, project_id.map(String::as_str))?;
+        Ok((reply, pack))
     }
     pub fn context_session(
         &self,
@@ -62,30 +70,37 @@ impl RegistryStore {
     ) -> Result<Value, RegistryError> {
         let (mut reply, pack) =
             self.read(|conn| Ok(self.context_session_in(conn, agent_id, incarnation)))??;
+        self.add_pack_locality(&mut reply, pack);
+        Ok(reply)
+    }
+
+    fn add_pack_locality(&self, reply: &mut Value, pack: Option<LocalPack>) {
         // The identity and status come from one snapshot. Checking the archive
         // must not hold the read connection while the filesystem responds.
         if let Some(pack) = pack {
-            reply["project_pack"]["local"] = json!(pack.is_local(self.store_folder()));
+            let folder = self.store_folder();
+            let entry = &mut reply["project_pack"];
+            entry["local"] = json!(pack.identity.is_local(folder));
+            if let Some(dependencies) = pack.dependencies {
+                for (i, dependency) in dependencies.iter().enumerate() {
+                    entry["dependencies"][i]["local"] = json!(dependency.is_local(folder));
+                }
+            }
         }
-        Ok(reply)
     }
     fn context_session_in(
         &self,
         conn: &Connection,
         id: &str,
         incarnation: &str,
-    ) -> Result<(Value, Option<PackIdentity>), RegistryError> {
+    ) -> Result<(Value, Option<LocalPack>), RegistryError> {
         let whereabouts = agent_where_in(conn, id, self.is_foreign())?;
         #[cfg(test)]
         checkpoint();
         let agent = agent::resolve_agent_in(conn, id, self.generation_from_connection(conn)?)?;
         let generations = conn.prepare("SELECT generation_id,state FROM catalog_generation WHERE agent_id=?1 AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?.query_map([id],|r| Ok(json!({"generation_id":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut pins = conn.prepare("SELECT name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,role FROM catalog_pin WHERE agent_id=?1 AND kind IN ('memory-profile','persona','flow') ORDER BY name COLLATE BINARY")?.query_map([id], |r| {
-            let mut pin = json!({"name":r.get::<_,String>(0)?,"version":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?,"manifest_sha256":r.get::<_,String>(3)?,"archive_sha256":r.get::<_,String>(4)?,"publisher_fingerprint":r.get::<_,String>(5)?});
-            if let Some(role) = r.get::<_,Option<String>>(6)? {
-                pin["role"] = json!(role);
-            }
-            Ok(pin)
+        let held_pins = conn.prepare("SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint,kind,role FROM catalog_pin WHERE agent_id=?1 AND kind IN ('memory-profile','persona','flow') ORDER BY name COLLATE BINARY")?.query_map([id], |r| {
+            Ok((project_pack::identity_at(r)?, r.get::<_,String>(5)?, r.get::<_,Option<String>>(6)?))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
         // Each pin carries the registry status entorhinal holds for its exact
         // version, from this same read, so a reader polling this reply sees a
@@ -93,39 +108,78 @@ impl RegistryStore {
         // entorhinal's own judgement (a revocation only blocks versions
         // published inside its compromise window), so readers needn't redo it.
         // No status record yet reads as null rather than a guessed state.
-        for pin in &mut pins {
-            pin["status"] = package_status(
-                conn,
-                pin["name"].as_str().unwrap(),
-                pin["version"].as_str().unwrap(),
-            )?;
-            if pin["kind"] == "flow" && !pin["status"].is_null() {
-                if let Some(since) = crate::catalog_freshness::stale_since(
-                    conn,
-                    pin["name"].as_str().unwrap(),
-                    pin["version"].as_str().unwrap(),
-                )? {
+        let mut pins = Vec::with_capacity(held_pins.len());
+        for (identity, kind, role) in held_pins {
+            let mut pin = json!(identity);
+            pin["kind"] = json!(kind);
+            if let Some(role) = role {
+                pin["role"] = json!(role);
+            }
+            pin["status"] = package_status(conn, &identity.name, &identity.version)?;
+            if kind == "memory-profile" || kind == "persona" {
+                pin["publisher"] = json!(publisher(conn, &identity, &kind)?);
+            }
+            if kind == "flow" && !pin["status"].is_null() {
+                if let Some(since) =
+                    crate::catalog_freshness::stale_since(conn, &identity.name, &identity.version)?
+                {
                     pin["status"]["stale_since_ms"] = json!(since);
                 }
             }
+            pins.push(pin);
         }
         let mut reply = json!({"agent":agent,"catalog_generations":generations,"pins":pins,"where":whereabouts,"stamp":stamp(self,conn,incarnation)?});
         let project_id = agent::load_row(conn, id)?
             .filter(|row| matches!(row.role.as_str(), "head" | "hiree"))
             .and_then(|row| row.project_id);
-        let mut pack = None;
-        if let Some(project_id) = project_id {
-            pack = project_pack::read(conn, &project_id)?;
-            reply["project_pack"] = match &pack {
-                None => json!({"project_id":project_id,"state":"unset"}),
-                Some(pack) => json!({
-                    "project_id":project_id,"state":"set","pack":pack,
-                    "status":package_status(conn, &pack.name, &pack.version)?,
-                }),
-            };
-        }
+        let pack = add_project_pack(conn, &mut reply, project_id.as_deref())?;
         Ok((reply, pack))
     }
+}
+
+fn add_project_pack(
+    conn: &Connection,
+    reply: &mut Value,
+    project_id: Option<&str>,
+) -> Result<Option<LocalPack>, RegistryError> {
+    let Some(project_id) = project_id else {
+        return Ok(None);
+    };
+    let Some(identity) = project_pack::read(conn, project_id)? else {
+        reply["project_pack"] = json!({"project_id":project_id,"state":"unset"});
+        return Ok(None);
+    };
+    let mut pack = json!(identity);
+    pack["publisher"] = json!(publisher(conn, &identity, "memory-profile")?);
+    let mut entry = json!({
+        "project_id":project_id,"state":"set","pack":pack,
+        "status":package_status(conn, &identity.name, &identity.version)?,
+    });
+    let dependencies = project_pack::read_dependencies(conn, &identity)?;
+    if let Some(dependencies) = &dependencies {
+        let rows = dependencies
+            .iter()
+            .map(|dependency| {
+                let mut row = json!(dependency.identity);
+                let kind = json!(dependency.kind);
+                row["publisher"] = json!(publisher(
+                    conn,
+                    &dependency.identity,
+                    kind.as_str().expect("kind serializes as string")
+                )?);
+                if let Some(role) = dependency.role {
+                    row["role"] = json!(role);
+                }
+                Ok(row)
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        entry["dependencies"] = json!(rows);
+    }
+    reply["project_pack"] = entry;
+    Ok(Some(LocalPack {
+        identity,
+        dependencies,
+    }))
 }
 
 pub(crate) fn package_status(
