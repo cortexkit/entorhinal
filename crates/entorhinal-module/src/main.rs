@@ -1364,20 +1364,17 @@ impl ProjectsHandler {
             ));
         }
         refuse_flow_write(method, admission.flow_id.as_deref())?;
-        if method == catalog_app_install::APP_INSTALL
+        // A production phone may install from its Catalog: Callosum opens the
+        // route as `fed-phone:<fingerprint>`, and the daemon confirms the
+        // press with that phone's own check. Every other Callosum route takes
+        // the ordinary write rule, which refuses it.
+        let phone_install = method == catalog_app_install::APP_INSTALL
             && matches!(admission.principal.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum")
-        {
-            if !admission
+            && admission
                 .bind_harness
                 .as_deref()
-                .is_some_and(|harness| harness.starts_with("fed-phone:"))
-            {
-                return Err(HandlerError::new(
-                    "caller_forbidden",
-                    "catalog.app_install requires a production phone route from Callosum",
-                ));
-            }
-        } else {
+                .is_some_and(|harness| harness.starts_with("fed-phone:"));
+        if !phone_install {
             authorize_write(method, admission.principal.as_ref())?;
         }
         if self
@@ -4077,13 +4074,13 @@ mod tests {
                 reserved("callosum"),
                 "local",
                 false,
-                Some("caller_forbidden"),
+                Some("write_not_permitted"),
             ),
             (
                 reserved("callosum"),
                 "fed-phone",
                 false,
-                Some("caller_forbidden"),
+                Some("write_not_permitted"),
             ),
             (
                 reserved("callosum"),
