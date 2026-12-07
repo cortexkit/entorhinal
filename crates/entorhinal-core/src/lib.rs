@@ -572,6 +572,11 @@ impl RegistryStore {
         let chain_max = migrations.iter().map(|m| m.version).max().unwrap_or(0);
         legacy_sharing::probe(descriptor, path, chain_max)?;
         let db = open_sqlite(descriptor).map_err(RegistryError::Store)?;
+        // Scratch stores still use fsync; skip the extra drive-cache flush so
+        // parallel tests don't saturate the disk on Apple systems.
+        #[cfg(any(test, feature = "test-fixtures"))]
+        db.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)
+            .map_err(RegistryError::Store)?;
         // Another writer may have changed the store during the lease handoff.
         legacy_sharing::refuse(
             db.with_conn(|conn| legacy_sharing::is_legacy(conn, chain_max))
