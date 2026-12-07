@@ -88,6 +88,12 @@ journal:
 | `catalog_pin_set`, `catalog_pin` | An agent's shared package pins, root ranges and canonical pin digest. `catalog.pin` is never an identity-feed op. |
 | `user_profile`, `user_expertise` | The optional fleet-wide user fields and workspace/project expertise. Changes use `user.set`, never the agent or project history feeds. Scope deletion cascades to expertise in the same transaction. |
 
+`agent.supervisor_agent_id` is an optional agent ID. A hiree can point to its
+project's live head. Project and workspace heads can point to a live workspace
+head in the same workspace, without cycles. A project head's workspace comes
+from `project_workspace`, not the agent row's `workspace_id`. Changing the link
+writes a shared `agent.set_supervisor` after-image visible in `agent.changes`.
+
 `project_pack` is a shared, journal-derived table that holds one optional pack
 identity and its setter and timestamp per project. `project_pack.set` replaces
 that record or clears it with `pack: null`; deleting the project clears it too.

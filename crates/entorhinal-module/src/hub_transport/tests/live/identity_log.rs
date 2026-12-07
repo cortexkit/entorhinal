@@ -593,6 +593,60 @@ impl IdentityRig {
         }
     }
 
+    async fn advertise_shared_ops(&self, box_id: &str, ops: Option<&[&str]>, id: String) {
+        use crate::fleet_record::{self, Header};
+
+        let key = crate::hub_moves::node_key(box_id);
+        let body = json!(crate::hub_moves::Node {
+            v: 1,
+            box_id: box_id.into(),
+            participants: vec![],
+            engram_hub_cuts: false,
+            shared_ops: ops.map(|ops| ops.iter().map(|op| (*op).to_owned()).collect()),
+            written_at: 100,
+        });
+        let signer = ClaustrumCredentialResolver::with_target(self.keys.clone(), 0);
+        let node = if box_id == A { &self.a } else { &self.b };
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let bytes = fleet_record::prepare(
+            &signer,
+            self.keys.as_ref(),
+            &Header {
+                kind: "node".into(),
+                key: key.clone(),
+                writer: box_id.into(),
+                writer_ep: node.log.writer_episode(deadline).await.unwrap(),
+                entry_id: id,
+            },
+            &body,
+        )
+        .await
+        .unwrap();
+        self.kv
+            .put(key.clone(), bytes.into_bytes().into())
+            .await
+            .unwrap();
+        let read = self
+            .a
+            .log
+            .kv_fence_entry(&key, deadline)
+            .await
+            .unwrap()
+            .unwrap();
+        let accepted = self
+            .a
+            .log
+            .verify_kv(
+                &key,
+                &read.value.unwrap(),
+                crate::hub_membership::Sight::FirstOrAfterGap,
+                deadline,
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted.body, body);
+    }
+
     async fn new() -> Option<Self> {
         Self::new_with_members(&[A, B, C]).await
     }
@@ -1044,7 +1098,6 @@ async fn hub_catalog_agent_remove_replicates_pins_and_preserves_local_generation
 
 #[tokio::test]
 async fn hub_catalog_install_target_waits_for_both_live_computers() {
-    use crate::fleet_record::{self, Header};
     use entorhinal_core::catalog_install_target::{
         InstallPin, InstallSelection, InstalledBy, SET_OP,
     };
@@ -1062,64 +1115,9 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
             "fixture",
         )
         .unwrap();
-    let advertise = |box_id: &'static str, shared_ops: Option<Vec<&str>>, id: String| {
-        let rig = &rig;
-        let shared_ops =
-            shared_ops.map(|ops| ops.into_iter().map(str::to_owned).collect::<Vec<_>>());
-        async move {
-            let key = crate::hub_moves::node_key(box_id);
-            let body = json!(crate::hub_moves::Node {
-                v: 1,
-                box_id: box_id.into(),
-                participants: vec![],
-                engram_hub_cuts: false,
-                shared_ops,
-                written_at: 100,
-            });
-            let signer = ClaustrumCredentialResolver::with_target(rig.keys.clone(), 0);
-            let node = if box_id == A { &rig.a } else { &rig.b };
-            let deadline = Instant::now() + Duration::from_secs(8);
-            let bytes = fleet_record::prepare(
-                &signer,
-                rig.keys.as_ref(),
-                &Header {
-                    kind: "node".into(),
-                    key: key.clone(),
-                    writer: box_id.into(),
-                    writer_ep: node.log.writer_episode(deadline).await.unwrap(),
-                    entry_id: id,
-                },
-                &body,
-            )
-            .await
-            .unwrap();
-            rig.kv
-                .put(key.clone(), bytes.into_bytes().into())
-                .await
-                .unwrap();
-            let read = rig
-                .a
-                .log
-                .kv_fence_entry(&key, deadline)
-                .await
-                .unwrap()
-                .unwrap();
-            let accepted = rig
-                .a
-                .log
-                .verify_kv(
-                    &key,
-                    &read.value.unwrap(),
-                    crate::hub_membership::Sight::FirstOrAfterGap,
-                    deadline,
-                )
-                .await
-                .unwrap();
-            assert_eq!(accepted.body, body);
-        }
-    };
-    advertise(A, Some(vec![SET_OP]), "21".repeat(16)).await;
-    advertise(B, None, "22".repeat(16)).await;
+    rig.advertise_shared_ops(A, Some(&[SET_OP]), "21".repeat(16))
+        .await;
+    rig.advertise_shared_ops(B, None, "22".repeat(16)).await;
     let pin = InstallPin {
         name: "@example/plugin-test".into(),
         version: "1.0.0".into(),
@@ -1165,7 +1163,8 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
     );
     assert_eq!(rig.a.log.log_head(deadline).await.unwrap(), head);
     assert!(a_store.catalog_install_selection().unwrap().pins.is_empty());
-    advertise(B, Some(vec![SET_OP]), "23".repeat(16)).await;
+    rig.advertise_shared_ops(B, Some(&[SET_OP]), "23".repeat(16))
+        .await;
     let landed = append().await.unwrap().position.unwrap();
     within(async {
         while b_store.catalog_install_selection().unwrap() != selection {
@@ -1175,6 +1174,151 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
     .await;
     assert_eq!(landed, head + 1);
     assert!(b_store.catalog_install_generations().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hub_agent_supervisor_waits_for_fleet_and_revalidates_lost_race() {
+    use entorhinal_core::agent::SET_SUPERVISOR_OP as SET;
+
+    const ROUTE: crate::RouteKey = (142, 1);
+    const ALICE: &str = "agent_1010101010101010";
+    const BOB: &str = "agent_2020202020202020";
+    let Some(mut rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        assert_ne!(
+            std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref(),
+            Ok("1"),
+            "nats-server is required to record the fleet readiness refusal"
+        );
+        return;
+    };
+    for node in [&rig.a, &rig.b] {
+        *node.handler.hub_shared_log.lock().unwrap() = Some(node.log.clone());
+        residence::residence(node, Arc::default());
+        node.handler.route_admissions().insert(
+            ROUTE,
+            crate::RouteAdmission::from_bind(
+                Some(subc_protocol::Principal::Reserved {
+                    module_id: "prefrontal".into(),
+                }),
+                None,
+            ),
+        );
+        let store = node.log.sql.test_store();
+        let writer = store.with_principal("test");
+        writer
+            .create_workspace_at(
+                entorhinal_core::CreateWorkspaceRequest {
+                    workspace_id: "W".into(),
+                    name: "Workspace".into(),
+                },
+                700,
+            )
+            .unwrap();
+        for (id, name) in [(ALICE, "Alice"), (BOB, "Bob")] {
+            writer
+                .agent_mutation_with_id(
+                    "agent.create",
+                    json!({
+                        "role":"workspace_head","name":name,"tag":"Workspace lead",
+                        "workspace_id":"W","request_key":name,
+                    }),
+                    700,
+                    Some(id),
+                )
+                .unwrap();
+        }
+    }
+    let a_store = rig.a.log.sql.test_store();
+    within(async {
+        while ![&rig.a, &rig.b]
+            .into_iter()
+            .all(|node| node.handler.residence().unwrap().ready())
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    a_store
+        .set_member_name(
+            entorhinal_core::shared_entry::MemberName {
+                author: B.into(),
+                display_name: "Second computer".into(),
+            },
+            "fixture",
+        )
+        .unwrap();
+    rig.advertise_shared_ops(A, Some(&[SET]), "21".repeat(16))
+        .await;
+    rig.advertise_shared_ops(B, None, "22".repeat(16)).await;
+    let params = json!({"agent_id":ALICE,"supervisor_agent_id":BOB,"request_key":"alice-to-bob"});
+    let request = body(SET, params.clone());
+    let refused =
+        crate::served_vectors::refusal(rig.a.handler.handle_served_request(&request, ROUTE).await);
+    assert_eq!(refused["code"], "fleet_not_ready", "{refused}");
+    assert_eq!(refused["detail"]["computers"], json!(["Second computer"]));
+    assert!(a_store
+        .agent_row(ALICE)
+        .unwrap()
+        .unwrap()
+        .supervisor_agent_id
+        .is_none());
+    assert_eq!(rig.stream.info().await.unwrap().state.last_sequence, 0);
+    let principal = json!({"kind":"reserved","moduleId":"prefrontal"});
+    crate::served_vectors::published_file(
+        "agent-supervisor-v1",
+        "fleet-not-ready.json",
+        vec![format!(
+            "  {{\"op\":{},\"request\":{params},\"principal\":{principal},\"reply\":{refused}}}",
+            json!(SET)
+        )],
+    );
+
+    rig.advertise_shared_ops(B, Some(&[SET]), "23".repeat(16))
+        .await;
+    rig.arm_race();
+    let inverse = body(
+        SET,
+        json!({"agent_id":BOB,"supervisor_agent_id":ALICE,"request_key":"bob-to-alice"}),
+    );
+    let (a, b) = within(async {
+        tokio::join!(
+            rig.a.handler.handle_served_request(&request, ROUTE),
+            rig.b.handler.handle_served_request(&inverse, ROUTE),
+        )
+    })
+    .await;
+    let (winner, loser, report, supervisor) = if matches!(a, HandlerOutcome::Response(_)) {
+        (a, b, ALICE, BOB)
+    } else {
+        (b, a, BOB, ALICE)
+    };
+    assert_eq!(result(winner)["supervisor_agent_id"], supervisor);
+    assert_eq!(
+        crate::served_vectors::refusal(loser)["code"],
+        "supervisor_cycle"
+    );
+    assert_eq!(rig.stream.info().await.unwrap().state.last_sequence, 1);
+    within(async {
+        tokio::join!(through(&rig.a.handler, 1), through(&rig.b.handler, 1));
+    })
+    .await;
+    for store in [a_store, rig.b.log.sql.test_store()] {
+        assert_eq!(
+            store
+                .agent_row(report)
+                .unwrap()
+                .unwrap()
+                .supervisor_agent_id
+                .as_deref(),
+            Some(supervisor)
+        );
+        assert!(store
+            .agent_row(supervisor)
+            .unwrap()
+            .unwrap()
+            .supervisor_agent_id
+            .is_none());
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

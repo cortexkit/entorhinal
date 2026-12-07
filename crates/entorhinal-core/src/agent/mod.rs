@@ -17,6 +17,7 @@ mod reads;
 pub mod retirement;
 pub mod schema;
 mod store;
+pub(crate) mod supervisors;
 mod validate;
 
 pub use avatars::AvatarManifestPlan;
@@ -26,6 +27,7 @@ pub(crate) use claims::load_claims;
 pub use claims::AgentNameClaim;
 pub use feed::{AgentChangesReply, AgentSnapshotReply};
 pub use fleet::{avatar_fingerprint, FleetWatchSnapshot};
+pub(crate) use journal::V45_SUPERVISOR_INDEXES;
 pub(crate) use journal::{change_ops_sql, IDENTITY_CHANGE_OPS, IDENTITY_MARKER_OP};
 pub use journal::{replay_agent_entry, AgentChangeEntry};
 pub use names::*;
@@ -35,6 +37,7 @@ pub use store::{
     valid_agent_id, AgentMutationError, AgentPrecheck, AgentRow, OperatorApproval,
     PlacementConfirmation, StoredAgentAvatar, OPERATOR_SUMMARY_LIMIT,
 };
+pub use supervisors::SET_OP as SET_SUPERVISOR_OP;
 pub use validate::*;
 
 use std::fmt;

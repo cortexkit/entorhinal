@@ -295,9 +295,7 @@ pub(super) struct Node {
     /// Shared identity-log ops this computer's build can apply. A writer
     /// emits a newer op only when every member computer lists it, because an
     /// older computer stops syncing at an entry it can't apply. Absent means
-    /// none of the newer ops. This build reads the field but never writes it,
-    /// so a later build can start publishing it without older readers refusing
-    /// the whole record.
+    /// the computer has not advertised support for any newer op.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_ops: Option<Vec<String>>,
     pub written_at: i64,
@@ -352,7 +350,7 @@ pub(super) enum Decision {
 mod node_tests {
     use super::Node;
 
-    // A later build publishes `shared_ops`; this build must still read that
+    // A newer build can publish `shared_ops`; a reader must still read that
     // record, and its own records stay byte-identical to older ones.
     #[test]
     fn node_reads_shared_ops_and_omits_it_when_unset() {

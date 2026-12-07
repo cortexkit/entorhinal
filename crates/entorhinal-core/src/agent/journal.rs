@@ -23,6 +23,7 @@ pub(crate) const IDENTITY_CHANGE_OPS: &[&str] = &[
     "agent.set_labels",
     "agent.set_avatar",
     "agent.set_github_identity",
+    super::SET_SUPERVISOR_OP,
     "agent.dispose",
     "agent.merge",
     "agent.import",
@@ -32,6 +33,18 @@ pub(crate) const IDENTITY_CHANGE_OPS: &[&str] = &[
     // no claims when only the stored workspace is cleared.
     "agent.set_namespace",
 ];
+
+// SQLite can use the partial journal index only when the query's op list
+// matches its predicate. Rebuild the index to include supervisor changes.
+pub(crate) const V45_SUPERVISOR_INDEXES: &str = r#"
+DROP INDEX registry_journal_identity;
+CREATE INDEX registry_journal_identity ON registry_journal(seq)
+    WHERE op IN ('agent.create','agent.rename','agent.update_tag','agent.set_labels',
+                 'agent.set_avatar','agent.set_github_identity','agent.set_supervisor',
+                 'agent.dispose','agent.merge','agent.import','agent.set_namespace');
+CREATE INDEX agent_live_head_reports ON agent(supervisor_agent_id, agent_id)
+    WHERE terminal_reason IS NULL AND role IN ('head','workspace_head');
+"#;
 
 /// These SQL literals come only from the fixed operation names above, never
 /// from requests or persisted payloads.

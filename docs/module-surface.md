@@ -279,7 +279,7 @@ prints “nothing to seed” and does not prompt.
 | `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct and app callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
-| `assign_workspace` | mutate | Move a registered project to a different workspace. |
+| `assign_workspace` | mutate | Move a registered project to a different workspace. Refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write after confirmation, or clear it with `root: null` without a prompt. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
 | `unapprove_workspace_root` | mutate | Revoke approval for `{workspaceId}` without changing its root. |
@@ -482,6 +482,16 @@ refuses `authority_not_cut_over`, before any prompt. After that:
   refuses with `operator_approval_stale`; try again.
 - `agent.dispose` is admitted from the executive without a prompt, or from
   Direct with operator confirmation, including on trusted Alfonso Desktop.
+- `agent.set_supervisor` is admitted from the executive without a prompt, or
+  from Direct with operator confirmation, including on trusted Alfonso Desktop.
+  Its success reply echoes `supervisor_agent_id` (null when cleared), with the
+  usual generation and incarnation. It refuses `invalid_supervisor` for an
+  invalid role, target, or workspace and `supervisor_cycle` for a cycle. On a
+  shared hub it refuses `fleet_not_ready` with `detail.computers` until every
+  member computer advertises that it can apply the change.
+- Retirement, merge and archive refuse `has_reports` with `detail.reports`
+  (live project and workspace head IDs) while a workspace head has reports.
+  Hirees do not block these operations on their project head.
 - `agent.set_github_identity`, `agent.merge` and `agent.import` are admitted
   from the executive only. Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.
@@ -492,7 +502,8 @@ refuses `authority_not_cut_over`, before any prompt. After that:
   Each new retirement writes a standard `agent.dispose` entry with request key
   `<batch key>:<agent_id>`. If an unfinished agent changes after approval, the
   batch stops with `operator_approval_stale`. Rerun with a fresh key and the same
-  ids to confirm only the agents that are still live.
+  ids to confirm only the agents that are still live. A `has_reports` refusal
+  for a batch entry lists the reports in `detail.cause.reports`.
 - `agent.repair_workspaces` is Direct only, after operator confirmation
   (`direct_caller_required` otherwise).
 - `agent.apply_avatar_manifest` is also Direct only, with one operator confirmation for
@@ -530,6 +541,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.set_labels` | mutate | Replace an agent's labels. |
 | `agent.set_avatar` | mutate | Set an agent's avatar. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). |
 | `agent.set_github_identity` | mutate | Bind or clear an agent's GitHub identity. |
+| `agent.set_supervisor {agent_id, supervisor_agent_id, request_key}` | mutate | Set or clear a head's supervisor; use explicit `null` to clear. The change feed records `agent.set_supervisor` with the full after-image. |
 | `agent.dispose` | mutate | Retire an agent; its id stays reserved. |
 | `agent.dispose_many` | mutate | Retire several live agents with one confirmation; report already-retired agents without writing. |
 | `agent.merge` | mutate | Merge one agent into another and retire the source. |

@@ -1116,6 +1116,11 @@ impl super::JournalWriter<'_> {
                 // Placing or moving the project carries its live heads' and
                 // hirees' name claims into the target workspace. Every name is
                 // checked, and the confirmation too, before anything is written.
+                super::agent::supervisors::ensure_project_links_stay_in_workspace(
+                    tx,
+                    &req.project_id,
+                    &req.workspace_id,
+                )?;
                 let carries = vec![super::agent::plan_carry(
                     tx,
                     &req.project_id,

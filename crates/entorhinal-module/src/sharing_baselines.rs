@@ -776,6 +776,22 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     );
     add_v38_session_and_seed_schema(&mut expected_schema);
     add_catalog_install_proof_indexes(&mut expected_schema);
+    let identity_index = expected_schema
+        .iter_mut()
+        .find(|item| item[1] == "registry_journal_identity")
+        .unwrap();
+    identity_index[3] = json!(concat!(
+        "CREATE INDEX registry_journal_identity ON registry_journal(seq)\n",
+        "    WHERE op IN ('agent.create','agent.rename','agent.update_tag','agent.set_labels',\n",
+        "                 'agent.set_avatar','agent.set_github_identity','agent.set_supervisor',\n",
+        "                 'agent.dispose','agent.merge','agent.import','agent.set_namespace')"
+    ));
+    expected_schema.push(vec![
+        json!("index"),
+        json!("agent_live_head_reports"),
+        json!("agent"),
+        json!("CREATE INDEX agent_live_head_reports ON agent(supervisor_agent_id, agent_id)\n    WHERE terminal_reason IS NULL AND role IN ('head','workspace_head')"),
+    ]);
     let plan = expected_schema
         .iter_mut()
         .find(|item| item[1] == "catalog_plan")

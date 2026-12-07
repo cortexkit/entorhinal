@@ -40,6 +40,8 @@ mod project_kinds;
 
 #[path = "served_vectors/agent_list.rs"]
 mod agent_list;
+#[path = "served_vectors/agent_supervisor.rs"]
+mod agent_supervisor;
 
 #[path = "served_vectors/hub_join_history.rs"]
 mod hub_join_history;
