@@ -89,7 +89,8 @@ fn seed_local(store: &RegistryStore) {
         INSERT INTO catalog_audit VALUES(1,1,'grant','grant','{}');
         INSERT INTO catalog_plan VALUES('plan','agent','install','spec','pending',NULL,NULL,'digest',NULL,1,NULL);
         INSERT INTO catalog_prepared VALUES('plan','{}');
-        INSERT INTO catalog_generation VALUES('gen','agent','plan','active','{}','digest',1,1,NULL,'[]');
+        INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,installed_by,card_id)
+            VALUES('gen','agent','plan','active','{}','digest',1,1,'agent_request','install-card');
         INSERT INTO catalog_transition VALUES('entity','id','transition','digest','{}');
         CREATE TABLE catalog_poll_clock(id INTEGER PRIMARY KEY,offset_ms INTEGER NOT NULL);
         INSERT INTO catalog_poll_clock VALUES(1,42);

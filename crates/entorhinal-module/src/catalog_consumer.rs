@@ -216,10 +216,38 @@ pub async fn check(
                 detail: Some(json!({"module_id":consumer.module,"field":"card_section"})),
             })?
             .to_owned();
+        let card_facts = reply
+            .get("card_facts")
+            .map(|facts| {
+                let contract_error = || HandlerError {
+                    code: "consumer_contract_violation".into(),
+                    message: format!(
+                        "{} returned card_facts that is not a canonicalizable JSON object",
+                        consumer.module
+                    ),
+                    detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
+                };
+                let object = facts.as_object().ok_or_else(&contract_error)?;
+                let canonical =
+                    entorhinal_catalog::jcs::to_string(facts).map_err(|_| contract_error())?;
+                if canonical.len() > 4096 {
+                    return Err(HandlerError {
+                        code: "card_facts_too_large".into(),
+                        message: format!(
+                            "{} returned more than 4096 bytes of card_facts",
+                            consumer.module
+                        ),
+                        detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
+                    });
+                }
+                Ok(object.clone())
+            })
+            .transpose()?;
         checks.push(ConsumerCheck {
             module_id: consumer.module.clone(),
             kinds: consumer.kinds.clone(),
             card_section: section,
+            card_facts,
         });
     }
     Ok(checks)

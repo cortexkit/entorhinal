@@ -286,7 +286,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 39] = [
+const MIGRATIONS: [Migration; 40] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -442,6 +442,10 @@ const MIGRATIONS: [Migration; 39] = [
     Migration {
         version: 39,
         statements: role_cache::V39_REMOVE_ROLE_CACHE_AND_HIRING,
+    },
+    Migration {
+        version: 40,
+        statements: catalog_agent::V40_CATALOG_CARD_PROOF,
     },
 ];
 
@@ -2321,6 +2325,57 @@ mod tests {
             "schema version {}",
             MIGRATIONS.last().unwrap().version
         )));
+    }
+
+    #[test]
+    fn catalog_card_proof_migration_preserves_pre_proof_plan_and_generation() {
+        use crate::catalog_agent::{tests, CatalogSpec, CatalogTarget};
+        use serde_json::json;
+
+        let scratch = TestStore::new("catalog-card-proof-upgrade");
+        let descriptor = legacy_descriptor(&scratch, "before-card-proof.db");
+        let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..39]).unwrap();
+        let agent = tests::agent(&old);
+        let name = "@example/skill";
+        let pin = tests::pin(name, "1.0.0", true);
+        let plan = old
+            .catalog_create_plan(
+                "old-plan",
+                &agent,
+                CatalogTarget::Agent(agent.clone()),
+                "install",
+                CatalogSpec {
+                    package: name.into(),
+                    range: "^1".into(),
+                },
+                100,
+            )
+            .unwrap();
+        old.db.with_conn_fenced(|tx| {
+            let prepared = json!({
+                "packages":[], "moves":{},
+                "checks":[{"module_id":"prefrontal","kinds":["skill"],"card_section":"Review skill"}]
+            });
+            tx.execute("INSERT INTO catalog_prepared VALUES(?1,?2)", params![plan.plan_id, prepared.to_string()])?;
+            tx.execute(
+                "INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms)
+                 VALUES('old-generation',?1,?2,'ready',?3,?4,200)",
+                params![agent, plan.plan_id, json!([pin]).to_string(), catalog_agent::pin_digest(std::slice::from_ref(&pin))?],
+            )?;
+            Ok(())
+        }).unwrap();
+        drop(old);
+
+        let upgraded = RegistryStore::open(&descriptor).unwrap();
+        let detail = upgraded.catalog_prepared(&plan.plan_id, &agent).unwrap();
+        assert_eq!(detail.checks[0].card_section, "Review skill");
+        assert!(detail.checks[0].card_facts.is_none());
+        let generation = upgraded
+            .catalog_generation("old-generation", &agent)
+            .unwrap();
+        assert_eq!(generation.closure, vec![pin]);
+        assert!(generation.card_id.is_none());
+        assert!(generation.installed_by.is_none());
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct ConsumerCheck {
     pub module_id: String,
     pub kinds: Vec<Kind>,
     pub card_section: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_facts: Option<serde_json::Map<String, Value>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedPlan {
@@ -76,6 +78,14 @@ CREATE TABLE catalog_generation(generation_id TEXT PRIMARY KEY, agent_id TEXT NO
 CREATE UNIQUE INDEX catalog_one_active ON catalog_generation(agent_id) WHERE state='active';
 CREATE TABLE catalog_transition(entity TEXT NOT NULL, id TEXT NOT NULL, transition TEXT NOT NULL,
  args_digest TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(entity,id,transition));
+"#;
+
+pub(crate) const V40_CATALOG_CARD_PROOF: &str = r#"
+ALTER TABLE catalog_generation ADD COLUMN installed_by TEXT
+ CHECK(installed_by IN ('agent_request','grant','person'));
+ALTER TABLE catalog_generation ADD COLUMN card_id TEXT
+ CHECK(card_id IS NULL OR (installed_by IS NOT NULL AND installed_by IN ('agent_request','person')));
+CREATE INDEX catalog_install_card_id ON consent_request(elicitation_id) WHERE tool='catalog_install';
 "#;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +420,13 @@ pub struct CatalogSpec {
     pub package: String,
     pub range: String,
 }
+
+pub struct CatalogInstallCard {
+    pub name: String,
+    pub version: String,
+    pub facts: serde_json::Map<String, Value>,
+    pub settlement: Option<crate::agent::consent::RecordedSettlement>,
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CatalogTarget {
     Agent(String),
@@ -449,6 +466,10 @@ pub struct CatalogGeneration {
     /// It is intentionally local state and never part of shared pins.
     #[serde(default)]
     pub publisher_facts: Vec<CatalogPublisherFact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogPublisherFact {
@@ -466,8 +487,8 @@ fn read_plan(conn: &Connection, id: &str) -> rusqlite::Result<CatalogPlan> {
     }))
 }
 fn read_generation(conn: &Connection, id: &str) -> rusqlite::Result<CatalogGeneration> {
-    let mut generation = conn.query_row("SELECT generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts FROM catalog_generation WHERE generation_id=?1",[id],|r| Ok(CatalogGeneration {
-        generation_id:r.get(0)?,agent_id:r.get(1)?,plan_id:r.get(2)?,state:r.get(3)?,closure:decode(r.get(4)?)?,pin_digest:r.get(5)?,created_at_ms:r.get(6)?,activated_at_ms:r.get(7)?,error:r.get::<_,Option<String>>(8)?.map(decode).transpose()?,pinned_status:Vec::new(),publisher_facts:decode(r.get(9)?)?
+    let mut generation = conn.query_row("SELECT generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts,installed_by,card_id FROM catalog_generation WHERE generation_id=?1",[id],|r| Ok(CatalogGeneration {
+        generation_id:r.get(0)?,agent_id:r.get(1)?,plan_id:r.get(2)?,state:r.get(3)?,closure:decode(r.get(4)?)?,pin_digest:r.get(5)?,created_at_ms:r.get(6)?,activated_at_ms:r.get(7)?,error:r.get::<_,Option<String>>(8)?.map(decode).transpose()?,pinned_status:Vec::new(),publisher_facts:decode(r.get(9)?)?,installed_by:r.get(10)?,card_id:r.get(11)?
     }))?;
     generation.pinned_status = pin_statuses(conn, &generation.closure)?;
     Ok(generation)
@@ -702,6 +723,58 @@ impl RegistryStore {
         self.catalog_transaction(|tx| {
             let plan = installable(tx, id, caller)?;
             Ok(json!({"plan_id":id,"base_pin_digest":plan.base_pin_digest,"prepared":prepared(tx,id).map_err(store_error)?}))
+        })
+    }
+
+    /// Use the target saved before raising the card, not the current pins or
+    /// mutable plan state. Consent rows and their answers stay on this machine.
+    pub fn catalog_install_card(
+        &self,
+        card_id: &str,
+    ) -> Result<Option<CatalogInstallCard>, RegistryError> {
+        self.read(|conn| {
+            let mut query = conn.prepare(
+                "SELECT p.spec, w.plan_json, r.settlement_json
+                 FROM consent_request r
+                 JOIN consent_write_plan w USING(agent_id, tool, request_key)
+                 JOIN catalog_plan p ON p.plan_id=r.request_key AND p.agent_id=r.agent_id
+                 WHERE r.tool='catalog_install' AND r.elicitation_id=?1 LIMIT 2",
+            )?;
+            let mut rows = query.query([card_id])?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            let spec: String = row.get(0)?;
+            let write: String = row.get(1)?;
+            let settlement: Option<String> = row.get(2)?;
+            if rows.next()?.is_some() {
+                return Ok(None);
+            }
+            let spec: CatalogSpec = decode(spec)?;
+            let mut write: crate::agent::consent::ConsentWrite = decode(write)?;
+            let detail: PreparedPlan = serde_json::from_value(write.target["prepared"].take())
+                .map_err(crate::shared_entry::decode_error)?;
+            let version = detail
+                .packages
+                .into_iter()
+                .find(|package| package.pin.name == spec.package)
+                .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?
+                .pin
+                .version;
+            Ok(Some(CatalogInstallCard {
+                name: spec.package,
+                version,
+                facts: detail
+                    .checks
+                    .into_iter()
+                    .filter_map(|check| {
+                        check
+                            .card_facts
+                            .map(|facts| (check.module_id, Value::Object(facts)))
+                    })
+                    .collect(),
+                settlement: settlement.map(decode).transpose()?,
+            }))
         })
     }
     /// Omit superseded generations from protocol replies. Their closures remain
@@ -1032,7 +1105,7 @@ impl JournalWriter<'_> {
                 &read_pins(tx, caller)?,
                 plan.closure.as_deref().unwrap_or_default(),
             );
-            let always = match &commit.authorization {
+            let (always, installed_by, card_id) = match &commit.authorization {
                 crate::agent::consent::Authorization::Card { id, answer } => {
                     let saved = crate::agent::consent::load_request(tx, &commit.request.identity)?;
                     if !saved.and_then(|r| r.settlement).is_some_and(|s| {
@@ -1045,7 +1118,7 @@ impl JournalWriter<'_> {
                             "approval was not recorded",
                         ));
                     }
-                    match answer.as_str() {
+                    let always = match answer.as_str() {
                         "approve_once" => false,
                         "approve_always_publisher"
                             if operation == crate::catalog_grants::Operation::Install
@@ -1059,7 +1132,8 @@ impl JournalWriter<'_> {
                                 "approval choice not offered",
                             ))
                         }
-                    }
+                    };
+                    (always, "agent_request", Some(id))
                 }
                 crate::agent::consent::Authorization::PublisherGrants { .. } => {
                     if crate::catalog_grants::coverage(
@@ -1075,7 +1149,7 @@ impl JournalWriter<'_> {
                             "publisher coverage changed",
                         ));
                     }
-                    false
+                    (false, "grant", None)
                 }
                 _ => {
                     return Err(crate::mutations::domain(
@@ -1102,7 +1176,7 @@ impl JournalWriter<'_> {
             let generation_id = format!("generation:{plan_id}");
             let facts = publisher_facts(&pins, Some(&detail));
             tx.execute(
-                "INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts) VALUES(?1,?2,?3,'approved',?4,?5,?6,NULL,NULL,?7)",
+                "INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,error,publisher_facts,installed_by,card_id) VALUES(?1,?2,?3,'approved',?4,?5,?6,NULL,NULL,?7,?8,?9)",
                 params![
                     generation_id,
                     caller,
@@ -1110,7 +1184,9 @@ impl JournalWriter<'_> {
                     serde_json::to_string(&pins).unwrap(),
                     pin_digest(&pins)?,
                     now,
-                    serde_json::to_string(&facts).unwrap()
+                    serde_json::to_string(&facts).unwrap(),
+                    installed_by,
+                    card_id,
                 ],
             )?;
             if always {

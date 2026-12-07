@@ -63,6 +63,7 @@ mod bus_health;
 mod catalog_agent;
 mod catalog_blob;
 mod catalog_builtin;
+mod catalog_card_status;
 mod catalog_consumer;
 mod catalog_grants;
 mod catalog_installed;
@@ -1308,6 +1309,9 @@ impl ProjectsHandler {
         if matches!(method, user_profile::GET | user_profile::SET) {
             user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
+        if method == catalog_card_status::METHOD {
+            catalog_card_status::admit(admission.principal.as_ref())?;
+        }
         permissions::admit(method, admission.principal.as_ref())?;
         if method == catalog_publish::PREVIEW_RELEASE && admission.flow_id.is_some() {
             return Err(HandlerError::new(
@@ -2100,6 +2104,7 @@ impl ProjectsHandler {
             catalog_ops::LIST => self.catalog_registry_list(request.params),
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
             catalog_installed::METHOD => self.catalog_installed(request.params),
+            catalog_card_status::METHOD => self.catalog_card_status(request.params),
             catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION => {
                 self.catalog_activation(&request.method, request.params, key)
             }
@@ -2864,6 +2869,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
+                management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved answer and consumer facts for a catalog install consent card; Basal only."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Core-only acknowledgement that a ready package generation was rendered at a session boundary."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),

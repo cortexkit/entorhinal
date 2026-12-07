@@ -199,6 +199,8 @@ fn generation_reply(generation: &entorhinal_core::catalog_agent::CatalogGenerati
     let mut reply = serde_json::to_value(generation).unwrap();
     if let Some(object) = reply.as_object_mut() {
         object.remove("publisher_facts");
+        object.remove("card_id");
+        object.remove("installed_by");
     }
     // Attach the publisher facts recorded at install. A pin with no recorded
     // fact gets no `publisher` object, rather than a guessed one or a panic on
@@ -227,6 +229,19 @@ fn generation_reply(generation: &entorhinal_core::catalog_agent::CatalogGenerati
             if let Some(since) = s.get("stale_since_ms") { status["stale_since_ms"] = since.clone(); }
             status
         }).collect::<Vec<_>>());
+    }
+    reply
+}
+
+fn consumer_generation_reply(
+    generation: &entorhinal_core::catalog_agent::CatalogGeneration,
+) -> Value {
+    let mut reply = generation_reply(generation);
+    if let Some(card_id) = &generation.card_id {
+        reply["card_id"] = json!(card_id);
+    }
+    if let Some(installed_by) = &generation.installed_by {
+        reply["installed_by"] = json!(installed_by);
     }
     reply
 }
@@ -674,8 +689,24 @@ impl ProjectsHandler {
                         let detail = store.catalog_prepared(&id, &caller)?;
                         value["closure"] = json!(detail.packages);
                         value["moves"] = detail.moves.clone();
-                        value["checks"] = json!(detail.checks);
-                        value["card"] = preview_card(&store, &plan, &detail)?;
+                        let checks = json!(detail
+                            .checks
+                            .iter()
+                            .map(|check| json!({
+                                "module_id": check.module_id,
+                                "kinds": check.kinds,
+                                "card_section_bytes": check.card_section.len(),
+                            }))
+                            .collect::<Vec<_>>());
+                        let mut card = preview_card(&store, &plan, &detail)?;
+                        // The preview repeats the full check data in its scope and
+                        // human-readable facts. Only Cingulate needs that text.
+                        card.as_object_mut()
+                            .expect("rendered consent card")
+                            .remove("facts");
+                        card["scope"]["target"]["target"]["prepared"]["checks"] = checks.clone();
+                        value["checks"] = checks;
+                        value["card"] = card;
                     }
                     encode_tool_reply(value)
                 })
@@ -1112,6 +1143,6 @@ fn activation_on_store(
         })
         .collect::<Vec<_>>();
     encode_result(
-        json!({"active":active.map(generation_reply),"ready":ready.into_iter().map(generation_reply).collect::<Vec<_>>()}),
+        json!({"active":active.map(consumer_generation_reply),"ready":ready.into_iter().map(consumer_generation_reply).collect::<Vec<_>>()}),
     )
 }

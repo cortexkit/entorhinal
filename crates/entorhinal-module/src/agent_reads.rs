@@ -1885,6 +1885,7 @@ mod tests {
             crate::catalog_publish::PREVIEW_RELEASE,
             "catalog.read_member",
             "catalog.agent_generation",
+            "catalog.card_status",
             "permissions.list",
             "agent.audit_list",
             "agent.preview_repair_workspaces",

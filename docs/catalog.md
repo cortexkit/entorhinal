@@ -535,9 +535,11 @@ no authority.
   pure local resolver. It never holds a store write lock across network requests.
   There are at most 256 package names and 1024 verified candidate versions per job.
 - `catalog_plan {plan_id}` returns pending, failed with a named refusal, or ready
-  with the exact closure, publisher trust, moves, consumer checks and composite card.
+  with the exact closure, publisher trust, moves, check byte counts and a consent
+  preview without the consumer sections.
   Migration 12 stores the verified metadata, capability ceilings, moves and checked
   consumer sections in machine-local `catalog_prepared`, outside replay/export.
+  A consumer may also supply a `card_facts` object (at most 4,096 canonical JSON bytes), stored with its section and readable by Basal through the machine-local `catalog.card_status {card_id}` proof query.
 - `catalog_install {plan_id}` accepts only ready plans; otherwise it
   refuses `plan_not_ready` or `plan_failed`. Idempotence is **per plan_id**; no
   additional request key is accepted. Approval binds exact closure digests,
