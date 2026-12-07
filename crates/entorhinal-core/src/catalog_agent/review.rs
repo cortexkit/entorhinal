@@ -1,0 +1,355 @@
+use super::{decode, install_card, invalid, CatalogInstallCard, PreparedPlan, RegistryStore};
+use crate::agent::consent::{
+    self, ConsentRequest, ConsentTransaction, ConsentWrite, RecordedPicks, RecordedSettlement,
+    RequestIdentity, RequestState,
+};
+use crate::mutations::domain;
+use crate::RegistryError;
+use entorhinal_catalog::{jcs, names, sha256_hex};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+const REVIEW_TOOL: &str = "catalog_review";
+pub(crate) const V43_CATALOG_REVIEW: &str = "CREATE UNIQUE INDEX catalog_review_id \
+    ON consent_request(request_key) WHERE tool='catalog_review';";
+
+pub fn review_expired() -> RegistryError {
+    domain(
+        "review_expired",
+        "start another install with a new request key",
+    )
+}
+
+pub struct CatalogReview {
+    pub id: String,
+    pub digest: String,
+    pub expires_at_ms: i64,
+    pub presence: bool,
+    content: Value,
+}
+
+impl CatalogReview {
+    fn new(
+        agent: &str,
+        id: String,
+        spec: &ReviewSpec,
+        prepared: &PreparedPlan,
+        saved_digest: Option<String>,
+    ) -> Result<Self, RegistryError> {
+        let package = prepared
+            .packages
+            .iter()
+            .find(|package| package.pin.name == spec.package)
+            .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?;
+        let scope = names::map_name(&package.pin.name)
+            .map_err(|_| invalid("invalid package name in a prepared review"))?
+            .scope;
+        let sections: Map<_, _> = prepared
+            .checks
+            .iter()
+            .map(|check| {
+                let section = match (check.module_id.as_str(), &check.card_facts) {
+                    ("prefrontal", Some(facts)) => json!(facts),
+                    _ => json!(check.card_section),
+                };
+                (check.module_id.clone(), section)
+            })
+            .collect();
+        let picks = prepared.picks();
+        let presence = picks.is_some();
+        let mut content = json!({
+            "subject": {"name":package.pin.name, "version":package.pin.version},
+            "publisher": {"scope":format!("@{scope}"), "fingerprint":package.pin.publisher_fingerprint},
+            "sections": sections,
+            "presence": presence,
+        });
+        if let Some((_, picks)) = picks {
+            content["picks"] = picks.card_picks.clone();
+        }
+        let digest = match saved_digest {
+            Some(digest) => digest,
+            None => {
+                // Bind both the visible fields and the inputs consumers will
+                // later read as approval proof.
+                let canonical =
+                    jcs::to_string(&json!({"agent_id":agent,"review":content,"prepared":prepared}))
+                        .map_err(|_| invalid("review cannot be canonicalized"))?;
+                sha256_hex(canonical.as_bytes())
+            }
+        };
+        Ok(Self {
+            id,
+            digest,
+            expires_at_ms: spec.expires_at_ms,
+            presence,
+            content,
+        })
+    }
+
+    pub fn reply(&self) -> Value {
+        let mut reply = self.content.clone();
+        reply["state"] = json!("review");
+        reply["review_id"] = json!(self.id);
+        reply["review_digest"] = json!(self.digest);
+        reply
+    }
+
+    pub fn check_expiry(&self, now: i64) -> Result<(), RegistryError> {
+        if now >= self.expires_at_ms {
+            return Err(review_expired());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct ReviewSpec {
+    package: String,
+    expires_at_ms: i64,
+}
+
+fn saved_plan(write: String) -> rusqlite::Result<(ReviewSpec, PreparedPlan)> {
+    let write: ConsentWrite = decode(write)?;
+    let spec =
+        serde_json::from_value(write.arguments).map_err(crate::shared_entry::decode_error)?;
+    let prepared =
+        serde_json::from_value(write.target).map_err(crate::shared_entry::decode_error)?;
+    Ok((spec, prepared))
+}
+
+fn review_identity(agent: &str, id: &str) -> RequestIdentity {
+    RequestIdentity {
+        agent_id: agent.into(),
+        tool: REVIEW_TOOL.into(),
+        request_key: id.into(),
+    }
+}
+
+struct SavedReview {
+    agent: String,
+    digest: String,
+    plan: String,
+    settlement: Option<String>,
+}
+
+fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<SavedReview>> {
+    conn.query_row(
+        "SELECT r.agent_id, r.args_digest, w.plan_json, CASE WHEN r.state='applied' THEN r.settlement_json END
+         FROM consent_request r
+         JOIN consent_write_plan w USING(agent_id, tool, request_key)
+         WHERE r.tool='catalog_review' AND r.request_key=?1",
+        [id],
+        |r| Ok(SavedReview { agent: r.get(0)?, digest: r.get(1)?, plan: r.get(2)?, settlement: r.get(3)? }),
+    )
+    .optional()
+}
+
+pub(super) fn read_card(
+    conn: &Connection,
+    id: &str,
+) -> rusqlite::Result<Option<CatalogInstallCard>> {
+    let Some(saved) = read(conn, id)? else {
+        return Ok(None);
+    };
+    let (spec, prepared) = saved_plan(saved.plan)?;
+    Ok(Some(install_card(
+        spec.package,
+        prepared,
+        saved.settlement.map(decode).transpose()?,
+        Some(spec.expires_at_ms),
+    )?))
+}
+
+impl RegistryStore {
+    pub fn catalog_review(&self, id: &str) -> Result<Option<CatalogReview>, RegistryError> {
+        let Some(saved) = self.read(|conn| read(conn, id))? else {
+            return Ok(None);
+        };
+        let (spec, prepared) = saved_plan(saved.plan)?;
+        Ok(Some(CatalogReview::new(
+            &saved.agent,
+            id.into(),
+            &spec,
+            &prepared,
+            Some(saved.digest),
+        )?))
+    }
+
+    /// Save a new immutable proof and advance the request's active review in
+    /// the same transaction. An older id keeps its own snapshot and can never
+    /// be approved through this request again.
+    pub fn catalog_prepare_review(
+        &self,
+        request: &ConsentRequest,
+        current: Option<&CatalogReview>,
+        package: &str,
+        prepared: &PreparedPlan,
+        now: i64,
+        lifetime_ms: i64,
+    ) -> Result<CatalogReview, RegistryError> {
+        let spec = ReviewSpec {
+            package: package.into(),
+            expires_at_ms: current.map_or(now.saturating_add(lifetime_ms), |review| {
+                review.expires_at_ms
+            }),
+        };
+        let mut review = CatalogReview::new(
+            &request.identity.agent_id,
+            String::new(),
+            &spec,
+            prepared,
+            None,
+        )?;
+        review.check_expiry(now)?;
+        if let Some(current) = current.filter(|current| current.digest == review.digest) {
+            review.id.clone_from(&current.id);
+            return Ok(review);
+        }
+        let mut bytes = [0; 16];
+        getrandom::getrandom(&mut bytes)
+            .map_err(|_| domain("entropy_unavailable", "cannot allocate review id"))?;
+        review.id = format!("review-{:032x}", u128::from_be_bytes(bytes));
+        let identity = review_identity(&request.identity.agent_id, &review.id);
+        self.consent_transaction(|tx| {
+            // begin_request would otherwise replay an old proof if its id and
+            // digest collided for this agent.
+            if tx.request(&identity)?.is_some() {
+                return Err(crate::agent::AgentMutationError::new("entropy_unavailable", "review id was already allocated"));
+            }
+            let key = &request.identity;
+            let expected = current.map(|review| review.id.as_str());
+            let changed = tx.tx.execute(
+                "UPDATE consent_request SET elicitation_id=?6 WHERE agent_id=?1 AND tool=?2 AND request_key=?3
+                 AND args_digest=?4 AND elicitation_id IS ?5 AND state='awaiting'",
+                params![key.agent_id, key.tool, key.request_key, request.args_digest, expected, review.id],
+            )?;
+            if changed != 1 {
+                return Err(crate::agent::AgentMutationError::new("consent_lost", "active install review changed"));
+            }
+            tx.begin_request(&ConsentRequest {
+                identity: identity.clone(),
+                args_digest: review.digest.clone(),
+                scope_ref: String::new(),
+                scope_epoch: 0,
+                created_at_ms: now,
+                elicitation_id: Some(review.id.clone()),
+                settlement: None,
+                state: RequestState::Awaiting,
+                outcome: None,
+            })?;
+            tx.save_write_plan(&identity, &ConsentWrite {
+                tool: REVIEW_TOOL.into(),
+                arguments: json!(spec),
+                target: json!(prepared),
+                grant_class: None,
+                scope_id: None,
+                folder_checkout: None,
+            })
+        })?;
+        Ok(review)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct CatalogReviewApproval {
+    pub id: String,
+    pub digest: String,
+    pub selections: Option<Value>,
+}
+
+impl CatalogReviewApproval {
+    pub fn check_selections(&self, prepared: &PreparedPlan) -> Result<(), RegistryError> {
+        if let Some((_, picks)) = prepared.picks() {
+            picks.verify_selections(self.selections.as_ref())?;
+        } else if self.selections.is_some() {
+            return Err(domain("pick_invalid", "the review did not offer any picks"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn prepare_approved_review(
+    tx: &Transaction<'_>,
+    request: &RequestIdentity,
+    active_id: &str,
+    package: &str,
+    prepared: &PreparedPlan,
+    approval: CatalogReviewApproval,
+    now: i64,
+) -> Result<ReviewApprovalWrite, RegistryError> {
+    let stale = || domain("plan_stale", "the active install review changed");
+    if approval.id != active_id {
+        return Err(stale());
+    }
+    let identity = review_identity(&request.agent_id, active_id);
+    let row = consent::load_request(tx, &identity)?.ok_or_else(stale)?;
+    let saved = read(tx, active_id)?.ok_or_else(stale)?;
+    let (spec, _) = saved_plan(saved.plan)?;
+    let current = CatalogReview::new(
+        &request.agent_id,
+        approval.id.clone(),
+        &spec,
+        prepared,
+        None,
+    )?;
+    current.check_expiry(now)?;
+    if spec.package != package
+        || current.digest != approval.digest
+        || row.args_digest != approval.digest
+        || row.state != RequestState::Awaiting
+        || row.settlement.is_some()
+    {
+        return Err(stale());
+    }
+    approval.check_selections(prepared)?;
+    Ok(ReviewApprovalWrite {
+        request: request.clone(),
+        identity,
+        digest: approval.digest,
+        settlement: RecordedSettlement {
+            state: "answered".into(),
+            choice: Some("approve_once".into()),
+            elicitation_id: approval.id,
+            settled_at_ms: now,
+            picks: prepared.picks().map(|(_, picks)| {
+                Box::new(RecordedPicks {
+                    picks_digest: Some(picks.picks_digest.clone()),
+                    presence: Some("verified".into()),
+                    selections: approval.selections,
+                })
+            }),
+        },
+    })
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct ReviewApprovalWrite {
+    request: RequestIdentity,
+    identity: RequestIdentity,
+    digest: String,
+    settlement: RecordedSettlement,
+}
+
+impl ReviewApprovalWrite {
+    pub(super) fn commit_approved_review(&self, tx: &Transaction<'_>) -> Result<(), RegistryError> {
+        let consent = ConsentTransaction { tx };
+        let current = consent.request(&self.request)?;
+        if !current.is_some_and(|row| {
+            row.state == RequestState::Awaiting
+                && row.elicitation_id.as_deref() == Some(self.settlement.elicitation_id.as_str())
+        }) {
+            return Err(domain("consent_lost", "active install review changed"));
+        }
+        if !consent.record_settlement(&self.identity, &self.digest, "", 0, &self.settlement)? {
+            return Err(domain("consent_lost", "review can no longer be approved"));
+        }
+        consent.finish_request(
+            &self.identity,
+            &self.digest,
+            RequestState::Applied,
+            &json!({"state":"approved"}),
+        )?;
+        Ok(())
+    }
+}

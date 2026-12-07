@@ -39,6 +39,12 @@ impl ProjectsHandler {
         });
         let mut selections = None;
         let (state, answered_at) = match &card.settlement {
+            None if card
+                .expires_at_ms
+                .is_some_and(|expiry| (self.clock)() >= expiry) =>
+            {
+                ("expired", None)
+            }
             None => ("pending", None),
             Some(answer) => match (answer.state.as_ref(), answer.choice.as_deref()) {
                 ("answered", Some("approve_once" | "approve_always_publisher")) => {

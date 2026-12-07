@@ -7,12 +7,19 @@ CortexKit root, and a stand-in operator confirmation service.
 
 The records cover a first-party install and replay, a third-party trust refusal,
 operator-confirmed publisher trust and replay, an install after trust, and
-refusals for a flow-scoped caller and a consumer that requires an install card.
+the refusal for a flow-scoped caller. The former `needs_card` refusal is no
+longer served; `review.json` shows the review now returned instead.
 The successful trust replies replace only the randomly assigned grant ID with
 `pg_<generated>`; the test verifies the exact same actual ID on replay.
+
+The other files record approval and install, a changed review, expiry, an
+invalid selection, and a presence-required approval whose daemon prompt is
+declined. The fixture verifies the separate confirmation operation and replaces
+random review ids with fixed, valid-shaped ids in the published samples.
 
 To regenerate the samples from the worktree root:
 
 ```sh
-ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_app_install_records_match_published_files
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_app_install
+(cd test-vectors/catalog-app-install-v1 && shasum -a 256 README.md *.json > SHA256SUMS)
 ```

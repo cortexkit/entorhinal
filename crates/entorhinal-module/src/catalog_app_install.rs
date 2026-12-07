@@ -7,7 +7,8 @@ pub(super) use entorhinal_core::catalog_agent::{APP_INSTALL, TRUST_PUBLISHER};
 use entorhinal_core::{
     agent::consent::{Authorization, ConsentCommit, ConsentRequest, RequestIdentity, RequestState},
     catalog_agent::{
-        app_install_plan_id, app_trust_identity, CatalogSpec, CatalogTarget, PreparedPlan,
+        app_install_plan_id, app_trust_identity, review_expired, CatalogPlan, CatalogReview,
+        CatalogReviewApproval, CatalogSpec, CatalogTarget, PreparedPlan,
     },
     catalog_grants::{app_untrusted_package, authorization_operation, Operation},
 };
@@ -15,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::{timeout_at, Instant};
+
+// Deliberately absent from the daemon's trusted-app confirmation bypass list.
+const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +28,36 @@ struct AppInstall {
     #[serde(default)]
     version: Option<String>,
     request_key: String,
+    #[serde(default, skip_serializing)]
+    approve: Option<Approve>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approve {
+    review_digest: String,
+    #[serde(default)]
+    selections: Option<Value>,
+}
+
+enum AppRequest {
+    Installed(Value),
+    Offered(CatalogReview),
+    Prepare(Box<AppPreparation>),
+}
+
+struct AppPreparation {
+    row: ConsentRequest,
+    plan: CatalogPlan,
+    current: Option<CatalogReview>,
+}
+
+fn review_changed(review: &CatalogReview) -> HandlerError {
+    HandlerError {
+        code: "review_changed".into(),
+        message: "the install review changed".into(),
+        detail: Some(review.reply()),
+    }
 }
 
 impl ProjectsHandler {
@@ -62,90 +96,108 @@ impl ProjectsHandler {
             .consent_coordinator
             .try_lease(&identity)
             .ok_or_else(|| crate::tool_provider::writes::pending(None))?;
-        let store = self.with_store(|store| Ok(store.clone()))?;
         let deadline = received + Duration::from_secs(60);
         let now = (self.clock)();
         let plan_id = app_install_plan_id(&input.request_key);
-        let db = store.clone();
+        let db = self.with_store(|store| Ok(store.clone()))?;
         let id = plan_id.clone();
         let spec = CatalogSpec {
             package: input.package.clone(),
             range,
         };
-        let (row, plan) = catalog_sql::until(deadline, "app install request", move || {
+        let submitted = input
+            .approve
+            .as_ref()
+            .map(|approve| approve.review_digest.clone());
+        let approving = submitted.is_some();
+        let loaded = catalog_sql::until(deadline, "app install request", move || {
             let row = db.consent_transaction(|tx| {
+                if approving && tx.request(&identity)?.is_none() {
+                    return Ok(None);
+                }
                 tx.begin_request(&operator_request(identity, digest, now))
+                    .map(Some)
             })?;
-            let plan = if row.state == RequestState::Awaiting {
-                let agent = &row.identity.agent_id;
-                Some(db.catalog_create_plan(
-                    &id,
-                    agent,
-                    CatalogTarget::Agent(agent.clone()),
-                    "install",
-                    spec,
-                    now,
-                )?)
+            let row = row.ok_or_else(review_expired)?;
+            let current = if let Some(review_id) = &row.elicitation_id {
+                Some(
+                    db.catalog_review(review_id)?
+                        .ok_or_else(|| HandlerError::new("consent_lost", "missing saved review"))?,
+                )
             } else {
                 None
             };
-            Ok((row, plan))
+            if approving && current.is_none() {
+                return Err(review_expired().into());
+            }
+            if row.state != RequestState::Awaiting {
+                if let Some((review, _)) = current
+                    .as_ref()
+                    .zip(submitted)
+                    .filter(|(review, digest)| review.digest != *digest)
+                {
+                    return Err(review_changed(review));
+                }
+                return Ok(AppRequest::Installed(row.outcome.ok_or_else(|| {
+                    HandlerError::new("consent_lost", "terminal install has no outcome")
+                })?));
+            }
+            if let Some(review) = &current {
+                review.check_expiry(now)?;
+            }
+            if !approving {
+                if let Some(review) = current {
+                    return Ok(AppRequest::Offered(review));
+                }
+            }
+            let agent = &row.identity.agent_id;
+            db.catalog_create_plan(
+                &id,
+                agent,
+                CatalogTarget::Agent(agent.clone()),
+                "install",
+                spec,
+                now,
+            )?;
+            // Creation replays its original response; prepare from the live row.
+            let plan = db.catalog_plan(&id, agent)?;
+            Ok(AppRequest::Prepare(Box::new(AppPreparation {
+                row,
+                plan,
+                current,
+            })))
         })
         .await?;
-        let Some(plan) = plan else {
-            let outcome = row.outcome.ok_or_else(|| {
-                HandlerError::new("consent_lost", "terminal install has no outcome")
-            })?;
-            return self
-                .app_install_reply(&store, &input.agent_id, &outcome, deadline)
-                .await;
+        let AppPreparation { row, plan, current } = match loaded {
+            AppRequest::Installed(outcome) => {
+                return self
+                    .app_install_reply(&input.agent_id, &outcome, deadline)
+                    .await;
+            }
+            AppRequest::Offered(review) => return encode_result(review.reply()),
+            AppRequest::Prepare(preparation) => *preparation,
         };
-        // The create transition replays its original response, even after the
-        // plan has been prepared. Read current state before doing network work.
-        let db = store.clone();
-        let id = plan.plan_id;
-        let agent = input.agent_id.clone();
-        let plan = catalog_sql::until(deadline, "app install plan", move || {
-            Ok(db.catalog_plan(&id, &agent)?)
-        })
-        .await?;
-        if plan.state == "pending" {
+        if plan.state == "pending" || approving {
             timeout_at(
                 deadline,
-                catalog_agent::prepare_and_save(
-                    &store,
-                    &plan,
-                    self.catalog_agent.consumers.as_ref(),
-                    &self.catalog_agent.sources,
-                    self.catalog_agent.capabilities.as_ref(),
-                    self.clock,
-                    false,
-                ),
+                Box::pin(self.prepare_app_install(&plan, approving)),
             )
             .await
             .map_err(|_| catalog_sql::expired("app install preparation"))??;
         }
 
-        let db = store.clone();
+        let db = self.with_store(|store| Ok(store.clone()))?;
         let id = plan_id.clone();
         let receipt = row.clone();
         let clock = self.clock;
-        let (target, summary) = catalog_sql::until(deadline, "app install authorization", move || {
+        let (target, summary, review, detail) = catalog_sql::until(deadline, "app install authorization", move || {
             let agent = &receipt.identity.agent_id;
             let plan = db.catalog_plan(&id, agent)?;
             let target = db.catalog_install_target(&id, agent)?;
-            if plan.app_install_expired(clock()) {
+            if !approving && plan.app_install_expired(clock()) {
                 return Err(HandlerError::new("plan_stale", "app install plan has expired"));
             }
             let detail: PreparedPlan = serde_json::from_value(target["prepared"].clone()).map_err(super::invalid_params)?;
-            let modules = detail.card_modules();
-            if !modules.is_empty() {
-                return Err(HandlerError {
-                    code: "app_install_needs_card".into(),
-                    message: "these consumers require an install card".into(),
-                    detail: Some(json!({"modules":modules})),
-                });
-            }
             if authorization_operation("install", &db.catalog_pins(agent)?, plan.closure.as_deref().unwrap_or_default()) != Operation::Install {
                 return Err(HandlerError::new("operation_not_yet_supported", "app install cannot change existing pins"));
             }
@@ -163,34 +215,56 @@ impl ProjectsHandler {
                     detail: Some(json!({"publisher":{"scope":format!("@{scope}"),"fingerprint":fingerprint}})),
                 });
             }
+            let review = if current.is_some() || !detail.card_modules().is_empty() {
+                let updated = db.catalog_prepare_review(&receipt, current.as_ref(), &plan.spec.package, &detail, clock(), crate::consent::CARD_LIFETIME_MS)?;
+                Some((updated, current))
+            } else {
+                None
+            };
             let agent = db.agent_row(agent)?.ok_or_else(|| HandlerError::new("gone", "agent disappeared"))?;
             let pins = plan.closure.as_deref().unwrap_or_default();
             let summary = install_summary(&agent.name, &plan.spec.package, pins);
-            Ok((target, summary))
+            Ok((target, summary, review, detail))
         }).await?;
 
-        drop(store);
-        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
-        if !self.route_admissions().contains_key(&key) {
-            return Err(OperatorConfirmError::Declined.into());
-        }
-        let confirmation_deadline = received + Duration::from_secs(270);
-        tokio::select! {
-            biased;
-            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(confirmation_deadline, self.operator_confirmer.confirm_operation(&summary, key, APP_INSTALL)) => {
-                result.map_err(|_| OperatorConfirmError::Declined)??;
+        let (review, presence) = if let Some((review, previously_shown)) = review {
+            let Some(approve) = input.approve else {
+                return encode_result(review.reply());
+            };
+            if previously_shown.is_none_or(|shown| shown.digest != review.digest)
+                || approve.review_digest != review.digest
+            {
+                return Err(review_changed(&review));
             }
-        }
-        if *guard.cancelled.borrow() || Instant::now() >= confirmation_deadline {
-            return Err(OperatorConfirmError::Declined.into());
-        }
+            let approval = CatalogReviewApproval {
+                id: review.id,
+                digest: approve.review_digest,
+                selections: approve.selections,
+            };
+            approval.check_selections(&detail)?;
+            (Some(approval), review.presence)
+        } else {
+            (None, false)
+        };
+        drop(detail);
+        let operation = if presence {
+            APPROVE_REVIEW_WITH_PICKS
+        } else {
+            APP_INSTALL
+        };
+        let guard = self
+            .confirm_app_install(key, received, &summary, operation)
+            .await?;
         let deadline = Instant::now() + Duration::from_secs(60);
+        let mut target = json!({"target":target});
+        if let Some(review) = review {
+            target["review"] = json!(review);
+        }
         let commit = ConsentCommit {
             request: row,
             authorization: Authorization::Operator,
             action: APP_INSTALL.into(),
-            target: json!({"target":target}),
+            target,
             granted: None,
             now_ms: (self.clock)(),
         };
@@ -199,14 +273,85 @@ impl ProjectsHandler {
             .await?;
         drop(guard);
         let envelope: Value = serde_json::from_slice(&bytes).map_err(super::invalid_params)?;
-        let store = self.with_store(|store| Ok(store.clone()))?;
-        self.app_install_reply(&store, &input.agent_id, &envelope["result"], deadline)
+        self.app_install_reply(&input.agent_id, &envelope["result"], deadline)
             .await
+    }
+
+    async fn prepare_app_install(
+        &self,
+        plan: &CatalogPlan,
+        approving: bool,
+    ) -> Result<(), HandlerError> {
+        let slot = std::sync::Arc::downgrade(&self.store);
+        if !approving {
+            return catalog_agent::prepare_and_save(
+                &slot,
+                plan,
+                self.catalog_agent.consumers.as_ref(),
+                &self.catalog_agent.sources,
+                self.catalog_agent.capabilities.as_ref(),
+                self.clock,
+                false,
+            )
+            .await;
+        }
+        let db = slot.clone();
+        let agent = plan.agent_id.clone();
+        let base = catalog_sql::run(move || -> Result<_, HandlerError> {
+            Ok(crate::consent::open_store(&db)?.catalog_pin_digest(&agent)?)
+        })
+        .await?;
+        let prepared = catalog_agent::prepare(
+            &slot,
+            plan,
+            self.catalog_agent.consumers.as_ref(),
+            &self.catalog_agent.sources,
+            self.catalog_agent.capabilities.as_ref(),
+        )
+        .await?;
+        let plan = plan.clone();
+        let clock = self.clock;
+        catalog_sql::run(move || {
+            Ok(
+                crate::consent::open_store(&slot)?.catalog_refresh_review_plan(
+                    &plan.plan_id,
+                    &plan.agent_id,
+                    &base,
+                    &prepared,
+                    clock(),
+                )?,
+            )
+        })
+        .await
+    }
+
+    async fn confirm_app_install(
+        &self,
+        key: RouteKey,
+        received: Instant,
+        summary: &str,
+        operation: &str,
+    ) -> Result<ConfirmationGuard, HandlerError> {
+        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
+        if !self.route_admissions().contains_key(&key) {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        let confirmation_deadline = received + Duration::from_secs(270);
+        tokio::select! {
+            biased;
+            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+            result = timeout_at(confirmation_deadline, self.operator_confirmer.confirm_operation(summary, key, operation)) => {
+                result.map_err(|_| OperatorConfirmError::Declined)??;
+            }
+        }
+        if *guard.cancelled.borrow() || Instant::now() >= confirmation_deadline {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        Ok(guard)
     }
 
     async fn app_install_reply(
         &self,
-        store: &entorhinal_core::RegistryStore,
         agent: &str,
         outcome: &Value,
         deadline: Instant,
@@ -214,8 +359,7 @@ impl ProjectsHandler {
         let generation = outcome["generation_id"]
             .as_str()
             .ok_or_else(|| HandlerError::new("invalid_reply", "missing install generation id"))?;
-        self.prefetch_catalog(store, agent, generation, deadline)
-            .await?;
+        self.prefetch_catalog(agent, generation, deadline).await?;
         encode_result(json!({"state":"installed", "package":outcome["package"],
             "version":outcome["version"], "generation":generation}))
     }

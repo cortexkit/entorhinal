@@ -151,6 +151,7 @@ impl JournalWriter<'_> {
                 fast_lane: vec![],
                 removal_plan: Some(plan),
                 publisher_approval: None,
+                review_approval: None,
             }
             .commit(tx, now)?;
             let mut action = write_pins(

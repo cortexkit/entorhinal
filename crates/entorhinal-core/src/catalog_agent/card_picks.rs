@@ -151,6 +151,13 @@ impl CardPicks {
                 "the approved card does not match the stored picks digest",
             ));
         }
+        self.verify_selections(answer.selections.as_ref())
+    }
+
+    pub fn verify_selections<'a>(
+        &self,
+        selections: Option<&'a Value>,
+    ) -> Result<&'a Value, RegistryError> {
         let shape: Shape = serde_json::from_value(self.card_picks.clone())
             .map_err(|_| crate::mutations::domain("card_changed", "invalid stored card picks"))?;
         let invalid = |section: &str| RegistryError::Domain {
@@ -158,11 +165,12 @@ impl CardPicks {
             message: "selection does not match the offered picks".into(),
             detail: Some(json!({"section":section})),
         };
-        let selections = answer
-            .selections
-            .as_ref()
-            .and_then(Value::as_object)
+        let selected_value = selections
+            .filter(|value| value.is_object())
             .ok_or_else(|| invalid(shape.sections.first().map_or("", |s| s.key.as_str())))?;
+        let selections = selected_value
+            .as_object()
+            .expect("validated selection object");
         for section in &shape.sections {
             let selected = selections
                 .get(&section.key)
@@ -186,9 +194,6 @@ impl CardPicks {
         {
             return Err(invalid(extra));
         }
-        Ok(answer
-            .selections
-            .as_ref()
-            .expect("validated selection object"))
+        Ok(selected_value)
     }
 }

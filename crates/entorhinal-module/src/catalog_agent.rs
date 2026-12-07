@@ -182,7 +182,7 @@ impl From<entorhinal_core::catalog_resolution::CatalogResolveError> for HandlerE
 impl CatalogAgent {
     fn start(
         &self,
-        store: RegistryStore,
+        slot: crate::consent::StoreSlot,
         plan: entorhinal_core::catalog_agent::CatalogPlan,
         clock: fn() -> i64,
     ) {
@@ -203,7 +203,7 @@ impl CatalogAgent {
         let finished = self.finished.clone();
         tokio::spawn(async move {
             let result = prepare_and_save(
-                &store,
+                &slot,
                 &plan,
                 consumers.as_ref(),
                 &sources,
@@ -213,10 +213,10 @@ impl CatalogAgent {
             )
             .await;
             if let Err(error) = result {
-                let store = store.clone();
+                let slot = slot.clone();
                 let plan = plan.clone();
                 let _ = catalog_sql::run(move || {
-                    store
+                    crate::consent::open_store(&slot)?
                         .catalog_plan_failed(&plan.plan_id, &plan.agent_id, failure(&error))
                         .map_err(HandlerError::from)
                 })
@@ -230,7 +230,7 @@ impl CatalogAgent {
 }
 
 pub(super) async fn prepare_and_save(
-    store: &RegistryStore,
+    slot: &crate::consent::StoreSlot,
     plan: &entorhinal_core::catalog_agent::CatalogPlan,
     daemon: &dyn ConsumerDiscovery,
     factory: &Arc<TrustFactory>,
@@ -238,10 +238,11 @@ pub(super) async fn prepare_and_save(
     clock: fn() -> i64,
     validate_card: bool,
 ) -> Result<(), HandlerError> {
-    let detail = prepare(store, plan, daemon, factory, capabilities).await?;
-    let store = store.clone();
+    let detail = prepare(slot, plan, daemon, factory, capabilities).await?;
+    let slot = slot.clone();
     let plan = plan.clone();
     catalog_sql::run(move || {
+        let store = crate::consent::open_store(&slot)?;
         if validate_card {
             preview_card(&store, &plan, &detail)?;
         }
@@ -326,17 +327,21 @@ fn kind_slot_error(
     }
 }
 
-async fn prepare(
-    store: &RegistryStore,
+pub(super) async fn prepare(
+    slot: &crate::consent::StoreSlot,
     plan: &entorhinal_core::catalog_agent::CatalogPlan,
     daemon: &dyn ConsumerDiscovery,
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
 ) -> Result<PreparedPlan, HandlerError> {
-    let db = store.clone();
+    let db = slot.clone();
     let agent = plan.agent_id.clone();
-    let pins =
-        catalog_sql::run(move || db.catalog_pins(&agent).map_err(HandlerError::from)).await?;
+    let pins = catalog_sql::run(move || {
+        crate::consent::open_store(&db)?
+            .catalog_pins(&agent)
+            .map_err(HandlerError::from)
+    })
+    .await?;
     let mut queue: VecDeque<_> = pins
         .iter()
         .map(|p| p.name.clone())
@@ -353,18 +358,19 @@ async fn prepare(
                 .scope
         );
         if let std::collections::btree_map::Entry::Vacant(entry) = scopes.entry(scope.clone()) {
-            let db = store.clone();
-            let factory = factory.clone();
-            let factory_scope = scope.clone();
-            let mut trust = catalog_sql::run(move || factory(db, &factory_scope)).await?;
+            let mut trust = open_trust(slot, factory, scope.clone()).await?;
             refresh(&mut trust).await?;
             entry.insert(trust);
         }
     }
-    let db = store.clone();
+    let db = slot.clone();
     let held = pins.clone();
-    if let Some(status) =
-        catalog_sql::run(move || db.catalog_blocked_pin(&held).map_err(HandlerError::from)).await?
+    if let Some(status) = catalog_sql::run(move || {
+        crate::consent::open_store(&db)?
+            .catalog_blocked_pin(&held)
+            .map_err(HandlerError::from)
+    })
+    .await?
     {
         return Err(status_refusal(&status));
     }
@@ -386,10 +392,7 @@ async fn prepare(
                 .scope
         );
         if !scopes.contains_key(&scope) {
-            let db = store.clone();
-            let factory = factory.clone();
-            let factory_scope = scope.clone();
-            let mut trust = catalog_sql::run(move || factory(db, &factory_scope)).await?;
+            let mut trust = open_trust(slot, factory, scope.clone()).await?;
             refresh(&mut trust).await?;
             scopes.insert(scope.clone(), trust);
         }
@@ -425,12 +428,13 @@ async fn prepare(
     } else {
         CatalogSubject::Upgrade(plan.spec.clone())
     };
-    let db = store.clone();
+    let db = slot.clone();
     let agent = plan.agent_id.clone();
     let resolved_candidates = candidates.clone();
     let resolved_caps = caps.clone();
     let resolved = catalog_sql::run(move || {
-        db.catalog_resolve(&agent, subject, &resolved_candidates, &resolved_caps)
+        crate::consent::open_store(&db)?
+            .catalog_resolve(&agent, subject, &resolved_candidates, &resolved_caps)
             .map_err(HandlerError::from)
     })
     .await
@@ -506,9 +510,13 @@ async fn prepare(
     {
         return Err(kind_slot_error(conflict));
     }
-    let db = store.clone();
-    let grants =
-        catalog_sql::run(move || db.publisher_grants().map_err(HandlerError::from)).await?;
+    let db = slot.clone();
+    let grants = catalog_sql::run(move || {
+        crate::consent::open_store(&db)?
+            .publisher_grants()
+            .map_err(HandlerError::from)
+    })
+    .await?;
     let operation = entorhinal_core::catalog_grants::authorization_operation(
         &plan.operation,
         &pins,
@@ -556,6 +564,22 @@ async fn prepare(
         moves: serde_json::to_value(resolved.resolution.moves).unwrap(),
         checks,
     })
+}
+
+async fn open_trust(
+    slot: &crate::consent::StoreSlot,
+    factory: &Arc<TrustFactory>,
+    scope: String,
+) -> Result<CatalogTrust, HandlerError> {
+    let slot = slot.clone();
+    let factory = factory.clone();
+    catalog_sql::run(move || {
+        let store = crate::consent::open_store(&slot)?;
+        let mut trust = factory(store, &scope)?;
+        trust.use_weak_store(slot);
+        Ok(trust)
+    })
+    .await
 }
 fn status_refusal(status: &Value) -> HandlerError {
     HandlerError {
@@ -680,9 +704,7 @@ impl ProjectsHandler {
             let generation_id = envelope["result"]["generation_id"]
                 .as_str()
                 .ok_or_else(|| HandlerError::new("invalid_reply", "missing generation id"))?;
-            let store = self.with_store(|s| Ok(s.clone()))?;
             self.prefetch_catalog(
-                &store,
                 &caller,
                 generation_id,
                 Instant::now() + super::catalog_ops::READ_BOUND,
@@ -804,7 +826,8 @@ impl ProjectsHandler {
                 })
                 .await?;
                 if plan.state == "pending" {
-                    self.catalog_agent.start(store, plan, self.clock);
+                    self.catalog_agent
+                        .start(Arc::downgrade(&self.store), plan, self.clock);
                 }
                 encode_tool_reply(json!({"plan_id":plan_id,"state":"pending"}))
             }
@@ -900,12 +923,11 @@ impl ProjectsHandler {
     }
     pub(super) async fn prefetch_catalog(
         &self,
-        store: &RegistryStore,
         caller: &str,
         generation_id: &str,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
-        let db = store.clone();
+        let db = self.with_store(|store| Ok(store.clone()))?;
         let agent = caller.to_owned();
         let id = generation_id.to_owned();
         let Some(detail) = catalog_sql::until(deadline, "catalog prefetch read", move || {
@@ -928,7 +950,7 @@ impl ProjectsHandler {
             deadline,
         )
         .await;
-        let store = store.clone();
+        let store = self.with_store(|store| Ok(store.clone()))?;
         let caller = caller.to_owned();
         let generation_id = generation_id.to_owned();
         catalog_sql::until(deadline, "catalog prefetch result", move || {
@@ -1012,8 +1034,8 @@ impl ProjectsHandler {
                     HandlerError::new("consent_lost", "terminal request has no outcome")
                 })?;
                 if let Some(generation) = outcome["generation_id"].as_str() {
-                    self.prefetch_catalog(&store, caller, generation, deadline)
-                        .await?;
+                    drop(store);
+                    self.prefetch_catalog(caller, generation, deadline).await?;
                 }
                 return replay(outcome);
             }
@@ -1267,7 +1289,6 @@ impl ProjectsHandler {
                     serde_json::from_slice(&body).map_err(crate::invalid_params)?;
                 let outcome = envelope["result"].clone();
                 self.prefetch_catalog(
-                    &store,
                     caller,
                     outcome["generation_id"].as_str().ok_or_else(|| {
                         HandlerError::new("invalid_reply", "missing generation id")

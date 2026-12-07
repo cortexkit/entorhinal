@@ -3291,9 +3291,7 @@ async fn catalog_prefetch_sql_is_off_runtime_and_bounded() {
     f.consumers.consumer.ready.store(true, Ordering::SeqCst);
     f.consumers.consumer.calls.lock().unwrap().clear();
     let held = HeldSql::new(f.store()).await;
-    let store = f.store();
     let mut request = Box::pin(f.tools.handler.prefetch_catalog(
-        &store,
         &f.tools.agents[0],
         generation,
         Instant::now() + std::time::Duration::from_secs(110),
@@ -3315,7 +3313,6 @@ async fn catalog_prefetch_sql_is_off_runtime_and_bounded() {
     );
     drop(request);
     finish(f.tools.handler.prefetch_catalog(
-        &f.store(),
         &f.tools.agents[0],
         generation,
         Instant::now() + std::time::Duration::from_secs(110),

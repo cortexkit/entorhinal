@@ -8,6 +8,7 @@ use subc_client_rs::HandlerOutcome;
 
 const FIRST_PARTY: &str = "@cortexkit/alpha-skill";
 const ALFONSO: &str = "agent_a1f00001";
+const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
 
 #[derive(Default)]
 struct AppConfirmation {
@@ -325,31 +326,11 @@ async fn catalog_app_install_records_match_published_files() {
         assert!(prompts[0].1.contains("Catalog Alfonso") && prompts[0].1.contains(FIRST_PARTY));
     }
 
-    let mut f = Fixture::flow().await;
-    let confirm = configure_app(&mut f);
-    *f.consumers.consumer.check_reply.lock().unwrap() =
-        card_proof_case("card_facts_pass_through")["reply"].clone();
-    let flow = install_args(ALFONSO, FLOW_NAME, "flow-facts");
-    let needs_card = record(
-        "needs_card",
-        APP_INSTALL,
-        &flow,
-        app(&f, APP_INSTALL, flow.clone()).await,
-        &mut records,
-    );
-    assert_eq!(needs_card["code"], "app_install_needs_card", "{needs_card}");
-    assert_eq!(
-        needs_card["detail"]["modules"],
-        json!([crate::WRITER_MODULE])
-    );
-    assert!(confirm.calls.lock().unwrap().is_empty());
-    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
-    assert_eq!(f.cingulate.card_count(), 0);
     published_file("catalog-app-install-v1", "records.json", records);
 }
 
 #[tokio::test]
-async fn catalog_app_install_checks_dependencies_and_refuses_picks() {
+async fn catalog_app_install_checks_dependencies_before_review() {
     let mut f = Fixture::new().await;
     let confirm = configure_app(&mut f);
     serve_first_party(&mut f, true);
@@ -367,10 +348,437 @@ async fn catalog_app_install_checks_dependencies_and_refuses_picks() {
 
     enable_card_picks(&f);
     let refused = refusal(app(&f, APP_INSTALL, install_args(ALFONSO, FIRST_PARTY, "picks")).await);
-    assert_eq!(refused["code"], "app_install_needs_card", "{refused}");
-    assert_eq!(refused["detail"]["modules"], json!([crate::WRITER_MODULE]));
+    assert_eq!(refused["code"], "publisher_not_trusted", "{refused}");
     assert!(confirm.calls.lock().unwrap().is_empty());
     assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+}
+
+fn assert_review_id(id: &Value) -> &str {
+    let id = id.as_str().unwrap();
+    assert!(
+        id.strip_prefix("review-").is_some_and(|suffix| {
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }),
+        "not a review id: {id}"
+    );
+    id
+}
+
+fn publish_review(directory: &str, file: &str, records: Vec<String>, ids: &[&Value]) {
+    let normalized = ids.iter().enumerate().fold(records, |records, (i, id)| {
+        let id = assert_review_id(id);
+        records
+            .into_iter()
+            .map(|record| record.replace(id, &format!("review-{:032x}", i + 1)))
+            .collect()
+    });
+    published_file(directory, file, normalized);
+}
+
+fn approve_args(input: &Value, review: &Value, selections: Option<&Value>) -> Value {
+    let mut input = input.clone();
+    input["approve"] = json!({"review_digest":review["review_digest"]});
+    if let Some(selections) = selections {
+        input["approve"]["selections"] = selections.clone();
+    }
+    input
+}
+
+async fn review_status(f: &Fixture, reviewer: &str, id: &Value) -> Value {
+    result(
+        f.op(
+            crate::tests::reserved(reviewer),
+            crate::catalog_card_status::METHOD,
+            json!({"card_id":id}),
+        )
+        .await,
+    )
+}
+
+#[tokio::test]
+async fn catalog_app_install_review_first_press_does_not_install_and_approve_writes() {
+    let mut f = Fixture::flow().await;
+    let confirm = configure_app(&mut f);
+    f.grant_for(
+        entorhinal_core::catalog_grants::Operation::Install,
+        ALFONSO,
+        vec!["cap/example.read@1".into()],
+    );
+    let check = card_proof_case("card_facts_pass_through")["reply"].clone();
+    *f.consumers.consumer.check_reply.lock().unwrap() = check.clone();
+    let flow = install_args(ALFONSO, FLOW_NAME, "flow-facts");
+    let mut records = Vec::new();
+    let review = record(
+        "review",
+        APP_INSTALL,
+        &flow,
+        app(&f, APP_INSTALL, flow.clone()).await,
+        &mut records,
+    );
+    assert_eq!(review["result"]["state"], "review", "{review}");
+    let review = &review["result"];
+    let id = &review["review_id"];
+    assert_eq!(
+        review["subject"],
+        json!({"name":FLOW_NAME,"version":"1.0.0"})
+    );
+    assert_eq!(review["sections"]["prefrontal"], check["card_facts"]);
+    assert_eq!(review["presence"], false);
+    assert!(review.get("picks").is_none());
+    assert_eq!(result(app(&f, APP_INSTALL, flow.clone()).await), *review);
+    assert!(confirm.calls.lock().unwrap().is_empty());
+    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+    assert!(f
+        .store()
+        .catalog_agent_generations(ALFONSO)
+        .unwrap()
+        .is_empty());
+    assert_eq!(f.cingulate.card_count(), 0);
+    assert_eq!(review_status(&f, "basal", id).await["state"], "pending");
+    publish_review("catalog-app-install-v1", "review.json", records, &[id]);
+
+    let approve = approve_args(&flow, review, None);
+    let mut records = Vec::new();
+    let installed = record(
+        "approve_installed",
+        APP_INSTALL,
+        &approve,
+        app(&f, APP_INSTALL, approve.clone()).await,
+        &mut records,
+    );
+    let installed = &installed["result"];
+    assert_eq!(installed["state"], "installed", "{installed}");
+    let generation = f
+        .store()
+        .catalog_generation(installed["generation"].as_str().unwrap(), ALFONSO)
+        .unwrap();
+    assert_eq!(generation.installed_by.as_deref(), Some("person"));
+    assert_eq!(generation.card_id.as_deref(), Some(assert_review_id(id)));
+    assert_eq!(f.store().catalog_pins(ALFONSO).unwrap(), generation.closure);
+    assert_eq!(review_status(&f, "basal", id).await["state"], "approved");
+    assert_eq!(result(app(&f, APP_INSTALL, approve).await), *installed);
+    assert_eq!(result(app(&f, APP_INSTALL, flow).await), *installed);
+    assert_eq!(
+        confirm
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| call.0.as_deref())
+            .collect::<Vec<_>>(),
+        [Some(APP_INSTALL)]
+    );
+    publish_review(
+        "catalog-app-install-v1",
+        "approve-installed.json",
+        records,
+        &[],
+    );
+}
+
+#[tokio::test]
+async fn catalog_app_install_review_changed_replaces_the_offer() {
+    let mut f = Fixture::new().await;
+    let confirm = configure_app(&mut f);
+    serve_first_party(&mut f, false);
+    enable_card_picks(&f);
+    let input = install_args(ALFONSO, FIRST_PARTY, "changing-review");
+    let original = result(app(&f, APP_INSTALL, input.clone()).await);
+    let original_id = &original["review_id"];
+    assert_review_id(original_id);
+    let mut check = f.consumers.consumer.check_reply.lock().unwrap().clone();
+    check.as_object_mut().unwrap().remove("card_picks");
+    check.as_object_mut().unwrap().remove("card_facts");
+    *f.consumers.consumer.check_reply.lock().unwrap() = check;
+    f.tools.handler.clock = || clock() + 100;
+
+    let approve = approve_args(&input, &original, None);
+    let mut records = Vec::new();
+    let refusal = record(
+        "review_changed",
+        APP_INSTALL,
+        &approve,
+        app(&f, APP_INSTALL, approve.clone()).await,
+        &mut records,
+    );
+    assert_eq!(refusal["code"], "review_changed", "{refusal}");
+    let refreshed = &refusal["detail"];
+    let refreshed_id = &refreshed["review_id"];
+    assert_ne!(original_id, refreshed_id);
+    assert_ne!(original["review_digest"], refreshed["review_digest"]);
+    assert_eq!(refreshed["presence"], false);
+    assert_eq!(
+        result(app(&f, APP_INSTALL, input.clone()).await),
+        *refreshed
+    );
+    assert_eq!(
+        review_status(&f, "prefrontal", original_id).await["state"],
+        "pending"
+    );
+    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+    assert!(confirm.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        f.store()
+            .catalog_review(assert_review_id(original_id))
+            .unwrap()
+            .unwrap()
+            .expires_at_ms,
+        f.store()
+            .catalog_review(assert_review_id(refreshed_id))
+            .unwrap()
+            .unwrap()
+            .expires_at_ms
+    );
+    publish_review(
+        "catalog-app-install-v1",
+        "review-changed.json",
+        records,
+        &[refreshed_id],
+    );
+
+    let approve = approve_args(&input, refreshed, None);
+    assert_eq!(
+        result(app(&f, APP_INSTALL, approve).await)["state"],
+        "installed"
+    );
+    assert_eq!(
+        review_status(&f, "prefrontal", refreshed_id).await["state"],
+        "approved"
+    );
+    f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
+    assert_eq!(
+        review_status(&f, "prefrontal", original_id).await["state"],
+        "expired"
+    );
+    assert_eq!(
+        review_status(&f, "prefrontal", refreshed_id).await["state"],
+        "approved"
+    );
+}
+
+#[tokio::test]
+async fn catalog_app_install_review_picks_presence_and_status_vectors() {
+    const STATUS: &str = crate::catalog_card_status::METHOD;
+    let mut f = Fixture::new().await;
+    let confirm = configure_app(&mut f);
+    serve_first_party(&mut f, false);
+    // The app talks to the daemon, not Cingulate, for this confirmation.
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        card_picks_case("check_answer_with_picks")["reply"].clone();
+    let input = install_args(ALFONSO, FIRST_PARTY, "review-picks");
+    let unused_input = install_args(ALFONSO, FIRST_PARTY, "review-unused");
+    let selections = &card_picks_case("approve_answer")["request"]["selections"];
+    let never_offered = approve_args(
+        &input,
+        &json!({"review_digest":"unoffered"}),
+        Some(selections),
+    );
+    assert_eq!(
+        error_code(app(&f, APP_INSTALL, never_offered).await),
+        "review_expired"
+    );
+
+    let review = result(app(&f, APP_INSTALL, input.clone()).await);
+    let id = &review["review_id"];
+    let unused = result(app(&f, APP_INSTALL, unused_input.clone()).await);
+    let unused_id = &unused["review_id"];
+    assert_ne!(id, unused_id);
+    assert_eq!(review["presence"], true);
+    assert_eq!(
+        review["picks"],
+        card_picks_case("served_card")["reply"]["card_picks"]
+    );
+    let picks_digest = &card_picks_case("served_card")["reply"]["picks_digest"];
+    let status_input = json!({"card_id":id});
+    let mut status_records = Vec::new();
+    let pending = record(
+        "review_pending",
+        STATUS,
+        &status_input,
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            STATUS,
+            status_input.clone(),
+        )
+        .await,
+        &mut status_records,
+    );
+    assert_eq!(pending["result"]["state"], "pending");
+    assert_eq!(pending["result"]["picks_digest"], *picks_digest);
+    assert!(pending["result"].get("selections").is_none());
+
+    let invalid = approve_args(
+        &input,
+        &review,
+        Some(&json!({"calendar":["not-offered"],"digest":["room-updates"]})),
+    );
+    let mut records = Vec::new();
+    let refused = record(
+        "pick_invalid",
+        APP_INSTALL,
+        &invalid,
+        app(&f, APP_INSTALL, invalid.clone()).await,
+        &mut records,
+    );
+    assert_eq!(refused["code"], "pick_invalid");
+    assert_eq!(refused["detail"]["section"], "calendar");
+    assert!(confirm.calls.lock().unwrap().is_empty());
+    publish_review(
+        "catalog-app-install-v1",
+        "selection-refused.json",
+        records,
+        &[],
+    );
+
+    assert!(!crate::manifest()
+        .confirm_operations
+        .unwrap()
+        .contains(&APPROVE_REVIEW_WITH_PICKS.into()));
+    confirm.decline.store(true, Ordering::SeqCst);
+    let approve = approve_args(&input, &review, Some(selections));
+    let mut records = Vec::new();
+    let declined = record(
+        "presence_declined",
+        APP_INSTALL,
+        &approve,
+        app(&f, APP_INSTALL, approve.clone()).await,
+        &mut records,
+    );
+    assert_eq!(declined["code"], "operator_declined");
+    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+    assert_eq!(
+        review_status(&f, "prefrontal", id).await["state"],
+        "pending"
+    );
+    publish_review(
+        "catalog-app-install-v1",
+        "presence-required.json",
+        records,
+        &[],
+    );
+
+    confirm.decline.store(false, Ordering::SeqCst);
+    assert_eq!(
+        result(app(&f, APP_INSTALL, approve).await)["state"],
+        "installed"
+    );
+    assert_eq!(
+        confirm
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| call.0.as_deref())
+            .collect::<Vec<_>>(),
+        [Some(APPROVE_REVIEW_WITH_PICKS); 2]
+    );
+    let approved = record(
+        "review_approved",
+        STATUS,
+        &status_input,
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            STATUS,
+            status_input.clone(),
+        )
+        .await,
+        &mut status_records,
+    );
+    assert_eq!(approved["result"]["state"], "approved");
+    assert_eq!(approved["result"]["answered_at_ms"], clock());
+    assert_eq!(approved["result"]["picks_digest"], *picks_digest);
+    assert_eq!(
+        approved["result"]["selections"],
+        json!({"prefrontal":selections})
+    );
+    let for_basal = review_status(&f, "basal", id).await;
+    assert_eq!(for_basal["state"], "approved");
+    assert_eq!(for_basal["facts"], approved["result"]["facts"]);
+    assert!(for_basal.get("picks_digest").is_none() && for_basal.get("selections").is_none());
+
+    f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
+    let params = json!({"card_id":unused_id});
+    let expired = record(
+        "review_expired",
+        STATUS,
+        &params,
+        f.op(crate::tests::reserved("prefrontal"), STATUS, params.clone())
+            .await,
+        &mut status_records,
+    );
+    assert_eq!(expired["result"]["state"], "expired");
+    assert!(expired["result"].get("answered_at_ms").is_none());
+    publish_review(
+        "catalog-card-status-v1",
+        "reviews.json",
+        status_records,
+        &[id, unused_id],
+    );
+    let approve = approve_args(&unused_input, &unused, Some(selections));
+    let mut records = Vec::new();
+    let replied = record(
+        "review_expired",
+        APP_INSTALL,
+        &approve,
+        app(&f, APP_INSTALL, approve.clone()).await,
+        &mut records,
+    );
+    assert_eq!(replied["code"], "review_expired");
+    publish_review(
+        "catalog-app-install-v1",
+        "review-expired.json",
+        records,
+        &[],
+    );
+    assert_eq!(f.cingulate.card_count(), 0);
+}
+
+#[tokio::test]
+async fn catalog_app_install_review_expiring_during_confirmation_writes_nothing() {
+    use std::sync::atomic::AtomicI64;
+
+    static NOW: AtomicI64 = AtomicI64::new(0);
+    struct SlowApproval;
+    #[async_trait]
+    impl OperatorConfirmer for SlowApproval {
+        async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
+            NOW.fetch_add(crate::consent::CARD_LIFETIME_MS, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    NOW.store(clock(), Ordering::SeqCst);
+    let mut f = Fixture::new().await;
+    configure_app(&mut f);
+    f.tools.handler.operator_confirmer = Arc::new(SlowApproval);
+    f.tools.handler.clock = || NOW.load(Ordering::SeqCst);
+    serve_first_party(&mut f, false);
+    enable_card_picks(&f);
+    let input = install_args(ALFONSO, FIRST_PARTY, "expires-at-prompt");
+    let review = result(app(&f, APP_INSTALL, input.clone()).await);
+    let selections = &card_picks_case("approve_answer")["request"]["selections"];
+    let approve = approve_args(&input, &review, Some(selections));
+    assert_eq!(
+        error_code(app(&f, APP_INSTALL, approve).await),
+        "review_expired"
+    );
+    assert_eq!(
+        NOW.load(Ordering::SeqCst),
+        clock() + crate::consent::CARD_LIFETIME_MS
+    );
+    assert_eq!(
+        review_status(&f, "prefrontal", &review["review_id"]).await["state"],
+        "expired"
+    );
+    assert!(f.store().catalog_pins(ALFONSO).unwrap().is_empty());
+    assert!(f
+        .store()
+        .catalog_agent_generations(ALFONSO)
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

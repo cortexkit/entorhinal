@@ -595,13 +595,35 @@ the closure needs trust, repeat the trust step for that publisher. The grant is
 local to the computer and never authorizes an upgrade. Start with a new request
 key if the plan becomes stale; changing the arguments for a key is refused.
 
-The install itself asks for operator confirmation; a trusted Alfonso app press
-can satisfy that confirmation without another prompt. A successful retry
-returns the original package, version, and generation without installing twice.
-Packages whose consumers require an install card (for example, flows or a pack
-with picks) aren't available from the app yet. The app gets
-`app_install_needs_card` and the requesting consumer modules, without a prompt
-or pin change. Agent-requested installs still use their existing consent cards.
+Packages with no consumer facts or picks install in one call after operator
+confirmation. A trusted Alfonso Desktop press can satisfy ordinary confirmation
+without another prompt. A successful retry returns the original package, version,
+and generation without installing twice.
+
+When a consumer supplies facts or picks, Install returns
+`{state: "review", review_id, review_digest, subject: {name, version}, publisher,
+sections, picks?, presence}`. No pins change and no approval is recorded. Render
+the sections keyed by consumer module and the optional `picks` object as they
+are supplied; Basal's section text and Prefrontal's facts are unchanged from the
+card. The SHA-256 `review_digest` binds the canonical review and the exact
+package closure. Retrying Install with the same key returns the saved review.
+
+To approve, send the same install arguments and `request_key` with
+`approve: {review_digest, selections?}`. If there are picks, `selections` maps
+each section key to an array of distinct offered IDs under the same rules as
+install-card picks. Missing or invalid selections refuse with `pick_invalid`.
+Entorhinal resolves and checks the install again. If it changed, `review_changed`
+returns a new review in `detail`. Redraw it and ask the person to approve the new
+digest. A review expires ten minutes after the first offer, even if replaced;
+on `review_expired`, start again with a new key.
+
+`presence: true` means Approve requires a separate computer confirmation even
+from trusted Alfonso Desktop. A review without picks uses normal install
+confirmation. This method is Direct only; phone routes are not admitted.
+Approval records the pins, generation and review approval together and returns
+`{state: "installed", package, version, generation}`. The generation reports
+`installed_by: "person"` and uses the `review-…` id as its `card_id`.
+Agent-requested installs still use their existing consent cards.
 
 ## Removing a package
 
@@ -773,6 +795,10 @@ verified, approved card, only the module whose check supplied the picks can see
 `selections: {<module id>: {<section key>: [id]}}`; Basal still sees the existing
 `facts` without selections on pack cards. See the [served samples](../test-vectors/catalog-card-picks-v1/).
 Only that same consumer sees the stored `picks_digest`, which is returned in every state of a card with picks.
+An app review id can be used in place of a card id. Its proof stays `pending`
+until the approved install commits, or `expired` after ten minutes if it was
+never approved. A replaced review is never approved. The same facts and picks
+visibility rules apply to both kinds of proof.
 
 ### Local capability declarations
 

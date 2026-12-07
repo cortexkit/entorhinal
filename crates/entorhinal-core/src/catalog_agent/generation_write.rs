@@ -24,6 +24,8 @@ pub struct CatalogGenerationWrite {
     pub(super) removal_plan: Option<RemovalPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) publisher_approval: Option<PublisherApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) review_approval: Option<super::review::ReviewApprovalWrite>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -84,6 +86,9 @@ impl CatalogGenerationWrite {
             for grant in &approval.grants {
                 crate::catalog_grants::put_grant(tx, grant, &principal)?;
             }
+        }
+        if let Some(approval) = &self.review_approval {
+            approval.commit_approved_review(tx)?;
         }
         for (name, version) in &self.fast_lane {
             tx.execute("INSERT OR IGNORE INTO catalog_fast_lane(name,version,entered_at_ms) VALUES(?1,?2,?3)", params![name, version, now])?;

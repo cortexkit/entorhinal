@@ -75,6 +75,9 @@ mod generation_write;
 pub use generation_write::CatalogGenerationWrite;
 mod removal;
 pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};
+mod review;
+pub(crate) use review::V43_CATALOG_REVIEW;
+pub use review::{review_expired, CatalogReview, CatalogReviewApproval};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedPlan {
@@ -510,6 +513,41 @@ pub struct CatalogInstallCard {
     pub facts: serde_json::Map<String, Value>,
     pub settlement: Option<crate::agent::consent::RecordedSettlement>,
     pub picks: Option<(String, CardPicks)>,
+    pub expires_at_ms: Option<i64>,
+}
+
+fn install_card(
+    name: String,
+    detail: PreparedPlan,
+    settlement: Option<crate::agent::consent::RecordedSettlement>,
+    expires_at_ms: Option<i64>,
+) -> rusqlite::Result<CatalogInstallCard> {
+    let version = detail
+        .packages
+        .iter()
+        .find(|package| package.pin.name == name)
+        .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?
+        .pin
+        .version
+        .clone();
+    Ok(CatalogInstallCard {
+        name,
+        version,
+        picks: detail
+            .picks()
+            .map(|(module, picks)| (module.into(), picks.clone())),
+        facts: detail
+            .checks
+            .into_iter()
+            .filter_map(|check| {
+                check
+                    .card_facts
+                    .map(|facts| (check.module_id, Value::Object(facts)))
+            })
+            .collect(),
+        settlement,
+        expires_at_ms,
+    })
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CatalogTarget {
@@ -819,6 +857,42 @@ impl RegistryStore {
         })
     }
 
+    /// Replace the prepared plan for an app review after checking the registry
+    /// and consumers again. The shown proof is stored separately so refreshing
+    /// these inputs cannot change what an existing review id means.
+    pub fn catalog_refresh_review_plan(
+        &self,
+        id: &str,
+        caller: &str,
+        base: &str,
+        detail: &PreparedPlan,
+        now: i64,
+    ) -> Result<(), CatalogWriteError> {
+        self.catalog_transaction(|tx| {
+            let plan = read_plan(tx, id).map_err(store_error)?;
+            owner(&plan.agent_id, caller)?;
+            live(tx, caller)?;
+            if !id.starts_with("app-install:") || plan.state != "ready" || plan.operation != "install"
+                || current_digest(tx, caller).map_err(store_error)? != base
+            {
+                return Err(CatalogWriteError::Refused("plan_stale"));
+            }
+            let mut pins: Vec<_> = detail.packages.iter().map(|p| p.pin.clone()).collect();
+            pins.sort_by(|a, b| a.name.cmp(&b.name));
+            validate_pins(&pins).map_err(store_error)?;
+            if blocked_status(tx, &pins).map_err(store_error)?.is_some() {
+                return Err(CatalogWriteError::Refused("plan_stale"));
+            }
+            if pins.iter().any(|pin| !matches!(pin.kind, Kind::Skill | Kind::Flow)) {
+                return Err(CatalogWriteError::Refused("plan_failed"));
+            }
+            tx.execute("UPDATE catalog_plan SET closure=?2,ready_at_ms=?3,base_pin_digest=?4,status_snapshot=?5 WHERE plan_id=?1",
+                params![id,json!(pins).to_string(),now,base,status_snapshot(tx,&pins).map_err(store_error)?.to_string()]).map_err(store_error)?;
+            tx.execute("UPDATE catalog_prepared SET detail=?2 WHERE plan_id=?1", params![id,json!(detail).to_string()]).map_err(store_error)?;
+            Ok(())
+        })
+    }
+
     pub fn catalog_app_trust_pins(
         &self,
         agent: &str,
@@ -845,7 +919,7 @@ impl RegistryStore {
             )?;
             let mut rows = query.query([card_id])?;
             let Some(row) = rows.next()? else {
-                return Ok(None);
+                return review::read_card(conn, card_id);
             };
             let spec: String = row.get(0)?;
             let write: String = row.get(1)?;
@@ -857,31 +931,12 @@ impl RegistryStore {
             let mut write: crate::agent::consent::ConsentWrite = decode(write)?;
             let detail: PreparedPlan = serde_json::from_value(write.target["prepared"].take())
                 .map_err(crate::shared_entry::decode_error)?;
-            let version = detail
-                .packages
-                .iter()
-                .find(|package| package.pin.name == spec.package)
-                .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?
-                .pin
-                .version
-                .clone();
-            Ok(Some(CatalogInstallCard {
-                name: spec.package,
-                version,
-                picks: detail
-                    .picks()
-                    .map(|(module, picks)| (module.into(), picks.clone())),
-                facts: detail
-                    .checks
-                    .into_iter()
-                    .filter_map(|check| {
-                        check
-                            .card_facts
-                            .map(|facts| (check.module_id, Value::Object(facts)))
-                    })
-                    .collect(),
-                settlement: settlement.map(decode).transpose()?,
-            }))
+            Ok(Some(install_card(
+                spec.package,
+                detail,
+                settlement.map(decode).transpose()?,
+                None,
+            )?))
         })
     }
     /// Omit superseded generations from protocol replies. Their closures remain
@@ -1276,19 +1331,29 @@ impl JournalWriter<'_> {
                 &read_pins(tx, caller)?,
                 plan.closure.as_deref().unwrap_or_default(),
             );
+            let mut review_approval = None;
             let (always, installed_by, card_id) = match &commit.authorization {
                 crate::agent::consent::Authorization::Operator if app => {
                     if operation != crate::catalog_grants::Operation::Install
                         || app_install_plan_id(&commit.request.identity.request_key) != plan_id
-                        || plan.app_install_expired(now)
-                        || !detail.card_modules().is_empty()
                         || crate::catalog_grants::app_untrusted_package(
                             &detail.packages, &crate::catalog_grants::read_grants(tx)?, caller, &plan.spec.package,
                         ).is_some()
                     {
                         return Err(crate::mutations::domain("plan_stale", "app install prerequisites changed"));
                     }
-                    (false, "person", None)
+                    let active = crate::agent::consent::load_request(tx, &commit.request.identity)?
+                        .and_then(|row| row.elicitation_id);
+                    if let Some(id) = &active {
+                        let approval: CatalogReviewApproval = serde_json::from_value(commit.target["review"].clone())
+                            .map_err(|_| crate::mutations::domain("plan_stale", "review approval is missing"))?;
+                        review_approval = Some(review::prepare_approved_review(tx, &commit.request.identity, id, &plan.spec.package, &detail, approval, now)?);
+                    } else if plan.app_install_expired(now) || !detail.card_modules().is_empty()
+                        || commit.target.get("review").is_some()
+                    {
+                        return Err(crate::mutations::domain("plan_stale", "app install prerequisites changed"));
+                    }
+                    (false, "person", active)
                 }
                 crate::agent::consent::Authorization::Card { id, answer } if !app => {
                     let saved = crate::agent::consent::load_request(tx, &commit.request.identity)?;
@@ -1321,7 +1386,7 @@ impl JournalWriter<'_> {
                             ))
                         }
                     };
-                    (always, "agent_request", Some(id))
+                    (always, "agent_request", Some(id.clone()))
                 }
                 crate::agent::consent::Authorization::PublisherGrants { .. } if !app => {
                     if detail.picks().is_some() || crate::catalog_grants::coverage(
@@ -1384,7 +1449,7 @@ impl JournalWriter<'_> {
                         operation: crate::catalog_grants::Operation::Install,
                         placement_agent_id: caller.clone(),
                         ceiling: ceiling.into_iter().collect(),
-                        card_ref: commit.request.elicitation_id.clone().or_else(|| card_id.cloned()),
+                        card_ref: commit.request.elicitation_id.clone().or_else(|| card_id.clone()),
                         granted_at_ms: now,
                         revoked_at_ms: None,
                     }).collect(),
@@ -1396,10 +1461,11 @@ impl JournalWriter<'_> {
                 facts: publisher_facts(&pins, Some(&detail)),
                 pins: pins.clone(),
                 installed_by: installed_by.into(),
-                card_id: card_id.cloned(),
+                card_id,
                 fast_lane: CatalogGenerationWrite::fast_lane(&detail),
                 removal_plan: None,
                 publisher_approval,
+                review_approval,
             }.commit(tx, now)?;
             let mut action = write_pins(
                 tx,
