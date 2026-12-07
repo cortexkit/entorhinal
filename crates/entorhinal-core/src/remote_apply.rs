@@ -48,6 +48,7 @@ enum Decoded {
     Member(crate::shared_entry::MemberName),
     MemberBox(crate::member_box::MemberBox),
     Pins(crate::catalog_agent::CatalogPinSet),
+    InstallPins(crate::catalog_install_target::InstallPinSet),
     ProjectPack(crate::project_pack::PackEntry),
     User(crate::user_profile::UserEntry),
     Membership(Value),
@@ -685,6 +686,12 @@ fn apply(
                     serde_json::from_value(value).map_err(decode_error)?;
                 Decoded::ProjectPack(pack)
             }
+            ("change", crate::catalog_install_target::SET_OP) => {
+                let pins: crate::catalog_install_target::InstallPinSet =
+                    serde_json::from_value(value).map_err(decode_error)?;
+                pins.selection.digest()?;
+                Decoded::InstallPins(pins)
+            }
             ("change", "user.set") => {
                 let user: crate::user_profile::UserEntry =
                     serde_json::from_value(value).map_err(decode_error)?;
@@ -747,6 +754,21 @@ fn apply(
             Decoded::Pins(pins) => {
                 let payload = json!({"entry":pins});
                 let seq = append(tx, "catalog.pin", &payload, "log", None, 0, "entorhinal")?;
+                pins.restore(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
+            Decoded::InstallPins(pins) => {
+                let payload = json!({"entry":pins});
+                let seq = append(
+                    tx,
+                    crate::catalog_install_target::SET_OP,
+                    &payload,
+                    "log",
+                    None,
+                    0,
+                    "entorhinal",
+                )?;
                 pins.restore(tx)?;
                 tag(tx, seq, entry, &payload)?;
                 seq

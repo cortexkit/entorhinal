@@ -432,6 +432,7 @@ async fn bus_changes_placement_remote_apply_wakes_publisher() {
 
 const KEYS: &[&str] = &[
     "agents",
+    "catalog.install",
     "catalog.status",
     "fleet_epoch",
     "profile",
@@ -524,7 +525,7 @@ async fn bus_changes_reconnect_rewrites_every_key() {
     published.idle().await;
     published.quiet();
     // Nothing changed in the store, but the new connection may face an empty,
-    // re-provisioned bucket, so all six markers must be written again.
+    // re-provisioned bucket, so all markers must be written again.
     published.control.reconnected.notify_one();
     assert_eq!(published.take(KEYS).await, first);
     published.idle().await;
@@ -558,6 +559,10 @@ async fn bus_changes_startup_write_kinds_and_unchanged_wakes() {
     );
     assert_eq!(initial["role.connector_home"], json!({"epoch":0}));
     assert_eq!(initial["catalog.status"], json!({"generation":0}));
+    assert_eq!(
+        initial["catalog.install"],
+        json!({"generation":0,"incarnation":INCARNATION})
+    );
     drop(store);
 
     f.success(
@@ -664,7 +669,7 @@ async fn bus_changes_missing_bucket_retries_and_recovers_without_blocking_reads_
     published.idle().await;
     assert_eq!(published.control.attempts.load(Ordering::Relaxed), 2);
     let health = f.handler.health().await.metrics.unwrap();
-    assert_eq!(health["busChangesPuts"], 6);
+    assert_eq!(health["busChangesPuts"], KEYS.len());
     assert_eq!(health["busChangesFailures"], 1);
     assert_eq!(health["busChangesConnected"], true);
     f.handler.stop_bus_changes().await;

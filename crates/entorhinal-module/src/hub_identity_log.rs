@@ -759,6 +759,68 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         self.membership.current_member_episodes(applied)
     }
 
+    #[inline(never)]
+    fn check_shared_op<'a>(
+        &'a self,
+        op: &'a str,
+        deadline: Instant,
+    ) -> BoxFuture<'a, Result<(), HandlerError>> {
+        if op != entorhinal_core::catalog_install_target::SET_OP {
+            return Box::pin(std::future::ready(Ok(())));
+        }
+        Box::pin(self.require_shared_op(op, deadline))
+    }
+
+    async fn require_shared_op(&self, op: &str, deadline: Instant) -> Result<(), HandlerError> {
+        let applied = self.applied_sequence(deadline).await?;
+        let members = self.current_member_episodes(applied).ok_or_else(|| {
+            HandlerError::new("hub_not_ready", "hub membership barrier has not passed")
+        })?;
+        let boxes = members.iter().map(|(id, _)| id.clone()).collect();
+        let names = self
+            .sql
+            .run(deadline, "catalog_peer_names", move |store| {
+                Ok(store.catalog_computer_names(boxes)?)
+            })
+            .await?;
+        let mut computers = Vec::new();
+        for ((box_id, episode), name) in members.into_iter().zip(names) {
+            let key = crate::hub_moves::node_key(&box_id);
+            let supports = async {
+                let bytes = self.kv_fence_entry(&key, deadline).await.ok()??.value?;
+                let record = self
+                    .verify_kv(&key, &bytes, Sight::FirstOrAfterGap, deadline)
+                    .await
+                    .ok()?;
+                let header = record.record.header();
+                let node = serde_json::from_value::<crate::hub_moves::Node>(record.body).ok()?;
+                Some(
+                    header.kind == "node"
+                        && header.writer == box_id
+                        && header.writer_ep == episode
+                        && node.valid_advertisement(&box_id)
+                        && node
+                            .shared_ops
+                            .is_some_and(|ops| ops.iter().any(|name| name == op)),
+                )
+            }
+            .await
+            .unwrap_or(false);
+            if !supports {
+                computers.push(name);
+            }
+        }
+        if computers.is_empty() {
+            return Ok(());
+        }
+        computers.sort_unstable();
+        Err(HandlerError {
+            code: "peer_build_too_old".into(),
+            message: "some computers have not advertised support for this shared operation".into(),
+            detail: Some(serde_json::json!({"op":op,"computers":computers})),
+        })
+    }
+
     pub(super) fn episode_closed(&self, holder: &str, episode: u64, applied: u64) -> bool {
         self.membership.episode_closed(holder, episode, applied)
     }
@@ -1029,6 +1091,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             sql: &self.sql,
             base: self.base,
         };
+        self.check_shared_op(&kind, deadline).await?;
         let planner = Planner {
             log: self,
             replan,
@@ -1098,7 +1161,8 @@ where
         let membership = self.log.membership.clone();
         let writer_ep = self.writer_ep;
         let base = self.log.base;
-        Box::pin(
+        Box::pin(async move {
+            self.log.check_shared_op(op(&saved)?, deadline).await?;
             self.log
                 .sql
                 .run(deadline, "replan_hub_write", move |store| {
@@ -1120,8 +1184,9 @@ where
                         }
                     }
                     Ok(outcome)
-                }),
-        )
+                })
+                .await
+        })
     }
 }
 

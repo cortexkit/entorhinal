@@ -109,10 +109,11 @@ owning operation for data.
 | `profile` | `{"token":"…"}` | Unscoped `user.get`: exactly its content-derived change token. |
 | `role.connector_home` | `{"epoch":13}` | The `connector_home` generation returned by `role.read`: the hub record's generation when selected, otherwise the local generation. |
 | `catalog.status` | `{"generation":N}` | `catalog.status_watch`: the process-local pinned-version status generation. |
+| `catalog.install` | `{"generation":N,"incarnation":"…"}` | `catalog.install_generation`: the machine-local install generation revision. Re-read after the marker changes. |
 | `fleet_epoch` | `{"generation":N,"incarnation":"…"}` | `fleet.epoch_current`: advances when the verified committed hub epoch or highest committed epoch held here changes. |
 
-One background task publishes all six keys on startup, including the zero
-epoch marker. It wakes on journal commits, catalog status changes and fleet
+One background task publishes all keys on startup, including the zero
+epoch marker. It wakes on journal commits, catalog status and install-generation changes, and fleet
 epoch cache changes, and publishes only values that differ from its last
 successful puts. When the bus connection changes, it republishes every key.
 Role updates do not wake it. It uses a separate SubcConsumer client connection
@@ -736,6 +737,9 @@ stay on the computer that launched them and do not block a move.
 | `agent.fleet_identity_watch` | watch | any | Stream of changes to `agent.fleet_identity`. Opens with `{token?}` and sends `resync` or `changes` notices; on `resync`, read `agent.fleet_identity` once. |
 | `agent.where_watch` | watch | any | Stream of whereabouts invalidations. Opens with `{agentIds?, cursor?}` and sends cursor-only `resync` notices; on `resync`, read `agent.where_many` once for the location rows. |
 | `catalog.installed {}` | query | any | Recorded catalog packages from live agents' pins and project memory-pack records. Replies `{packages: [{name, version, kind, publisher: {scope, first_party?}, used_by: {agents, projects}}]}`, sorted by name, version and kind, with sorted agent and project ID lists. Conflicting kinds are separate rows. `first_party` is absent when recorded provenance is unknown; treat an absent field as not first-party. Reads only the local store; an empty record set returns `{packages: []}`. |
+| `catalog.install_target_set {request_key, add: [{name, version?}], remove: [name]}` | mutate | Direct, with operator confirmation | Changes the shared computer-wide selection. Only roles and plugins may be added as roots; a mismatched kind refuses `kind_not_allowed` with `detail.field`. Refuses `operator_approval_stale` if the confirmed selection, status or checks changed, and `peer_build_too_old` with `detail: {op, computers}` if a live hub computer does not advertise support. |
+| `catalog.install_generation {}` | query | reserved catalog consumer | `{active, ready}` using the agent-generation closure entry shape, filtered to each explicitly declared `ck-catalog-consumer-<kind>/v1` capability. A generation may have an empty closure after filtering. Root entries carry `installed_by` and, when there is a card, `card_id`; dependency entries include `dependency_of` with root names. A locally blocked preparation can also report `pending_error.code`. |
+| `catalog.ack_activation {target: "install", generation}` | mutate | reserved catalog consumer | Returns `{generation}` filtered as above. The generation stays ready until every required consumer acknowledges, including previous consumers of packages that were removed. The agent activation request without `target` is unchanged. |
 | `catalog.status_watch` | watch | any | Pinned package status invalidations. Opens with `{token?}`; `changes` lists `{name, version}` identities whose state, blocking judgement or stale marker changed. `resync` requires rereading generation or context status. Tokens bind the process incarnation and local status generation. Shares the 16-watch cap and 192 KiB notice limit. |
 | `agent.refresh_claims` | mutate | Direct | Compatibility operation. Refuses `identity_log_disabled` when sharing is not enabled and `hub_claims_watched` when the hub backend is selected. While enabled but waiting for selection, returns empty refresh counts. |
 | `role.read` | query | any | The current role view from the selected hub record or local lease state. `held_elsewhere` is true only when the hub view is fresh and another computer in its current membership episode has an unexpired lease. It is always false for local reads and never true alongside `held_here`. |

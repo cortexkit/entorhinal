@@ -18,6 +18,8 @@ fn consumer_role() -> Value {
     json!({"role":"internal_service","service_id":catalog_consumer::SERVICE,"transport":"bulk","agent_facing":false,"operations":["catalog_consumer.check","catalog_consumer.prefetch"]})
 }
 struct TestCapabilities;
+#[path = "catalog_install_target_tests.rs"]
+mod install_target;
 impl LocalCapabilities for TestCapabilities {
     fn tokens(&self, _: &CatalogList) -> Vec<String> {
         vec!["cap/example.read@1".into()]
@@ -144,6 +146,7 @@ struct FakeConsumers {
     ready: AtomicBool,
     capability: Mutex<String>,
     extra: Mutex<Option<Arc<FakeConsumer>>>,
+    extra_capability: Mutex<String>,
     has_role: AtomicBool,
     cingulate_picks: AtomicBool,
 }
@@ -172,7 +175,7 @@ impl ConsumerDiscovery for FakeConsumers {
             vec![]
         };
         if self.extra.lock().unwrap().is_some() {
-            modules.push(json!({"module_id":"zeta","ready":true,"roles":roles,"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL],"requires":[]}}));
+            modules.push(json!({"module_id":"zeta","ready":true,"roles":roles,"control_ops":[],"capabilities":{"provides":[*self.extra_capability.lock().unwrap()],"requires":[]}}));
         }
         if self.cingulate_picks.load(Ordering::SeqCst) {
             modules.push(json!({"module_id":"cingulate","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":[crate::consent::CARD_PICKS_CAPABILITY],"requires":[]}}));
@@ -284,6 +287,7 @@ impl Fixture {
             ready: AtomicBool::new(true),
             capability: Mutex::new(catalog_consumer::SKILL.into()),
             extra: Mutex::default(),
+            extra_capability: Mutex::new(catalog_consumer::SKILL.into()),
             has_role: AtomicBool::new(true),
             cingulate_picks: AtomicBool::new(false),
         });

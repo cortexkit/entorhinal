@@ -1,0 +1,457 @@
+use super::*;
+use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
+use crate::catalog_install_target::{GENERATION, SET};
+use entorhinal_catalog::Kind;
+use entorhinal_core::catalog_agent::PreparedPackage;
+use entorhinal_core::catalog_install_target::{
+    InstallPin, InstallPinRequest, InstallSelection, InstalledBy,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use subc_client_rs::HandlerOutcome;
+use subc_protocol::Principal;
+
+fn pin(kind: Kind, name: &str) -> InstallPin {
+    InstallPin {
+        name: name.into(),
+        version: "1.0.0".into(),
+        kind,
+        role: None,
+        manifest_sha256: "01".repeat(32),
+        archive_sha256: "02".repeat(32),
+        publisher_fingerprint: "03".repeat(32),
+        installed_by: InstalledBy::Person,
+        card_id: None,
+        set_at_ms: 100,
+    }
+}
+
+struct Answer(Result<(), OperatorConfirmError>);
+
+#[async_trait]
+impl OperatorConfirmer for Answer {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        _: crate::RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        assert!(summary.starts_with("Computer packages:"));
+        self.0
+    }
+}
+
+async fn call(
+    f: &Fixture,
+    records: &mut Vec<String>,
+    case: &str,
+    principal: Principal,
+    method: &str,
+    params: Value,
+) -> HandlerOutcome {
+    let response = f.op(principal.clone(), method, params.clone()).await;
+    let request = json!({"method":method,"params":params});
+    let mut record = json!({"case":case,"principal":principal,"request_bytes":request.to_string()});
+    match &response {
+        HandlerOutcome::Response(bytes) => {
+            record["outcome"] = json!("response");
+            record["reply_bytes"] = json!(std::str::from_utf8(bytes).unwrap());
+        }
+        HandlerOutcome::ErrorWithDetail {
+            code,
+            detail,
+            message,
+        } => {
+            record["outcome"] = json!("error");
+            record["error"] = json!({"code":code,"detail":detail,"message":message});
+        }
+        HandlerOutcome::Error { code, message } => {
+            record["outcome"] = json!("error");
+            record["error"] = json!({"code":code,"message":message});
+        }
+        _ => panic!("unexpected outcome recording {case}"),
+    }
+    records.push(format!("  {record}"));
+    response
+}
+
+fn result(response: HandlerOutcome) -> Value {
+    serde_json::from_slice::<Value>(&crate::tool_provider::tests::response_body(response)).unwrap()
+        ["result"]
+        .clone()
+}
+
+fn replace(store: &RegistryStore, selection: InstallSelection, request_key: &str) {
+    let base_pin_digest = store.catalog_install_selection().unwrap().digest().unwrap();
+    let confirmation_stamp = store
+        .catalog_install_confirmation_stamp(&selection.closure)
+        .unwrap();
+    store
+        .with_principal("person")
+        .catalog_set_install_pins(
+            InstallPinRequest {
+                request_key: request_key.into(),
+                request_digest: "fixture".into(),
+                base_pin_digest,
+                selection,
+                confirmation_stamp,
+            },
+            100,
+        )
+        .unwrap();
+}
+
+const PLUGIN: &str = "@example/plugin-test";
+
+fn serve_plugin(registry: &FakeRegistry) {
+    use base64::Engine;
+    let vectors_record = vectors("record");
+    let skill = &vectors_record["packages"]["skill"];
+    let mut manifest: Value =
+        serde_json::from_str(skill["manifest_text"].as_str().unwrap()).unwrap();
+    manifest["name"] = json!(PLUGIN);
+    manifest["kind"] = json!("plugin");
+    manifest["body"] = json!({"skills":[NAME],"flows":[]});
+    manifest["requires"] = json!({"capabilities":[],"packages":{NAME:"=1.0.0"}});
+    manifest["files"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|file| file["path"] == "SKILL.md");
+    let manifest = manifest.to_string();
+    let template = base64::engine::general_purpose::STANDARD
+        .decode(skill["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let mut archive = Vec::new();
+    for (path, content) in [
+        ("ck.json", manifest.as_str()),
+        ("SKILL.md", skill["members"][1]["content"].as_str().unwrap()),
+    ] {
+        let mut header = template[..512].to_vec();
+        header[..100].fill(0);
+        header[..path.len()].copy_from_slice(path.as_bytes());
+        header[124..136].copy_from_slice(format!("{:011o}\0", content.len()).as_bytes());
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        archive.extend(header);
+        archive.extend(content.as_bytes());
+        archive.resize(archive.len().div_ceil(512) * 512, 0);
+    }
+    archive.extend([0; 1024]);
+    let mut record = vectors_record["valid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["record"]["name"] == NAME)
+        .unwrap()["record"]
+        .clone();
+    let archive_digest = entorhinal_catalog::sha256_hex(&archive);
+    record["archive_sha256"] = json!(archive_digest);
+    record["archive_bytes"] = json!(archive.len());
+    record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(&manifest));
+    record["name"] = json!(PLUGIN);
+    let signed_record = signed(record.clone(), &vectors_record["keys"]["trusted"]);
+    let mut status = vectors("status")["records"][0]["record"].clone();
+    status["name"] = json!(PLUGIN);
+    status["archive_sha256"] = json!(archive_digest);
+    let status = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
+    registry.serve("/v1/packages/example/plugin-test", Reply::bytes(json!({"name":PLUGIN,"versions":[{
+        "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":status,
+    }]}).to_string()));
+    registry.serve(
+        "/v1/packages/example/plugin-test/1.0.0/ck.json",
+        Reply::bytes(manifest),
+    );
+    registry.serve(
+        &format!("/v1/archives/{archive_digest}"),
+        Reply::bytes(archive),
+    );
+}
+
+fn plugin_consumers(f: &Fixture) {
+    *f.consumers.capability.lock().unwrap() = catalog_consumer::PLUGIN.into();
+    *f.consumers.extra.lock().unwrap() = Some(f.consumers.consumer.clone());
+}
+
+#[tokio::test]
+async fn catalog_install_target_checks_locked_dependencies_and_requires_local_trust() {
+    let mut f = Fixture::new().await;
+    serve_plugin(&f.registry);
+    plugin_consumers(&f);
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let person =
+        json!({"request_key":"add-plugin","add":[{"name":PLUGIN,"version":"1.0.0"}],"remove":[]});
+    let reply = result(f.op(Principal::Direct, SET, person.clone()).await);
+    assert_eq!(reply["noop"], false);
+    let shared = f.store().catalog_install_selection().unwrap();
+    assert_eq!(shared.pins.len(), 1);
+    assert_eq!(shared.closure.len(), 2);
+    assert!(!shared.closure[0].root);
+    assert_eq!(shared.closure[0].name, NAME);
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("source-ready".into()), 110)
+        .await
+        .unwrap());
+    let reply = result(
+        f.op(crate::tests::reserved("zeta"), GENERATION, json!({}))
+            .await,
+    );
+    assert_eq!(reply["ready"][0]["closure"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        reply["ready"][0]["closure"][0]["dependency_of"],
+        json!([PLUGIN])
+    );
+    assert_eq!(
+        f.consumers
+            .consumer
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "catalog_consumer.prefetch")
+            .count(),
+        2
+    );
+
+    let receiving = Fixture::new().await;
+    serve_plugin(&receiving.registry);
+    plugin_consumers(&receiving);
+    replace(&receiving.store(), shared, "receive-lock");
+    let error = receiving
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("not-ready".into()), 110)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "publisher_trust_required");
+    assert!(receiving
+        .store()
+        .catalog_install_generations()
+        .unwrap()
+        .is_empty());
+    assert!(receiving
+        .consumers
+        .consumer
+        .calls
+        .lock()
+        .unwrap()
+        .is_empty());
+}
+
+struct ChangeDuringPrompt(RegistryStore, Arc<tokio::sync::Mutex<()>>, InstallSelection);
+
+#[async_trait]
+impl OperatorConfirmer for ChangeDuringPrompt {
+    async fn confirm_operator(
+        &self,
+        _: &str,
+        _: crate::RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        let _writer = self
+            .1
+            .try_lock()
+            .expect("prompt must not hold writer admission");
+        replace(&self.0, self.2.clone(), "concurrent-shared-change");
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn catalog_install_target_refuses_a_stale_prompt_without_overwriting_changed_pins() {
+    let mut f = Fixture::new().await;
+    let store = f.store();
+    let role = pin(Kind::Role, "@example/role-default");
+    let prior = InstallSelection {
+        closure: vec![role.exact_pin()],
+        pins: vec![role.clone()],
+    };
+    replace(&store, prior.clone(), "old-role");
+    let mut changed = role.clone();
+    changed.set_at_ms += 1;
+    let changed = InstallSelection {
+        closure: vec![changed.exact_pin()],
+        pins: vec![changed],
+    };
+    f.tools.handler.operator_confirmer = Arc::new(ChangeDuringPrompt(
+        store.clone(),
+        f.tools.handler.writer.clone(),
+        changed.clone(),
+    ));
+    let params = json!({"request_key":"stale-removal","add":[],"remove":[role.name]});
+    assert!(
+        matches!(f.op(Principal::Direct, SET, params).await, HandlerOutcome::Error { code, .. } if code == "operator_approval_stale")
+    );
+    assert_eq!(store.catalog_install_selection().unwrap(), changed);
+}
+
+#[tokio::test]
+async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
+    let mut f = Fixture::new().await;
+    let store = f.store();
+    let role = pin(Kind::Role, "@example/role-default");
+    let plugin = pin(Kind::Plugin, "@example/plugin-test");
+    let selection = InstallSelection {
+        pins: vec![plugin.clone(), role.clone()],
+        closure: vec![plugin.exact_pin(), role.exact_pin()],
+    };
+    replace(&store, selection.clone(), "seed-initial-install");
+    let prepared = PreparedPlan {
+        packages: selection
+            .closure
+            .iter()
+            .map(|pin| PreparedPackage {
+                pin: pin.clone(),
+                trust: "trusted".into(),
+                capabilities: vec![],
+                has_scripts: false,
+                root_certified: false,
+            })
+            .collect(),
+        moves: Value::Null,
+        checks: vec![],
+    };
+    let g = "generation:install:both";
+    let plugin_consumer = crate::WRITER_MODULE;
+    let role_consumer = "zeta";
+    *f.consumers.capability.lock().unwrap() = catalog_consumer::PLUGIN.into();
+    *f.consumers.extra.lock().unwrap() = Some(f.consumers.consumer.clone());
+    *f.consumers.extra_capability.lock().unwrap() = catalog_consumer::ROLE.into();
+    store
+        .catalog_ready_install_generation(
+            g,
+            &selection.digest().unwrap(),
+            BTreeMap::new(),
+            &prepared,
+            BTreeSet::from([plugin_consumer.into(), role_consumer.into()]),
+            100,
+        )
+        .unwrap();
+    let mut records = Vec::new();
+    for (case, expected, consumer) in [
+        ("plugin-consumer", &plugin.name, plugin_consumer),
+        ("role-consumer", &role.name, role_consumer),
+    ] {
+        let reply = result(
+            call(
+                &f,
+                &mut records,
+                case,
+                crate::tests::reserved(consumer),
+                GENERATION,
+                json!({}),
+            )
+            .await,
+        );
+        let closure = reply["ready"][0]["closure"].as_array().unwrap();
+        assert_eq!(closure.len(), 1);
+        assert_eq!(closure[0]["name"], *expected);
+        assert_eq!(closure[0]["installed_by"], "person");
+    }
+    let before = store.catalog_install_revision().unwrap();
+    for (case, expected, consumer) in [
+        ("first-ack", "ready", plugin_consumer),
+        ("last-ack", "active", role_consumer),
+    ] {
+        let reply = result(
+            call(
+                &f,
+                &mut records,
+                case,
+                crate::tests::reserved(consumer),
+                ACK_ACTIVATION,
+                json!({"target":"install","generation":g}),
+            )
+            .await,
+        );
+        assert_eq!(reply["generation"]["state"], expected);
+    }
+    assert!(store.catalog_install_revision().unwrap() > before);
+
+    let refused = call(&f, &mut records, "not-a-computer-kind", Principal::Direct, SET,
+        json!({"request_key":"wrong-kind","add":[{"name":NAME,"version":"1.0.0"}],"remove":[plugin.name,role.name]})).await;
+    assert!(
+        matches!(refused, HandlerOutcome::ErrorWithDetail { ref code, ref detail, .. } if code == "kind_not_allowed" && detail["field"] == "add")
+    );
+    assert_eq!(store.catalog_install_selection().unwrap(), selection);
+
+    let remove = json!({"request_key":"operator-remove","add":[],"remove":[plugin.name,role.name]});
+    for (case, error) in [
+        (
+            "prompt-unavailable",
+            OperatorConfirmError::PresenceUnavailable,
+        ),
+        ("prompt-declined", OperatorConfirmError::Declined),
+    ] {
+        f.tools.handler.operator_confirmer = Arc::new(Answer(Err(error)));
+        assert!(matches!(
+            call(
+                &f,
+                &mut records,
+                case,
+                Principal::Direct,
+                SET,
+                remove.clone()
+            )
+            .await,
+            HandlerOutcome::Error { .. }
+        ));
+        assert_eq!(store.catalog_install_selection().unwrap(), selection);
+    }
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let reply = result(
+        call(
+            &f,
+            &mut records,
+            "prompt-accepted",
+            Principal::Direct,
+            SET,
+            remove,
+        )
+        .await,
+    );
+    assert_eq!(reply["noop"], false);
+    assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+    let removal = "generation:install:removed";
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok(removal.into()), 110)
+        .await
+        .unwrap());
+    let reply = result(
+        call(
+            &f,
+            &mut records,
+            "removal-ready",
+            crate::tests::reserved(plugin_consumer),
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(reply["active"]["generation_id"], g);
+    assert_eq!(reply["ready"][0]["closure"], json!([]));
+    assert_eq!(reply["ready"][0]["generation_id"], removal);
+    for (case, expected, consumer) in [
+        ("first-removal-ack", "ready", plugin_consumer),
+        ("last-removal-ack", "active", role_consumer),
+    ] {
+        let reply = result(
+            call(
+                &f,
+                &mut records,
+                case,
+                crate::tests::reserved(consumer),
+                ACK_ACTIVATION,
+                json!({"target":"install","generation":removal}),
+            )
+            .await,
+        );
+        assert_eq!(reply["generation"]["state"], expected);
+    }
+    assert!(store.verify().unwrap().ok);
+    crate::served_vectors::published_file("catalog-install-target-v1", "served.json", records);
+}

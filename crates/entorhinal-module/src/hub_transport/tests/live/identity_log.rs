@@ -389,6 +389,15 @@ fn activate(
     leaf: Arc<Leaf>,
     keys: &Arc<TestKeys>,
 ) -> Arc<IdentityLog<Leaf, TestKeys>> {
+    activate_with_members(handler, leaf, keys, &[A, B, C])
+}
+
+fn activate_with_members(
+    handler: &ProjectsHandler,
+    leaf: Arc<Leaf>,
+    keys: &Arc<TestKeys>,
+    members: &[&str],
+) -> Arc<IdentityLog<Leaf, TestKeys>> {
     Arc::new(
         handler
             .activate_hub_identity_log(
@@ -399,9 +408,10 @@ fn activate(
                     signer: Arc::new(ClaustrumCredentialResolver::with_target(keys.clone(), 0)),
                     vault: keys.clone(),
                     peers: Arc::new(crate::hub_membership::tests::Roster(
-                        [A, B, C]
+                        members
+                            .iter()
                             .map(|id| crate::hub_membership::tests::anchor(id, keys))
-                            .to_vec(),
+                            .collect(),
                     )),
                 },
             )
@@ -584,6 +594,10 @@ impl IdentityRig {
     }
 
     async fn new() -> Option<Self> {
+        Self::new_with_members(&[A, B, C]).await
+    }
+
+    async fn new_with_members(members: &[&str]) -> Option<Self> {
         match Command::new("nats-server").arg("-v").output() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 eprintln!("nats-server not installed; skipping live hub identity-log rig");
@@ -645,8 +659,8 @@ impl IdentityRig {
         let leaf_a = leaf(&mut rig, leaf_port, "leaf-a", A, a.health.clone()).await;
         let leaf_b = leaf(&mut rig, leaf_port, "leaf-b", B, b.health.clone()).await;
         let keys = Arc::new(TestKeys::new());
-        let log_a = activate(&a, leaf_a.clone(), &keys);
-        let log_b = activate(&b, leaf_b.clone(), &keys);
+        let log_a = activate_with_members(&a, leaf_a.clone(), &keys, members);
+        let log_b = activate_with_members(&b, leaf_b.clone(), &keys, members);
         // Finish the empty-log startup scan before recording exact reads spent
         // on contention and lost acknowledgments below.
         within(async {
@@ -682,6 +696,141 @@ mod hub_join;
 mod hub_move;
 mod residence;
 mod retirement;
+
+#[tokio::test]
+async fn hub_catalog_install_target_waits_for_both_live_computers() {
+    use crate::fleet_record::{self, Header};
+    use entorhinal_core::catalog_install_target::{
+        InstallPin, InstallSelection, InstalledBy, SET_OP,
+    };
+    let Some(rig) = IdentityRig::new_with_members(&[A, B]).await else {
+        return;
+    };
+    let a_store = rig.a.handler.with_store(|store| Ok(store.clone())).unwrap();
+    let b_store = rig.b.handler.with_store(|store| Ok(store.clone())).unwrap();
+    a_store
+        .set_member_name(
+            entorhinal_core::shared_entry::MemberName {
+                author: B.into(),
+                display_name: "Second computer".into(),
+            },
+            "fixture",
+        )
+        .unwrap();
+    let advertise = |box_id: &'static str, shared_ops: Option<Vec<&str>>, id: String| {
+        let rig = &rig;
+        let shared_ops =
+            shared_ops.map(|ops| ops.into_iter().map(str::to_owned).collect::<Vec<_>>());
+        async move {
+            let key = crate::hub_moves::node_key(box_id);
+            let body = json!(crate::hub_moves::Node {
+                v: 1,
+                box_id: box_id.into(),
+                participants: vec![],
+                engram_hub_cuts: false,
+                shared_ops,
+                written_at: 100,
+            });
+            let signer = ClaustrumCredentialResolver::with_target(rig.keys.clone(), 0);
+            let node = if box_id == A { &rig.a } else { &rig.b };
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let bytes = fleet_record::prepare(
+                &signer,
+                rig.keys.as_ref(),
+                &Header {
+                    kind: "node".into(),
+                    key: key.clone(),
+                    writer: box_id.into(),
+                    writer_ep: node.log.writer_episode(deadline).await.unwrap(),
+                    entry_id: id,
+                },
+                &body,
+            )
+            .await
+            .unwrap();
+            rig.kv
+                .put(key.clone(), bytes.into_bytes().into())
+                .await
+                .unwrap();
+            let read = rig
+                .a
+                .log
+                .kv_fence_entry(&key, deadline)
+                .await
+                .unwrap()
+                .unwrap();
+            let accepted = rig
+                .a
+                .log
+                .verify_kv(
+                    &key,
+                    &read.value.unwrap(),
+                    crate::hub_membership::Sight::FirstOrAfterGap,
+                    deadline,
+                )
+                .await
+                .unwrap();
+            assert_eq!(accepted.body, body);
+        }
+    };
+    advertise(A, Some(vec![SET_OP]), "21".repeat(16)).await;
+    advertise(B, None, "22".repeat(16)).await;
+    let pin = InstallPin {
+        name: "@example/plugin-test".into(),
+        version: "1.0.0".into(),
+        kind: entorhinal_catalog::Kind::Plugin,
+        role: None,
+        manifest_sha256: "a1".repeat(32),
+        archive_sha256: "a2".repeat(32),
+        publisher_fingerprint: "a3".repeat(32),
+        installed_by: InstalledBy::Person,
+        card_id: None,
+        set_at_ms: 100,
+    };
+    let selection = InstallSelection {
+        closure: vec![pin.exact_pin()],
+        pins: vec![pin],
+    };
+    let body = json!({"op":SET_OP,"selection":selection});
+    let append = || async {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let expected = rig.a.log.log_head(deadline).await.unwrap();
+        rig.a
+            .log
+            .append(
+                PlannedAppend {
+                    request_key: "computer-install-fixture",
+                    params_digest: "computer-install-fixture",
+                    expected,
+                    writer_ep: rig.a.log.writer_episode(deadline).await.unwrap(),
+                    body: body.clone(),
+                },
+                |_, saved| Ok(Replanned::Body(saved.clone())),
+                deadline,
+            )
+            .await
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let head = rig.a.log.log_head(deadline).await.unwrap();
+    let error = append().await.unwrap_err();
+    assert_eq!(error.code, "peer_build_too_old");
+    assert_eq!(
+        error.detail,
+        Some(json!({"op":SET_OP,"computers":["Second computer"]}))
+    );
+    assert_eq!(rig.a.log.log_head(deadline).await.unwrap(), head);
+    assert!(a_store.catalog_install_selection().unwrap().pins.is_empty());
+    advertise(B, Some(vec![SET_OP]), "23".repeat(16)).await;
+    let landed = append().await.unwrap().position.unwrap();
+    within(async {
+        while b_store.catalog_install_selection().unwrap() != selection {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert_eq!(landed, head + 1);
+    assert!(b_store.catalog_install_generations().unwrap().is_empty());
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn hub_tail_sql_does_not_delay_runtime_timer() {

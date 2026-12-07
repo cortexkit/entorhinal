@@ -265,7 +265,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 args.push(argument.clone());
                 args.push(value.clone());
             }
-            "--default" if face == Face::Catalog => args.push(argument.clone()),
+            "--default" | "--computer" if face == Face::Catalog => args.push(argument.clone()),
             "--reason" if face == Face::Roles => {
                 let Some(value) = rest.next() else {
                     return Invocation::Refuse("--reason needs a value".into());
@@ -2092,6 +2092,7 @@ fn call(
                     | "placement.backfill"
             ) || super::requires_folder_confirmation(method, &params)
                 || super::catalog_ops::WRITES.contains(&method)
+                || method == super::catalog_install_target::SET
                 || method == super::catalog_publish::PUBLISH
             {
                 eprintln!("{AGENT_WRITE_NOTICE}");
@@ -2185,7 +2186,8 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             ..subc_client_rs::CallOptions::default()
         };
     }
-    if super::catalog_ops::WRITES.contains(&method) {
+    if super::catalog_ops::WRITES.contains(&method) || method == super::catalog_install_target::SET
+    {
         subc_client_rs::CallOptions {
             timeout: Duration::from_secs(300),
             ..subc_client_rs::CallOptions::default()

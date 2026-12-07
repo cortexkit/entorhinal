@@ -271,11 +271,7 @@ async fn read_blob_requires_daemon_consumer_capability() {
             "catalog_consumer_required"
         );
     }
-    for capability in crate::catalog_consumer::CAPABILITIES
-        .iter()
-        .copied()
-        .chain([PLUGIN_CONSUMER])
-    {
+    for capability in crate::catalog_consumer::CAPABILITIES {
         f.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(
             1,
             vec![],

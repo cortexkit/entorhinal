@@ -152,14 +152,21 @@ impl Worker {
         // snapshots so an older read cannot overwrite a newer watch observation.
         let _snapshot = self.snapshots.lock().await;
         let store = self.store().ok_or("store_unavailable")?;
-        let statuses = crate::catalog_sql::run(self.sql.tracked(move || {
-            store
-                .catalog_served_statuses()
+        let (statuses, install_revision) = crate::catalog_sql::run(self.sql.tracked(move || {
+            let result = (|| {
+                Ok::<_, entorhinal_core::RegistryError>((
+                    store.catalog_served_statuses()?,
+                    store.catalog_install_revision()?,
+                ))
+            })();
+            result
                 .map_err(|e| crate::catalog_blob::CatalogError::new("storage_error", e.to_string()))
         }))
         .await
         .map_err(|e| e.code)?;
         self.watches.observe_catalog(statuses);
+        self.watches
+            .observe_catalog_install_revision(install_revision);
         Ok(())
     }
     fn store(&self) -> Option<RegistryStore> {

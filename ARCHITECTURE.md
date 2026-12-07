@@ -10,7 +10,7 @@ It owns:
 - **Residence:** which machine holds each agent or role, watched from the hub's `KV_residence` bucket. Agent claims are durable; roles are renewable leases. An idle agent moves only with its data.
 - **Sessions:** which agent each host session belongs to, which runner hosts it, when it ended, and its live state from prefrontal's session-liveness bus bucket.
 - **Agent tools and consent:** assistants can create workspaces and register projects with consent cards, standing grants for project registration and an audit. Prefrontal handles the head's hire list and proposals. After the person approves, hire creation uses `agent.create` and retirements use the operator's retirement path.
-- **Packages:** the CortexKit package catalog on this machine (registries, verified package files, each agent's pinned packages) and publishing.
+- **Packages:** the CortexKit catalog (local registries and verified archives, agent pins, project packs, and shared computer-wide role and plugin pins) and publishing.
 - **The user profile:** the operator's name, form of address and expertise, shared to every machine.
 
 ## Who talks to it
@@ -129,7 +129,7 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 - **Session upkeep** (`session_upkeep.rs`): writes end times from observed authoritative bucket deletes and prunes delegated bindings that ended more than 365 days ago. Head bindings do not expire.
 - **Catalog status poll** (`catalog_poll.rs`): refreshes package status for the registry scopes agents' pins use, at startup and then hourly at a stored random offset, backing off up to 6 h after failures. Live flows requiring capabilities also refresh every ten minutes, retry failures after one minute (doubling to ten), and become stale after fifteen minutes without confirmation.
 - **Starter bundle seed** (`catalog_seed.rs`): seeds the content store once if a starter bundle is present and the store is empty.
-- **Bus change publisher** (`bus_changes.rs`): keeps six revision markers in the account-local `entorhinal.changes` KV bucket current after journal commits, hub join transitions, catalog status changes and changes to the cached fleet epoch view; retries bus outages without delaying reads.
+- **Bus change publisher** (`bus_changes.rs`): keeps revision markers in the account-local `entorhinal.changes` KV bucket current after journal commits, hub join transitions, catalog status and install-generation changes, and changes to the cached fleet epoch view; retries bus outages without delaying reads.
 
 ## Rules that bite
 

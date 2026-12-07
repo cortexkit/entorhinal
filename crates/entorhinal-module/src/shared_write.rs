@@ -1744,6 +1744,12 @@ mod tests {
 }
 
 #[derive(Clone)]
+struct InstallTargetWrite {
+    change: super::catalog_install_target::Change,
+    proposal: Option<super::catalog_install_target::Proposal>,
+}
+
+#[derive(Clone)]
 enum Write {
     PlacementBackfill(entorhinal_core::placement::BackfillRequest),
     ManifestAvatar(Arc<agent_ops::AvatarBatchApproval>, usize),
@@ -1780,6 +1786,7 @@ enum Write {
     Agent(String, Value),
     Member(entorhinal_core::shared_entry::MemberName),
     Pins(entorhinal_core::catalog_agent::PinWriteRequest),
+    InstallTarget(Box<InstallTargetWrite>),
     User(entorhinal_core::user_profile::UserSetRequest),
 }
 
@@ -1790,6 +1797,12 @@ impl Write {
                 Self::PlacementBackfill(serde_json::from_value(params).map_err(invalid_params)?)
             }
             super::user_profile::SET => Self::User(super::user_profile::decode_set(params)?),
+            super::catalog_install_target::SET => {
+                Self::InstallTarget(Box::new(InstallTargetWrite {
+                    change: super::catalog_install_target::Change::decode(params)?,
+                    proposal: None,
+                }))
+            }
             "project.set_domain" => {
                 Self::Domain(serde_json::from_value(params).map_err(invalid_params)?)
             }
@@ -1914,6 +1927,7 @@ impl Write {
             Self::MoveRoot(_) => None,
             Self::Member(_) => None,
             Self::Pins(r) => r.request_key.as_deref(),
+            Self::InstallTarget(write) => Some(write.change.request_key.as_str()),
             Self::Agent(op, params) => {
                 return store
                     .with_principal(principal)
@@ -1989,6 +2003,25 @@ impl Write {
                 r.commit(&writer, &plan, now)
             }
             Self::Pins(r) => writer.catalog_set_pins(r, now),
+            Self::InstallTarget(write) => {
+                let InstallTargetWrite { change, proposal } = *write;
+                let approval = proposal.ok_or_else(|| {
+                    HandlerError::new(
+                        "operator_approval_required",
+                        "computer install change was not confirmed",
+                    )
+                })?;
+                writer.catalog_set_install_pins(
+                    entorhinal_core::catalog_install_target::InstallPinRequest {
+                        request_digest: change.digest()?,
+                        request_key: change.request_key,
+                        selection: approval.selection,
+                        base_pin_digest: approval.base_pin_digest,
+                        confirmation_stamp: approval.confirmation_stamp,
+                    },
+                    now,
+                )
+            }
             Self::Assign(r) => writer.assign_workspace_at(r, now),
             Self::Upgrade(r) => writer.upgrade_implicit_at(r, now),
             Self::Remove(r) => writer.remove_at(r, now),
@@ -2088,6 +2121,7 @@ fn shared_candidate(op: &str) -> bool {
             | super::project_pack::SET
             | super::project_pack::CLEAR
             | super::project_pack::SET_DEFAULT
+            | super::catalog_install_target::SET
             | "placement.backfill"
             | "user.set"
             | "workspace.set_document"
@@ -2345,14 +2379,16 @@ impl ProjectsHandler {
         .await
     }
 
-    pub(super) async fn write_wait(
+    #[inline(never)]
+    pub(super) fn write_wait(
         &self,
         request: WireRequest,
         key: RouteKey,
         received: Instant,
-    ) -> Result<Vec<u8>, HandlerError> {
-        self.write_wait_inner(request, key, received, None, None)
-            .await
+    ) -> BoxFuture<'_, Result<Vec<u8>, HandlerError>> {
+        // The shared writer's confirmation and archive work must not inflate
+        // the serving future for unrelated management requests.
+        Box::pin(self.write_wait_inner(request, key, received, None, None))
     }
 
     async fn write_wait_inner(
@@ -2368,12 +2404,22 @@ impl ProjectsHandler {
         // Only the served async path can confirm Direct. admit/execute remain
         // unconfirmed, including synchronous tests and non-confirmable methods.
         let admission = self.admission_for(key);
+        if request.method == super::catalog_install_target::SET
+            && (!matches!(admission.principal, Some(Principal::Direct))
+                || admission.flow_id.is_some())
+        {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "computer install target changes require a Direct operator",
+            ));
+        }
         let direct = !agent_write
             && matches!(admission.principal, Some(Principal::Direct))
             && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
                 || request.method == super::user_profile::SET
                 || request.method == "placement.backfill"
                 || super::project_pack::CONFIRMED.contains(&request.method.as_str())
+                || request.method == super::catalog_install_target::SET
                 || super::requires_folder_confirmation(&request.method, &request.params));
         if request.method == "placement.backfill" {
             authorize_write(&request.method, admission.principal.as_ref())?;
@@ -2640,6 +2686,41 @@ impl ProjectsHandler {
                         Some(Write::Pack(req.clone(), Some(plan))),
                     ),
                 }
+            } else if let Some(Write::InstallTarget(write)) = prepared.as_ref() {
+                drop(store.take());
+                let change = write.change.clone();
+                let work = self.install_work();
+                let cached = if hub {
+                    None
+                } else {
+                    let request_key = change.request_key.clone();
+                    let args_digest = change.digest()?;
+                    work.db(move |store| {
+                        Ok(store.catalog_cached_install_request(&request_key, &args_digest)?)
+                    })
+                    .await?
+                };
+                if let Some(cached) = cached {
+                    (AgentPrecheck::Cached(cached), None)
+                } else {
+                    // This future verifies archives over the network. Keep it off
+                    // the stack of the common writer, including noncatalog routes.
+                    let proposal = timeout_at(
+                        early_deadline,
+                        Box::pin(work.propose(change.clone(), (self.clock)())),
+                    )
+                    .await
+                    .map_err(|_| {
+                        super::catalog_sql::expired("prepare computer install target")
+                    })??;
+                    (
+                        AgentPrecheck::Ready(proposal.summary.clone()),
+                        Some(Write::InstallTarget(Box::new(InstallTargetWrite {
+                            change,
+                            proposal: Some(proposal),
+                        }))),
+                    )
+                }
             } else {
                 let check = prepared.clone();
                 let method = request.method.clone();
@@ -2783,6 +2864,42 @@ impl ProjectsHandler {
         } else {
             received + DEADLINE
         };
+        let install_digest = if let Some(Write::InstallTarget(write)) = prepared.as_ref() {
+            let approved = write
+                .proposal
+                .as_ref()
+                .expect("computer install requires a proposal");
+            let stale = || {
+                HandlerError::new(
+                    "operator_approval_stale",
+                    "computer install proposal changed during confirmation",
+                )
+            };
+            let work = self.install_work();
+            let recheck = timeout_at(
+                deadline,
+                Box::pin(work.propose(write.change.clone(), approved.now)),
+            );
+            let guard = confirmation
+                .as_mut()
+                .expect("computer install requires a prompt");
+            let latest = tokio::select! {
+                biased;
+                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(agent_ops::OperatorConfirmError::Declined.into()),
+                result = recheck => result.map_err(|_| super::catalog_sql::expired("revalidate computer install target"))?.map_err(|_| stale())?,
+            };
+            if latest != *approved {
+                return Err(stale());
+            }
+            Some(
+                latest
+                    .selection
+                    .digest()
+                    .map_err(entorhinal_core::RegistryError::from)?,
+            )
+        } else {
+            None
+        };
         if let Some((residence, request_key, digest)) = hub_create {
             let agent_id = (self.agent_id_draw)()?;
             let avatar = if request.params.get("avatar").is_none_or(Value::is_null) {
@@ -2880,6 +2997,14 @@ impl ProjectsHandler {
             } else {
                 result.await
             }?;
+            if let Some(digest) = install_digest {
+                hub_sql
+                    .run(deadline, "record computer install approval", move |store| {
+                        Ok(store.catalog_record_local_install_approval(&digest)?)
+                    })
+                    .await?;
+                self.commits.notify_waiters();
+            }
             return self.record_mutation(if request.method.starts_with("agent.") {
                 self.attach_incarnation(body)
             } else {
@@ -2924,6 +3049,27 @@ impl ProjectsHandler {
         } else {
             None
         };
+        if let Some(digest) = install_digest {
+            let mut confirmation = confirmation.expect("computer install requires a prompt");
+            if *confirmation.cancelled.borrow_and_update() {
+                return Err(agent_ops::OperatorConfirmError::Declined.into());
+            }
+            let write = prepared.expect("computer install was prepared");
+            let now = (self.clock)();
+            let body = super::catalog_sql::until(
+                deadline,
+                "commit computer install target",
+                self.catalog_sql.tracked(move || {
+                    let (_writer, _confirmation) = (writer, confirmation);
+                    let body = write.run(&store, &principal, now, "", None, approval.as_deref())?;
+                    store.catalog_record_local_install_approval(&digest)?;
+                    Ok(body)
+                }),
+            )
+            .await?;
+            self.commits.notify_waiters();
+            return self.record_mutation(Ok(body));
+        }
         if agent_write {
             let body = prepared.unwrap().run(
                 &store,

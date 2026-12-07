@@ -514,6 +514,53 @@ from the old packages. **Superseded is local bookkeeping,
 never a catalog wire state**; generation reads expose only the contract's
 installed/approved/ready/active/degraded states.
 
+## Computer-wide roles and plugins
+
+`ck packages install --computer @scope/plugin-name[@version]` and
+`ck packages remove --computer @scope/plugin-name` change the computer install
+target. The same commands work for roles. Only a Direct caller may issue
+`catalog.install_target_set`. Entorhinal verifies the proposal before asking
+for operator presence, releases the store and writer lock while waiting, and
+checks the selection and trust facts again before committing. A new approval
+is required if those facts change. The prompt approves the exact closure once;
+it does not confer a standing publisher grant. There is no agent write or
+trusted-desktop bypass.
+
+The shared journal stores the exact role/plugin roots, their install provenance,
+and the exact dependency lock. Dependencies can be other kinds, but are never
+independent shared roots. Each computer verifies the locked identities and
+archives against its own registry and publisher trust before running consumer
+checks and prefetch. A receiving computer does not inherit approval of a
+third-party publisher: preparation waits with `publisher_trust_required` until
+the person approves those exact packages on that computer. To approve the
+same selection without changing it, submit an install with the root's exact
+version on the receiving computer and confirm the prompt.
+
+When a hub is selected, all verified live computers must advertise
+`catalog.install_target_set` in their signed `node.<box>` record's `shared_ops`
+list. A missing, unreadable or older advertisement refuses the write with
+`peer_build_too_old` and the affected computer names (box IDs when unnamed).
+With sharing off, the write is local and is not gated. A first hub bootstrap
+has just one member, the computer enabling sharing. Its `shared.snapshot`
+includes an existing local install selection and omits the install tables if
+the selection is empty. Once the gated operation or a snapshot with the new
+tables is in the log, a computer must run a build that applies it before
+joining, rejoining or pairing. An older build that returns stops syncing at the
+first unsupported entry until upgraded. Deploy the computer-record reader to
+every computer before deploying the build that advertises the capability.
+
+Consumers subscribe to `catalog.install` in `entorhinal.changes` and re-read
+`catalog.install_generation {}` when the marker changes. The active and ready
+closures are filtered to the caller's declared catalog consumer kinds. A
+dependency includes `dependency_of` so its consumer can decide how to make it
+available; Entorhinal does not add it to anyone's agent pins. Plexus uses the
+plugin pin as proof and reads its checked bytes through `catalog.read_blob`.
+Each required module acknowledges with `catalog.ack_activation {target:
+"install", generation}`; the last acknowledgement makes the generation active.
+A removal is a replacement generation: consumers remove their old work and
+acknowledge even if the new filtered closure is empty. The generation and its
+consumer acknowledgements are local to the computer and are not agent-move data.
+
 ## Agent tools and consumer protocol
 
 These tools are on `tool-provider/v1`, not management aliases. Every agent role

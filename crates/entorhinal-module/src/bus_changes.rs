@@ -381,6 +381,15 @@ impl Worker {
             );
             values.insert("profile", encode(&Profile { token })?);
             values.insert(
+                "catalog.install",
+                encode(&Generation {
+                    generation: store
+                        .catalog_install_revision()
+                        .map_err(|e| e.to_string())?,
+                    incarnation: &incarnation,
+                })?,
+            );
+            values.insert(
                 "role.connector_home",
                 encode(&Role {
                     epoch: roles

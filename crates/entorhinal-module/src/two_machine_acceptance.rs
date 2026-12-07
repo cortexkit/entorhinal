@@ -21,6 +21,8 @@ const SHARED: &[&str] = &[
     "member_box",
     "catalog_pin_set",
     "catalog_pin",
+    "catalog_install_pin",
+    "catalog_install_lock",
 ];
 const LOCAL: &[&str] = &[
     "project_root",
@@ -30,6 +32,8 @@ const LOCAL: &[&str] = &[
     "root_approval",
     "root_owned_remotes",
     "workspace_root",
+    "catalog_install_ack",
+    "catalog_install_approval",
 ];
 
 // A paused Tokio clock must not jump to network deadlines while SQLite is on
@@ -548,6 +552,7 @@ fn ordinary_request_futures_keep_stack_budget() {
             21_600,
         ),
     ];
+    println!("ordinary request future sizes (future, bytes, budget): {sizes:?}");
     assert!(
         sizes.iter().all(|(_, bytes, budget)| bytes <= budget),
         "ordinary request exceeded its future-size budget (future, bytes, budget): {sizes:?}"

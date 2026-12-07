@@ -66,6 +66,7 @@ mod catalog_builtin;
 mod catalog_card_status;
 mod catalog_consumer;
 mod catalog_grants;
+mod catalog_install_target;
 mod catalog_installed;
 mod catalog_member;
 mod catalog_move;
@@ -875,6 +876,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_publish::PUBLISH_RELEASE,
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
+    catalog_install_target::SET,
     "remove_root",
     "move_root_to_new_project",
     "attach_derived_parent",
@@ -1569,6 +1571,7 @@ impl ModuleHandler for ProjectsHandler {
         }
         self.start_catch_up();
         self.start_catalog_poll();
+        self.start_catalog_install_target();
         self.start_move_driver();
         self.move_wake.notify_one();
         self.move_wake.notify_waiters();
@@ -1768,7 +1771,18 @@ impl ProjectsHandler {
         }
     }
 
-    async fn handle_active_request(&self, body: &[u8], key: RouteKey) -> HandlerOutcome {
+    #[inline(never)]
+    fn handle_active_request<'a>(
+        &'a self,
+        body: &'a [u8],
+        key: RouteKey,
+    ) -> futures_util::future::BoxFuture<'a, HandlerOutcome> {
+        // The draining wrapper must not carry route-local state through its
+        // select, including state used only by catalog writes.
+        Box::pin(self.handle_active_request_inner(body, key))
+    }
+
+    async fn handle_active_request_inner(&self, body: &[u8], key: RouteKey) -> HandlerOutcome {
         if let Ok(value) = serde_json::from_slice::<Value>(body) {
             if value.get("name").is_some() {
                 return self.handle_tool_request(value, key).await;
@@ -1834,6 +1848,22 @@ impl ProjectsHandler {
             )
             .await
             .and_then(encode_result)
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if request.method == catalog_install_target::GENERATION
+            || (request.method == catalog_agent::ACK_ACTIVATION
+                && request.params["target"] == "install")
+        {
+            return match Box::pin(self.catalog_install_activation(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
             {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
@@ -2875,8 +2905,10 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
+                management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
+                management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved answer and consumer facts for a catalog install consent card; Basal only."),
-                management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Core-only acknowledgement that a ready package generation was rendered at a session boundary."),
+                management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check the package folders in a local release, returning a sorted package list and its digest (Direct only)."),
@@ -3837,6 +3869,7 @@ mod tests {
         handler.stop_hub_residence().await;
         handler.stop_move_driver().await;
         handler.stop_catalog_poll().await;
+        handler.stop_catalog_install_target().await;
         handler.stop_session_upkeep().await;
         handler.stop_bus_changes().await;
         // Every store install starts blocking catalog jobs (the built-in registry
@@ -5857,7 +5890,9 @@ mod tests {
                 "ck-catalog-consumer-skill/v1",
                 "ck-catalog-consumer-persona/v1",
                 "ck-catalog-consumer-flow/v1",
-                "ck-catalog-consumer-memory-profile/v1"
+                "ck-catalog-consumer-memory-profile/v1",
+                "ck-catalog-consumer-role/v1",
+                "ck-catalog-consumer-plugin/v1",
             ]
         );
         for (name, kind) in catalog_consumer::CAPABILITIES.iter().zip([
@@ -5865,6 +5900,8 @@ mod tests {
             entorhinal_catalog::Kind::Persona,
             entorhinal_catalog::Kind::Flow,
             entorhinal_catalog::Kind::MemoryProfile,
+            entorhinal_catalog::Kind::Role,
+            entorhinal_catalog::Kind::Plugin,
         ]) {
             assert_eq!(catalog_consumer::parse_kind(name), Some(kind));
         }

@@ -180,20 +180,7 @@ impl Residence {
         } else if let Some(box_id) = key.strip_prefix("node.") {
             let body: Node =
                 serde_json::from_value(accepted.body.clone()).map_err(crate::invalid_params)?;
-            if body.v != 1
-                || body.box_id != box_id
-                || header.writer != box_id
-                || !crate::hub_membership::box_id(box_id)
-                || body
-                    .participants
-                    .windows(2)
-                    .any(|pair| pair[0].module >= pair[1].module)
-                || body.participants.iter().any(|p| {
-                    p.module.is_empty()
-                        || p.ref_kinds.windows(2).any(|pair| pair[0] >= pair[1])
-                        || p.formats.as_ref().is_some_and(|formats| !formats.valid())
-                })
-            {
+            if header.writer != box_id || !body.valid_advertisement(box_id) {
                 return Err(bad_record("invalid participant advertisement"));
             }
         }
@@ -708,9 +695,12 @@ impl Residence {
         engram_hub_cuts: bool,
     ) -> Result<(), HandlerError> {
         let key = moves::node_key(&self.box_id);
+        let shared_ops = Some(vec![entorhinal_core::catalog_install_target::SET_OP.into()]);
         let previous = self.move_cached(&key).await?;
         if self.watched_node(&self.box_id).await?.is_some_and(|node| {
-            node.participants == participants && node.engram_hub_cuts == engram_hub_cuts
+            node.participants == participants
+                && node.engram_hub_cuts == engram_hub_cuts
+                && node.shared_ops == shared_ops
         }) {
             return Ok(());
         }
@@ -734,8 +724,7 @@ impl Residence {
                 box_id: self.box_id.clone(),
                 participants,
                 engram_hub_cuts,
-                // Published only once every computer can read the field.
-                shared_ops: None,
+                shared_ops,
                 written_at: (self.clock)()
             })
         };
