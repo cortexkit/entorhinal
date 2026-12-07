@@ -308,8 +308,8 @@ async fn tool_result_limits_inputs_refuse_before_consent_and_writes() {
         (
             2,
             "catalog_install",
-            json!({"plan_id":"x".repeat(MAX_CATALOG_PLAN_ID_BYTES + 1)}),
-            "invalid_request_key",
+            json!({"package":"x".repeat(4096)}),
+            "invalid_request",
         ),
     ] {
         let (f, fake) = fixture(role);

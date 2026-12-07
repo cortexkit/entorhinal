@@ -391,7 +391,7 @@ async fn agent_tools_enforce_confirmed_hub_residence_even_with_standing_grants()
         "held_elsewhere",
     )
     .await;
-    f.refusal("catalog_prepare", Value::Null, "held_elsewhere")
+    f.refusal("catalog_install", Value::Null, "held_elsewhere")
         .await;
 
     let key = format!("residence.{id}");
@@ -684,10 +684,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
     for (name, tag) in [
         ("projects_create_workspace", "entorhinal:agents.create/v1"),
         ("projects_register", "entorhinal:agents.create/v1"),
-        ("catalog_prepare", "entorhinal:catalog.install/v1"),
-        ("catalog_plan", "entorhinal:catalog.install/v1"),
         ("catalog_install", "entorhinal:catalog.install/v1"),
-        ("catalog_generation", "entorhinal:catalog.install/v1"),
     ] {
         let tool = catalog.tools.iter().find(|tool| tool.name == name).unwrap();
         assert_eq!(tool.capabilities, vec![tag.to_owned()], "{name}");
@@ -713,12 +710,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
         TOOL_NAMES
             .iter()
             .copied()
-            .chain([
-                "catalog_prepare",
-                "catalog_plan",
-                "catalog_install",
-                "catalog_generation"
-            ])
+            .chain(["catalog_install"])
             .collect::<Vec<_>>()
     );
     assert!(catalog.capabilities.is_empty());
@@ -726,10 +718,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
     let expected_fields = [
         vec!["workspace_id", "name"],
         vec!["name", "dir", "workspace_id"],
-        vec!["spec"],
-        vec!["plan_id"],
-        vec!["plan_id"],
-        vec![],
+        vec!["package"],
     ];
     let hello = crate::manifest();
     let hello_tools = hello
@@ -743,7 +732,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
             }
         })
         .unwrap();
-    assert_eq!(hello_tools.len(), 6);
+    assert_eq!(hello_tools.len(), 3);
     for (index, (tool, fields)) in catalog.tools.iter().zip(expected_fields).enumerate() {
         let mut properties: Map<String, Value> = fields
             .iter()
@@ -754,9 +743,9 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
             properties.insert("domain".into(),json!({"type":"string","description":"Optional canonical memory domain (@scope/name), included in consent."}));
         }
         if index == 2 {
-            properties.insert("spec".into(),json!({"type":"object","properties":{"operation":{"type":"string","enum":["install","upgrade"]},"target":{"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"],"additionalProperties":false},"package":{"type":"string"},"range":{"type":"string"}},"required":["operation","target","package","range"],"additionalProperties":false}));
+            properties.insert("version".into(), json!({"type":"string"}));
         }
-        if index < 3 {
+        if index < 2 {
             required.push("request_key");
             properties.insert("request_key".into(), json!({"type":"string", "minLength":1, "maxLength":128, "pattern":"^[ -~]+$", "not":{"pattern":"[^ -~]"},
                 "description":"A caller-chosen key for this write. Reuse it only with the same arguments."}));
@@ -779,14 +768,7 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
         assert_eq!(hello_tools[index].name, tool.name);
         assert_eq!(hello_tools[index].description, tool.description);
         assert_eq!(hello_tools[index].schema, tool.input_schema);
-        assert_eq!(
-            hello_tools[index].execution_mode,
-            if index < 3 || index == 4 {
-                ExecutionMode::Mutating
-            } else {
-                ExecutionMode::Pure
-            }
-        );
+        assert_eq!(hello_tools[index].execution_mode, ExecutionMode::Mutating);
     }
 }
 
@@ -845,21 +827,29 @@ async fn catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_r
 }
 
 #[tokio::test]
-async fn catalog_preset_only_matches_v0_1_120_on_the_wire() {
+async fn catalog_install_tool_provider_served_vectors_match_published_file() {
     let f = Fixture::new();
-    let body = response_body(f.call("tool.catalog", json!({})).await);
-    let answer: CatalogAnswer = serde_json::from_slice(&body).unwrap();
-
-    // In a scratch copy of v0.1.120, instrumented
-    // catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_refuse
-    // to print the returned digest and SHA-256 of the raw tool.catalog {} reply.
-    let release_digest = "5e9ebbf881cc1adce810473635d1ed27f18ec2d289e92f588a37a6d4e78b3ad6";
-    assert_eq!(answer.catalog_digest, release_digest);
-    assert_eq!(answer.generation, release_digest);
-    assert_eq!(
-        entorhinal_catalog::sha256_hex(&body),
-        "0a48b4357ff16e48cbf7af632c001cee91e2f4bc3fc3d7564361a9c75c0ea215"
-    );
+    let mut records = Vec::new();
+    for (case, arguments) in [
+        ("all_tools", json!({})),
+        (
+            "catalog_install_only",
+            json!({"params":{"tools":["catalog_install"]}}),
+        ),
+        ("digest_only", json!({"digest_only":true})),
+    ] {
+        let body = response_body(f.call("tool.catalog", arguments.clone()).await);
+        records.push(format!(
+            "  {}",
+            json!({
+                "case":case,
+                "request_bytes":json!({"name":"tool.catalog","arguments":arguments}).to_string(),
+                "outcome":"response",
+                "reply_bytes":String::from_utf8(body).unwrap(),
+            })
+        ));
+    }
+    crate::served_vectors::published_file("tool-provider-v1", "catalog.json", records);
 }
 
 #[tokio::test]
@@ -871,19 +861,19 @@ async fn catalog_selectors_match_contract_vectors() {
 
     // Use real tool names for the crate's catalog-tools.json and catalog-direct.json cases.
     let register = "projects_register";
-    let prepare = "catalog_prepare";
-    let plan = "catalog_plan";
+    let workspace = "projects_create_workspace";
+    let install = "catalog_install";
     let accepts: &[(Value, &[&str])] = &[
-        (json!({"tools":[plan]}), &[plan]),
-        (json!({"tools":[plan, register]}), &[register, plan]),
+        (json!({"tools":[install]}), &[install]),
+        (json!({"tools":[install, register]}), &[register, install]),
         (
-            json!({"tools":[plan, prepare, register], "direct":[plan, register]}),
-            &[register, plan],
+            json!({"tools":[install, workspace, register], "direct":[install, register]}),
+            &[register, install],
         ),
-        (json!({"tools":[prepare], "direct":[]}), &[]),
+        (json!({"tools":[workspace], "direct":[]}), &[]),
         (
-            json!({"tools":[plan, prepare], "direct":[plan, prepare]}),
-            &[prepare, plan],
+            json!({"tools":[install, workspace], "direct":[install, workspace]}),
+            &[workspace, install],
         ),
     ];
     for (params, names) in accepts {
@@ -947,7 +937,7 @@ async fn catalog_selectors_match_contract_vectors() {
             "params.direct[1]",
         ),
         (
-            json!({"tools":[register], "direct":[prepare, false]}),
+            json!({"tools":[register], "direct":[workspace, false]}),
             "params.direct[0]",
         ),
     ] {

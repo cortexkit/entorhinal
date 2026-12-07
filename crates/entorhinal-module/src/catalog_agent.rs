@@ -11,11 +11,11 @@ use crate::{
     RouteAdmission, RouteKey,
 };
 use entorhinal_catalog::{names, record::VerifiedPackage};
-use entorhinal_core::catalog_agent::{CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan};
+use entorhinal_core::catalog_agent::{PreparedPackage, PreparedPlan};
 use entorhinal_core::catalog_resolution::CatalogSubject;
 use entorhinal_core::RegistryStore;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
@@ -107,14 +107,12 @@ pub struct CatalogAgent {
     pub capabilities: Arc<dyn LocalCapabilities>,
     pub(super) tasks: Arc<Mutex<CatalogTasks>>,
     #[cfg(test)]
-    finished: Arc<tokio::sync::Notify>,
-    #[cfg(test)]
     authorized: tokio::sync::Notify,
 }
 
 #[derive(Default)]
 pub(super) struct CatalogTasks {
-    preparing: BTreeSet<String>,
+    preparing: BTreeMap<String, tokio::sync::watch::Receiver<()>>,
     pub install: Option<tokio::task::JoinHandle<()>>,
 }
 impl Default for CatalogAgent {
@@ -127,20 +125,13 @@ impl Default for CatalogAgent {
             capabilities: Arc::new(DaemonCapabilities::default()),
             tasks: Arc::default(),
             #[cfg(test)]
-            finished: Arc::default(),
-            #[cfg(test)]
             authorized: tokio::sync::Notify::new(),
         }
     }
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Spec {
-    operation: String,
-    target: Value,
-    package: String,
-    range: String,
-}
+mod install_tool;
+#[cfg(test)]
+pub(crate) use install_tool::plan_id as install_plan_id;
 pub(super) fn failure(error: &HandlerError) -> Value {
     json!({"code":error.code,"message":error.message,"detail":error.detail})
 }
@@ -185,33 +176,45 @@ impl CatalogAgent {
         slot: crate::consent::StoreSlot,
         plan: entorhinal_core::catalog_agent::CatalogPlan,
         clock: fn() -> i64,
-    ) {
-        if !self
-            .tasks
-            .lock()
-            .unwrap()
-            .preparing
-            .insert(plan.plan_id.clone())
-        {
-            return;
+    ) -> tokio::sync::watch::Receiver<()> {
+        let mut active = self.tasks.lock().unwrap();
+        if let Some(wait) = active.preparing.get(&plan.plan_id) {
+            return wait.clone();
         }
+        let (done, wait) = tokio::sync::watch::channel(());
+        active.preparing.insert(plan.plan_id.clone(), wait.clone());
+        drop(active);
         let consumers = self.consumers.clone();
         let sources = self.sources.clone();
         let capabilities = self.capabilities.clone();
         let tasks = self.tasks.clone();
-        #[cfg(test)]
-        let finished = self.finished.clone();
         tokio::spawn(async move {
-            let result = prepare_and_save(
-                &slot,
-                &plan,
-                consumers.as_ref(),
-                &sources,
-                capabilities.as_ref(),
-                clock,
-                true,
-            )
-            .await;
+            let db = slot.clone();
+            let id = plan.plan_id.clone();
+            let agent = plan.agent_id.clone();
+            // The caller may have read a pending plan just before its worker finished.
+            let result = match catalog_sql::run(move || {
+                crate::consent::open_store(&db)?
+                    .catalog_plan(&id, &agent)
+                    .map_err(HandlerError::from)
+            })
+            .await
+            {
+                Ok(current) if current.state == "pending" => {
+                    prepare_and_save(
+                        &slot,
+                        &current,
+                        consumers.as_ref(),
+                        &sources,
+                        capabilities.as_ref(),
+                        clock,
+                        true,
+                    )
+                    .await
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            };
             if let Err(error) = result {
                 let slot = slot.clone();
                 let plan = plan.clone();
@@ -223,9 +226,9 @@ impl CatalogAgent {
                 .await;
             }
             tasks.lock().unwrap().preparing.remove(&plan.plan_id);
-            #[cfg(test)]
-            finished.notify_one();
+            drop(done);
         });
+        wait
     }
 }
 
@@ -759,167 +762,6 @@ impl ProjectsHandler {
             move || activation_on_store(&store, &method, params, now),
         )
         .await
-    }
-    pub async fn execute_catalog_tool(
-        &self,
-        name: &str,
-        mut arguments: Map<String, Value>,
-        admission: RouteAdmission,
-        deadline: Instant,
-    ) -> Result<Vec<u8>, HandlerError> {
-        let stamp = admission
-            .scope
-            .as_ref()
-            .expect("tool admission requires a daemon stamp");
-        let caller = stamp
-            .attributes
-            .agent_id
-            .as_deref()
-            .expect("tool admission requires an agent");
-        let store = self.with_store(|s| Ok(s.clone()))?;
-        match name {
-            "catalog_prepare" => {
-                let spec: Spec =
-                    serde_json::from_value(arguments.remove("spec").unwrap_or(Value::Null))
-                        .map_err(crate::invalid_params)?;
-                if !matches!(spec.operation.as_str(), "install" | "upgrade")
-                    || spec.target.get("agent_id").is_none()
-                {
-                    return Err(HandlerError::new(
-                        "operation_not_yet_supported",
-                        "only agent installs and upgrades are supported",
-                    ));
-                }
-                if spec.target != json!({"agent_id":caller}) {
-                    return Err(HandlerError::new(
-                        "caller_forbidden",
-                        "agents can prepare only for themselves",
-                    ));
-                }
-                let key = arguments["request_key"]
-                    .as_str()
-                    .expect("request key validated");
-                let plan_id = format!(
-                    "plan:{}",
-                    entorhinal_catalog::sha256_hex(
-                        serde_json::to_vec(&json!([caller, key])).unwrap()
-                    )
-                );
-                let db = store.clone();
-                let agent = caller.to_owned();
-                let worker_id = plan_id.clone();
-                let clock = self.clock;
-                let plan = catalog_sql::until(deadline, "catalog_prepare", move || {
-                    db.catalog_create_plan(
-                        &worker_id,
-                        &agent,
-                        CatalogTarget::Agent(agent.clone()),
-                        &spec.operation,
-                        CatalogSpec {
-                            package: spec.package,
-                            range: spec.range,
-                        },
-                        clock(),
-                    )?;
-                    db.catalog_plan(&worker_id, &agent)
-                        .map_err(HandlerError::from)
-                })
-                .await?;
-                if plan.state == "pending" {
-                    self.catalog_agent
-                        .start(Arc::downgrade(&self.store), plan, self.clock);
-                }
-                encode_tool_reply(json!({"plan_id":plan_id,"state":"pending"}))
-            }
-            "catalog_plan" => {
-                let id = arguments["plan_id"]
-                    .as_str()
-                    .expect("validated plan id")
-                    .to_owned();
-                let caller = caller.to_owned();
-                catalog_sql::until(deadline, "catalog_plan", move || {
-                    let plan = store.catalog_plan(&id, &caller)?;
-                    let mut value = serde_json::to_value(&plan).unwrap();
-                    if plan.state == "ready" {
-                        let detail = store.catalog_prepared(&id, &caller)?;
-                        if detail.picks().is_some() {
-                            use entorhinal_core::agent::consent::RequestIdentity;
-                            let identity = RequestIdentity {
-                                agent_id: caller.clone(),
-                                tool: "catalog_install".into(),
-                                request_key: id.clone(),
-                            };
-                            if let Some(refusal) = store
-                                .consent_request(&identity)?
-                                .and_then(|row| row.outcome)
-                                .and_then(|mut outcome| outcome.get_mut("error").map(Value::take))
-                                .filter(|error| {
-                                    matches!(
-                                        error["code"].as_str(),
-                                        Some(
-                                            "presence_required"
-                                                | "pick_invalid"
-                                                | "card_changed"
-                                                | "consent_picks_unsupported"
-                                        )
-                                    )
-                                })
-                            {
-                                // The terminal write refusal is the source of
-                                // truth for both install replay and plan status.
-                                value["state"] = json!("failed");
-                                value["refusal"] = refusal;
-                                return encode_tool_reply(value);
-                            }
-                        }
-                        value["closure"] = json!(detail.packages);
-                        value["moves"] = detail.moves.clone();
-                        let checks = json!(detail
-                            .checks
-                            .iter()
-                            .map(|check| json!({
-                                "module_id": check.module_id,
-                                "kinds": check.kinds,
-                                "card_section_bytes": check.card_section.len(),
-                            }))
-                            .collect::<Vec<_>>());
-                        let mut card = preview_card(&store, &plan, &detail)?;
-                        // The preview repeats the full check data in its scope and
-                        // human-readable facts. Only Cingulate needs that text.
-                        let body = card.as_object_mut().expect("rendered consent card");
-                        for field in ["facts", "card_picks", "picks_digest"] {
-                            body.remove(field);
-                        }
-                        card["scope"]["target"]["target"]["prepared"]["checks"] = checks.clone();
-                        value["checks"] = checks;
-                        value["card"] = card;
-                    }
-                    encode_tool_reply(value)
-                })
-                .await
-            }
-            "catalog_generation" => {
-                let caller = caller.to_owned();
-                catalog_sql::until(deadline, "catalog_generation", move || encode_tool_reply(
-                json!({"generations":store.catalog_agent_generations(&caller)?.iter().map(generation_reply).collect::<Vec<_>>()}),
-            )).await
-            }
-            "catalog_install" => {
-                // The install may wait minutes for a consent card; it opens the
-                // store for each stretch of work instead of holding this handle.
-                drop(store);
-                // Only install calls need the large consent and write future.
-                // Keep it off the stack of the shared request dispatcher.
-                Box::pin(self.install_catalog_plan(
-                    caller,
-                    stamp,
-                    arguments["plan_id"].as_str().expect("validated plan id"),
-                    deadline,
-                ))
-                .await
-            }
-            _ => Err(HandlerError::new("unknown_tool", "unknown catalog tool")),
-        }
     }
     pub(super) async fn prefetch_catalog(
         &self,

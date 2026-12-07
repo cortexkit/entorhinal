@@ -1,0 +1,6 @@
+[
+  {"case":"preparing","outcome":"response","reply_bytes":"{\"package\":\"@example/hello-skill\",\"state\":\"preparing\",\"version\":\"1.0.0\"}","request_bytes":"{\"arguments\":{\"package\":\"@example/hello-skill\",\"version\":\"1.0.0\"},\"name\":\"catalog_install\"}"},
+  {"case":"waiting_for_approval","outcome":"response","reply_bytes":"{\"state\":\"waiting_for_approval\"}","request_bytes":"{\"arguments\":{\"package\":\"@example/hello-skill\",\"version\":\"1.0.0\"},\"name\":\"catalog_install\"}"},
+  {"case":"installed","outcome":"response","reply_bytes":"{\"generation\":\"generation:plan:50b68d906ecf10a3aba687316a47aa3faf4892e28e88a92c48ae57ba424dd261\",\"package\":\"@example/hello-skill\",\"state\":\"installed\",\"version\":\"1.0.0\"}","request_bytes":"{\"arguments\":{\"package\":\"@example/hello-skill\",\"version\":\"1.0.0\"},\"name\":\"catalog_install\"}"},
+  {"case":"declined","outcome":"response","reply_bytes":"{\"state\":\"declined\"}","request_bytes":"{\"arguments\":{\"package\":\"@example/hello-skill\"},\"name\":\"catalog_install\"}"}
+]
