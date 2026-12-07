@@ -122,6 +122,10 @@ impl ProjectsHandler {
         admission: RouteAdmission,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        use crate::agent_requests::Mode;
+        use entorhinal_core::agent::consent::CardPolicy;
+
+        let mode = self.agent_requests.get();
         let stamp = admission
             .scope
             .as_ref()
@@ -193,7 +197,12 @@ impl ProjectsHandler {
                 }
             }
         } else {
-            store.precheck_consent_write(caller, tool.name, arguments, (self.clock)())?
+            let mut plan =
+                store.precheck_consent_write(caller, tool.name, arguments, (self.clock)())?;
+            if mode == Mode::AskWithCheck {
+                plan.card_policy = CardPolicy::Checked;
+            }
+            plan
         };
         let validated = (|| {
             validate_plan(&plan, tool, &digest)?;
@@ -240,7 +249,7 @@ impl ProjectsHandler {
             state: RequestState::Awaiting,
             outcome: None,
         };
-        let grant = if saved.is_none() {
+        let grant = if saved.is_none() && mode == Mode::AskAllowAlways {
             match plan.grant_class.zip(plan.scope_id.as_deref()) {
                 Some((class, scope)) => store.covering_consent_grant(caller, class, scope)?,
                 None => None,
@@ -250,7 +259,9 @@ impl ProjectsHandler {
         };
         let mut attempt = None;
         let mut granted = None;
-        let authorization = if let Some(grant) = grant {
+        let authorization = if saved.is_none() && mode == Mode::NoQuestion {
+            Authorization::AgentRequestsNoQuestion
+        } else if let Some(grant) = grant {
             Authorization::Grant { id: grant.id }
         } else {
             let caller_name = store
@@ -263,6 +274,7 @@ impl ProjectsHandler {
                 target_label: target_label.into(),
                 target_scope: plan.target.clone(),
                 approves_folder: plan.approves_folder(),
+                policy: plan.card_policy,
             };
             let slot = std::sync::Arc::downgrade(&self.store);
             // Hold no store handle while the card waits: the wait can last
@@ -405,8 +417,7 @@ impl ProjectsHandler {
         };
         // Exclude other calls on this request key until the database commits
         // its applied or refused outcome. Card calls hold that exclusion in
-        // the attempt; calls using a standing grant keep the per-request-key
-        // lease this call took from the consent coordinator at its start.
+        // the attempt; calls without a card keep their original lease here.
         let commit = ConsentCommit {
             request: row.clone(),
             authorization: authorization.clone(),

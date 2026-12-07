@@ -12,7 +12,8 @@ use cortexkit_role_tool_provider::catalog::composition_digest;
 use entorhinal_core::{
     agent::{
         consent::{
-            ConsentRequest, RecordedPicks, RecordedSettlement, RequestIdentity, RequestState,
+            CardPolicy, ConsentRequest, RecordedPicks, RecordedSettlement, RequestIdentity,
+            RequestState,
         },
         AgentMutationError,
     },
@@ -94,6 +95,7 @@ pub(super) struct CardContext {
     pub target_label: String,
     pub target_scope: Value,
     pub approves_folder: bool,
+    pub policy: CardPolicy,
 }
 
 pub(super) fn render_card(
@@ -113,11 +115,17 @@ pub(super) fn render_card(
             ))
         }
     };
-    let mut options = vec![json!({"id":"approve_once", "label":"Approve once", "effect":"grant"})];
-    if row.identity.tool == "projects_register" {
+    let approve_label = if context.policy == CardPolicy::PublisherCheck {
+        "Trust this publisher for this install"
+    } else {
+        "Approve once"
+    };
+    let mut options = vec![json!({"id":"approve_once", "label":approve_label, "effect":"grant"})];
+    if context.policy == CardPolicy::Standard && row.identity.tool == "projects_register" {
         options.push(json!({"id":"approve_always_workspace", "label":"Approve always for this workspace", "effect":"grant"}));
     }
-    if row.identity.tool == "catalog_install"
+    if context.policy == CardPolicy::Standard
+        && row.identity.tool == "catalog_install"
         && context.target_scope["operation"] == "install"
         && context.target_scope["target"]["prepared"]["packages"]
             .as_array()
@@ -147,6 +155,11 @@ pub(super) fn render_card(
         title = format!("Remove {} from {}", subject.label(), context.caller_label);
         prompt = removal_summary(&context.caller_label, &drops);
     }
+    if context.policy == CardPolicy::PublisherCheck {
+        prompt.push_str(
+            " This install includes packages from an outside publisher without a covering grant.",
+        );
+    }
     if row.identity.tool == "projects_register" && context.approves_folder {
         prompt.push_str(" The folder will be approved for agents on this computer.");
     }
@@ -160,6 +173,9 @@ pub(super) fn render_card(
         "scope":{"action":row.identity.tool, "target":context.target_scope},
         "dedup_key":key, "requester_ref":key, "binding":Binding::for_request(row),
     });
+    if context.policy.requires_presence() {
+        card["require_presence"] = json!(true);
+    }
     if row.identity.tool == "projects_register" {
         if let Some(domain) = context.target_scope["domain"].as_str() {
             card["facts"] = json!([{"label":"Memory domain","value":domain}]);
@@ -294,7 +310,22 @@ impl ConsentCoordinator {
             })
         })
         .await?;
-        let decision = resolve(&call, &saved, card, inserted).await?;
+        let decision = match resolve(&call, &saved, card, inserted).await? {
+            ConsentDecision::Approved(answer)
+                if context.policy != CardPolicy::Standard
+                    && answer.choice.as_deref() != Some("approve_once") =>
+            {
+                ConsentDecision::Refused("invalid_reply")
+            }
+            ConsentDecision::Approved(answer)
+                if context.policy.requires_presence()
+                    && answer.picks.as_ref().and_then(|p| p.presence.as_deref())
+                        != Some("verified") =>
+            {
+                ConsentDecision::Refused("presence_required")
+            }
+            decision => decision,
+        };
         Ok(ConsentAttempt {
             decision,
             _lease: Some(lease),

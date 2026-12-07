@@ -130,6 +130,14 @@ pub struct PreparedPlan {
 }
 
 impl PreparedPlan {
+    pub fn agent_install_requires_card(&self) -> bool {
+        !self.card_modules().is_empty()
+            || self
+                .checks
+                .iter()
+                .any(|check| check.kinds.contains(&entorhinal_catalog::Kind::Flow))
+    }
+
     pub fn card_modules(&self) -> BTreeSet<&str> {
         self.checks
             .iter()
@@ -1509,8 +1517,9 @@ impl JournalWriter<'_> {
                     };
                     (always, "agent_request", Some(id.clone()))
                 }
-                crate::agent::consent::Authorization::PublisherGrants { .. } if !app && !hire => {
-                    if detail.picks().is_some() || crate::catalog_grants::coverage(
+                crate::agent::consent::Authorization::PublisherGrants { .. }
+                | crate::agent::consent::Authorization::AgentRequestsNoQuestion if !app && !hire => {
+                    if detail.agent_install_requires_card() || crate::catalog_grants::coverage(
                         &packages,
                         &crate::catalog_grants::read_grants(tx)?,
                         operation,
@@ -1523,7 +1532,12 @@ impl JournalWriter<'_> {
                             "publisher coverage changed",
                         ));
                     }
-                    (false, "grant", None)
+                    let installed_by = if matches!(commit.authorization, crate::agent::consent::Authorization::AgentRequestsNoQuestion) {
+                        "agent_request"
+                    } else {
+                        "grant"
+                    };
+                    (false, installed_by, None)
                 }
                 _ => {
                     return Err(crate::mutations::domain(

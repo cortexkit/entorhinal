@@ -913,6 +913,8 @@ async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
     cingulate.set_now(700);
     cingulate.script("consent.await", Effect::Answer("approve_always_publisher"));
     let handler = &mut rig.a.handler;
+    crate::agent_requests::apply_for_test(handler, json!({"agent_requests":"ask_allow_always"}))
+        .await;
     handler.consent_connector = Arc::new(cingulate.clone());
     handler.catalog_agent.consumers = fixture_consumers(&store);
     let stamp = serde_json::from_value(json!({

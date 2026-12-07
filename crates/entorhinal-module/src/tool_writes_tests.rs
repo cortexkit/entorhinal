@@ -12,6 +12,9 @@ fn clock() -> i64 {
 }
 fn fixture(role: usize) -> (Fixture, FakeCingulate) {
     let mut f = Fixture::new();
+    f.handler
+        .agent_requests
+        .apply(&json!({"agent_requests":"ask_allow_always"}));
     let fake = FakeCingulate::new();
     fake.set_now(100);
     f.handler.clock = clock;
@@ -96,6 +99,164 @@ async fn management(
             route,
         )
         .await
+}
+
+async fn set_agent_requests(f: &Fixture, mode: &str) {
+    crate::agent_requests::apply_for_test(&f.handler, json!({"agent_requests":mode})).await;
+}
+
+fn latest_card_options(fake: &FakeCingulate, requires_presence: bool) -> Vec<String> {
+    let card = fake
+        .calls()
+        .into_iter()
+        .rfind(|call| call.method == "consent.request")
+        .unwrap()
+        .params;
+    assert_eq!(
+        card.get("require_presence"),
+        requires_presence.then_some(&Value::Bool(true))
+    );
+    assert!(card.get("card_picks").is_none());
+    card["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn assert_latest_audit(f: &Fixture, tool: &str, result: &Value, kind: &str) {
+    let audit =
+        self::result(management(f, Principal::Direct, crate::permissions::AUDIT, json!({})).await);
+    let row = &audit["rows"][0];
+    assert_eq!(row["agent_id"], f.agents[0]);
+    assert_eq!(row["action"], tool);
+    assert_eq!(row["authorization"]["kind"], kind);
+    assert_eq!(row["outcome"], *result);
+}
+
+#[tokio::test]
+async fn agent_requests_workspace_ask_with_check_is_default() {
+    let (mut f, fake) = fixture(0);
+    f.handler.agent_requests = Default::default();
+    fake.script("consent.await", Effect::AnswerWithPresence);
+    let tool = "projects_create_workspace";
+    let reply = tool_result(f.call(tool, workspace("locked", "Locked")).await);
+    assert_eq!(fake.card_count(), 1);
+    assert_eq!(latest_card_options(&fake, true), ["approve_once", "deny"]);
+    assert_latest_audit(&f, tool, &reply, "card").await;
+}
+
+#[tokio::test]
+async fn agent_requests_workspace_ask_allow_always_has_no_workspace_grant() {
+    let (f, fake) = fixture(0);
+    set_agent_requests(&f, "ask_allow_always").await;
+    fake.script("consent.await", Effect::Answer("approve_once"));
+    let tool = "projects_create_workspace";
+    let reply = tool_result(f.call(tool, workspace("balanced", "Balanced")).await);
+    assert_eq!(fake.card_count(), 1);
+    assert_eq!(latest_card_options(&fake, false), ["approve_once", "deny"]);
+    assert_latest_audit(&f, tool, &reply, "card").await;
+}
+
+#[tokio::test]
+async fn agent_requests_workspace_no_question() {
+    let (f, fake) = fixture(0);
+    set_agent_requests(&f, "no_question").await;
+    let tool = "projects_create_workspace";
+    let reply = tool_result(f.call(tool, workspace("open", "Open")).await);
+    assert!(fake.calls().is_empty());
+    assert_latest_audit(&f, tool, &reply, "agent_requests_no_question").await;
+}
+
+#[tokio::test]
+async fn agent_requests_pending_checked_card_needs_verified_presence_after_reload() {
+    let (f, fake) = fixture(0);
+    set_agent_requests(&f, "ask_with_check").await;
+    let tool = "projects_create_workspace";
+    let args = workspace("locked", "Locked");
+    let before = store(&f).generation().unwrap();
+    assert_eq!(
+        error_code(f.call(tool, args.clone()).await),
+        "consent_pending"
+    );
+    let id = request(&f, tool, "locked", 0).elicitation_id.unwrap();
+    let mut unverified = fake.record(&id);
+    unverified["state"] = json!("answered");
+    unverified["answered_choice_id"] = json!("approve_once");
+    unverified["answered_at_ms"] = json!(100);
+    fake.script("consent.get", Effect::Record(unverified));
+
+    set_agent_requests(&f, "no_question").await;
+    assert_eq!(error_code(f.call(tool, args).await), "presence_required");
+    assert_eq!(fake.card_count(), 1);
+    assert_eq!(store(&f).generation().unwrap(), before);
+    let audit =
+        result(management(&f, Principal::Direct, crate::permissions::AUDIT, json!({})).await);
+    assert_eq!(
+        audit["rows"][0]["outcome"]["error"]["code"],
+        "presence_required"
+    );
+}
+
+#[tokio::test]
+async fn agent_requests_project_ask_with_check_ignores_grant_on_live_reload() {
+    let (f, fake) = fixture(0);
+    let tool = "projects_register";
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    tool_result(f.call(tool, register(&f, "grant", "Grant")).await);
+    let grants = store(&f).consent_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+
+    set_agent_requests(&f, "ask_with_check").await;
+    fake.script("consent.await", Effect::AnswerWithPresence);
+    let reply = tool_result(f.call(tool, register(&f, "locked", "Locked")).await);
+    assert_eq!(fake.card_count(), 2);
+    assert_eq!(latest_card_options(&fake, true), ["approve_once", "deny"]);
+    assert_latest_audit(&f, tool, &reply, "card").await;
+    assert_eq!(store(&f).consent_grants().unwrap(), grants);
+
+    set_agent_requests(&f, "ask_allow_always").await;
+    let reply = tool_result(f.call(tool, register(&f, "use-grant", "Use grant")).await);
+    assert_eq!(fake.card_count(), 2);
+    assert_latest_audit(&f, tool, &reply, "grant").await;
+}
+
+#[tokio::test]
+async fn agent_requests_project_ask_allow_always_offers_and_uses_grant() {
+    let (f, fake) = fixture(0);
+    set_agent_requests(&f, "ask_allow_always").await;
+    let tool = "projects_register";
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    let reply = tool_result(f.call(tool, register(&f, "grant", "Grant")).await);
+    assert_eq!(
+        latest_card_options(&fake, false),
+        ["approve_once", "approve_always_workspace", "deny"]
+    );
+    assert_latest_audit(&f, tool, &reply, "card").await;
+    let reply = tool_result(f.call(tool, register(&f, "covered", "Covered")).await);
+    assert_eq!(fake.card_count(), 1);
+    assert_latest_audit(&f, tool, &reply, "grant").await;
+}
+
+#[tokio::test]
+async fn agent_requests_project_no_question_leaves_folder_unapproved() {
+    let (f, fake) = fixture(0);
+    set_agent_requests(&f, "no_question").await;
+    let tool = "projects_register";
+    let args = register(&f, "open", "Open");
+    let path = f.root.join("open");
+    std::fs::create_dir_all(path.join(".git")).unwrap();
+    std::fs::write(path.join(".git/config"), "[core]\n").unwrap();
+    let reply = tool_result(f.call(tool, args).await);
+    let resolved = store(&f).trust(path.to_str().unwrap()).unwrap();
+    assert_eq!(resolved.project_id, reply["projectId"]);
+    assert_eq!(
+        resolved.root_fields.unwrap().root_records[0].approval.state,
+        "unapproved"
+    );
+    assert!(fake.calls().is_empty());
+    assert_latest_audit(&f, tool, &reply, "agent_requests_no_question").await;
 }
 
 #[tokio::test]

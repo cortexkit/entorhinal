@@ -325,6 +325,7 @@ impl RegistryStore {
                 grant_class: None,
                 scope_id: None,
                 folder_checkout: None,
+                card_policy: Default::default(),
             })
         })?;
         Ok(review)

@@ -47,6 +47,22 @@ tool-provider role). It requires none. Shared registry state lives on the hub;
 reads use the local store and watches. Agent moves use engram's session door
 to carry data, not to coordinate the move.
 
+## Settings
+
+Entorhinal takes `/agent_requests` from the daemon's effective settings for
+this computer. Changes take effect for new requests without a restart; a
+missing or unreadable value uses `ask_with_check`.
+
+| Value (tightest first) | Agent tool requests |
+|---|---|
+| `ask_with_check` (Locked, default) | Ask with the computer's check; do not offer or use standing grants. |
+| `ask_allow_always` (Careful, Balanced) | Ask unless covered; offer "Always allow" for eligible requests and use existing grants. |
+| `no_question` (Open) | Allow without a card and audit the decision, unless a package needs the person's choices, consumer approval or publisher trust. |
+
+The setting is `lower_only`: an earlier value in the table is tighter. It
+does not change caller admission, folder approval, or separate operator
+actions. See the [consent contract](consent-contract.md#1-tools) for details.
+
 ## Health
 
 `ck health entorhinal` reports cached health gauges and request latency without

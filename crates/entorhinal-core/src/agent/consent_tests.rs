@@ -517,3 +517,41 @@ fn project_writes_export_authorization_and_rebuild_without_grants() {
     assert_eq!(count(&f, "consent_grant"), 0);
     assert_eq!(count(&f, "agent_audit"), 0);
 }
+
+#[test]
+fn agent_requests_shared_registration_keeps_setting_evidence_local() {
+    let (f, assistant, plan) = project_registration();
+    enable(&f);
+    let before = f.store.generation().unwrap();
+    let authorization = Authorization::AgentRequestsNoQuestion;
+    f.store
+        .with_principal("assistant")
+        .with_consent_commit(commit(&assistant, &plan, "open", authorization.clone()))
+        .apply_consent_write(&plan, 100)
+        .unwrap();
+    let (entry, local): (Vec<u8>, String) = f
+        .store
+        .read(|conn| {
+            conn.query_row(
+                "SELECT entry,payload_json FROM registry_journal WHERE op='register' AND seq>?1",
+                [before],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .unwrap();
+    let exported: Value = serde_json::from_slice(&entry).unwrap();
+    assert!(exported["tables"]["project"]["upsert"].is_array());
+    let legacy_shape = json!({
+        "op": "project.shared",
+        "requesting_agent_id": assistant,
+        "tables": exported["tables"],
+    });
+    assert_eq!(entry, crate::shared_entry::canonical_bytes(&legacy_shape));
+    let local: Value = serde_json::from_str(&local).unwrap();
+    assert_eq!(local["authorization"], json!(authorization));
+    assert_eq!(
+        f.store.agent_audit_page(None, None, None).unwrap().rows[0].authorization,
+        authorization
+    );
+    assert!(f.store.verify().unwrap().ok);
+}

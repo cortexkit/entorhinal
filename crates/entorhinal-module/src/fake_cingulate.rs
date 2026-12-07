@@ -26,6 +26,7 @@ pub(crate) enum Effect {
     Hang,
     SignalAndHang(Arc<tokio::sync::Notify>),
     Answer(&'static str),
+    AnswerWithPresence,
     Record(Value),
 }
 #[derive(Clone, Debug)]
@@ -255,6 +256,14 @@ impl ConsentRoute for FakeRoute {
                         && s.cards[id].body.get("card_picks").is_none())
             );
             settle(&mut s, id, "answered", Some((*choice).into()));
+        }
+        if matches!(effect, Some(Effect::AnswerWithPresence)) {
+            let id = params["elicitation_id"].as_str().unwrap();
+            let card = s.cards.get_mut(id).unwrap();
+            assert_eq!(card.body["require_presence"], true);
+            assert!(card.body.get("card_picks").is_none());
+            card.verified_presence = true;
+            settle(&mut s, id, "answered", Some("approve_once".into()));
         }
         let result = execute(&mut s, &self.owner, method, params)?;
         if matches!(effect, Some(Effect::LoseReply)) {

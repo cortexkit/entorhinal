@@ -80,6 +80,8 @@ pub enum Authorization {
     PublisherGrants {
         ids: Vec<String>,
     },
+    /// The local `/agent_requests` setting allowed execution without a card.
+    AgentRequestsNoQuestion,
     /// Direct operator approval, including a daemon-confirmed trusted app press.
     Operator,
     /// Evidence on historical journal entries, not an available authorization.
@@ -571,6 +573,7 @@ pub(crate) fn admit_commit(
         // approved this call's consent card. Standing grants authorize
         // registration, not folder approval.
         fresh.folder_checkout.clone_from(&plan.folder_checkout);
+        fresh.card_policy = plan.card_policy;
         if fresh != plan {
             return Err(AgentMutationError::new(
                 "consent_stale",
@@ -624,6 +627,29 @@ pub struct ConsentWrite {
     pub scope_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_checkout: Option<crate::folder_approval::Checkout>,
+    #[serde(default, skip_serializing_if = "CardPolicy::is_standard")]
+    pub card_policy: CardPolicy,
+}
+
+/// Saved with the plan so a retry uses the same approval rules as its card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardPolicy {
+    #[default]
+    Standard,
+    Once,
+    Checked,
+    PublisherCheck,
+}
+
+impl CardPolicy {
+    fn is_standard(&self) -> bool {
+        *self == Self::Standard
+    }
+
+    pub fn requires_presence(self) -> bool {
+        matches!(self, Self::Checked | Self::PublisherCheck)
+    }
 }
 
 impl ConsentWrite {
@@ -756,6 +782,7 @@ fn prepare_write(
         grant_class,
         scope_id,
         folder_checkout,
+        card_policy: CardPolicy::Standard,
     })
 }
 

@@ -56,6 +56,7 @@ const DEFAULT_STORAGE_NAMESPACE: &str = "default";
 
 mod agent_ops;
 mod agent_reads;
+mod agent_requests;
 mod archive_ops;
 mod archive_targets;
 mod bus_changes;
@@ -405,6 +406,13 @@ impl ModuleHandler for ServedHandler {
         self.0.config_declaration()
     }
 
+    async fn config_review(
+        &self,
+        request: subc_client_rs::config::ConfigReviewRequest,
+    ) -> subc_client_rs::config::ConfigReviewReply {
+        self.0.config_review(request).await
+    }
+
     async fn config_apply(
         &self,
         view: subc_client_rs::config::ConfigView,
@@ -718,6 +726,7 @@ struct ProjectsHandler {
     module_started_at: Instant,
     consent_coordinator: consent::ConsentCoordinator,
     consent_connector: Arc<dyn consent_client::ConsentConnector>,
+    agent_requests: agent_requests::Setting,
     commits: Arc<tokio::sync::Notify>,
     bus_changes_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     liveness_bus_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1225,6 +1234,7 @@ impl ProjectsHandler {
             request_clock,
             module_started_at,
             consent_coordinator: consent::ConsentCoordinator::default(),
+            agent_requests: agent_requests::Setting::default(),
             consent_connector: Arc::new(consent_client::SubcCingulate {
                 connector: Arc::new(log_client::SubcConnector::from_args(
                     std::env::args_os().skip(1),
@@ -1744,13 +1754,18 @@ impl ModuleHandler for ProjectsHandler {
         ))
     }
 
+    async fn config_review(
+        &self,
+        request: subc_client_rs::config::ConfigReviewRequest,
+    ) -> subc_client_rs::config::ConfigReviewReply {
+        agent_requests::review(request)
+    }
+
     async fn config_apply(
         &self,
-        _view: subc_client_rs::config::ConfigView,
+        view: subc_client_rs::config::ConfigView,
     ) -> Result<(), Vec<String>> {
-        // Entorhinal has no settings: the declaration only marks the module
-        // as adopted so the desktop shows "No settings". There is nothing
-        // to store, so every delivered view applies unchanged.
+        self.agent_requests.apply(&view.effective);
         Ok(())
     }
 }
@@ -3292,16 +3307,25 @@ fn manifest() -> ModuleManifest {
     .build()
 }
 
-/// The settings schema entorhinal declares to the daemon. The module has no
-/// settings, so this is the empty object: the daemon lists the module as
-/// adopted and the desktop shows "No settings" instead of
-/// "Not managed here yet".
+/// The settings schema entorhinal declares to the daemon.
 fn entorhinal_settings_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "title": "Agents and Projects",
-        "properties": {},
+        "properties": {
+            "agent_requests": {
+                "type": "string",
+                "title": "Agent requests",
+                "description": "Choose whether an agent creating a workspace, registering a project folder or installing a package asks with the computer's check, asks with an option to always allow, or proceeds without asking.",
+                "enum": agent_requests::VALUES,
+                "default": agent_requests::VALUES[0],
+                "x-ck-apply": "live",
+                "x-ck-layers": ["user"],
+                "x-ck-bound": "lower_only",
+                "x-ck-ordering": agent_requests::VALUES,
+            }
+        },
         "unevaluatedProperties": false,
     })
 }
@@ -5774,22 +5798,22 @@ mod tests {
     }
 
     #[test]
-    fn config_declares_the_empty_adopted_schema() {
+    fn agent_requests_config_declares_the_bounded_live_enum() {
         let handler = ProjectsHandler::with_runtime("config-test".into(), || 7);
         let declaration = ModuleHandler::config_declaration(&handler)
-            .expect("entorhinal declares its empty settings schema");
-        // The daemon lists the module as adopted only for exactly this
-        // empty object (plus title); any setting would need review, apply
-        // and file-reader support the module deliberately has none of.
+            .expect("entorhinal declares its settings schema");
+        let property = &declaration.schema["properties"]["agent_requests"];
+        let values = json!(["ask_with_check", "ask_allow_always", "no_question"]);
+        assert_eq!(property["type"], "string");
+        assert_eq!(property["enum"], values);
+        assert_eq!(property["default"], "ask_with_check");
+        assert_eq!(property["x-ck-bound"], "lower_only");
+        assert_eq!(property["x-ck-ordering"], values);
+        assert_eq!(property["x-ck-apply"], "live");
+        assert!(property.get("x-ck-safety").is_none());
         assert_eq!(
-            declaration.schema,
-            json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "title": "Agents and Projects",
-                "properties": {},
-                "unevaluatedProperties": false,
-            }),
+            declaration.schema["$schema"],
+            "https://json-schema.org/draft/2020-12/schema",
         );
         // The daemon parses the declaration with the same schema rules, so a
         // schema this refuses (a missing `$schema` root, for one) is refused
@@ -5809,16 +5833,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn config_apply_accepts_every_view() {
+    async fn agent_requests_config_uses_safe_mode_for_unreadable_values() {
         let handler = ProjectsHandler::with_runtime("config-apply-test".into(), || 7);
-        let view = subc_client_rs::config::ConfigView::new(
-            1,
+        use agent_requests::{apply_for_test, Mode};
+        for invalid in [
             json!({}),
-            std::collections::BTreeMap::new(),
-            Vec::new(),
-            subc_protocol::config::ConfigStatus::from("active".to_string()),
-        );
-        assert!(ModuleHandler::config_apply(&handler, view).await.is_ok());
+            json!({"agent_requests":false}),
+            json!({"agent_requests":"unknown"}),
+        ] {
+            apply_for_test(&handler, json!({"agent_requests":"no_question"})).await;
+            assert_eq!(handler.agent_requests.get(), Mode::NoQuestion);
+            apply_for_test(&handler, invalid).await;
+            assert_eq!(handler.agent_requests.get(), Mode::AskWithCheck);
+        }
     }
 
     #[test]

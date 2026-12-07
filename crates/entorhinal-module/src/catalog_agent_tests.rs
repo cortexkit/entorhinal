@@ -268,6 +268,11 @@ impl Fixture {
     }
     async fn new() -> Self {
         let mut tools = Tools::new();
+        crate::agent_requests::apply_for_test(
+            &tools.handler,
+            json!({"agent_requests":"ask_allow_always"}),
+        )
+        .await;
         tools.handler.clock = clock;
         tools.admit(Some(&tools.stamp(0)));
         let store = tools.handler.with_store(|s| Ok(s.clone())).unwrap();
@@ -730,6 +735,7 @@ fn catalog_agent_remove_card_lists_drops_without_grants_picks_or_facts() {
                 {"name":"@example/unused-skill","version":"1.2.3"}
             ]}}),
             approves_folder: false,
+            policy: Default::default(),
         },
     )
     .unwrap();
@@ -2195,12 +2201,70 @@ async fn catalog_trust_label_requires_placement_operation_and_ceiling() {
 }
 
 #[tokio::test]
+async fn agent_requests_catalog_ask_with_check_ignores_publisher_grant() {
+    let f = Fixture::new().await;
+    f.grant();
+    crate::agent_requests::apply_for_test(
+        &f.tools.handler,
+        json!({"agent_requests":"ask_with_check"}),
+    )
+    .await;
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    let reply = tool_result(f.install_package(NAME).await);
+    let card = agent_requests_install_card(&f);
+    assert_eq!(card["require_presence"], true);
+    assert_eq!(card["options"].as_array().unwrap().len(), 2);
+    let grants = f.store().publisher_grants().unwrap();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].id, "test-grant");
+    assert_eq!(grants[0].card_ref.as_deref(), Some("prior-card"));
+    assert!(grants[0].revoked_at_ms.is_none());
+    assert_agent_requests_install_audit(&f, &reply, "card").await;
+}
+
+fn agent_requests_install_card(f: &Fixture) -> Value {
+    f.cingulate
+        .calls()
+        .into_iter()
+        .rfind(|call| call.method == "consent.request")
+        .unwrap()
+        .params
+}
+
+async fn assert_agent_requests_install_audit(f: &Fixture, reply: &Value, kind: &str) {
+    let audit = result(
+        f.op(
+            subc_protocol::Principal::Direct,
+            crate::permissions::AUDIT,
+            json!({}),
+        )
+        .await,
+    );
+    let row = &audit["rows"][0];
+    assert_eq!(row["agent_id"], f.tools.agents[0]);
+    assert_eq!(row["action"], "catalog_install");
+    assert_eq!(row["authorization"]["kind"], kind);
+    let generation = reply
+        .get("generation_id")
+        .or_else(|| reply.get("generation"))
+        .unwrap()
+        .as_str()
+        .unwrap();
+    assert_eq!(row["outcome"]["generation_id"], generation);
+}
+
+#[tokio::test]
 async fn catalog_always_publisher_then_covers_next_install() {
     let f = Fixture::new().await;
     let plan = f.prepare("always").await;
     f.cingulate
         .script("consent.await", Effect::Answer("approve_always_publisher"));
-    tool_result(f.install(&plan).await);
+    let first = tool_result(f.install(&plan).await);
+    let card = agent_requests_install_card(&f);
+    assert!(card.get("require_presence").is_none());
+    assert_eq!(card["options"][1]["id"], "approve_always_publisher");
+    assert_agent_requests_install_audit(&f, &first, "card").await;
     let grants = f.store().publisher_grants().unwrap();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].placement_agent_id, f.tools.agents[0]);
@@ -2211,7 +2275,8 @@ async fn catalog_always_publisher_then_covers_next_install() {
     assert_eq!(grants[0].ceiling, vec!["cap/example.read@1"]);
     let second = f.prepare("second").await;
     assert_eq!(second["state"], "ready", "{second}");
-    tool_result(f.install(&second).await);
+    let second = tool_result(f.install(&second).await);
+    assert_agent_requests_install_audit(&f, &second, "publisher_grants").await;
     assert_eq!(f.cingulate.card_count(), 1);
     assert_eq!(
         f.store()
@@ -2220,6 +2285,95 @@ async fn catalog_always_publisher_then_covers_next_install() {
             .len(),
         2
     );
+}
+
+async fn first_party_ready_plan(f: &Fixture, source: &Value, package: &str) {
+    let mut detail = f.prepared_detail(source);
+    // Keep real fixture archives and consumer checks, but simulate a
+    // root-certified, script-free package so only the consumer section can
+    // require a consent card. The test registry has no root key and its flow has a script.
+    for package in &mut detail.packages {
+        package.root_certified = true;
+        package.has_scripts = false;
+    }
+    let actor = &f.tools.agents[0];
+    let id = install_tool::plan_id(actor, package, None);
+    let store = f.store();
+    install_tool::create_or_read_plan(
+        &store,
+        &id,
+        actor,
+        "install",
+        CatalogSpec {
+            package: package.into(),
+            range: "*".into(),
+        },
+        clock(),
+    )
+    .unwrap();
+    store.catalog_save_prepared(&id, actor, &detail).unwrap();
+    store
+        .catalog_plan_ready(
+            &id,
+            actor,
+            detail.packages.into_iter().map(|p| p.pin).collect(),
+            clock(),
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn agent_requests_catalog_no_question_skips_only_when_no_choice_is_required() {
+    let f = Fixture::new().await;
+    crate::agent_requests::apply_for_test(
+        &f.tools.handler,
+        json!({"agent_requests":"no_question"}),
+    )
+    .await;
+    let source = f.prepare("first-party-skill").await;
+    first_party_ready_plan(&f, &source, NAME).await;
+    let reply = tool_result(f.install_package(NAME).await);
+    assert!(f.cingulate.calls().is_empty());
+    assert!(f.store().publisher_grants().unwrap().is_empty());
+    assert_agent_requests_install_audit(&f, &reply, "agent_requests_no_question").await;
+
+    let flow = Fixture::flow().await;
+    crate::agent_requests::apply_for_test(
+        &flow.tools.handler,
+        json!({"agent_requests":"no_question"}),
+    )
+    .await;
+    let source = flow.prepare_flow("first-party-flow").await;
+    first_party_ready_plan(&flow, &source, FLOW_NAME).await;
+    flow.cingulate
+        .script("consent.await", Effect::Answer("approve_once"));
+    let reply = tool_result(flow.install_package(FLOW_NAME).await);
+    let card = agent_requests_install_card(&flow);
+    assert_eq!(card["facts"][0]["value"], "Verified flow section");
+    assert_eq!(card["options"].as_array().unwrap().len(), 2);
+    assert_agent_requests_install_audit(&flow, &reply, "card").await;
+}
+
+#[tokio::test]
+async fn agent_requests_catalog_no_question_still_checks_untrusted_publishers() {
+    let f = Fixture::new().await;
+    crate::agent_requests::apply_for_test(
+        &f.tools.handler,
+        json!({"agent_requests":"no_question"}),
+    )
+    .await;
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    let reply = tool_result(f.install_package(NAME).await);
+    let card = agent_requests_install_card(&f);
+    assert_eq!(card["require_presence"], true);
+    assert_eq!(
+        card["options"][0]["label"],
+        "Trust this publisher for this install"
+    );
+    assert_eq!(card["options"].as_array().unwrap().len(), 2);
+    assert!(f.store().publisher_grants().unwrap().is_empty());
+    assert_agent_requests_install_audit(&f, &reply, "card").await;
 }
 
 #[tokio::test]
@@ -3124,6 +3278,7 @@ fn forged_commit(f: &Fixture, plan: &Value) -> entorhinal_core::agent::consent::
             grant_class: None,
             scope_id: None,
             folder_checkout: None,
+            card_policy: Default::default(),
         }),
         granted: None,
         now_ms: 100,

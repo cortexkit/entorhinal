@@ -702,6 +702,7 @@ fn preview_card(
         target_label: plan.plan_id.clone(),
         target_scope: json!({"operation":operation.as_str(),"target":{"plan_id":plan.plan_id,"base_pin_digest":plan.base_pin_digest,"prepared":detail}}),
         approves_folder: false,
+        policy: Default::default(),
     };
     crate::consent::render_card(&row,&context).map_err(|e| {
         let mut e = HandlerError::from(e);
@@ -900,12 +901,16 @@ impl ProjectsHandler {
         id: &str,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
+        use crate::agent_requests::Mode;
         use crate::consent::{CardContext, ConsentCall, ConsentDecision};
         use crate::tool_provider::writes::{pending, replay};
         use entorhinal_core::agent::consent::{
-            Authorization, ConsentCommit, ConsentRequest, ConsentWrite, RequestIdentity,
-            RequestState,
+            Authorization, CardPolicy, ConsentCommit, ConsentRequest, ConsentWrite,
+            RequestIdentity, RequestState,
         };
+        use entorhinal_core::catalog_grants::{coverage, Coverage};
+
+        let mode = self.agent_requests.get();
         // Hold the store slot weakly, so the handle below can be released for
         // the consent card wait and opened again once the card settles.
         let slot = Arc::downgrade(&self.store);
@@ -987,7 +992,7 @@ impl ProjectsHandler {
             }
             Err(e) => return Err(e),
         };
-        let plan = if saved.is_some() {
+        let mut plan = if saved.is_some() {
             let db = store.clone();
             let identity = row.identity.clone();
             let plan = catalog_sql::until(deadline, "catalog install saved plan", move || {
@@ -1022,6 +1027,7 @@ impl ProjectsHandler {
                 grant_class: None,
                 scope_id: None,
                 folder_checkout: None,
+                card_policy: CardPolicy::Standard,
             }
         };
         let detail: PreparedPlan = serde_json::from_value(plan.target["prepared"].clone())
@@ -1090,21 +1096,19 @@ impl ProjectsHandler {
             })
             .await?;
 
-        let covered = !needs_picks
-            && saved.is_none()
-            && entorhinal_core::catalog_grants::coverage(
-                &detail
-                    .packages
-                    .iter()
-                    .map(PreparedPackage::coverage)
-                    .collect::<Vec<_>>(),
-                &grants,
-                op,
-                caller,
-                true,
-            ) == entorhinal_core::catalog_grants::Coverage::Covered;
+        let packages: Vec<_> = detail
+            .packages
+            .iter()
+            .map(PreparedPackage::coverage)
+            .collect();
+        let covered = saved.is_none()
+            && mode != Mode::AskWithCheck
+            && coverage(&packages, &grants, op, caller, true) == Coverage::Covered;
+        let can_skip = covered && !detail.agent_install_requires_card();
         let mut attempt = None;
-        let authorization = if covered {
+        let authorization = if can_skip && mode == Mode::NoQuestion {
+            Authorization::AgentRequestsNoQuestion
+        } else if can_skip {
             Authorization::PublisherGrants {
                 ids: grants
                     .iter()
@@ -1117,12 +1121,35 @@ impl ProjectsHandler {
                     .collect(),
             }
         } else {
+            if saved.is_none() {
+                plan.card_policy = match mode {
+                    Mode::AskWithCheck => CardPolicy::Checked,
+                    Mode::AskAllowAlways => CardPolicy::Standard,
+                    Mode::NoQuestion if covered => CardPolicy::Once,
+                    Mode::NoQuestion
+                        if packages.iter().any(|package| {
+                            !package.root_certified
+                                && coverage(
+                                    std::slice::from_ref(package),
+                                    &grants,
+                                    op,
+                                    caller,
+                                    true,
+                                ) != Coverage::Covered
+                        }) =>
+                    {
+                        CardPolicy::PublisherCheck
+                    }
+                    Mode::NoQuestion => CardPolicy::Checked,
+                };
+            }
             let context = CardContext {
                 caller_label,
                 target_kind: "catalog_plan".into(),
                 target_label: id.into(),
                 target_scope: json!({"operation":op.as_str(),"target":plan.target}),
                 approves_folder: false,
+                policy: plan.card_policy,
             };
             drop(store);
             let obtained = self

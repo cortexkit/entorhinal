@@ -392,7 +392,12 @@ pub(crate) fn record_local_entry(
                 .cloned()
                 .map(serde_json::from_value)
                 .transpose()
-                .map_err(decode_error)?;
+                .map_err(decode_error)?
+                // The setting authorizes only this computer. Leaving its evidence
+                // local also lets older computers decode the shared change.
+                .filter(|authorization| {
+                    *authorization != crate::agent::consent::Authorization::AgentRequestsNoQuestion
+                });
             Ok(())
         };
         let body = if !agents.is_empty() {

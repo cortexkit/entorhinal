@@ -60,6 +60,7 @@ fn install_card(picks: CardPicks) -> Value {
             "target": {"prepared": {"packages": [{"root_certified": true}], "checks": [check]}},
         }),
         approves_folder: false,
+        policy: Default::default(),
     };
     render_card(&row, &context).unwrap()
 }

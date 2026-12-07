@@ -3,10 +3,10 @@
 Assistants can ask entorhinal to create workspaces and register projects. These
 tools are separate from management operations such as `agent.create`, which
 the operator or Prefrontal can call directly.
-Creating a workspace requires a consent card shown on the operator's phone;
-registering a project can also use a standing grant from an earlier
-"approve always" answer. Heads use Prefrontal to list hires and propose hiring
-or retirement. Creation requires the person's approval before `agent.create`;
+The local `/agent_requests` setting controls approval for creating a workspace,
+registering a project and installing a catalog package. Agents that lead a
+project or workspace use Prefrontal to list hires and propose hiring or
+retirement. Creation requires the person's approval before `agent.create`;
 retirement requires approval through the operator's `ck agents retire` path.
 
 Code: `crates/entorhinal-module/src/tool_provider.rs` (tools and caller
@@ -23,9 +23,22 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 
 | Tool | Caller role | Writes | Consent |
 |---|---|---|---|
-| `projects_create_workspace` | `assistant` | yes | A card every time; no standing grant exists for it. |
-| `projects_register` | `assistant` | yes | A card, or a `workspace_projects` grant for the workspace. |
-| `catalog_install` | Any live agent role | yes | A card, or an applicable publisher grant. |
+| `projects_create_workspace` | `assistant` | yes | Follows `/agent_requests`; no standing grant exists for it. |
+| `projects_register` | `assistant` | yes | Follows `/agent_requests`; can use a `workspace_projects` grant for the workspace. |
+| `catalog_install` | Any live agent role | yes | Follows `/agent_requests`; can use an applicable publisher grant. |
+
+| `/agent_requests` | Approval for a new request |
+|---|---|
+| `ask_with_check` (default) | A card requiring the computer's check. No "Always allow" option; standing grants are kept but not used. |
+| `ask_allow_always` | A card with one-tap approval and "Always allow" where supported, or no card if covered by a grant. |
+| `no_question` | No card for workspace creation, project registration, or a catalog install that needs no decisions or further publisher approval. |
+
+The daemon delivers changes live. A retry of an existing card still follows
+that card's rules. Catalog picks, structured consumer sections and flow
+sections always require a card. At `no_question`, an uncovered outside
+publisher still requires a computer check to trust it for that install only;
+this does not create a standing grant. A project registered without a card
+does not gain folder approval.
 
 ## 2. Caller admission
 
@@ -89,8 +102,13 @@ expiry, and expires after 10 minutes. Its options are closed:
 | Option | Offered for | Effect |
 |---|---|---|
 | `approve_once` | every card | Authorizes this request only. |
-| `approve_always_workspace` | `projects_register` | Authorizes this request and records a workspace grant. |
+| `approve_always_workspace` | `projects_register` with `ask_allow_always` | Authorizes this request and records a workspace grant. |
+| `approve_always_publisher` | An eligible `catalog_install` with `ask_allow_always` | Authorizes this request and records a publisher grant for the agent. |
 | `deny` | every card | Refuses. |
+
+A checked card sends `require_presence: true` and accepts approval only with
+Cingulate's verified `presence` mark. The presence requirement can be sent
+without `card_picks` or `picks_digest`.
 
 A tool call waits up to 115 seconds. Outcomes:
 
@@ -103,8 +121,9 @@ A tool call waits up to 115 seconds. Outcomes:
 | `consent_lost` | The answer can no longer be trusted or found: it was settled more than 24 hours ago, the request's scope changed, or a card whose creation is uncertain was never confirmed within 11 minutes. |
 | `consent_unavailable` | Cingulate could not be reached for a new request. The request row is removed, so a retry starts fresh. |
 | `invalid_reply` | The answer is malformed, or an "always" choice does not match the action's grant class and scope. |
+| `presence_required` | A checked card's approval did not include verified presence. |
 
-`consent_declined`, `consent_expired`, `consent_lost`, `invalid_reply` and the
+`consent_declined`, `consent_expired`, `consent_lost`, `invalid_reply`, `presence_required` and the
 re-check refusals are terminal: they are recorded, audited and replayed to any
 retry. An approval is never inferred from a timeout or an expiry.
 
@@ -143,8 +162,8 @@ agents included, gets `permissions_operator_required`. entorhinal is a
 provider of `permissions/v1`; aggregating providers for the phone is
 Cingulate's job.
 
-Publisher grants are a separate local inventory scope, `catalog_publisher`, not
-one of the agent-tool grant classes or card options above. Their holder is the
+Publisher grants are a separate local inventory scope, `catalog_publisher`.
+Their holder is the
 placement agent and their subject label is the publisher fingerprint. Coverage
 requires a live matching fingerprint/operation/placement row, required
 capabilities within its ceiling, and no scripts; an empty ceiling is valid for
@@ -158,7 +177,7 @@ and appends `grant_revoke`; refresh keeps its id and unions its capability ceili
 Grant writes append `grant_insert` or `grant_refresh`. Each catalog audit row
 includes fingerprint, operation, placement, ceiling and acting principal, and is
 not served by `agent.audit_list`. Publisher grant and audit state stays local
-through export and rebuild. No new consent-card option is wired here.
+through export and rebuild.
 
 Tests: `grants_refresh_in_place_and_revocation_blocks_a_new_write`,
 `provider_drops_grants_when_holder_or_subject_ends`,
@@ -188,6 +207,8 @@ A tool write that changes shared state goes through the shared-log writer like
 any other ([hub-log-contract.md](hub-log-contract.md)). Its entry
 carries the authorization (such as a card id and answer or grant id), so
 `verify` and `rebuild` on any machine need no live card or grant.
+An authorization by the local setting stays in the local journal and audit;
+the shared project or workspace entry still names the requesting agent.
 
 Tests: `assistant_role_and_grant_scope_are_rechecked_inside_commit`,
 `audit_failure_rolls_back_mutation_journal_grant_and_terminal_then_retry_applies`,
@@ -199,6 +220,8 @@ Each tool write that commits a terminal outcome (applied, or refused after
 consent was requested) appends one audit row: `row_id`, `time_ms`,
 `agent_id`, `action`, `target`, `authorization` and `outcome`. Refusals in
 sections 2 and 3 come before any consent and leave no row.
+Writes allowed without a card by `no_question` record
+`authorization: {"kind":"agent_requests_no_question"}`.
 
 `agent.audit_list {since_ms?, limit?, cursor?}` pages the audit newest first,
 ordered by time then row id, both descending. `since_ms` is inclusive.
