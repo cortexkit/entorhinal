@@ -331,6 +331,7 @@ fn execute(
     match method {
         "consent.request" => {
             let body = decoder::decode(params).map_err(refused)?;
+            let expires = s.now + body["expires_in_ms"].as_i64().unwrap_or(CARD_LIFETIME_MS);
             let key = body["dedup_key"].as_str();
             let matched = key.and_then(|key| {
                 s.cards
@@ -343,7 +344,7 @@ fn execute(
             if let Some(id) = matched {
                 if comparable(&s.cards[&id].body) == comparable(&body) {
                     let c = s.cards.get_mut(&id).unwrap();
-                    c.expires = s.now + body["expires_in_ms"].as_i64().unwrap();
+                    c.expires = expires;
                     c.body = body;
                     c.detached = false;
                     return Ok(json!({"elicitation_id":id}));
@@ -352,7 +353,6 @@ fn execute(
             }
             s.next_id += 1;
             let id = format!("el_{}", s.next_id);
-            let expires = s.now + body["expires_in_ms"].as_i64().unwrap_or(CARD_LIFETIME_MS);
             s.cards.insert(
                 id.clone(),
                 Card {

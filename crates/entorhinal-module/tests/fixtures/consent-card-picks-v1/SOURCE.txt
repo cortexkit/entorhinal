@@ -1,0 +1,7 @@
+Repository: https://github.com/cortexkit/cingulate
+Tag: consent-card-picks-v1
+Commit: dcd323fec9ffde15be87037aa1df9ccf3f9eab69
+Path: test-vectors/consent-card-picks-v1/
+
+README.md, cases.json, and SHA256SUMS are byte-for-byte copies from the tag.
+SHA-256 of SHA256SUMS: 5d75ebd5a6ac43ee39f97f01938fa9abc48e2b4d607cee0217405dfb08660a3e

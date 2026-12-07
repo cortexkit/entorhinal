@@ -640,6 +640,11 @@ fn settlement(record: &Value) -> Option<RecordedSettlement> {
     })
 }
 
+#[cfg(test)]
+pub(super) fn read_sample_settlement(record: &Value) -> Option<RecordedSettlement> {
+    settlement(record)
+}
+
 #[derive(Debug)]
 pub(super) struct CaptureReport {
     pub cursor: i64,

@@ -39,7 +39,8 @@ struct Preview {
 }
 
 // Cingulate decoder lib.rs:62-117: reject unknown request fields; accept
-// optional uninterpreted JSON, i64 expiry milliseconds and default-empty facts.
+// optional uninterpreted JSON and default-empty facts. The 0.34.0 decoder
+// accepts an optional i64 expiry in milliseconds.
 // Retain package/flow payload fields so their use on a consent card is rejected
 // by the same semantic rule as upstream, not by an unknown-field check.
 #[derive(Deserialize)]
@@ -68,7 +69,7 @@ struct Request {
     #[serde(default)]
     facts: Vec<Fact>,
     preview: Option<Preview>,
-    expires_in_ms: i64,
+    expires_in_ms: Option<i64>,
     #[serde(rename = "requestedSchema")]
     requested_schema: Option<Value>,
     binding: Option<Value>,
@@ -148,7 +149,7 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     }
     // Cingulate decoder lib.rs:334-353: the default must decline, expiry must
     // deny, urgency is low/normal/high, late_execution is execute/notify_only,
-    // and expiry is between one millisecond and 24 hours.
+    // and any supplied expiry is between one millisecond and 24 hours.
     let default = request
         .options
         .iter()
@@ -159,7 +160,9 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     }
     if !matches!(request.urgency.as_str(), "low" | "normal" | "high")
         || !matches!(request.late_execution.as_str(), "execute" | "notify_only")
-        || !(1..=86_400_000).contains(&request.expires_in_ms)
+        || request
+            .expires_in_ms
+            .is_some_and(|expiry| !(1..=86_400_000).contains(&expiry))
     {
         return Err("elicitation_invalid_request");
     }
@@ -206,6 +209,13 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
 fn decode_picks(body: &Value, request: &Request) -> Result<(), &'static str> {
     let invalid = "elicitation_invalid_request";
     let large = "elicitation_card_picks_too_large";
+    if request.kind != "consent"
+        && ["require_presence", "card_picks", "picks_digest"]
+            .into_iter()
+            .any(|field| body.get(field).is_some())
+    {
+        return Err(invalid);
+    }
     if body.get("require_presence").is_some() && request.require_presence.is_none() {
         return Err(invalid);
     }
