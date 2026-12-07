@@ -292,6 +292,14 @@ pub(super) struct Node {
     pub participants: Vec<Participant>,
     #[serde(default)]
     pub engram_hub_cuts: bool,
+    /// Shared identity-log ops this computer's build can apply. A writer
+    /// emits a newer op only when every member computer lists it, because an
+    /// older computer stops syncing at an entry it can't apply. Absent means
+    /// none of the newer ops. This build reads the field but never writes it,
+    /// so a later build can start publishing it without older readers refusing
+    /// the whole record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_ops: Option<Vec<String>>,
     pub written_at: i64,
 }
 
@@ -312,4 +320,33 @@ impl Node {
 pub(super) enum Decision {
     Abort,
     Activate,
+}
+
+#[cfg(test)]
+mod node_tests {
+    use super::Node;
+
+    // A later build publishes `shared_ops`; this build must still read that
+    // record, and its own records stay byte-identical to older ones.
+    #[test]
+    fn node_reads_shared_ops_and_omits_it_when_unset() {
+        let read: Node = serde_json::from_value(serde_json::json!({
+            "v": 1, "box": "b", "participants": [], "engram_hub_cuts": true,
+            "shared_ops": ["catalog.install_pin"], "written_at": 5
+        }))
+        .unwrap();
+        assert_eq!(
+            read.shared_ops,
+            Some(vec!["catalog.install_pin".to_owned()])
+        );
+        let older: Node = serde_json::from_value(serde_json::json!({
+            "v": 1, "box": "b", "participants": [], "engram_hub_cuts": true, "written_at": 5
+        }))
+        .unwrap();
+        assert_eq!(older.shared_ops, None);
+        assert!(serde_json::to_value(&older)
+            .unwrap()
+            .get("shared_ops")
+            .is_none());
+    }
 }

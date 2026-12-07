@@ -734,6 +734,8 @@ impl Residence {
                 box_id: self.box_id.clone(),
                 participants,
                 engram_hub_cuts,
+                // Published only once every computer can read the field.
+                shared_ops: None,
                 written_at: (self.clock)()
             })
         };

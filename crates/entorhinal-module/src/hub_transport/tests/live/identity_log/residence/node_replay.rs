@@ -23,6 +23,7 @@ async fn hub_residence_retries_a_late_starters_node_replay_on_membership_commit(
                 box_id: B.into(),
                 participants: vec![],
                 engram_hub_cuts: true,
+                shared_ops: None,
                 written_at: 700,
             }),
         ),

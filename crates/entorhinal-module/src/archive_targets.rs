@@ -393,6 +393,7 @@ mod tests {
             box_id: box_id.into(),
             participants,
             engram_hub_cuts: true,
+            shared_ops: None,
             written_at: 77,
         }
     }
