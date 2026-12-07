@@ -2382,7 +2382,7 @@ mod tests {
     fn role_cache_migration_drops_legacy_tables_and_preserves_role_generations_and_other_consent() {
         let scratch = TestStore::new("role-cache-upgrade");
         let descriptor = legacy_descriptor(&scratch, "before-role-cache-drop.db");
-        let (_, before_drop) = MIGRATIONS.split_last().unwrap();
+        let before_drop = &MIGRATIONS[..38];
         let old = RegistryStore::open_with_migrations(&descriptor, before_drop).unwrap();
         old.db
             .with_conn_fenced(|tx| {
