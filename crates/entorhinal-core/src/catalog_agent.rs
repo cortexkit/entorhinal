@@ -69,6 +69,39 @@ pub struct ConsumerCheck {
     pub picks: Option<CardPicks>,
 }
 
+/// Display rows shared by the install card and the app review.
+pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
+    if checks.iter().any(|c| c.card_section.trim().is_empty()) {
+        return Err(crate::mutations::domain(
+            "consumer_contract_violation",
+            "consumer section must be nonblank",
+        ));
+    }
+    let mut checks: Vec<_> = checks.iter().collect();
+    checks.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+    let rows = checks
+        .into_iter()
+        .map(|check| {
+            let mut kinds: Vec<_> = check
+                .kinds
+                .iter()
+                .map(|kind| match kind {
+                    Kind::Skill => "Skills",
+                    Kind::Persona => "Personas",
+                    Kind::Role => "Roles",
+                    Kind::Plugin => "Plugins",
+                    Kind::Flow => "Flows",
+                    Kind::MemoryProfile => "Memory profiles",
+                })
+                .collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            json!({"label":format!("{} ({})", kinds.join(", "), check.module_id), "value":check.card_section})
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}
+
 mod card_picks;
 pub use card_picks::CardPicks;
 mod generation_write;

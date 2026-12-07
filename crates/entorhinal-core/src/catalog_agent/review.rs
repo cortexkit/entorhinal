@@ -1,4 +1,6 @@
-use super::{decode, install_card, invalid, CatalogInstallCard, PreparedPlan, RegistryStore};
+use super::{
+    catalog_facts, decode, install_card, invalid, CatalogInstallCard, PreparedPlan, RegistryStore,
+};
 use crate::agent::consent::{
     self, ConsentRequest, ConsentTransaction, ConsentWrite, RecordedPicks, RecordedSettlement,
     RequestIdentity, RequestState,
@@ -8,7 +10,7 @@ use crate::RegistryError;
 use entorhinal_catalog::{jcs, names, sha256_hex};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 const REVIEW_TOOL: &str = "catalog_review";
 pub(crate) const V43_CATALOG_REVIEW: &str = "CREATE UNIQUE INDEX catalog_review_id \
@@ -45,17 +47,7 @@ impl CatalogReview {
         let scope = names::map_name(&package.pin.name)
             .map_err(|_| invalid("invalid package name in a prepared review"))?
             .scope;
-        let sections: Map<_, _> = prepared
-            .checks
-            .iter()
-            .map(|check| {
-                let section = match (check.module_id.as_str(), &check.card_facts) {
-                    ("prefrontal", Some(facts)) => json!(facts),
-                    _ => json!(check.card_section),
-                };
-                (check.module_id.clone(), section)
-            })
-            .collect();
+        let sections = catalog_facts(&prepared.checks)?;
         let picks = prepared.picks();
         let presence = picks.is_some();
         let mut content = json!({

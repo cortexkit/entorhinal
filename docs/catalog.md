@@ -602,11 +602,13 @@ and generation without installing twice.
 
 When a consumer supplies facts or picks, Install returns
 `{state: "review", review_id, review_digest, subject: {name, version}, publisher,
-sections, picks?, presence}`. No pins change and no approval is recorded. Render
-the sections keyed by consumer module and the optional `picks` object as they
-are supplied; Basal's section text and Prefrontal's facts are unchanged from the
-card. The SHA-256 `review_digest` binds the canonical review and the exact
-package closure. Retrying Install with the same key returns the saved review.
+sections, picks?, presence}`. No pins change and no approval is recorded.
+`sections` is the same list of `{label, value}` rows as the install card, with
+one row per consumer sorted by module ID. Each value is the consumer's exact
+`card_section` text. The app renders the rows and optional `picks` as supplied
+and adds no wording. Consumers' proof facts are not shown in the review. The
+SHA-256 `review_digest` binds the canonical review, including these rows, and the
+exact package closure. Retrying Install with the same key returns the saved review.
 
 To approve, send the same install arguments and `request_key` with
 `approve: {review_digest, selections?}`. If there are picks, `selections` maps

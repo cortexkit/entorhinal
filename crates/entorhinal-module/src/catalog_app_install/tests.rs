@@ -425,7 +425,10 @@ async fn catalog_app_install_review_first_press_does_not_install_and_approve_wri
         review["subject"],
         json!({"name":FLOW_NAME,"version":"1.0.0"})
     );
-    assert_eq!(review["sections"]["prefrontal"], check["card_facts"]);
+    assert_eq!(
+        review["sections"],
+        json!([{"label":"Flows (prefrontal)","value":check["card_section"]}])
+    );
     assert_eq!(review["presence"], false);
     assert!(review.get("picks").is_none());
     assert_eq!(result(app(&f, APP_INSTALL, flow.clone()).await), *review);
@@ -458,7 +461,9 @@ async fn catalog_app_install_review_first_press_does_not_install_and_approve_wri
     assert_eq!(generation.installed_by.as_deref(), Some("person"));
     assert_eq!(generation.card_id.as_deref(), Some(assert_review_id(id)));
     assert_eq!(f.store().catalog_pins(ALFONSO).unwrap(), generation.closure);
-    assert_eq!(review_status(&f, "basal", id).await["state"], "approved");
+    let status = review_status(&f, "basal", id).await;
+    assert_eq!(status["state"], "approved");
+    assert_eq!(status["facts"]["prefrontal"], check["card_facts"]);
     assert_eq!(result(app(&f, APP_INSTALL, approve).await), *installed);
     assert_eq!(result(app(&f, APP_INSTALL, flow).await), *installed);
     assert_eq!(
@@ -476,6 +481,67 @@ async fn catalog_app_install_review_first_press_does_not_install_and_approve_wri
         "approve-installed.json",
         records,
         &[],
+    );
+}
+
+#[tokio::test]
+async fn catalog_app_install_review_shows_basal_flow_section() {
+    struct BasalFlowConsumer(Arc<FakeConsumers>);
+
+    #[async_trait]
+    impl ConsumerDiscovery for BasalFlowConsumer {
+        async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
+            let mut supervisor = self.0.supervisor_list().await?;
+            supervisor.modules[0].module_id = "basal".into();
+            Ok(supervisor)
+        }
+
+        async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+            let mut catalog = self.0.catalog_list().await?;
+            catalog.modules[0].module_id = "basal".into();
+            Ok(catalog)
+        }
+
+        async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
+            assert_eq!(module, "basal");
+            self.0.open(crate::WRITER_MODULE).await
+        }
+    }
+
+    let mut f = Fixture::flow().await;
+    configure_app(&mut f);
+    f.grant_for(
+        entorhinal_core::catalog_grants::Operation::Install,
+        ALFONSO,
+        vec!["cap/example.read@1".into()],
+    );
+    // Basal's single-flow flow.card_preview reply is wrapped as a successful
+    // catalog_consumer.check reply by the stand-in consumer.
+    let mut check: Value = serde_json::from_str(include_str!("basal-flow-preview.json")).unwrap();
+    check["ok"] = json!(true);
+    *f.consumers.consumer.check_reply.lock().unwrap() = check.clone();
+    f.tools.handler.catalog_agent.consumers = Arc::new(BasalFlowConsumer(f.consumers.clone()));
+
+    let input = install_args(ALFONSO, FLOW_NAME, "review-basal");
+    let mut records = Vec::new();
+    let review = record(
+        "review_basal",
+        APP_INSTALL,
+        &input,
+        app(&f, APP_INSTALL, input.clone()).await,
+        &mut records,
+    );
+    let review = &review["result"];
+    assert_eq!(review["state"], "review");
+    assert_eq!(
+        review["sections"],
+        json!([{"label":"Flows (basal)","value":check["card_section"]}])
+    );
+    publish_review(
+        "catalog-app-install-v1",
+        "review-basal.json",
+        records,
+        &[&review["review_id"]],
     );
 }
 
@@ -566,8 +632,8 @@ async fn catalog_app_install_review_picks_presence_and_status_vectors() {
     let confirm = configure_app(&mut f);
     serve_first_party(&mut f, false);
     // The app talks to the daemon, not Cingulate, for this confirmation.
-    *f.consumers.consumer.check_reply.lock().unwrap() =
-        card_picks_case("check_answer_with_picks")["reply"].clone();
+    let check = &card_picks_case("check_answer_with_picks")["reply"];
+    *f.consumers.consumer.check_reply.lock().unwrap() = check.clone();
     let input = install_args(ALFONSO, FIRST_PARTY, "review-picks");
     let unused_input = install_args(ALFONSO, FIRST_PARTY, "review-unused");
     let selections = &card_picks_case("approve_answer")["request"]["selections"];
@@ -581,7 +647,20 @@ async fn catalog_app_install_review_picks_presence_and_status_vectors() {
         "review_expired"
     );
 
-    let review = result(app(&f, APP_INSTALL, input.clone()).await);
+    let mut records = Vec::new();
+    let review = record(
+        "review_picks",
+        APP_INSTALL,
+        &input,
+        app(&f, APP_INSTALL, input.clone()).await,
+        &mut records,
+    )["result"]
+        .clone();
+    assert_eq!(review["state"], "review");
+    assert_eq!(
+        review["sections"],
+        json!([{"label":"Skills (prefrontal)","value":check["card_section"]}])
+    );
     let id = &review["review_id"];
     let unused = result(app(&f, APP_INSTALL, unused_input.clone()).await);
     let unused_id = &unused["review_id"];
@@ -590,6 +669,12 @@ async fn catalog_app_install_review_picks_presence_and_status_vectors() {
     assert_eq!(
         review["picks"],
         card_picks_case("served_card")["reply"]["card_picks"]
+    );
+    publish_review(
+        "catalog-app-install-v1",
+        "review-picks.json",
+        records,
+        &[id],
     );
     let picks_digest = &card_picks_case("served_card")["reply"]["picks_digest"];
     let status_input = json!({"card_id":id});

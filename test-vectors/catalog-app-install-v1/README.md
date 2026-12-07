@@ -9,6 +9,9 @@ The records cover a first-party install and replay, a third-party trust refusal,
 operator-confirmed publisher trust and replay, an install after trust, and
 the refusal for a flow-scoped caller. The former `needs_card` refusal is no
 longer served; `review.json` shows the review now returned instead.
+`review-basal.json` includes the flow wording from Basal's recorded single-flow
+`flow.card_preview` reply (`test-vectors/catalog-card-v1/preview-single.json` in
+Basal). `review-picks.json` records a review with the vendored prefrontal picks.
 The successful trust replies replace only the randomly assigned grant ID with
 `pg_<generated>`; the test verifies the exact same actual ID on replay.
 

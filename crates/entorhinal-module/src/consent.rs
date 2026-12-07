@@ -171,7 +171,7 @@ pub(super) fn render_card(
                 .map_err(|_| {
                     domain_error("consumer_contract_violation", "missing human card sections")
                 })?;
-        card["facts"] = catalog_facts(&checks)?;
+        card["facts"] = entorhinal_core::catalog_agent::catalog_facts(&checks)?;
         add_catalog_picks(&mut card, &checks);
     }
     if row.identity.tool == "catalog_install" {
@@ -214,25 +214,6 @@ pub(super) fn check_catalog_card_size(card: &Value) -> Result<(), AgentMutationE
         ));
     }
     Ok(())
-}
-
-pub(super) fn catalog_facts(
-    checks: &[entorhinal_core::catalog_agent::ConsumerCheck],
-) -> Result<Value, AgentMutationError> {
-    if checks.iter().any(|c| c.card_section.trim().is_empty()) {
-        return Err(domain_error(
-            "consumer_contract_violation",
-            "consumer section must be nonblank",
-        ));
-    }
-    let mut checks: Vec<_> = checks.iter().collect();
-    checks.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-    let facts:Vec<_> = checks.into_iter().map(|check| {
-        let mut kinds:Vec<_> = check.kinds.iter().map(|k|match k { entorhinal_catalog::Kind::Skill => "Skills",entorhinal_catalog::Kind::Persona => "Personas",entorhinal_catalog::Kind::Role => "Roles",entorhinal_catalog::Kind::Plugin => "Plugins",entorhinal_catalog::Kind::Flow => "Flows",entorhinal_catalog::Kind::MemoryProfile => "Memory profiles" }).collect();
-        kinds.sort_unstable(); kinds.dedup();
-        json!({"label":format!("{} ({})",kinds.join(", "),check.module_id),"value":check.card_section})
-    }).collect();
-    Ok(json!(facts))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
