@@ -4,7 +4,7 @@ use crate::{
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     fake_door::{Effect as DoorEffect, FakeDoor},
     fake_participant::{Effect as ParticipantEffect, FakeParticipant},
-    hub_moves::{move_key, State},
+    hub_moves::{move_key, Participant, State},
     hub_residence::MovePosition,
     log_client::TransportError,
     move_driver::{SqlOperations, Worker},
@@ -1541,7 +1541,23 @@ async fn hub_move_activation_failures_hold_the_fork_across_restart() {
     }
 }
 
-fn configure_admission(f: &mut Moving) {
+async fn configure_admission(f: &mut Moving, ref_kind: &str) {
+    // Neither computer has installed packages, but A still needs B's signed
+    // readiness advertisement before it can admit a move.
+    f.b.advertise_node(
+        vec![Participant {
+            module: "data".into(),
+            ref_kinds: vec![ref_kind.into()],
+            optional: false,
+            formats: None,
+        }],
+        true,
+    )
+    .await
+    .unwrap();
+    until_async(|| async { matches!(f.a.watched_node_readiness(B).await, Ok(Some((_, Some(_))))) })
+        .await;
+
     store_of(&f.rig.a.handler)
         .apply_entry("fixture.clear_move", "{}", "fixture", None, |tx| {
             tx.execute("DELETE FROM agent_move WHERE cut_id=?1", [CUT])?;
@@ -1586,7 +1602,7 @@ async fn hub_move_admission_routes_agent_ref_and_replays_key() {
         return;
     };
     f.from.set_optional();
-    configure_admission(&mut f);
+    configure_admission(&mut f, "agent").await;
     let cut = admit(&f, "admitted").await.unwrap();
     assert_eq!(admit(&f, "admitted").await.unwrap(), cut);
     let row = store_of(&f.rig.a.handler)
@@ -1608,7 +1624,7 @@ async fn hub_move_live_session_ref_cap_is_256() {
         let Some(mut f) = Moving::new_with_kinds(&["session"]).await else {
             return;
         };
-        configure_admission(&mut f);
+        configure_admission(&mut f, "session").await;
         f.from = Arc::new(FakeParticipant::new(
             &["session"],
             (0..count)
@@ -1799,7 +1815,7 @@ async fn hub_move_admission_idle_session_requires_its_freezing_runner() {
         let Some(mut f) = Moving::new_with_kinds(&["session"]).await else {
             return;
         };
-        configure_admission(&mut f);
+        configure_admission(&mut f, "session").await;
         f.from = Arc::new(FakeParticipant::new(
             &["session"],
             vec![AgentRef::new("session", "r")],
