@@ -298,6 +298,12 @@ pub(super) struct Node {
     /// the computer has not advertised support for any newer op.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_ops: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_pin_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_incarnation_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_trust_waiting: Option<Vec<String>>,
     pub written_at: i64,
 }
 

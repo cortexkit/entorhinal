@@ -1690,15 +1690,24 @@ async fn hub_node_record_advertisement_keeps_legacy_bytes() {
         .await
         .unwrap_err();
     assert_eq!(error.code, "captured_node");
-    let body = f.backend.advertised_node.lock().unwrap().take().unwrap();
+    let mut body = f.backend.advertised_node.lock().unwrap().take().unwrap();
     assert_eq!(body, node_with_shared_ops(NODE_WITHOUT_FORMATS));
+
+    // Apart from the advertised capabilities, the writer should still emit
+    // the legacy bytes when the participant declares no formats.
+    body.as_object_mut().unwrap().remove("shared_ops");
+    assert_eq!(
+        entorhinal_catalog::jcs::to_string(&body).unwrap(),
+        NODE_WITHOUT_FORMATS
+    );
 }
 
 fn node_with_shared_ops(record: &str) -> Value {
     let mut body: Value = serde_json::from_str(record).unwrap();
     body["shared_ops"] = json!([
-        entorhinal_core::agent::SET_SUPERVISOR_OP,
-        entorhinal_core::catalog_install_target::SET_OP
+        "agent.set_supervisor",
+        "catalog.install_set",
+        "catalog.install_target_set"
     ]);
     body
 }

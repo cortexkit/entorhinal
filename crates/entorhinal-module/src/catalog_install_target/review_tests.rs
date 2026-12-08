@@ -4,6 +4,9 @@ use crate::catalog_install_target::ReviewCommitProbe;
 use crate::fake_daemon::DaemonSnapshot;
 use crate::served_vectors::published_file;
 
+#[path = "pending_tests.rs"]
+mod pending_tests;
+
 const PLEXUS: &str = "plexus";
 const ADA: &str = "agent_a1f00001";
 
@@ -609,6 +612,10 @@ async fn catalog_install_target_review_preview_approve_and_handoff_vectors() {
     );
 
     let ids = &[&review["review_id"], card_id];
+    let selection = f.store().catalog_install_selection().unwrap();
+    for record in &mut records {
+        *record = record.replace(selection.incarnation(PLUGIN), &"41".repeat(16));
+    }
     publish("reviews.json", "catalog-install-target-v1", records, ids);
     publish(
         "install-target-reviews.json",

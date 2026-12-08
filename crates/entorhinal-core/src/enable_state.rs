@@ -284,15 +284,9 @@ fn hub_tables(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeMap<String, 
     let mut tables: BTreeMap<String, Vec<SharedRow>> =
         serde_json::from_slice(&bytes).map_err(decode_error)?;
     tables.remove("member_box");
-    for optional in [
-        "project_pack",
-        "catalog_install_pin",
-        "catalog_install_lock",
-    ] {
-        if tables.get(optional).is_some_and(Vec::is_empty) {
-            tables.remove(optional);
-        }
-    }
+    tables.retain(|name, rows| {
+        !crate::shared_entry::optional_install_snapshot_table(name) || !rows.is_empty()
+    });
     Ok(tables)
 }
 
@@ -309,10 +303,8 @@ pub(crate) fn restore_hub_snapshot(
         .copied()
         .chain(["member_name"])
         .filter(|name| {
-            !matches!(
-                *name,
-                "project_pack" | "catalog_install_pin" | "catalog_install_lock"
-            ) || tables.contains_key(*name)
+            !crate::shared_entry::optional_install_snapshot_table(name)
+                || tables.contains_key(*name)
         });
     if tables.len() != expected.clone().count()
         || !expected.into_iter().all(|name| tables.contains_key(name))

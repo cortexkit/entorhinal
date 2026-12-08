@@ -66,9 +66,18 @@ pub struct HubContinuation {
     folder_approvals: Option<HubFolderApprovals>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     catalog_generation: Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    install_approval: Option<Box<crate::catalog_install_target::InstallApprovalWrite>>,
 }
 
 impl HubContinuation {
+    pub fn with_install_approval(
+        mut self,
+        approval: Option<Box<crate::catalog_install_target::InstallApprovalWrite>>,
+    ) -> Self {
+        self.install_approval = approval;
+        self
+    }
     pub fn with_catalog_generation(
         mut self,
         generation: Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
@@ -139,6 +148,7 @@ impl HubContinuation {
             mappings,
             folder_approvals,
             catalog_generation: None,
+            install_approval: None,
         })
     }
 }
@@ -321,6 +331,12 @@ pub(crate) fn apply_hub_local(
         }
         if let Some(generation) = &continuation.catalog_generation {
             generation.apply(tx, continuation.now)?;
+        }
+        if let Some(approval) = &continuation.install_approval {
+            let digest = reply["result"]["pin_digest"].as_str().ok_or_else(|| {
+                crate::mutations::domain("record_invalid", "install receipt has no pin digest")
+            })?;
+            approval.apply(tx, digest, &reply, continuation.now)?;
         }
         if let Some(consent) = continuation.consent.clone() {
             let consent = crate::agent::consent::ConsentCommit {

@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use super::{implicit_project_id, now_unix_millis, RegistryError, RegistryStore};
 use crate::agent::{AgentChangeEntry, AgentMutationError, AgentPrecheck, PlacementConfirmation};
+use crate::derived_tables::DERIVED_TABLES;
 
 #[path = "pending.rs"]
 pub(crate) mod pending;
@@ -1732,42 +1733,6 @@ impl RegistryStore {
         .map_err(RegistryError::Store)
     }
 }
-
-// Delete referring tables before the tables they reference. This is also the
-// sole list used for snapshots, so verification and repair cover the same tables.
-// Machine-local driver checkpoints and settings (agent_move, move_setting) are
-// deliberately excluded: the identity journal cannot reconstruct them.
-pub(crate) const DERIVED_TABLES: &[&str] = &[
-    "hub_membership",
-    "placement_fact",
-    "placement_state",
-    "user_expertise",
-    "user_profile",
-    "catalog_pin",
-    "catalog_install_pin",
-    "catalog_install_lock",
-    "project_pack",
-    "catalog_pin_set",
-    "member_name",
-    "member_box",
-    "agent_name_claim",
-    "agent",
-    "workspace_document",
-    "workspace_member",
-    "project_workspace",
-    "project_alias",
-    "derived_root_parent",
-    "root_owned_remotes",
-    "project_root_key",
-    "project_root",
-    "project",
-    "workspace_root_approval",
-    "workspace_root",
-    "workspace",
-    "root_binding",
-    "retired_binding",
-    "root_approval",
-];
 
 // Setting a workspace's root writes the path and its timestamp to the
 // machine-local `workspace_root` table and, while the log is off, still bumps

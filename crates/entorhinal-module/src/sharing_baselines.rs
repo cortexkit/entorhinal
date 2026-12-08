@@ -801,7 +801,17 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         .unwrap()
         .replace("'install','upgrade'", "'install','upgrade','remove'"));
     let mut install_objects = Vec::new();
+    let mut install_set_objects = Vec::new();
     after_schema.retain(|item| {
+        let object = item[1].as_str().unwrap();
+        let install_set = object.starts_with("catalog_use")
+            || object.starts_with("catalog_kind_default")
+            || object == "sqlite_autoindex_catalog_use_1"
+            || object == "sqlite_autoindex_catalog_kind_default_1";
+        if install_set {
+            install_set_objects.push(object.to_owned());
+            return false;
+        }
         let install = item[1].as_str().unwrap().starts_with("catalog_install_")
             && item[1] != "catalog_install_card_id"
             || item[1]
@@ -813,6 +823,19 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         }
         !install
     });
+    install_set_objects.sort_unstable();
+    assert_eq!(
+        install_set_objects,
+        [
+            "catalog_kind_default",
+            "catalog_kind_default_statement",
+            "catalog_kind_default_statement_one",
+            "catalog_use",
+            "catalog_use_by_user",
+            "sqlite_autoindex_catalog_kind_default_1",
+            "sqlite_autoindex_catalog_use_1",
+        ]
+    );
     install_objects.sort_unstable();
     assert_eq!(
         install_objects,
@@ -826,6 +849,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             "catalog_install_marker",
             "catalog_install_one_active",
             "catalog_install_one_ready",
+            "catalog_install_pending_proof",
             "catalog_install_pin",
             "sqlite_autoindex_catalog_install_ack_1",
             "sqlite_autoindex_catalog_install_approval_1",
@@ -841,7 +865,11 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_install_ack",
         "catalog_install_approval",
         "catalog_install_lock",
+        "catalog_install_pending_proof",
         "catalog_install_pin",
+        "catalog_kind_default",
+        "catalog_kind_default_statement",
+        "catalog_use",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
@@ -921,7 +949,13 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     .iter()
                     .map(|column| column[1].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                ["installed_by", "card_id", "target", "install_pins"],
+                [
+                    "installed_by",
+                    "card_id",
+                    "target",
+                    "install_pins",
+                    "incarnation_digest"
+                ],
                 "{name}: install-target columns"
             );
             for name in ["agent_id", "plan_id"] {
@@ -935,7 +969,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 );
                 column[3] = json!(1);
             }
-            assert!(rows(&conn, "SELECT generation_id FROM catalog_generation WHERE installed_by IS NOT NULL OR card_id IS NOT NULL OR target!='agent' OR install_pins IS NOT NULL").is_empty());
+            assert!(rows(&conn, "SELECT generation_id FROM catalog_generation WHERE installed_by IS NOT NULL OR card_id IS NOT NULL OR target!='agent' OR install_pins IS NOT NULL OR incarnation_digest IS NOT NULL").is_empty());
         }
         // Archive and restore checkpoints share agent_move; its rebuild
         // appends their columns, which every captured move leaves NULL.

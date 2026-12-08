@@ -770,7 +770,7 @@ fn apply(
                     0,
                     "entorhinal",
                 )?;
-                pins.restore(tx)?;
+                pins.apply(tx)?;
                 tag(tx, seq, entry, &payload)?;
                 seq
             }

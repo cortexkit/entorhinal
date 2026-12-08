@@ -2026,6 +2026,7 @@ impl Write {
                         request_key: change.request_key,
                         selection: approval.selection,
                         base_pin_digest: approval.base_pin_digest,
+                        base_incarnation_digest: approval.base_incarnation_digest,
                         confirmation_stamp: approval.confirmation_stamp,
                     },
                     now,
@@ -2931,12 +2932,15 @@ impl ProjectsHandler {
             if latest != **approved {
                 return Err(stale());
             }
-            Some(
+            let serializes = latest.serializes_review();
+            Some((
                 latest
                     .selection
                     .digest()
                     .map_err(entorhinal_core::RegistryError::from)?,
-            )
+                latest.third_party,
+                serializes,
+            ))
         } else {
             None
         };
@@ -2949,6 +2953,16 @@ impl ProjectsHandler {
         } else {
             None
         };
+        if install_digest
+            .as_ref()
+            .is_some_and(|(_, _, serializes)| *serializes)
+            && self
+                .install_work()
+                .db(|store| Ok(store.catalog_pending_install_card()?.is_some()))
+                .await?
+        {
+            return super::catalog_install_target::pending_review_reply(true);
+        }
         if let Some((residence, request_key, digest)) = hub_create {
             let agent_id = (self.agent_id_draw)()?;
             let avatar = if request.params.get("avatar").is_none_or(Value::is_null) {
@@ -3042,8 +3056,19 @@ impl ProjectsHandler {
             }
             let write = prepared.expect("shared write was decoded");
             // Keep the hub-only future out of the local write state machine.
-            let result =
-                Box::pin(self.hub_shared_write(&request, write, &principal, approval, deadline));
+            let install = install_digest.map(|(_, packages, _)| {
+                Box::new(match &install_review {
+                    Some((review, _)) => review.local_write(packages),
+                    None => entorhinal_core::catalog_install_target::InstallApprovalWrite {
+                        source: entorhinal_core::catalog_install_target::InstallApprovalSource::ComputerPrompt,
+                        packages,
+                        review: None,
+                    },
+                })
+            });
+            let result = Box::pin(
+                self.hub_shared_write(&request, write, &principal, approval, install, deadline),
+            );
             let body = if let Some(guard) = &mut confirmation {
                 tokio::select! {
                     biased;
@@ -3053,23 +3078,8 @@ impl ProjectsHandler {
             } else {
                 result.await
             }?;
-            let body = if let Some(digest) = install_digest {
-                let body = hub_sql
-                    .run(deadline, "record computer install approval", move |store| {
-                        let _commit = install_review_commit;
-                        if let Some((review, reviewed_at)) = install_review {
-                            review.record(store, &digest, &body, reviewed_at)?;
-                        } else {
-                            store.catalog_record_local_install_approval(&digest)?;
-                        }
-                        Ok(body)
-                    })
-                    .await?;
-                self.commits.notify_waiters();
-                body
-            } else {
-                body
-            };
+            drop(install_review_commit);
+            self.commits.notify_waiters();
             return self.record_mutation(if request.method.starts_with("agent.") {
                 self.attach_incarnation(body)
             } else {
@@ -3128,11 +3138,16 @@ impl ProjectsHandler {
                     let (_writer, _confirmation, _commit) =
                         (writer, confirmation, install_review_commit);
                     let body = write.run(&store, &principal, now, "", None, approval.as_deref())?;
-                    if let Some(digest) = install_digest {
+                    if let Some((digest, packages, _)) = install_digest {
                         if let Some((review, reviewed_at)) = install_review {
-                            review.record(&store, &digest, &body, reviewed_at)?;
+                            review.record(&store, &digest, packages, &body, reviewed_at)?;
                         } else {
-                            store.catalog_record_local_install_approval(&digest)?;
+                            let local = entorhinal_core::catalog_install_target::InstallApprovalWrite {
+                                source: entorhinal_core::catalog_install_target::InstallApprovalSource::ComputerPrompt,
+                                packages,
+                                review: None,
+                            };
+                            store.catalog_record_local_install_approval(&local, &digest, &serde_json::from_slice(&body).map_err(invalid_params)?, now)?;
                         }
                     }
                     Ok(body)
@@ -3191,6 +3206,7 @@ impl ProjectsHandler {
         write: Write,
         principal: &str,
         approval: Option<Box<OperatorApproval>>,
+        install: Option<Box<entorhinal_core::catalog_install_target::InstallApprovalWrite>>,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
@@ -3243,11 +3259,28 @@ impl ProjectsHandler {
                 } else {
                     None
                 };
-                preview_local(store, entry_id, consent, label, now, || {
+                match preview_local(store, entry_id, consent, label, now, || {
                     write
                         .clone()
                         .run(store, &principal, now, "", None, approval.as_deref())
-                })
+                })? {
+                    HubPreview::Shared(body, local) => Ok(HubPreview::Shared(
+                        body,
+                        Box::new(local.with_install_approval(install.clone())),
+                    )),
+                    HubPreview::Local(reply) => {
+                        if let Some(install) = &install {
+                            let outcome: Value =
+                                serde_json::from_slice(&reply).map_err(invalid_params)?;
+                            if let Some(digest) = outcome["result"]["pin_digest"].as_str() {
+                                store.catalog_record_local_install_approval(
+                                    install, digest, &outcome, now,
+                                )?;
+                            }
+                        }
+                        Ok(HubPreview::Local(reply))
+                    }
+                }
             },
         );
         let attempt = sql.attempt(&key, deadline).await?;

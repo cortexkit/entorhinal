@@ -6,11 +6,17 @@ sees only its declared kind. The first acknowledgement leaves the generation
 ready, and the second activates it. A skill refused as a root, unavailable and
 declined prompts, and a confirmed removal show which requests change the pin
 set. Removing the two roots leaves an empty generation that still needs both
-consumers' acknowledgements.
+consumers' acknowledgements. `locked` lists packages selected for installation,
+even while the active generation still uses the old selection. Each
+`incarnation` identifies one uninterrupted stay in that selection. The fixture
+normalizes the entry ids used as incarnations, not package names or digests.
 
 Run the `catalog_install_target_served_vectors` test to compare the capture with
 the handler. Set `ENTO_WRITE_SERVED_VECTORS=1` for the same test to regenerate
-the capture, then update `SHA256SUMS` for `README.md` and `served.json`.
+the capture, then update `SHA256SUMS`.
+
+`pending.json` captures the refusal to start a new review while another review
+with picks is pending, and the waiting reply for an already-offered review.
 
 `platform-unsupported.json` captures `catalog.install_target_set` refusing a
 macOS-only ability on a computer configured as Linux in the test. The handler

@@ -31,7 +31,22 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "project_pack",
     "catalog_install_pin",
     "catalog_install_lock",
+    "catalog_use",
+    "catalog_kind_default",
+    "catalog_kind_default_statement",
 ];
+const INSTALL_SET_TABLES: &[&str] = &[
+    "catalog_use",
+    "catalog_kind_default",
+    "catalog_kind_default_statement",
+];
+
+pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
+    matches!(
+        table,
+        "project_pack" | "catalog_install_pin" | "catalog_install_lock"
+    ) || INSTALL_SET_TABLES.contains(&table)
+}
 pub const AGENT_SHARED_TABLES: &[&str] = &["agent", "agent_name_claim"];
 pub const MEMBER_SHARED_TABLES: &[&str] = &["member_name", "member_box"];
 
@@ -189,6 +204,10 @@ impl SharedState {
             .chain(MEMBER_SHARED_TABLES)
         {
             let (names, keys) = columns(conn, table)?;
+            if names.is_empty() && INSTALL_SET_TABLES.contains(table) {
+                tables.insert((*table).into(), vec![]);
+                continue;
+            }
             let filter = if *table == "project_alias" {
                 " WHERE substr(old_id,1,13) <> 'pj-implicit1-'"
             } else {
@@ -228,6 +247,12 @@ impl SharedState {
                             if *table == "catalog_pin" && row.get("role") == Some(&Value::Null) {
                                 row.remove("role");
                             }
+                            if *table == "catalog_install_lock"
+                                && row.get("incarnation").and_then(Value::as_str)
+                                    == Some(crate::catalog_install_target::LEGACY_INCARNATION)
+                            {
+                                row.remove("incarnation");
+                            }
                             row
                         })
                 })?
@@ -241,10 +266,7 @@ impl SharedState {
         let mut tables = BTreeMap::new();
         for table in PROJECT_SHARED_TABLES {
             // These pins have their own operations. A project delete cascades to packs.
-            if matches!(
-                *table,
-                "project_pack" | "catalog_install_pin" | "catalog_install_lock"
-            ) {
+            if optional_install_snapshot_table(table) {
                 continue;
             }
             let (_, keys) = columns(conn, table)?;
@@ -294,17 +316,15 @@ impl SharedState {
                 // Omit optional empty tables to preserve snapshots for fleets
                 // that have not written workspace documents or a user profile.
                 .filter(|table| {
-                    !matches!(
+                    !(matches!(
                         **table,
                         "workspace_document"
                             | "user_profile"
                             | "user_expertise"
                             | "placement_state"
                             | "placement_fact"
-                            | "project_pack"
-                            | "catalog_install_pin"
-                            | "catalog_install_lock"
-                    ) || !self.0[**table].is_empty()
+                    ) || optional_install_snapshot_table(table))
+                        || !self.0[**table].is_empty()
                 })
                 .map(|table| {
                     (
@@ -435,6 +455,7 @@ fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::
     let optional = match table {
         "project" => Some("domain"),
         "catalog_pin" => Some("role"),
+        "catalog_install_lock" => Some("incarnation"),
         _ => None,
     };
     let missing = |name: &str| Some(name) == optional && !row.contains_key(name);
@@ -571,6 +592,9 @@ impl ProjectEntry {
                     "computer pin changes require catalog.install_target_set",
                 ));
             }
+            if self.op == "project.shared" && INSTALL_SET_TABLES.contains(&table.as_str()) {
+                return Err(invalid("install set tables require catalog operations"));
+            }
             if !PROJECT_SHARED_TABLES.contains(&table.as_str()) {
                 return Err(invalid(format!("unknown shared table {table}")));
             }
@@ -706,8 +730,18 @@ impl ProjectEntry {
                     names
                         .iter()
                         .map(|name| {
-                            // Older project and pin rows omit nullable fields.
-                            sql_value(row.get(name).unwrap_or(&Value::Null))
+                            match row.get(name) {
+                                Some(value) => sql_value(value),
+                                None if table == "catalog_install_lock"
+                                    && name == "incarnation" =>
+                                {
+                                    Ok(rusqlite::types::Value::Text(
+                                        crate::catalog_install_target::LEGACY_INCARNATION.into(),
+                                    ))
+                                }
+                                // Older project and pin rows omit nullable fields.
+                                None => sql_value(&Value::Null),
+                            }
                         })
                         .collect::<rusqlite::Result<Vec<_>>>()?,
                 ),
@@ -868,6 +902,7 @@ mod tests {
                     "catalog_install_ack",
                     "catalog_install_approval",
                     "catalog_install_marker",
+                    "catalog_install_pending_proof",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.

@@ -1,19 +1,44 @@
 //! Shared computer-wide pins and their machine-local catalog generation.
-use crate::agent::consent::{ConsentRequest, RequestState};
-use crate::agent::AgentMutationError;
 use crate::catalog::{store_error, CatalogWriteError};
 use crate::catalog_agent::{
-    approve_saved_review, blocked_status, publisher_facts, read_generation, step_generation,
-    validate_pins, CatalogGeneration, CatalogPin, CatalogReviewApproval, PreparedPlan,
+    blocked_status, publisher_facts, read_generation, step_generation, validate_pins,
+    CatalogGeneration, CatalogPin, PreparedPlan,
 };
 use crate::{JournalWriter, RegistryError, RegistryStore};
 use entorhinal_catalog::{jcs, record::MemoryRole, sha256_hex, Kind};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SET_OP: &str = "catalog.install_target_set";
+pub const INSTALL_SET: &str = "catalog.install_set";
+pub const LEGACY_INCARNATION: &str = "legacy";
+
+mod approval;
+#[cfg(test)]
+mod tests;
+pub(crate) use approval::migrate_legacy_approvals;
+pub use approval::{InstallApprovalSource, InstallApprovalWrite};
+
+pub(crate) const V48_CATALOG_INSTALL_SET: &str = r#"
+ALTER TABLE catalog_install_lock ADD COLUMN incarnation TEXT NOT NULL DEFAULT 'legacy' CHECK(length(incarnation)>0);
+ALTER TABLE catalog_generation ADD COLUMN incarnation_digest TEXT;
+ALTER TABLE catalog_install_approval RENAME TO catalog_install_approval_v47;
+CREATE TABLE catalog_install_approval(
+ name TEXT NOT NULL, version TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL,
+ PRIMARY KEY(name,version,manifest_sha256,archive_sha256));
+CREATE TABLE catalog_install_pending_proof(
+ slot INTEGER PRIMARY KEY CHECK(slot=1), name TEXT NOT NULL, version TEXT NOT NULL, card_id TEXT NOT NULL);
+CREATE TABLE catalog_use(
+ package TEXT NOT NULL, user_kind TEXT NOT NULL CHECK(user_kind IN ('agent','project','computer','kind')),
+ user_id TEXT NOT NULL, owner TEXT NOT NULL, detach TEXT NOT NULL CHECK(detach IN ('auto','refuse')),
+ incarnation TEXT NOT NULL CHECK(length(incarnation)>0), PRIMARY KEY(package,user_kind,user_id,owner));
+CREATE INDEX catalog_use_by_user ON catalog_use(user_kind,user_id,owner);
+CREATE TABLE catalog_kind_default(domain TEXT PRIMARY KEY NOT NULL, package TEXT NOT NULL);
+CREATE TABLE catalog_kind_default_statement(seq INTEGER PRIMARY KEY CHECK(seq>=0));
+CREATE UNIQUE INDEX catalog_kind_default_statement_one ON catalog_kind_default_statement((1));
+"#;
 
 pub(crate) const V46_CATALOG_INSTALL_REVIEW: &str =
     "ALTER TABLE catalog_install_approval ADD COLUMN card_id TEXT;";
@@ -133,6 +158,7 @@ pub struct InstallPinRequest {
     pub request_key: String,
     pub request_digest: String,
     pub base_pin_digest: String,
+    pub base_incarnation_digest: String,
     pub selection: InstallSelection,
     pub confirmation_stamp: String,
 }
@@ -145,10 +171,62 @@ pub(crate) struct InstallPinSet {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "WireSelection", into = "WireSelection")]
 pub struct InstallSelection {
     pub pins: Vec<InstallPin>,
     pub closure: Vec<CatalogPin>,
+    pub incarnations: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireSelection {
+    pins: Vec<InstallPin>,
+    closure: Vec<Value>,
+}
+
+impl TryFrom<WireSelection> for InstallSelection {
+    type Error = serde_json::Error;
+
+    fn try_from(wire: WireSelection) -> Result<Self, Self::Error> {
+        let mut selection = Self {
+            pins: wire.pins,
+            ..Self::default()
+        };
+        for mut value in wire.closure {
+            let incarnation = value
+                .as_object_mut()
+                .and_then(|pin| pin.remove("incarnation"));
+            let pin: CatalogPin = serde_json::from_value(value)?;
+            if let Some(incarnation) = incarnation {
+                selection
+                    .incarnations
+                    .insert(pin.name.clone(), serde_json::from_value(incarnation)?);
+            }
+            selection.closure.push(pin);
+        }
+        Ok(selection)
+    }
+}
+
+impl From<InstallSelection> for WireSelection {
+    fn from(selection: InstallSelection) -> Self {
+        let closure = selection
+            .closure
+            .iter()
+            .map(|pin| {
+                let mut value = json!(pin);
+                if let Some(incarnation) = selection.incarnations.get(&pin.name) {
+                    value["incarnation"] = json!(incarnation);
+                }
+                value
+            })
+            .collect();
+        Self {
+            pins: selection.pins,
+            closure,
+        }
+    }
 }
 
 fn invalid(message: &str) -> rusqlite::Error {
@@ -172,6 +250,37 @@ fn root_kind_name(kind: Kind) -> Option<&'static str> {
 }
 
 impl InstallSelection {
+    pub fn incarnation(&self, name: &str) -> &str {
+        self.incarnations
+            .get(name)
+            .map_or(LEGACY_INCARNATION, String::as_str)
+    }
+
+    pub fn incarnation_digest(&self) -> String {
+        let mut pairs: Vec<_> = self
+            .closure
+            .iter()
+            .map(|pin| (pin.name.as_str(), self.incarnation(&pin.name)))
+            .collect();
+        pairs.sort_unstable();
+        sha256_hex(
+            jcs::to_string(&json!(pairs)).expect("name and incarnation strings are valid JCS"),
+        )
+    }
+
+    pub fn carry_incarnations(&mut self, before: &Self) {
+        self.incarnations = self
+            .closure
+            .iter()
+            .filter_map(|pin| {
+                before
+                    .incarnations
+                    .get(&pin.name)
+                    .map(|id| (pin.name.clone(), id.clone()))
+            })
+            .collect();
+    }
+
     pub fn digest(&self) -> rusqlite::Result<String> {
         validate_pins(
             &self
@@ -197,8 +306,36 @@ impl InstallSelection {
         {
             return Err(invalid("invalid computer install pin"));
         }
+        if self.incarnations.iter().any(|(name, id)| {
+            id.is_empty()
+                || self
+                    .closure
+                    .binary_search_by(|pin| pin.name.cmp(name))
+                    .is_err()
+        }) {
+            return Err(invalid("invalid computer install incarnation"));
+        }
+        let pins: Vec<_> = self
+            .pins
+            .iter()
+            .map(|pin| {
+                let mut value = serde_json::to_value(pin).expect("install pin serializes");
+                let fields = value.as_object_mut().expect("install pin is an object");
+                fields.remove("installed_by");
+                fields.remove("card_id");
+                value
+            })
+            .collect();
         Ok(sha256_hex(
-            &jcs::to_string(&json!(self)).map_err(|_| invalid("invalid pin JCS"))?,
+            jcs::to_string(&json!({"pins":pins,"closure":self.closure}))
+                .map_err(|_| invalid("invalid pin JCS"))?,
+        ))
+    }
+
+    fn legacy_digest(&self) -> rusqlite::Result<String> {
+        Ok(sha256_hex(
+            jcs::to_string(&json!({"pins":self.pins,"closure":self.closure}))
+                .map_err(|_| invalid("invalid pin JCS"))?,
         ))
     }
 }
@@ -231,10 +368,25 @@ impl InstallPinSet {
         tx.execute("DELETE FROM catalog_install_lock", [])?;
         for p in &self.selection.closure {
             tx.execute(
-                "INSERT INTO catalog_install_lock VALUES(?1,?2)",
-                params![p.name, json!(p).to_string()],
+                "INSERT INTO catalog_install_lock(name,pin,incarnation) VALUES(?1,?2,?3)",
+                params![
+                    p.name,
+                    json!(p).to_string(),
+                    self.selection.incarnation(&p.name)
+                ],
             )?;
         }
+        tx.execute("DELETE FROM catalog_use WHERE NOT EXISTS (SELECT 1 FROM catalog_install_lock WHERE name=package)", [])?;
+        Ok(())
+    }
+
+    pub(crate) fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        self.restore(tx)?;
+        approval::prune_missing_proof(tx)?;
+        tx.execute(
+            "UPDATE catalog_install_marker SET revision=revision+1 WHERE id=1",
+            [],
+        )?;
         Ok(())
     }
 }
@@ -255,20 +407,25 @@ fn read_pins(conn: &Connection) -> rusqlite::Result<Vec<InstallPin>> {
 }
 
 pub(crate) fn read(conn: &Connection) -> rusqlite::Result<InstallSelection> {
-    let closure = conn
-        .prepare("SELECT name,pin FROM catalog_install_lock ORDER BY name")?
+    let rows = conn
+        .prepare("SELECT name,pin,incarnation FROM catalog_install_lock ORDER BY name")?
         .query_map([], |r| {
             let pin: CatalogPin = serde_json::from_str(&r.get::<_, String>(1)?)
                 .map_err(crate::shared_entry::decode_error)?;
             if pin.name != r.get::<_, String>(0)? {
                 return Err(invalid("computer install lock row name disagrees with pin"));
             }
-            Ok(pin)
+            Ok((pin, r.get::<_, String>(2)?))
         })?
-        .collect::<rusqlite::Result<_>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let incarnations = rows
+        .iter()
+        .map(|(pin, id)| (pin.name.clone(), id.clone()))
+        .collect();
     Ok(InstallSelection {
         pins: read_pins(conn)?,
-        closure,
+        closure: rows.into_iter().map(|(pin, _)| pin).collect(),
+        incarnations,
     })
 }
 
@@ -310,9 +467,20 @@ impl RegistryStore {
         })
     }
 
-    pub fn catalog_set_install_error(&self, code: Option<&str>) -> Result<bool, CatalogWriteError> {
-        self.catalog_transaction(|tx| tx.execute("UPDATE catalog_install_marker SET revision=revision+1,error_code=?1 WHERE id=1 AND error_code IS NOT ?1", [code])
-            .map(|changed| changed != 0).map_err(store_error))
+    pub fn catalog_set_install_error(
+        &self,
+        code: Option<&str>,
+        evaluated_card: Option<&str>,
+    ) -> Result<bool, CatalogWriteError> {
+        self.catalog_transaction(|tx| {
+            let ended = if code.is_some() && code != Some("plan_stale") {
+                tx.execute("DELETE FROM catalog_install_pending_proof WHERE card_id=?1", [evaluated_card]).map_err(store_error)?
+            } else {
+                0
+            };
+            tx.execute("UPDATE catalog_install_marker SET revision=revision+1,error_code=?1 WHERE id=1 AND (error_code IS NOT ?1 OR ?2 != 0)", params![code, ended != 0])
+                .map(|changed| changed != 0).map_err(store_error)
+        })
     }
 
     pub fn catalog_install_confirmation_stamp(
@@ -337,88 +505,6 @@ impl RegistryStore {
     pub fn catalog_install_selection(&self) -> Result<InstallSelection, RegistryError> {
         self.read(read)
     }
-
-    pub fn catalog_install_has_local_approval(&self, digest: &str) -> Result<bool, RegistryError> {
-        self.read(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM catalog_install_approval WHERE pin_digest=?1)",
-                [digest],
-                |r| r.get(0),
-            )
-        })
-    }
-
-    pub fn catalog_record_local_install_approval(
-        &self,
-        digest: &str,
-    ) -> Result<(), CatalogWriteError> {
-        self.catalog_transaction(|tx| {
-            if read(tx)
-                .map_err(store_error)?
-                .digest()
-                .map_err(store_error)?
-                != digest
-            {
-                return Err(CatalogWriteError::Refused("operator_approval_stale"));
-            }
-            tx.execute(
-                "INSERT OR IGNORE INTO catalog_install_approval(pin_digest) VALUES(?1)",
-                [digest],
-            )
-            .map_err(store_error)?;
-            Ok(())
-        })
-    }
-
-    pub fn catalog_install_approval_card(
-        &self,
-        digest: &str,
-    ) -> Result<Option<String>, RegistryError> {
-        self.read(|conn| approval_card(conn, digest))
-    }
-
-    pub fn catalog_approve_install_review(
-        &self,
-        digest: &str,
-        request: &ConsentRequest,
-        approval: CatalogReviewApproval,
-        outcome: &Value,
-        now: i64,
-    ) -> Result<(), AgentMutationError> {
-        self.consent_transaction(|consent| {
-            let tx = consent.tx;
-            if read(tx)?.digest()? != digest {
-                return Err(AgentMutationError::new(
-                    "operator_approval_stale",
-                    "computer install pins changed before recording approval",
-                ));
-            }
-            let card = approval.id.clone();
-            approve_saved_review(tx, request, approval, now)?;
-            tx.execute(
-                "INSERT INTO catalog_install_approval(pin_digest,card_id) VALUES(?1,?2)
-                 ON CONFLICT(pin_digest) DO UPDATE SET card_id=excluded.card_id",
-                params![digest, card],
-            )?;
-            consent.finish_request(
-                &request.identity,
-                &request.args_digest,
-                RequestState::Applied,
-                outcome,
-            )
-        })
-    }
-}
-
-fn approval_card(conn: &Connection, digest: &str) -> rusqlite::Result<Option<String>> {
-    Ok(conn
-        .query_row(
-            "SELECT card_id FROM catalog_install_approval WHERE pin_digest=?1",
-            [digest],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 impl JournalWriter<'_> {
@@ -439,6 +525,7 @@ impl JournalWriter<'_> {
             |tx| {
                 let old = read(tx)?;
                 if old.digest()? != req.base_pin_digest
+                    || old.incarnation_digest() != req.base_incarnation_digest
                     || confirmation_stamp(tx, &req.selection.closure)? != req.confirmation_stamp
                     || blocked_status(tx, &req.selection.closure)?.is_some()
                 {
@@ -450,7 +537,7 @@ impl JournalWriter<'_> {
                 }
                 let pin_digest = req.selection.digest()?;
                 let value = json!({"pin_digest":pin_digest});
-                if old == req.selection {
+                if old.pins == req.selection.pins && old.closure == req.selection.closure {
                     return Ok(crate::mutations::Action {
                         seq: None,
                         changed: false,
@@ -458,11 +545,30 @@ impl JournalWriter<'_> {
                         payload: json!({}),
                     });
                 }
+                let mut selection = req.selection;
+                let op_id = match crate::mutations::pending::entry_id() {
+                    Some(id) => id,
+                    None => {
+                        let mut random = [0; 16];
+                        getrandom::getrandom(&mut random)
+                            .map_err(|_| invalid("could not mint local install operation id"))?;
+                        random.iter().map(|byte| format!("{byte:02x}")).collect()
+                    }
+                };
+                selection.incarnations = selection
+                    .closure
+                    .iter()
+                    .map(|pin| {
+                        let id = old.incarnations.get(&pin.name).unwrap_or(&op_id);
+                        (pin.name.clone(), id.clone())
+                    })
+                    .collect();
                 let entry = InstallPinSet {
                     op: SET_OP.into(),
-                    selection: req.selection,
+                    selection,
                 };
-                let payload = json!({"entry":entry,"request_digest":req.request_digest});
+                let payload =
+                    json!({"entry":entry,"request_digest":req.request_digest,"op_id":op_id});
                 let seq = crate::mutations::append(
                     tx,
                     SET_OP,
@@ -472,7 +578,7 @@ impl JournalWriter<'_> {
                     now,
                     self.principal,
                 )?;
-                entry.restore(tx)?;
+                entry.apply(tx)?;
                 Ok(crate::mutations::Action {
                     seq: Some(seq),
                     changed: true,
@@ -521,6 +627,18 @@ pub(crate) fn replay(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()>
 pub struct InstallGenerationFacts {
     pub pins: Vec<InstallPin>,
     pub dependency_of: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub requires: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub incarnations: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub incarnation_digest: Option<String>,
+}
+
+#[derive(Default)]
+pub struct InstallGenerationGraph {
+    pub dependency_of: BTreeMap<String, Vec<String>>,
+    pub requires: BTreeMap<String, Vec<String>>,
 }
 
 fn read_install_generation(conn: &Connection, id: &str) -> rusqlite::Result<CatalogGeneration> {
@@ -537,11 +655,13 @@ impl RegistryStore {
         &self,
     ) -> Result<Vec<(CatalogGeneration, InstallGenerationFacts)>, RegistryError> {
         self.read(|conn| {
-            let rows = conn.prepare("SELECT generation_id,install_pins FROM catalog_generation WHERE target='install' AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            let rows = conn.prepare("SELECT generation_id,install_pins,incarnation_digest FROM catalog_generation WHERE target='install' AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.into_iter().map(|(id, facts)| {
-                Ok((read_generation(conn, &id)?, serde_json::from_str(&facts).map_err(crate::shared_entry::decode_error)?))
+            rows.into_iter().map(|(id, facts, incarnation_digest)| {
+                let mut facts: InstallGenerationFacts = serde_json::from_str(&facts).map_err(crate::shared_entry::decode_error)?;
+                facts.incarnation_digest = incarnation_digest;
+                Ok((read_generation(conn, &id)?, facts))
             }).collect()
         })
     }
@@ -549,15 +669,19 @@ impl RegistryStore {
     pub fn catalog_ready_install_generation(
         &self,
         generation: &str,
-        expected_digest: &str,
-        dependency_of: BTreeMap<String, Vec<String>>,
+        expected: (&str, &str, Option<&str>),
+        graph: InstallGenerationGraph,
         detail: &PreparedPlan,
         consumers: BTreeSet<String>,
         now: i64,
     ) -> Result<CatalogGeneration, CatalogWriteError> {
         self.catalog_transaction(|tx| {
             let selection = read(tx).map_err(store_error)?;
-            if selection.digest().map_err(store_error)? != expected_digest {
+            let (expected_digest, incarnation_digest, prefetched_card) = expected;
+            let card_id = approval::pending_card(tx).map_err(store_error)?;
+            if selection.digest().map_err(store_error)? != expected_digest
+                || selection.incarnation_digest() != incarnation_digest
+                || card_id.as_deref() != prefetched_card {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             let closure: Vec<_> = detail.packages.iter().map(|p| p.pin.clone()).collect();
@@ -568,10 +692,15 @@ impl RegistryStore {
                 return Err(CatalogWriteError::Refused("activation_blocked"));
             }
             let facts = publisher_facts(&closure, Some(detail));
-            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of };
-            let card_id = approval_card(tx, expected_digest).map_err(store_error)?;
-            tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8)",
-                params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),card_id.as_ref().map(|_| InstalledBy::Person.as_str()),card_id]).map_err(store_error)?;
+            let installed_by = if card_id.is_some() {
+                let (name, version): (String, String) = tx.query_row("SELECT name,version FROM catalog_install_pending_proof", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(store_error)?;
+                selection.pins.iter().find(|pin| pin.name == name && pin.version == version).map(|p| p.installed_by.as_str())
+            } else {
+                None
+            };
+            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, incarnation_digest: None };
+            tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id,incarnation_digest) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),installed_by,card_id,incarnation_digest]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the
             // replacement, even when it receives no packages in the new closure.
             tx.execute("INSERT INTO catalog_install_ack(generation_id,module_id,present)
@@ -609,7 +738,10 @@ impl RegistryStore {
             if generation.state != "ready" {
                 return Err(CatalogWriteError::Refused("invalid_transition"));
             }
-            if generation.pin_digest != read(tx).map_err(store_error)?.digest().map_err(store_error)? {
+            let selection = read(tx).map_err(store_error)?;
+            let incarnation_digest: Option<String> = tx.query_row("SELECT incarnation_digest FROM catalog_generation WHERE generation_id=?1", [id], |r| r.get(0)).map_err(store_error)?;
+            if generation.pin_digest != selection.digest().map_err(store_error)?
+                || incarnation_digest.as_deref() != Some(&selection.incarnation_digest()) {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             finish_install_activation(tx, generation, now)
@@ -632,5 +764,7 @@ fn finish_install_activation(
     {
         return Err(CatalogWriteError::Refused("activation_blocked"));
     }
-    step_generation(tx, &generation, None, "active", None, now)
+    let active = step_generation(tx, &generation, None, "active", None, now)?;
+    approval::finish_activated_proof(tx, &active.generation_id).map_err(store_error)?;
+    Ok(active)
 }

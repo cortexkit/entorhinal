@@ -23,6 +23,9 @@ const SHARED: &[&str] = &[
     "catalog_pin",
     "catalog_install_pin",
     "catalog_install_lock",
+    "catalog_use",
+    "catalog_kind_default",
+    "catalog_kind_default_statement",
 ];
 const LOCAL: &[&str] = &[
     "project_root",
@@ -34,6 +37,7 @@ const LOCAL: &[&str] = &[
     "workspace_root",
     "catalog_install_ack",
     "catalog_install_approval",
+    "catalog_install_pending_proof",
 ];
 
 // A paused Tokio clock must not jump to network deadlines while SQLite is on

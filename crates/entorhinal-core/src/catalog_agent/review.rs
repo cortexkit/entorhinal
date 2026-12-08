@@ -205,7 +205,7 @@ pub(super) fn read(conn: &Connection, id: &str) -> rusqlite::Result<Option<Saved
     .optional()
 }
 
-pub(super) fn read_card(
+pub(crate) fn read_card(
     conn: &Connection,
     id: &str,
 ) -> rusqlite::Result<Option<CatalogInstallCard>> {
@@ -332,7 +332,7 @@ impl RegistryStore {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogReviewApproval {
     pub id: String,
     pub digest: String,

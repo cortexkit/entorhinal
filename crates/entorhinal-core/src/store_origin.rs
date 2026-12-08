@@ -15,7 +15,7 @@ pub(crate) fn clear_local_projections(
 ) -> rusqlite::Result<()> {
     if reset_shared {
         tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
-        for table in crate::mutations::DERIVED_TABLES {
+        for table in crate::derived_tables::DERIVED_TABLES {
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         return Ok(());
@@ -50,6 +50,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "agent_audit",
     "catalog_install_ack",
     "catalog_install_approval",
+    "catalog_install_pending_proof",
     "catalog_generation",
     "catalog_prepared",
     "catalog_plan",
