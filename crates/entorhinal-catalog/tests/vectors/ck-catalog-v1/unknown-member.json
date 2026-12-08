@@ -55,6 +55,72 @@
           "field": "json"
         }
       }
+    },
+    {
+      "name": "skill_unknown_script_member",
+      "note": "a skill script does not allow a timeout member",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 92\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\",\n        \"timeout\": 1\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.scripts[].timeout"
+        }
+      }
+    },
+    {
+      "name": "skill_file_bytes_fractional",
+      "note": "a byte count cannot use a decimal point, even when the value is integral",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 1.0\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "files[].bytes"
+        }
+      }
+    },
+    {
+      "name": "skill_file_bytes_exponent",
+      "note": "a byte count cannot use exponent notation",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 1e0\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "files[].bytes"
+        }
+      }
+    },
+    {
+      "name": "skill_file_bytes_negative_zero",
+      "note": "a byte count cannot have a minus sign, even for zero",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": -0\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "files[].bytes"
+        }
+      }
+    },
+    {
+      "name": "skill_file_bytes_above_safe_integer",
+      "note": "a byte count cannot exceed 2^53 - 1",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 9007199254740992\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "files[].bytes"
+        }
+      }
+    },
+    {
+      "name": "skill_summary_unpaired_surrogate",
+      "note": "an escaped unpaired surrogate does not represent valid Unicode text",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"\\ud800\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 92\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "json"
+        }
+      }
     }
   ]
 }

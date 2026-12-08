@@ -225,7 +225,7 @@ fn reproduce_unknown_manifest_members() {
     let bytes = fs::read(dir().join("unknown-member.json")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "025b289cc9f4d6dc178d65385797b98e3586553f8260bf77e2d7db5490cc93fb"
+        "e1405e2ff37c08f664a7fc319ab36b4b966fc985fb95a87743daf3ab06000818"
     );
     let vector = jcs::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
     for case in a(&vector["cases"]) {
@@ -291,7 +291,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "ee6863405259864126a6b84e0fc831f1aa95c2e4bf5f3a0e19086a3f3272c217"
+        "10495ebd01d3285e478046ac25e746874e65ccbc2cb0f40406cc5296ca142ee6"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -313,6 +313,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-card-picks-r2"));
     assert!(text.contains("fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35"));
     assert!(text.contains("ck-catalog-v1-unknown-member"));
+    assert!(text.contains("9efdf89f7c03939f37c7efebefffa7699752f9cd"));
+    assert!(text.contains("ck-catalog-v1-unknown-member-r2"));
 }
 #[test]
 fn reproduce_generator() {

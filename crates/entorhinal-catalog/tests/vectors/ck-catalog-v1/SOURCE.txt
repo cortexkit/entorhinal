@@ -13,8 +13,8 @@ defaults/display-text.json and defaults/reference.ts come from Git commit 98d344
 card-picks.json and card-proof.json come from Git commit 3afba4a90d2ec2ecf039a7001f7997925b58bbb4 (tag ck-catalog-v1-card-picks-r2).
   card-picks.json SHA-256: 2d6fcc25e50b1c157dee25f2e1d8ea089a5b15a304fc0835add4bf319cbc13be
   card-proof.json SHA-256: 9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1
-unknown-member.json comes from Git commit fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35 (tag ck-catalog-v1-unknown-member).
-  unknown-member.json SHA-256: 025b289cc9f4d6dc178d65385797b98e3586553f8260bf77e2d7db5490cc93fb
+unknown-member.json comes from Git commit 9efdf89f7c03939f37c7efebefffa7699752f9cd (tag ck-catalog-v1-unknown-member-r2).
+  unknown-member.json SHA-256: e1405e2ff37c08f664a7fc319ab36b4b966fc985fb95a87743daf3ab06000818
 role.json comes from Git commit fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35 (tag ck-catalog-v1-unknown-member).
   role.json SHA-256: 16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae
 The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.
