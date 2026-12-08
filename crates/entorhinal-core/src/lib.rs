@@ -33,6 +33,7 @@ pub mod catalog_resolution;
 pub mod catalog_trust;
 pub mod claim_cache;
 pub mod context;
+mod derived_tables;
 pub mod folder_approval;
 mod memory;
 pub mod project_kind;
@@ -287,7 +288,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 47] = [
+const MIGRATIONS: [Migration; 48] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -476,6 +477,10 @@ const MIGRATIONS: [Migration; 47] = [
         version: 47,
         statements: catalog_install_target::V47_CATALOG_INSTALL_ABILITY,
     },
+    Migration {
+        version: 48,
+        statements: catalog_install_target::V48_CATALOG_INSTALL_SET,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -618,6 +623,10 @@ impl RegistryStore {
         }
         if chain_max >= 38 {
             db.with_conn(session_lifecycle::observe_registration_clock)
+                .map_err(RegistryError::Store)?;
+        }
+        if chain_max >= 48 {
+            db.with_conn(catalog_install_target::migrate_legacy_approvals)
                 .map_err(RegistryError::Store)?;
         }
         let store_folder = std::path::Path::new(path)

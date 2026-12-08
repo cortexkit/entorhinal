@@ -603,6 +603,9 @@ impl IdentityRig {
             participants: vec![],
             engram_hub_cuts: false,
             shared_ops: ops.map(|ops| ops.iter().map(|op| (*op).to_owned()).collect()),
+            install_pin_digest: None,
+            install_incarnation_digest: None,
+            install_trust_waiting: None,
             written_at: 100,
         });
         let signer = ClaustrumCredentialResolver::with_target(self.keys.clone(), 0);
@@ -1103,7 +1106,7 @@ async fn hub_catalog_agent_remove_replicates_pins_and_preserves_local_generation
 #[tokio::test]
 async fn hub_catalog_install_target_waits_for_both_live_computers() {
     use entorhinal_core::catalog_install_target::{
-        InstallPin, InstallSelection, InstalledBy, SET_OP,
+        InstallPin, InstallSelection, InstalledBy, INSTALL_SET, SET_OP,
     };
     let Some(rig) = IdentityRig::new_with_members(&[A, B]).await else {
         return;
@@ -1119,9 +1122,10 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
             "fixture",
         )
         .unwrap();
-    rig.advertise_shared_ops(A, Some(&[SET_OP]), "21".repeat(16))
+    rig.advertise_shared_ops(A, Some(&[INSTALL_SET, SET_OP]), "21".repeat(16))
         .await;
-    rig.advertise_shared_ops(B, None, "22".repeat(16)).await;
+    rig.advertise_shared_ops(B, Some(&[SET_OP]), "22".repeat(16))
+        .await;
     let pin = InstallPin {
         name: "@example/plugin-test".into(),
         version: "1.0.0".into(),
@@ -1135,6 +1139,7 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
         set_at_ms: 100,
     };
     let selection = InstallSelection {
+        incarnations: [(pin.name.clone(), "legacy".into())].into(),
         closure: vec![pin.exact_pin()],
         pins: vec![pin],
     };
@@ -1163,11 +1168,11 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
     assert_eq!(error.code, "peer_build_too_old");
     assert_eq!(
         error.detail,
-        Some(json!({"op":SET_OP,"computers":["Second computer"]}))
+        Some(json!({"op":INSTALL_SET,"computers":["Second computer"]}))
     );
     assert_eq!(rig.a.log.log_head(deadline).await.unwrap(), head);
     assert!(a_store.catalog_install_selection().unwrap().pins.is_empty());
-    rig.advertise_shared_ops(B, Some(&[SET_OP]), "23".repeat(16))
+    rig.advertise_shared_ops(B, Some(&[INSTALL_SET, SET_OP]), "23".repeat(16))
         .await;
     let landed = append().await.unwrap().position.unwrap();
     within(async {

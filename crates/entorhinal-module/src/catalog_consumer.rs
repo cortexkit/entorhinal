@@ -266,7 +266,7 @@ pub async fn check_with_ref(
                     ),
                     detail: Some(json!({"module_id":consumer.module,"field":"card_facts"})),
                 };
-                let object = facts.as_object().ok_or_else(&contract_error)?;
+                let object = facts.as_object().ok_or_else(contract_error)?;
                 let canonical =
                     entorhinal_catalog::jcs::to_string(facts).map_err(|_| contract_error())?;
                 if canonical.len() > CARD_FACTS_MAX_BYTES {
@@ -316,14 +316,14 @@ fn check_needs(reply: &Value, module: &str) -> Result<Vec<String>, HandlerError>
     };
     needs
         .as_array()
-        .ok_or_else(&malformed)?
+        .ok_or_else(malformed)?
         .iter()
         .map(|need| {
             need.get("provider")
                 .and_then(Value::as_str)
                 .filter(|provider| !provider.is_empty() && provider.len() <= 128)
                 .map(str::to_owned)
-                .ok_or_else(&malformed)
+                .ok_or_else(malformed)
         })
         .collect()
 }

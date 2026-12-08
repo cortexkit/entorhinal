@@ -4,9 +4,9 @@ use crate::catalog_install_target::{GENERATION, SET};
 use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_agent::PreparedPackage;
 use entorhinal_core::catalog_install_target::{
-    InstallPin, InstallPinRequest, InstallSelection, InstalledBy,
+    InstallGenerationGraph, InstallPin, InstallPinRequest, InstallSelection, InstalledBy,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use subc_client_rs::HandlerOutcome;
 use subc_protocol::Principal;
 
@@ -83,7 +83,7 @@ fn result(response: HandlerOutcome) -> Value {
 }
 
 fn replace(store: &RegistryStore, selection: InstallSelection, request_key: &str) {
-    let base_pin_digest = store.catalog_install_selection().unwrap().digest().unwrap();
+    let before = store.catalog_install_selection().unwrap();
     let confirmation_stamp = store
         .catalog_install_confirmation_stamp(&selection.closure)
         .unwrap();
@@ -93,7 +93,8 @@ fn replace(store: &RegistryStore, selection: InstallSelection, request_key: &str
             InstallPinRequest {
                 request_key: request_key.into(),
                 request_digest: "fixture".into(),
-                base_pin_digest,
+                base_pin_digest: before.digest().unwrap(),
+                base_incarnation_digest: before.incarnation_digest(),
                 selection,
                 confirmation_stamp,
             },
@@ -105,12 +106,16 @@ fn replace(store: &RegistryStore, selection: InstallSelection, request_key: &str
 const PLUGIN: &str = "@example/plugin-test";
 
 fn serve_plugin(registry: &FakeRegistry) {
+    serve_named_plugin(registry, PLUGIN);
+}
+
+fn serve_named_plugin(registry: &FakeRegistry, name: &str) {
     use base64::Engine;
     let vectors_record = vectors("record");
     let skill = &vectors_record["packages"]["skill"];
     let mut manifest: Value =
         serde_json::from_str(skill["manifest_text"].as_str().unwrap()).unwrap();
-    manifest["name"] = json!(PLUGIN);
+    manifest["name"] = json!(name);
     manifest["kind"] = json!("plugin");
     manifest["body"] = json!({"skills":[NAME],"flows":[]});
     manifest["requires"] = json!({"capabilities":[],"packages":{NAME:"=1.0.0"}});
@@ -139,7 +144,7 @@ fn serve_plugin(registry: &FakeRegistry) {
         archive.resize(archive.len().div_ceil(512) * 512, 0);
     }
     archive.extend([0; 1024]);
-    serve_install_archive(registry, PLUGIN, manifest, archive);
+    serve_install_archive(registry, name, manifest, archive);
 }
 
 fn serve_install_archive(registry: &FakeRegistry, name: &str, manifest: String, archive: Vec<u8>) {
@@ -246,6 +251,49 @@ async fn catalog_install_target_checks_locked_dependencies_and_requires_local_tr
         .is_empty());
 }
 
+#[tokio::test]
+async fn catalog_install_target_reconciles_identical_selection_after_remove_and_reinstall() {
+    let mut f = Fixture::new().await;
+    serve_plugin(&f.registry);
+    plugin_consumers(&f);
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let add = json!({"request_key":"add-for-incarnation","add":[{"name":PLUGIN,"version":"1.0.0"}],"remove":[]});
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, add).await)["noop"],
+        false
+    );
+    let store = f.store();
+    let before = store.catalog_install_selection().unwrap();
+    let work = f.tools.handler.install_work();
+    assert!(work.reconcile(|| Ok("first".into()), 110).await.unwrap());
+    let facts = store.catalog_install_generations().unwrap().remove(0).1;
+    assert_eq!(facts.requires[PLUGIN], vec![NAME]);
+    assert!(facts.requires[NAME].is_empty());
+    for consumer in [crate::WRITER_MODULE, "zeta"] {
+        store
+            .catalog_ack_install_generation("first", consumer, 111)
+            .unwrap();
+    }
+    assert!(!work
+        .reconcile(|| panic!("the same digests do not need a generation"), 112)
+        .await
+        .unwrap());
+
+    replace(&store, InstallSelection::default(), "remove-in-catch-up");
+    replace(&store, before.clone(), "add-in-catch-up");
+    let after = store.catalog_install_selection().unwrap();
+    assert_eq!(after.digest().unwrap(), before.digest().unwrap());
+    assert_ne!(after.incarnation_digest(), before.incarnation_digest());
+    assert!(work.reconcile(|| Ok("second".into()), 113).await.unwrap());
+    let generations = store.catalog_install_generations().unwrap();
+    let second = generations
+        .iter()
+        .find(|(generation, _)| generation.generation_id == "second")
+        .unwrap();
+    assert_eq!(second.1.incarnations, after.incarnations);
+    assert!(store.verify().unwrap().ok);
+}
+
 struct ChangeDuringPrompt(RegistryStore, Arc<tokio::sync::Mutex<()>>, InstallSelection);
 
 #[async_trait]
@@ -272,6 +320,7 @@ async fn catalog_install_target_refuses_a_stale_prompt_without_overwriting_chang
     let prior = InstallSelection {
         closure: vec![role.exact_pin()],
         pins: vec![role.clone()],
+        ..InstallSelection::default()
     };
     replace(&store, prior.clone(), "old-role");
     let mut changed = role.clone();
@@ -279,6 +328,7 @@ async fn catalog_install_target_refuses_a_stale_prompt_without_overwriting_chang
     let changed = InstallSelection {
         closure: vec![changed.exact_pin()],
         pins: vec![changed],
+        ..InstallSelection::default()
     };
     f.tools.handler.operator_confirmer = Arc::new(ChangeDuringPrompt(
         store.clone(),
@@ -289,7 +339,10 @@ async fn catalog_install_target_refuses_a_stale_prompt_without_overwriting_chang
     assert!(
         matches!(f.op(Principal::Direct, SET, params).await, HandlerOutcome::Error { code, .. } if code == "operator_approval_stale")
     );
-    assert_eq!(store.catalog_install_selection().unwrap(), changed);
+    assert_eq!(
+        store.catalog_install_selection().unwrap().pins,
+        changed.pins
+    );
 }
 
 #[tokio::test]
@@ -301,8 +354,10 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
     let selection = InstallSelection {
         pins: vec![plugin.clone(), role.clone()],
         closure: vec![plugin.exact_pin(), role.exact_pin()],
+        ..InstallSelection::default()
     };
     replace(&store, selection.clone(), "seed-initial-install");
+    let selection = store.catalog_install_selection().unwrap();
     let prepared = PreparedPlan {
         packages: selection
             .closure
@@ -328,8 +383,12 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
     store
         .catalog_ready_install_generation(
             g,
-            &selection.digest().unwrap(),
-            BTreeMap::new(),
+            (
+                &selection.digest().unwrap(),
+                &selection.incarnation_digest(),
+                None,
+            ),
+            InstallGenerationGraph::default(),
             &prepared,
             BTreeSet::from([plugin_consumer.into(), role_consumer.into()]),
             100,
@@ -460,5 +519,8 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
         assert_eq!(reply["generation"]["state"], expected);
     }
     assert!(store.verify().unwrap().ok);
+    for record in &mut records {
+        *record = record.replace(selection.incarnation(&plugin.name), &"41".repeat(16));
+    }
     crate::served_vectors::published_file("catalog-install-target-v1", "served.json", records);
 }

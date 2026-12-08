@@ -394,6 +394,9 @@ mod tests {
             participants,
             engram_hub_cuts: true,
             shared_ops: None,
+            install_pin_digest: None,
+            install_incarnation_digest: None,
+            install_trust_waiting: None,
             written_at: 77,
         }
     }

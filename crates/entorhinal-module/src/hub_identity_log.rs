@@ -765,14 +765,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         op: &'a str,
         deadline: Instant,
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
-        if !matches!(
-            op,
-            entorhinal_core::agent::SET_SUPERVISOR_OP
-                | entorhinal_core::catalog_install_target::SET_OP
-        ) {
-            return Box::pin(std::future::ready(Ok(())));
-        }
-        Box::pin(self.require_shared_op(op, deadline))
+        let capability = match op {
+            entorhinal_core::agent::SET_SUPERVISOR_OP => op,
+            entorhinal_core::catalog_install_target::SET_OP => {
+                entorhinal_core::catalog_install_target::INSTALL_SET
+            }
+            _ => return Box::pin(std::future::ready(Ok(()))),
+        };
+        Box::pin(self.require_shared_op(capability, deadline))
     }
 
     async fn require_shared_op(&self, op: &str, deadline: Instant) -> Result<(), HandlerError> {

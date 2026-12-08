@@ -13,7 +13,8 @@ use entorhinal_core::catalog_agent::{
     PreparedPackage, PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::{
-    InstallGenerationFacts, InstallPin, InstallSelection, InstalledBy,
+    InstallApprovalSource, InstallApprovalWrite, InstallGenerationFacts, InstallGenerationGraph,
+    InstallPin, InstallSelection, InstalledBy, LEGACY_INCARNATION,
 };
 use entorhinal_core::RegistryStore;
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,7 @@ pub(super) struct Work {
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
     review_commit: Arc<tokio::sync::Mutex<()>>,
+    commits: Arc<tokio::sync::Notify>,
     platform: &'static str,
 }
 
@@ -368,15 +370,25 @@ fn prepared_packages(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Proposal {
     pub base_pin_digest: String,
+    pub base_incarnation_digest: String,
     pub selection: InstallSelection,
     pub confirmation_stamp: String,
     pub stamp: String,
     pub summary: String,
     pub now: i64,
     review_detail: Option<Box<PreparedPlan>>,
+    pub(super) third_party: Vec<CatalogPin>,
 }
 
 impl Proposal {
+    pub(super) fn serializes_review(&self) -> bool {
+        self.review_detail.as_ref().is_some_and(|detail| {
+            detail
+                .checks
+                .iter()
+                .any(|check| check.card_facts.is_some() || check.picks.is_some())
+        })
+    }
     pub(super) fn connect_ref(&self) -> Option<&str> {
         self.review_detail.as_ref()?.connect_ref.as_deref()
     }
@@ -393,6 +405,17 @@ impl Proposal {
 pub(super) enum Precheck {
     Reply(Vec<u8>),
     Prompt(Box<Proposal>, Option<Box<ApprovedReview>>),
+}
+
+pub(super) fn pending_review_reply(approving: bool) -> Result<Vec<u8>, HandlerError> {
+    if approving {
+        encode_result(json!({"state":"waiting_for_approval"}))
+    } else {
+        Err(HandlerError::new(
+            "install_review_pending",
+            "another install review is waiting for activation",
+        ))
+    }
 }
 
 fn saved_install_reply(request: &ConsentRequest) -> Result<Precheck, HandlerError> {
@@ -420,6 +443,13 @@ pub(super) struct ReviewCommitProbe {
 }
 
 impl ApprovedReview {
+    pub(super) fn local_write(&self, packages: Vec<CatalogPin>) -> InstallApprovalWrite {
+        InstallApprovalWrite {
+            source: InstallApprovalSource::ComputerPrompt,
+            packages,
+            review: Some((self.request.clone(), self.proof.clone())),
+        }
+    }
     pub(super) fn check_expiry(&self, now: i64) -> Result<(), HandlerError> {
         if now >= self.expires_at_ms {
             return Err(review_expired().into());
@@ -431,11 +461,12 @@ impl ApprovedReview {
         self,
         store: &RegistryStore,
         digest: &str,
+        packages: Vec<CatalogPin>,
         body: &[u8],
         now: i64,
     ) -> Result<(), HandlerError> {
         #[cfg(test)]
-        if let Some(probe) = self.probe {
+        if let Some(probe) = &self.probe {
             probe.written.notify_one();
             probe
                 .resume
@@ -445,10 +476,9 @@ impl ApprovedReview {
                 .unwrap();
         }
         let outcome = serde_json::from_slice(body).map_err(invalid_params)?;
-        Ok(store.catalog_approve_install_review(
+        Ok(store.catalog_record_local_install_approval(
+            &self.local_write(packages),
             digest,
-            &self.request,
-            self.proof,
             &outcome,
             now,
         )?)
@@ -575,7 +605,12 @@ impl Work {
                     })
             })
             .collect();
-        let selection = InstallSelection { pins, closure };
+        let mut selection = InstallSelection {
+            pins,
+            closure,
+            ..InstallSelection::default()
+        };
+        selection.carry_incarnations(&old);
         let digest = selection
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
@@ -657,12 +692,18 @@ impl Work {
         let summary = format!("Computer packages: {} add, {} remove ({subject}); {} locked, {} third-party; SHA-256 {digest}", change.add.len(), change.remove.len(), packages.len(), packages.iter().filter(|p| !p.root_certified).count());
         Ok(Proposal {
             base_pin_digest,
+            base_incarnation_digest: old.incarnation_digest(),
             selection,
             confirmation_stamp: trust,
             stamp,
             summary,
             now,
             review_detail,
+            third_party: packages
+                .into_iter()
+                .filter(|p| !p.root_certified)
+                .map(|p| p.pin)
+                .collect(),
         })
     }
 
@@ -673,26 +714,17 @@ impl Work {
     ) -> Result<bool, HandlerError> {
         // A reviewed write can expose the shared pins before recording the
         // local proof. Don't snapshot those pins until the proof is settled.
-        let snapshot = self.review_commit.lock().await;
+        let deadline = Instant::now() + BUDGET;
+        let snapshot = timeout_at(deadline, self.review_commit.lock())
+            .await
+            .map_err(|_| catalog_sql::expired("read computer install proof"))?;
         let (selection, recent, digest, card) = self
             .db(|store| {
                 let selection = store.catalog_install_selection()?;
                 let digest = selection
                     .digest()
                     .map_err(entorhinal_core::RegistryError::from)?;
-                let card = store
-                    .catalog_install_approval_card(&digest)?
-                    .map(|id| {
-                        let proof = store.catalog_install_card(&id)?.ok_or_else(|| {
-                            HandlerError::new("consent_lost", "missing saved review")
-                        })?;
-                        let mut modules: BTreeSet<_> = proof.facts.keys().cloned().collect();
-                        if let Some((module, _)) = proof.picks {
-                            modules.insert(module);
-                        }
-                        Ok::<_, HandlerError>(catalog_consumer::PrefetchCard { id, modules })
-                    })
-                    .transpose()?;
+                let card = store.catalog_pending_install_card()?;
                 Ok((
                     selection,
                     store.catalog_install_generations()?,
@@ -705,14 +737,65 @@ impl Work {
         if selection.pins.is_empty() && recent.is_empty() {
             return Ok(false);
         }
+        let incarnation_digest = selection.incarnation_digest();
         if recent
             .iter()
             .find(|(g, _)| g.state == "ready")
             .or_else(|| recent.first())
-            .is_some_and(|(g, _)| g.pin_digest == digest)
+            .is_some_and(|(g, facts)| {
+                g.pin_digest == digest
+                    && facts.incarnation_digest.as_deref() == Some(&incarnation_digest)
+            })
         {
             return Ok(false);
         }
+        let result = timeout_at(
+            deadline,
+            self.prepare_generation(
+                selection,
+                (digest, incarnation_digest),
+                card.clone(),
+                generation,
+                now,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| Err(catalog_sql::expired("prepare computer install target")));
+        if let (Err(error), Some(card)) = (&result, card) {
+            let code = error.code.clone();
+            let changed = self
+                .db(move |store| Ok(store.catalog_set_install_error(Some(&code), Some(&card))?))
+                .await?;
+            if changed {
+                self.commits.notify_waiters();
+            }
+        }
+        result
+    }
+
+    async fn prepare_generation(
+        &self,
+        selection: InstallSelection,
+        (digest, incarnation_digest): (String, String),
+        card: Option<String>,
+        generation: impl FnOnce() -> Result<String, HandlerError>,
+        now: i64,
+    ) -> Result<bool, HandlerError> {
+        let card = self
+            .db(move |store| {
+                card.map(|id| {
+                    let proof = store
+                        .catalog_install_card(&id)?
+                        .ok_or_else(|| HandlerError::new("consent_lost", "missing saved review"))?;
+                    let mut modules: BTreeSet<_> = proof.facts.keys().cloned().collect();
+                    if let Some((module, _)) = proof.picks {
+                        modules.insert(module);
+                    }
+                    Ok::<_, HandlerError>(catalog_consumer::PrefetchCard { id, modules })
+                })
+                .transpose()
+            })
+            .await?;
         let versions: BTreeMap<_, _> = selection
             .closure
             .iter()
@@ -746,8 +829,8 @@ impl Work {
             ));
         }
         let mut packages = prepared_packages(&selection, &candidates);
-        if let Some(first) = packages.iter().find(|p| !p.root_certified) {
-            let lookup = digest.clone();
+        for package in packages.iter_mut().filter(|p| !p.root_certified) {
+            let lookup = package.pin.clone();
             if !self
                 .db(move |store| Ok(store.catalog_install_has_local_approval(&lookup)?))
                 .await?
@@ -757,13 +840,11 @@ impl Work {
                     message: "this computer has not approved the locked third-party packages"
                         .into(),
                     detail: Some(
-                        json!({"name":first.pin.name,"publisher_fingerprint":first.pin.publisher_fingerprint}),
+                        json!({"name":package.pin.name,"publisher_fingerprint":package.pin.publisher_fingerprint}),
                     ),
                 });
             }
-            for package in &mut packages {
-                package.trust = "trusted".into();
-            }
+            package.trust = "trusted".into();
         }
         let generation = generation()?;
         let (checks, consumers) = if packages.is_empty() {
@@ -785,12 +866,31 @@ impl Work {
             .await?;
             (checks, prefetched)
         };
-        let dependency_of = dependencies(&selection, &candidates);
+        let graph = InstallGenerationGraph {
+            dependency_of: dependencies(&selection, &candidates),
+            requires: selection
+                .closure
+                .iter()
+                .map(|pin| {
+                    let manifest = &candidates[&(pin.name.clone(), pin.version.clone())]
+                        .0
+                        .manifest;
+                    (
+                        pin.name.clone(),
+                        manifest.requires.packages.keys().cloned().collect(),
+                    )
+                })
+                .collect(),
+        };
         self.db(move |store| {
             store.catalog_ready_install_generation(
                 &generation,
-                &digest,
-                dependency_of,
+                (
+                    &digest,
+                    &incarnation_digest,
+                    card.as_ref().map(|card| card.id.as_str()),
+                ),
+                graph,
                 &PreparedPlan {
                     packages,
                     checks,
@@ -836,6 +936,10 @@ fn install_reply(
     });
     for package in closure {
         let name = package["name"].as_str().expect("a pin has a name");
+        let incarnation = facts
+            .incarnations
+            .get(name)
+            .map_or(LEGACY_INCARNATION, String::as_str);
         let roots = facts.dependency_of.get(name);
         let own = facts.pins.iter().find(|pin| pin.name == name);
         let proofs: Vec<_> = own.map_or_else(
@@ -848,6 +952,7 @@ fn install_reply(
             },
             |pin| vec![pin],
         );
+        package["incarnation"] = json!(incarnation);
         if let Some(roots) = roots {
             package["dependency_of"] = json!(roots);
         }
@@ -973,6 +1078,18 @@ impl ProjectsHandler {
             work.propose(change.clone(), now, connect_ref.as_deref())
                 .await?,
         );
+        let _offer_guard = if proposal.serializes_review() {
+            let guard = self.install_review_commit.clone().lock_owned().await;
+            if work
+                .db(|store| Ok(store.catalog_pending_install_card()?.is_some()))
+                .await?
+            {
+                return pending_review_reply(approving).map(Precheck::Reply);
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let approval = if let Some(detail) = &proposal.review_detail {
             if offered.is_some() || !detail.card_modules().is_empty() {
                 let _offer_lease = (!approving)
@@ -1044,6 +1161,7 @@ impl ProjectsHandler {
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),
             review_commit: self.install_review_commit.clone(),
+            commits: self.commits.clone(),
             platform,
         }
     }
@@ -1072,9 +1190,8 @@ impl ProjectsHandler {
                 if work.slot.strong_count() == 0 {
                     return;
                 }
-                let result = timeout_at(
-                    Instant::now() + BUDGET,
-                    work.reconcile(
+                let result = work
+                    .reconcile(
                         || {
                             Ok(format!(
                                 "generation:install:{}",
@@ -1082,15 +1199,13 @@ impl ProjectsHandler {
                             ))
                         },
                         clock(),
-                    ),
-                )
-                .await
-                .unwrap_or_else(|_| Err(catalog_sql::expired("prepare computer install target")));
+                    )
+                    .await;
                 let ready_changed = matches!(result, Ok(true));
                 let error = result.err();
                 let code = error.as_ref().map(|e| e.code.clone());
                 let failure_changed = work
-                    .db(move |store| Ok(store.catalog_set_install_error(code.as_deref())?))
+                    .db(move |store| Ok(store.catalog_set_install_error(code.as_deref(), None)?))
                     .await
                     .unwrap_or(false);
                 if ready_changed || failure_changed {
@@ -1191,9 +1306,14 @@ impl ProjectsHandler {
                 return encode_result(json!({"generation":install_reply(generation,facts,&kinds)}));
             }
             let active = generations.iter().find(|(g, _)| matches!(g.state.as_str(), "active" | "degraded"));
-            let selected = store.catalog_install_selection()?.digest().map_err(entorhinal_core::RegistryError::from)?;
-            let ready = generations.iter().filter(|(g, _)| g.state == "ready" && g.pin_digest == selected);
-            let mut result = json!({"active":active.map(|(g,f)| install_reply(g,f,&kinds)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds)).collect::<Vec<_>>()});
+            let selection = store.catalog_install_selection()?;
+            let selected = selection.digest().map_err(entorhinal_core::RegistryError::from)?;
+            let incarnations = selection.incarnation_digest();
+            let ready = generations.iter().filter(|(g, facts)| g.state == "ready" && g.pin_digest == selected && facts.incarnation_digest.as_deref() == Some(&incarnations));
+            let locked: Vec<_> = selection.closure.iter().filter(|pin| kinds.contains(&pin.kind)).map(|pin| {
+                json!({"name":pin.name,"incarnation":selection.incarnation(&pin.name)})
+            }).collect();
+            let mut result = json!({"active":active.map(|(g,f)| install_reply(g,f,&kinds)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds)).collect::<Vec<_>>(), "locked":locked});
             if let Some(code) = store.catalog_install_error()? { result["pending_error"] = json!({"code":code}); }
             encode_result(result)
         })).await.map_err(|_| catalog_sql::expired(method))?;

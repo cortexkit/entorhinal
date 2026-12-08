@@ -222,7 +222,7 @@ fn adopt_store_shared_registry_resets_and_replays_empty() {
     assert!(f.store.enable_registry_is_empty().unwrap());
     f.store.check_enable_preconditions(1).unwrap();
     f.store.rebuild().unwrap();
-    for table in crate::mutations::DERIVED_TABLES {
+    for table in crate::derived_tables::DERIVED_TABLES {
         assert_eq!(count(&f.store, table), 0, "reset {table}");
     }
     assert!(f.store.verify().unwrap().ok);

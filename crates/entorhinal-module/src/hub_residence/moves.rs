@@ -697,6 +697,7 @@ impl Residence {
         let key = moves::node_key(&self.box_id);
         let shared_ops = Some(vec![
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
+            entorhinal_core::catalog_install_target::INSTALL_SET.into(),
             entorhinal_core::catalog_install_target::SET_OP.into(),
         ]);
         let previous = self.move_cached(&key).await?;
@@ -728,6 +729,9 @@ impl Residence {
                 participants,
                 engram_hub_cuts,
                 shared_ops,
+                install_pin_digest: None,
+                install_incarnation_digest: None,
+                install_trust_waiting: None,
                 written_at: (self.clock)()
             })
         };
