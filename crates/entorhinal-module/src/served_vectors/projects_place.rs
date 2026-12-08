@@ -749,7 +749,7 @@ async fn project_writes_match_published_file() {
         DIRECT,
         "assign_workspace",
         json!({"projectId":PROJECT,"workspaceId":null}),
-        Some("invalid_params"),
+        Some("workspace_required"),
     )
     .await;
     f.fixture
@@ -903,6 +903,48 @@ async fn project_writes_match_published_file() {
     assert_eq!(atlas["name"], "Annex");
     assert_eq!(atlas["roots"], json!([root]));
     assert_eq!(atlas["workspaceId"], OTHER_WORKSPACE);
+
+    let before = list["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["projectId"] == UNPLACED)
+        .unwrap();
+    let params = json!({"projectId":UNPLACED,"workspaceId":null});
+    let applied = f
+        .record("unassign", DIRECT, "assign_workspace", params.clone(), None)
+        .await;
+    assert_eq!(applied["result"]["noop"], false);
+    let noop = f
+        .record("unassign-noop", DIRECT, "assign_workspace", params, None)
+        .await;
+    assert_eq!(noop["result"]["noop"], true);
+    let after = f.fixture.success(DIRECT, "enumerate", json!({})).await;
+    let after = after["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["projectId"] == UNPLACED)
+        .unwrap();
+    let mut before = before.clone();
+    assert_eq!(
+        before.as_object_mut().unwrap().remove("workspaceId"),
+        Some(json!(WORKSPACE))
+    );
+    assert_eq!(after, &before);
+
+    let params = json!({"projectId":UNPLACED,"workspaceId":null,"requestKey":"unplace-notes"});
+    let outcome =
+        Box::pin(crate::two_machine_acceptance::unplace_project_fleet_outcome(params.clone()))
+            .await;
+    f.record_outcome(
+        "unassign-fleet-not-ready",
+        DIRECT,
+        "assign_workspace",
+        params,
+        Some("fleet_not_ready"),
+        outcome,
+    );
     f.publish("project-writes.json");
 }
 

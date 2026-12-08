@@ -21,8 +21,8 @@ use cortexkit_store_types::StorageDescriptor;
 use cortexkit_store_types::{Isolation, StorageBackend};
 use entorhinal_core::{
     workspace_approval::{self, WorkspaceApprovalRequest},
-    AssignWorkspaceRequest, RegistryError, RegistryStore, RemoveRequest, SeedImportRequest,
-    SetWorkspaceRootRequest, UpgradeImplicitRequest,
+    RegistryError, RegistryStore, RemoveRequest, SeedImportRequest, SetWorkspaceRootRequest,
+    UpgradeImplicitRequest, WorkspaceAssignmentRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -2580,11 +2580,11 @@ impl ProjectsHandler {
 
     fn assign_workspace(&self, params: Value, principal: &str) -> Result<Vec<u8>, HandlerError> {
         let req =
-            serde_json::from_value::<AssignWorkspaceRequest>(params).map_err(invalid_params)?;
+            serde_json::from_value::<WorkspaceAssignmentRequest>(params).map_err(invalid_params)?;
         self.record_mutation(self.with_store(|s| {
             s.with_principal(principal)
                 .with_confirmation(placement_confirmation(principal, None))
-                .assign_workspace(req)
+                .assign_workspace_request(req)
         }))
     }
     fn upgrade_implicit(&self, params: Value, principal: &str) -> Result<Vec<u8>, HandlerError> {
@@ -3069,7 +3069,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(
                     "assign_workspace",
                     ManagementOperationKind::Mutate,
-                    "Move a registered project to a different workspace.",
+                    "Move a registered project to a different workspace, or clear its placement with a null workspaceId.",
                 ),
                 management_operation(
                     "set_workspace_root",

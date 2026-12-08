@@ -632,7 +632,8 @@ impl OperatorApproval {
 
 /// How a placement write (`register`, `assign_workspace`, `upgrade_implicit`,
 /// `seed_import`) or the agent workspace correction was confirmed. It matters
-/// only when the write would carry live heads' or hirees' name claims.
+/// when the write removes a placement or moves the workspace where a live
+/// head or hiree reserves its name.
 #[derive(Clone, Debug, Default)]
 pub enum PlacementConfirmation {
     /// The caller needs no operator approval: every principal other than
@@ -641,9 +642,9 @@ pub enum PlacementConfirmation {
     NotRequired,
     /// `Direct`, after the operator approved the checked plan.
     Approved(OperatorApproval),
-    /// `Direct` without a prompt: the precheck found nothing to carry, or the
-    /// request came through a path that cannot prompt. Carrying anything is
-    /// then refused with `operator_approval_stale`.
+    /// `Direct` without a prompt: the precheck found nothing needing approval,
+    /// or the request came through a path that cannot prompt. A change that
+    /// needs approval then refuses with `operator_approval_stale`.
     NoPrompt,
 }
 

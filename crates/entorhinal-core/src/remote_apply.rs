@@ -637,7 +637,8 @@ fn apply(
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("missing entry op"))?;
         match (entry.kind.as_str(), op) {
-            ("change", "project.shared") | ("snapshot", "shared.snapshot") => {
+            ("change", "project.shared" | crate::UNPLACE_PROJECT_OP)
+            | ("snapshot", "shared.snapshot") => {
                 let project: ProjectEntry = serde_json::from_value(value).map_err(decode_error)?;
                 project.validate(tx)?;
                 if let Some(changes) = project.tables.get("project_pack") {

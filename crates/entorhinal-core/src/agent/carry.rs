@@ -86,6 +86,25 @@ fn placement_of(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<
     .optional()
 }
 
+/// A live head or hiree reserves its name in the project's workspace, so the
+/// project needs a placement until those agents move or retire.
+pub(crate) fn require_no_live_project_agents(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<(), AgentMutationError> {
+    let ids = conn
+        .prepare("SELECT agent_id FROM agent WHERE project_id=?1 AND role IN ('head','hiree') AND terminal_reason IS NULL ORDER BY agent_id LIMIT 20")?
+        .query_map([project_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    Err(
+        AgentMutationError::new("workspace_required", "move or retire its Alfonsos first")
+            .with_detail(json!({"project_id":project_id,"agent_ids":ids})),
+    )
+}
+
 /// Plan one head's or hiree's change: clear its stored workspace, and when it
 /// is live and `workspace` is given, move its active claim there unless the
 /// claim already sits there. `None` when nothing would change.
@@ -368,6 +387,45 @@ fn fingerprint(carries: &[&Carry]) -> String {
 }
 
 impl JournalWriter<'_> {
+    pub(crate) fn admit_unplace(
+        &self,
+        conn: &Connection,
+        project_id: &str,
+        workspace_id: Option<&str>,
+    ) -> Result<(), AgentMutationError> {
+        require_no_live_project_agents(conn, project_id)?;
+        let Some(workspace_id) = workspace_id else {
+            return self.admit_carry(conn, &[]);
+        };
+        let summary = format!("take {project_id:?} out of {workspace_id:?}");
+        let fingerprint = blake3::hash(json!([project_id, workspace_id]).to_string().as_bytes())
+            .to_hex()
+            .to_string();
+        match (&self.confirmation, self.probe) {
+            (_, Some(probe)) => {
+                if summary.chars().count() > OPERATOR_SUMMARY_LIMIT {
+                    return Err(AgentMutationError::new(
+                        "operator_summary_too_long",
+                        "the project and workspace ids do not fit the operator prompt",
+                    ));
+                }
+                *probe.borrow_mut() = Some(PlacementPlan {
+                    summary,
+                    fingerprint,
+                });
+                Ok(())
+            }
+            (PlacementConfirmation::NotRequired, None) => Ok(()),
+            (PlacementConfirmation::Approved(approval), None)
+                if approval.placement_fingerprint() == Some(fingerprint.as_str())
+                    && approval.approves(&summary) =>
+            {
+                Ok(())
+            }
+            _ => Err(stale()),
+        }
+    }
+
     /// Admit a placement change's carries before anything is written: the
     /// switchover must have happened, every moving name must be free in its
     /// target, and the confirmation must cover exactly what is carried. A

@@ -58,6 +58,7 @@ pub mod move_store;
 mod mutations;
 mod ownership;
 pub mod placement;
+mod project_unplace;
 mod read_connection;
 pub mod remote_apply;
 pub mod retired_chats;
@@ -77,6 +78,7 @@ mod where_notify;
 pub use binding::*;
 pub use mutations::*;
 pub use ownership::{ResolveRemoteReply, ResolveRemoteStatus, SetOwnedRemotesRequest};
+pub use project_unplace::{WorkspaceAssignmentRequest, UNPLACE_PROJECT_OP};
 pub use root_keys::{
     AttachRootPreview, AttachRootRequest, RefreshRootKeyRequest, ResolveRootKeyReply,
     ResolveRootKeyRequest, RootKey,

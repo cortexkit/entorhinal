@@ -22,7 +22,7 @@ mod validate;
 
 pub use avatars::AvatarManifestPlan;
 pub use carry::PlacementPlan;
-pub(crate) use carry::{placement_mismatches, plan_carry};
+pub(crate) use carry::{placement_mismatches, plan_carry, require_no_live_project_agents};
 pub(crate) use claims::load_claims;
 pub use claims::AgentNameClaim;
 pub use feed::{AgentChangesReply, AgentSnapshotReply};

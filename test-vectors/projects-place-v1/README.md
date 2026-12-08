@@ -62,7 +62,7 @@ still require a presence prompt before it can commit. The list reads and
 | Rename a project | `register` | Direct only; prompts even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
 | Approve one project folder | `approve_root` | Direct only; prompts | Approves a bound checkout; repeat is a no-op; unbound, replaced, stale, and non-Direct refusals |
 | Assign or move a project | `assign_workspace` | Direct; prompts when carrying live agent name claims. The reserved executive (`prefrontal`) may write without prompting. | Assign and move; unknown project, conflicting agent name, stale approval, and an unrelated reserved principal refused |
-| Clear project placement | No method | Not supported | `assign_workspace` requires a string `workspaceId`; `null` gets `invalid_params`. An empty string is not a clear operation and should not be sent. |
+| Clear project placement | `assign_workspace` with `workspaceId: null` | Direct; prompts for a change. The reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project agents), `unassign-fleet-not-ready` |
 | Set or clear a workspace folder | `set_workspace_root` | Direct only; prompts on set, not clear | Set and clear (`root: null`); non-Direct, unknown workspace, relative/missing path, path naming a file, and stale approval |
 | Change domain | `project.set_domain` | Direct with presence, or reserved executive without presence | [Set, change, clear (`domain: null`), unknown project, invalid domain, stale approval, and cancellation](domain-writes.json). A non-null domain must be a canonical catalog package name (`@scope/name`). |
 | Change pack (set) | `project.set_pack` | Direct only; prompts before a change | Existing [confirmed set reply](../memory-pack-v1/set-pack-reply.json) and [pre-confirmation refusals](../memory-pack-v1/README.md). [Request-key refusals](pack-request-keys.json) cover changed arguments (`request_key_conflict`) and a key already used by another operation (`request_key_reused_across_ops`). |
@@ -76,6 +76,13 @@ existence check: a new explicit project ID can register a new project rather
 than return an unknown-project refusal. There is no unique project-name
 constraint; the name conflict on `assign_workspace` is about an agent's
 name claim in the destination workspace.
+
+Clearing a placement keeps the project's folders, approvals, kind and pack.
+Omitting `workspaceId` is still `invalid_params`; an empty string is not a clear
+operation. The `assign-null` sample previously returned `invalid_params` and
+now returns `workspace_required` because Atlas has a live head. The refusal
+lists up to 20 live heads and hirees in agent ID order. A shared clear also
+refuses `fleet_not_ready` until every computer advertises support.
 
 To create a named workspace, mint an ID in the app and check `enumerate` to
 make sure it is unused. It must be nonempty and at most 512 bytes after

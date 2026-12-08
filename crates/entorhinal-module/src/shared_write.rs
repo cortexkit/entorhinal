@@ -723,6 +723,115 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn unplace_project_prompts_once_then_replays_and_keeps_retired_claims() {
+            let mut f = Fixture::new("unplace-project");
+            let prompt = Prompt::new(Some(Ok(())));
+            direct(&mut f, prompt.clone());
+            let head = placed_head(&f).await;
+            let params = json!({"projectId":"P","workspaceId":null,"requestKey":"unplace"});
+            let before = image(&f);
+            let err = write(&f, "assign_workspace", params.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "workspace_required");
+            assert_eq!(
+                err.detail,
+                Some(json!({"project_id":"P","agent_ids":[head]}))
+            );
+            assert_eq!(image(&f), before);
+            assert_eq!(prompt.count(), 0);
+            assert_eq!(
+                write(&f, "assign_workspace", json!({"projectId":"P"}))
+                    .await
+                    .unwrap_err()
+                    .code,
+                "invalid_params"
+            );
+
+            f.call(
+                "agent.dispose",
+                json!({"agent_id":head,"request_key":"retire"}),
+            )
+            .await
+            .unwrap();
+            let claims = f.store().agent_claims(&head).unwrap();
+            assert!(claims.iter().all(|claim| claim.released_at_ms.is_some()));
+            f.call("agent.create", json!({"role":"workspace_head","name":"Workspace Lead","tag":"ok","workspace_id":"W1","request_key":"workspace-head"}))
+                .await
+                .unwrap();
+            let committed = write(&f, "assign_workspace", params.clone()).await.unwrap();
+            assert_eq!(
+                *prompt.calls.lock().unwrap(),
+                vec![("take \"P\" out of \"W1\"".into(), DIRECT)]
+            );
+            let reply: Value = serde_json::from_slice(&committed).unwrap();
+            assert_eq!(reply["result"]["projectId"], "P");
+            assert_eq!(reply["result"].get("workspaceId"), Some(&Value::Null));
+            assert_eq!(reply["result"]["noop"], false);
+            assert_eq!(f.store().agent_claims(&head).unwrap(), claims);
+            assert_eq!(
+                write(&f, "assign_workspace", params).await.unwrap(),
+                committed
+            );
+            let generation = f.store().generation().unwrap();
+            let noop = write(
+                &f,
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":null}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&noop).unwrap()["result"]["noop"],
+                true
+            );
+            assert_eq!(prompt.count(), 1);
+            assert_eq!(f.store().generation().unwrap(), generation);
+            assert_eq!(
+                f.store().journal_tail(generation - 1, 1).unwrap().entries[0].op,
+                "project.unplace"
+            );
+            assert_eq!(
+                f.store().enumerate(None).unwrap().projects[0].workspace_id,
+                None
+            );
+            let after = image(&f);
+            assert!(f.store().verify().unwrap().ok);
+            assert!(f.store().rebuild().unwrap().replay.ok);
+            assert_eq!(image(&f), after);
+        }
+
+        #[tokio::test]
+        async fn unplace_project_rechecks_approval_if_placement_moves() {
+            let mut f = Fixture::new("unplace-stale");
+            let prompt = Prompt::new(None);
+            direct(&mut f, prompt.clone());
+            f.handler
+                .seed_project(
+                    json!({"projectId":"P","name":"P","workspaceId":"W1"}),
+                    "reserved:prefrontal",
+                )
+                .unwrap();
+            let mut waiting = Box::pin(write(
+                &f,
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":null,"requestKey":"stale"}),
+            ));
+            pending(waiting.as_mut());
+            assert_eq!(prompt.count(), 1);
+            f.call(
+                "assign_workspace",
+                json!({"projectId":"P","workspaceId":"W2"}),
+            )
+            .await
+            .unwrap();
+            let before = image(&f);
+            prompt.answer(0);
+            assert_eq!(waiting.await.unwrap_err().code, "operator_approval_stale");
+            assert_eq!(image(&f), before);
+        }
+
+        #[tokio::test]
         async fn carrying_approval_rechecks_summary_under_writer_lock() {
             let mut f = Fixture::new("carry-stale");
             let prompt = Prompt::new(None);
@@ -1767,7 +1876,7 @@ enum Write {
         Option<Box<entorhinal_core::project_pack::Plan>>,
     ),
     Document(entorhinal_core::SetWorkspaceDocumentRequest),
-    Assign(AssignWorkspaceRequest),
+    Assign(WorkspaceAssignmentRequest),
     Upgrade(UpgradeImplicitRequest),
     Remove(RemoveRequest),
     Seed(SeedImportRequest),
@@ -1905,7 +2014,11 @@ impl Write {
             Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
-            Self::Assign(r) => r.request_key.as_deref(),
+            Self::Assign(r) => {
+                return store
+                    .shared_request_cache(r.journal_op(), r.request_key.as_deref())
+                    .map_err(storage_error);
+            }
             Self::Upgrade(r) => r.request_key.as_deref(),
             Self::Remove(r) => r.request_key.as_deref(),
             Self::Seed(r) => r.request_key.as_deref(),
@@ -1994,7 +2107,7 @@ impl Write {
                     approval.apply(&writer, change, membership, now)
                 })
             }
-            Self::Assign(r) => writer.assign_workspace_at(r, now),
+            Self::Assign(r) => writer.assign_workspace_request_at(r, now),
             Self::Upgrade(r) => writer.upgrade_implicit_at(r, now),
             Self::Remove(r) => writer.remove_at(r, now),
             Self::Seed(r) => writer.seed_import_at(r, now),

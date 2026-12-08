@@ -570,3 +570,4 @@ mod moves {
 }
 
 mod archives;
+pub(crate) use archives::unplace_project_fleet_outcome;

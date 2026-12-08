@@ -8,6 +8,7 @@ mod broker;
 mod machine;
 mod samples;
 mod vectors;
+pub(crate) use samples::unplace_project_fleet_outcome;
 
 const AGENT: &str = "agent_0000000000000042";
 const CATALOG_AGENT: &str = "agent_0000000000000043";

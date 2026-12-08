@@ -17,9 +17,11 @@ mod failures;
 mod install_readiness;
 mod legacy_archive;
 mod move_record_gone;
+mod project_unplace;
 mod race;
 mod readiness_discovery;
 mod review;
+pub(crate) use project_unplace::unplace_project_fleet_outcome;
 
 fn archive_request(key: &str) -> Value {
     json!({"agent_id":AGENT,"request_key":key,"protection":{"ticket":TICKET}})

@@ -1710,7 +1710,8 @@ fn node_with_install_readiness(record: &str) -> Value {
     body["shared_ops"] = json!([
         "agent.set_supervisor",
         "catalog.install_set",
-        "catalog.install_target_set"
+        "catalog.install_target_set",
+        "project.unplace"
     ]);
     body["install_pin_digest"] = Value::Null;
     body["install_incarnation_digest"] = Value::Null;

@@ -838,7 +838,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         deadline: Instant,
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
         let capability = match op {
-            entorhinal_core::agent::SET_SUPERVISOR_OP => op,
+            entorhinal_core::agent::SET_SUPERVISOR_OP | entorhinal_core::UNPLACE_PROJECT_OP => op,
             entorhinal_core::catalog_remove::OP
             | entorhinal_core::catalog_cutover::OP
             | entorhinal_core::project_pack::SET_OP
@@ -928,7 +928,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             return Ok(());
         }
         computers.sort_unstable();
-        let (code, detail) = if op == entorhinal_core::agent::SET_SUPERVISOR_OP {
+        let (code, detail) = if matches!(
+            op,
+            entorhinal_core::agent::SET_SUPERVISOR_OP | entorhinal_core::UNPLACE_PROJECT_OP
+        ) {
             (
                 "fleet_not_ready",
                 serde_json::json!({"computers":computers}),

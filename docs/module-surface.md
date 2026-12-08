@@ -202,6 +202,7 @@ refuse the executive with `write_not_permitted`.
 `attach_derived_parent` remains admitted from the executive without a prompt.
 A Direct `assign_workspace`, `upgrade_implicit` or `seed_import` that would
 move active agents' name claims into another workspace first asks for operator
+confirmation. Taking a placed project out of its workspace also asks for
 confirmation. Domain changes
 have the additional confirmation rule below. [projects-and-roots.md](projects-and-roots.md) covers the
 concepts.
@@ -295,7 +296,7 @@ prints “nothing to seed” and does not prompt.
 | `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct and app callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
-| `assign_workspace` | mutate | Move a registered project to a different workspace. Refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. |
+| `assign_workspace` | mutate | Move a registered project to a different workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write after confirmation, or clear it with `root: null` without a prompt. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
 | `unapprove_workspace_root` | mutate | Revoke approval for `{workspaceId}` without changing its root. |

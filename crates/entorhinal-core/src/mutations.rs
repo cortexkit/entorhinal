@@ -1636,8 +1636,8 @@ impl RegistryStore {
     /// The precheck of a placement write from a `Direct` caller, run before
     /// any operator prompt, in this order: the reply already committed for
     /// this request key; the write's own refusals (`not_found`,
-    /// `name_conflict` and the rest); `NoPrompt` when the write would carry no
-    /// live head or hiree; otherwise `Placement` with the plan the write
+    /// `name_conflict` and the rest); `NoPrompt` when the write needs no
+    /// approval; otherwise `Placement` with the plan the write
     /// re-checks under the writer lock. The write runs on a throwaway copy of
     /// the committed store, so nothing is written.
     pub(crate) fn precheck_placement(
@@ -1671,7 +1671,15 @@ impl RegistryStore {
         }
         match op {
             "register" => probe!(RegisterRequest, register_at),
-            "assign_workspace" => probe!(AssignWorkspaceRequest, assign_workspace_at),
+            "assign_workspace" => {
+                let request: crate::WorkspaceAssignmentRequest = decode(params)?;
+                if let Some(body) =
+                    self.shared_request_cache(request.journal_op(), request.request_key.as_deref())?
+                {
+                    return Ok(AgentPrecheck::Cached(body));
+                }
+                writer.assign_workspace_request_at(request, now)?;
+            }
             "upgrade_implicit" => probe!(UpgradeImplicitRequest, upgrade_implicit_at),
             "seed_import" => probe!(SeedImportRequest, seed_import_at),
             _ => return Err(AgentMutationError::new("unknown_method", op)),
@@ -2171,6 +2179,7 @@ fn replay(
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             set_workspace_root_projection(tx, &r.workspace_id, r.root.as_deref(), now, enabled)?;
         }
+        crate::UNPLACE_PROJECT_OP => crate::project_unplace::replay(tx, &v)?,
         "assign_workspace" => {
             let r: AssignWorkspaceRequest = serde_json::from_value(v)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;

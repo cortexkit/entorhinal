@@ -451,6 +451,11 @@ pub(crate) fn record_local_entry(
             canonical_bytes(payload.get("entry").unwrap_or(&payload))
         } else {
             let mut entry = before.project_delta(after, tx)?;
+            if op == crate::UNPLACE_PROJECT_OP {
+                // Give unplacement its own op so the hub writer can check
+                // that every member supports it before publishing the delta.
+                entry.op = op.to_owned();
+            }
             attribution(&mut entry)?;
             canonical_bytes(&entry)
         };
@@ -525,6 +530,40 @@ fn sql_value(value: &Value) -> rusqlite::Result<rusqlite::types::Value> {
 }
 
 impl ProjectEntry {
+    fn validate_unplace(&self, conn: &Connection) -> rusqlite::Result<()> {
+        let project_id = self
+            .tables
+            .get("project_workspace")
+            .filter(|changes| changes.upsert.is_empty() && changes.delete.len() == 1)
+            .and_then(|changes| changes.delete[0].get("project_id"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("unplace must delete one project placement"))?;
+        if self.member_name.is_some()
+            || self.member_box.is_some()
+            || !self.agents.is_empty()
+            || self
+                .tables
+                .iter()
+                .any(|(table, changes)| match table.as_str() {
+                    "project_workspace" => false,
+                    "placement_fact" => {
+                        !changes.delete.is_empty()
+                            || changes.upsert.len() != 1
+                            || changes.upsert[0].get("project_id").and_then(Value::as_str)
+                                != Some(project_id)
+                            || changes.upsert[0].get("workspace_id") != Some(&Value::Null)
+                    }
+                    _ => true,
+                })
+        {
+            return Err(invalid(
+                "unplace may change only the project's placement and its history",
+            ));
+        }
+        crate::agent::require_no_live_project_agents(conn, project_id)
+            .map_err(|error| invalid(error.to_string()))
+    }
+
     /// Add only primary-key deletes for rows absent from a replacement image.
     /// Received snapshots cannot supply deletes; the receiver computes them.
     pub(crate) fn delete_absent(
@@ -553,9 +592,11 @@ impl ProjectEntry {
         // A `project.shared` entry carries agents only for a placement carry or
         // the workspace correction, whose agent changes are all
         // `agent.set_namespace`.
-        if !matches!(self.op.as_str(), "project.shared" | "shared.snapshot")
-            || (self.op == "project.shared"
-                && (self.member_name.is_some() || self.member_box.is_some()))
+        if !matches!(
+            self.op.as_str(),
+            "project.shared" | "shared.snapshot" | crate::UNPLACE_PROJECT_OP
+        ) || (self.op == "project.shared"
+            && (self.member_name.is_some() || self.member_box.is_some()))
             || (self.op == "project.shared"
                 && self
                     .agents
@@ -563,6 +604,9 @@ impl ProjectEntry {
                     .any(|agent| agent.op != "agent.set_namespace"))
         {
             return Err(invalid("unsupported project entry op"));
+        }
+        if self.op == crate::UNPLACE_PROJECT_OP {
+            self.validate_unplace(conn)?;
         }
         for (table, changes) in &self.tables {
             if self.op == "project.shared" && table.starts_with("user_") {
