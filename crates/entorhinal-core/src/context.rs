@@ -211,7 +211,7 @@ impl RegistryStore {
             if let Some(role) = held.role {
                 pin["role"] = json!(role);
             }
-            pin["status"] = package_status(conn, &identity.name, &identity.version)?;
+            pin["status"] = package_status(conn, &identity)?;
             if kind == "memory-profile" || kind == "persona" {
                 pin["publisher"] = json!(publisher(
                     conn,
@@ -290,7 +290,7 @@ fn add_project_pack(
     pack["publisher"] = json!(publisher(conn, &identity, "memory-profile")?);
     let mut entry = json!({
         "project_id":project_id,"state":"set","pack":pack,
-        "status":package_status(conn, &identity.name, &identity.version)?,
+        "status":package_status(conn, &identity)?,
     });
     if !check_locality {
         entry["local"] = json!(false);
@@ -323,24 +323,9 @@ fn add_project_pack(
 
 pub(crate) fn package_status(
     conn: &Connection,
-    name: &str,
-    version: &str,
+    pack: &PackIdentity,
 ) -> Result<Value, RegistryError> {
-    let canonical: Option<String> = conn
-        .query_row(
-            "SELECT canonical FROM catalog_status WHERE name=?1 AND version=?2",
-            [name, version],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let status = canonical
-        .map(|text| serde_json::from_str::<Value>(&text))
-        .transpose()
-        .map_err(|e| RegistryError::Domain {
-            code: "store_corrupt".into(),
-            message: format!("stored catalog status is not JSON: {e}"),
-            detail: None,
-        })?;
+    let status = crate::catalog_trust::effective_status(conn, pack)?;
     Ok(match status {
         Some(status) => {
             json!({"state":status["state"],"blocked":crate::catalog_agent::status_blocks(&status)})

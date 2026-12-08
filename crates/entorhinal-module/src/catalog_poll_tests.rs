@@ -1,9 +1,22 @@
 use super::*;
 use crate::catalog_agent::tests::install_target::replace_pins;
 use crate::catalog_network::{Limits, RegistryClient};
-use crate::catalog_trust::tests::vectors;
+use crate::catalog_trust::tests::{signed, vectors};
 use crate::fake_registry::{FakeRegistry, Reply};
+use entorhinal_catalog::Kind;
+use entorhinal_core::catalog_agent::{
+    CatalogGeneration, CatalogPin, PreparedPackage, PreparedPlan,
+};
+use entorhinal_core::catalog_install_target::InstallGenerationGraph;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
+
+const REGISTRY: &str = "https://registry.example.invalid";
+const SCOPE_KEYS: &str = "/v1/scopes/example";
+const COMPROMISE: &str = "2026-10-14T09:00:00Z";
+const BEFORE_COMPROMISE: &str = "2026-10-14T08:59:59Z";
+const REVOCATION_REASON: &str = "publisher reported a stolen key";
+
 fn clock() -> i64 {
     600_000
 }
@@ -35,7 +48,7 @@ impl Fixture {
         );
         store
             .catalog_registry_add(
-                "https://registry.example.invalid",
+                REGISTRY,
                 &["@example".into()],
                 false,
                 "test-registry-1",
@@ -92,7 +105,137 @@ impl Fixture {
             }),
         }
     }
+
+    fn serve_available(&self, after: Option<u64>, versions: &[(&CatalogPin, &str)]) {
+        let last = after.unwrap_or_default();
+        let records = versions
+            .iter()
+            .enumerate()
+            .map(|(index, (pin, published))| {
+                let seq = last + index as u64 + 1;
+                let mut document = signed(
+                    json!({
+                        "schema":"ck-status/v1", "registry_key_id":"test-registry-1",
+                        "name":pin.name, "version":pin.version, "archive_sha256":pin.archive_sha256,
+                        "publisher_key":pin.publisher_fingerprint, "sequence":seq,
+                        "state":"available", "reason":null, "compromise_from":null,
+                        "published_at":published, "changed_at":"2026-10-15T00:00:00Z"
+                    }),
+                    &vectors("statements")["keys"]["registry_status"][0],
+                );
+                document["feed_seq"] = json!(seq);
+                document
+            })
+            .collect::<Vec<_>>();
+        let path = match after {
+            Some(seq) => format!("/v1/scopes/example/status?after={seq}"),
+            None => "/v1/scopes/example/status".into(),
+        };
+        self.fake.serve(
+            &path,
+            Reply::bytes(
+                json!({
+                    "schema":"ck-status-feed/v1", "scope":"example",
+                    "feed_seq":last + records.len() as u64, "records":records
+                })
+                .to_string(),
+            ),
+        );
+    }
+
+    fn serve_revocation(&self, compromise_from: Option<&str>) {
+        let keys = vectors("record");
+        let key = &keys["keys"]["trusted"];
+        let revocation = compromise_from.map(|time| {
+            json!({
+                "reason":REVOCATION_REASON, "compromise_from":time
+            })
+        });
+        self.fake.serve(
+            SCOPE_KEYS,
+            Reply::bytes(
+                json!({"scope":"example", "keys":[{
+                    "fingerprint":key["fingerprint"], "public_key":key["public_key_hex"],
+                    "valid_from":"2026-01-01T00:00:00Z", "revocation":revocation
+                }]})
+                .to_string(),
+            ),
+        );
+    }
 }
+
+fn revocation_pin(store: &RegistryStore, kind: Kind) -> CatalogPin {
+    let vectors = vectors("record");
+    let suffix = if kind == Kind::Flow { "flow" } else { "skill" };
+    let package = &vectors["packages"][suffix];
+    let manifest = package["manifest_text"].as_str().unwrap().as_bytes();
+    let digest = crate::catalog_blob::BlobStore::new(store.store_folder())
+        .unwrap()
+        .publish(manifest)
+        .unwrap();
+    CatalogPin {
+        name: format!("@example/hello-{suffix}"),
+        version: "1.0.0".into(),
+        kind,
+        role: None,
+        manifest_sha256: digest,
+        archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
+        publisher_fingerprint: vectors["keys"]["trusted"]["fingerprint"]
+            .as_str()
+            .unwrap()
+            .into(),
+        root: true,
+        range: None,
+    }
+}
+
+fn generation(store: &RegistryStore, id: &str) -> CatalogGeneration {
+    store
+        .catalog_install_generations()
+        .unwrap()
+        .into_iter()
+        .map(|(generation, _)| generation)
+        .find(|generation| generation.generation_id == id)
+        .unwrap()
+}
+
+fn ready_generation(store: &RegistryStore, id: &str, consumers: &[&str]) -> CatalogGeneration {
+    let selection = store.catalog_install_selection().unwrap();
+    let detail = PreparedPlan {
+        packages: selection
+            .closure
+            .iter()
+            .map(|pin| PreparedPackage {
+                pin: pin.clone(),
+                trust: "trusted".into(),
+                capabilities: vec![],
+                has_scripts: false,
+                root_certified: false,
+            })
+            .collect(),
+        moves: Value::Null,
+        checks: vec![],
+        connect_ref: None,
+    };
+    store
+        .catalog_ready_install_generation(
+            id,
+            (
+                &selection.digest().unwrap(),
+                &selection.incarnation_digest(),
+                None,
+            ),
+            InstallGenerationGraph::default(),
+            &detail,
+            consumers
+                .iter()
+                .map(|name| (*name).into())
+                .collect::<BTreeSet<_>>(),
+            clock(),
+        )
+        .unwrap()
+}
+
 async fn completed_pass(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<CompletedPass>,
     number: u64,
@@ -131,6 +274,212 @@ impl Drop for Fixture {
         self.slot.lock().unwrap().take();
         std::fs::remove_dir_all(&self.root).unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_publisher_revocation_hourly_degrades_and_blocks_ready() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let pin = revocation_pin(&store, Kind::Skill);
+    replace_pins(&store, vec![pin.clone()], "hourly-revocation");
+    assert_eq!(ready_generation(&store, "active", &[]).state, "active");
+    assert_eq!(
+        ready_generation(&store, "ready", &["basal", "cingulate"]).state,
+        "ready"
+    );
+    let legacy = CatalogPin {
+        name: "@example/legacy-pack".into(),
+        manifest_sha256: "55".repeat(32),
+        archive_sha256: "66".repeat(32),
+        ..pin.clone()
+    };
+    store
+        .register(entorhinal_core::RegisterRequest {
+            project_id: Some("poll-project".into()),
+            name: "Poll project".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .with_principal("test")
+        .set_project_pack_for_test(json!({
+            "op":"project_pack.set", "project_id":"poll-project", "set_at_ms":1, "set_by":"test",
+            "pack":entorhinal_core::project_pack::PackIdentity::from_pin(&legacy),
+        }))
+        .unwrap();
+    f.serve_available(None, &[(&pin, COMPROMISE), (&legacy, COMPROMISE)]);
+    f.serve_available(Some(2), &[]);
+    let worker = f.worker();
+    let watches = worker.watches.clone();
+    let sql = worker.sql.clone();
+    let mut completions = f.health.catalog.completions();
+    let task = tokio::spawn(async move { worker.run_polls().await });
+    completed_pass(&mut completions, 1, Ok(())).await;
+    assert_eq!(generation(&store, "active").state, "active");
+    assert!(watches.catalog_generation() > 0);
+    let marker = watches.catalog_generation();
+    let held = store.catalog_statuses(REGISTRY).unwrap().remove(0);
+
+    // Both versions were published before the first reported cutoff.
+    f.serve_revocation(Some("2026-10-14T09:00:01Z"));
+    tokio::time::advance(Duration::from_millis(HOUR_MS)).await;
+    completed_pass(&mut completions, 2, Ok(())).await;
+    assert_eq!(generation(&store, "active").state, "active");
+    assert_eq!(watches.catalog_generation(), marker);
+
+    f.serve_revocation(Some(COMPROMISE));
+    tokio::time::advance(Duration::from_millis(HOUR_MS)).await;
+    completed_pass(&mut completions, 3, Ok(())).await;
+    let degraded = generation(&store, "active");
+    assert_eq!(degraded.state, "degraded");
+    assert_eq!(
+        degraded.error.unwrap(),
+        json!({
+            "code":"pinned_revoked", "name":pin.name, "version":pin.version, "reason":REVOCATION_REASON
+        })
+    );
+    assert_eq!(degraded.pinned_status[0]["name"], pin.name);
+    assert_eq!(degraded.pinned_status[0]["state"], "revoked");
+    assert_eq!(generation(&store, "ready").state, "ready");
+    assert!(matches!(
+        store.catalog_ack_install_generation("ready", "basal", clock()),
+        Err(entorhinal_core::catalog::CatalogWriteError::Refused(
+            "activation_blocked"
+        ))
+    ));
+    assert!(watches.catalog_generation() > marker);
+    assert_eq!(
+        store.project_pack("poll-project").unwrap()["status"],
+        json!({"state":"revoked","blocked":true})
+    );
+    assert_eq!(
+        store.catalog_served_statuses().unwrap()[&(legacy.name, legacy.version)]["blocked"],
+        true
+    );
+    let unchanged = store.catalog_statuses(REGISTRY).unwrap().remove(0);
+    assert_eq!(
+        (unchanged.canonical, unchanged.signature),
+        (held.canonical, held.signature)
+    );
+    task.abort();
+    task.await.unwrap_err();
+    sql.wait().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_publisher_revocation_fast_lane_survives_available_status_and_restart() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let pin = revocation_pin(&store, Kind::Flow);
+    replace_pins(&store, vec![pin.clone()], "fast-revocation");
+    assert_eq!(ready_generation(&store, "flow", &[]).state, "active");
+    f.serve_available(None, &[(&pin, COMPROMISE)]);
+    let worker = f.worker();
+    let sql = worker.sql.clone();
+    let mut completions = f.health.catalog.completions();
+    let task = tokio::spawn(worker.run());
+    completed_pass(&mut completions, 1, Ok(())).await;
+    assert_eq!(generation(&store, "flow").state, "active");
+
+    f.serve_revocation(Some(BEFORE_COMPROMISE));
+    tokio::time::advance(Duration::from_millis(FAST_MS)).await;
+    completed_pass(&mut completions, 2, Ok(())).await;
+    assert_eq!(generation(&store, "flow").state, "degraded");
+
+    f.serve_revocation(None);
+    f.serve_available(Some(1), &[(&pin, COMPROMISE)]);
+    tokio::time::advance(Duration::from_millis(FAST_MS)).await;
+    completed_pass(&mut completions, 3, Ok(())).await;
+    assert_eq!(store.catalog_statuses(REGISTRY).unwrap()[0].sequence, 2);
+    assert_eq!(generation(&store, "flow").state, "degraded");
+
+    f.fake.serve(
+        SCOPE_KEYS,
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    f.serve_available(Some(2), &[(&pin, COMPROMISE)]);
+    tokio::time::advance(Duration::from_millis(FAST_MS)).await;
+    let failure = completed_pass(&mut completions, 4, Err("registry_http_error")).await;
+    assert_eq!(failure["catalogConsecutiveFailures"], 1);
+    assert_eq!(store.catalog_statuses(REGISTRY).unwrap()[0].sequence, 3);
+
+    task.abort();
+    task.await.unwrap_err();
+    sql.wait().await;
+    drop(store);
+    f.slot.lock().unwrap().take();
+    let store = RegistryStore::open(&f.descriptor).unwrap();
+    assert_eq!(generation(&store, "flow").state, "degraded");
+    assert_eq!(
+        store.catalog_served_statuses().unwrap()[&(pin.name, pin.version)]["blocked"],
+        true
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_publisher_revocation_without_status_lifts_on_earlier_attestation() {
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let pin = revocation_pin(&store, Kind::Skill);
+    replace_pins(&store, vec![pin.clone()], "provisional-revocation");
+    assert_eq!(ready_generation(&store, "provisional", &[]).state, "active");
+    f.serve_revocation(Some(COMPROMISE));
+    let worker = f.worker();
+    let sql = worker.sql.clone();
+    let mut completions = f.health.catalog.completions();
+    let task = tokio::spawn(worker.run());
+    completed_pass(&mut completions, 1, Ok(())).await;
+    assert!(store.catalog_statuses(REGISTRY).unwrap().is_empty());
+    assert_eq!(generation(&store, "provisional").state, "degraded");
+    assert!(generation(&store, "provisional").pinned_status[0]["published_at"].is_null());
+
+    f.serve_available(Some(1), &[(&pin, BEFORE_COMPROMISE)]);
+    tokio::time::advance(Duration::from_millis(HOUR_MS)).await;
+    completed_pass(&mut completions, 2, Ok(())).await;
+    let active = generation(&store, "provisional");
+    assert_eq!(active.state, "active");
+    assert!(active.error.is_none());
+    assert!(active.pinned_status.is_empty());
+    task.abort();
+    task.await.unwrap_err();
+    sql.wait().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_poll_publisher_revocation_sql_is_off_runtime_and_bounded() {
+    use crate::catalog_sql::tests::{finish, poll, responsive, started, tracked, HeldSql};
+    let f = Fixture::new().await;
+    let store = f.slot.lock().unwrap().as_ref().unwrap().clone();
+    let pin = revocation_pin(&store, Kind::Skill);
+    replace_pins(&store, vec![pin], "revocation-sql");
+    assert_eq!(ready_generation(&store, "sql", &[]).state, "active");
+    f.serve_revocation(Some(COMPROMISE));
+    let worker = f.worker();
+    let mut trust = finish(crate::catalog_sql::run(
+        worker.scope_trust_job(store.clone(), "@example".into()),
+    ))
+    .await
+    .unwrap();
+    trust.sql = worker.sql.clone();
+    let mut handler = ProjectsHandler::with_runtime("revocation-sql".into(), clock);
+    handler.store = f.slot.clone();
+    let held = HeldSql::new(store.clone()).await;
+    let (refresh, entered) = tracked(trust.poll_scope_revocations());
+    tokio::pin!(refresh);
+    started(refresh.as_mut(), &entered).await;
+    assert!(poll(refresh.as_mut()).is_pending());
+    responsive(&handler).await;
+    tokio::time::advance(crate::catalog_trust::REVOCATION_SQL_TIMEOUT + Duration::from_millis(1))
+        .await;
+    assert!(
+        matches!(poll(refresh.as_mut()), std::task::Poll::Ready(Err(error)) if error.code() == "catalog_timeout")
+    );
+    held.finish().await;
+    finish(worker.sql.wait()).await;
+    assert_eq!(generation(&store, "sql").state, "degraded");
 }
 
 #[tokio::test(start_paused = true)]

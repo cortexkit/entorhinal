@@ -1,6 +1,9 @@
 //! Machine-local registry confirmation clocks. Signed status timestamps describe
 //! registry events, not when this machine last checked for a revocation.
-use crate::{catalog::store_error, catalog_agent::CatalogPin, RegistryError, RegistryStore};
+use crate::{
+    catalog::store_error, catalog_agent::CatalogPin, project_pack::PackIdentity, RegistryError,
+    RegistryStore,
+};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 pub(crate) const V20_CATALOG_FRESHNESS: &str = r#"
@@ -12,9 +15,10 @@ CREATE TABLE catalog_fast_lane(name TEXT NOT NULL, version TEXT NOT NULL,
 pub const STALE_AFTER_MS: i64 = 900_000;
 
 // Poll both the requested selection and the one whose bytes are still in use.
-pub(crate) const PROTECTED: &str = "WITH protected(name,version,kind,manifest_sha256) AS (
- SELECT name,pin->>'version',pin->>'kind',pin->>'manifest_sha256' FROM catalog_install_lock
- UNION SELECT p.value->>'name',p.value->>'version',p.value->>'kind',p.value->>'manifest_sha256'
+pub(crate) const PROTECTED: &str = "WITH protected(name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint) AS (
+ SELECT name,pin->>'version',pin->>'kind',pin->>'manifest_sha256',pin->>'archive_sha256',pin->>'publisher_fingerprint' FROM catalog_install_lock
+ UNION SELECT p.value->>'name',p.value->>'version',p.value->>'kind',p.value->>'manifest_sha256',
+              p.value->>'archive_sha256',p.value->>'publisher_fingerprint'
  FROM catalog_generation g,json_each(g.closure) p WHERE g.target='install' AND g.state IN ('active','degraded')
 )";
 
@@ -77,17 +81,28 @@ impl RegistryStore {
     ) -> Result<std::collections::BTreeMap<(String, String), serde_json::Value>, RegistryError>
     {
         self.read(|conn| {
-            let pins = conn.prepare(&format!("{PROTECTED} SELECT DISTINCT p.name,p.version,p.kind,s.canonical FROM protected p LEFT JOIN catalog_status s USING(name,version) ORDER BY p.name,p.version"))?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let pins = conn.prepare(&format!("{PROTECTED}
+                SELECT name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint FROM protected
+                UNION SELECT name,legacy_version,'memory-profile',legacy_manifest_sha256,
+                             legacy_archive_sha256,legacy_publisher_fingerprint FROM project_pack
+                      WHERE legacy_version IS NOT NULL"))?.query_map([], |r| Ok((
+                PackIdentity { name:r.get(0)?,version:r.get(1)?,manifest_sha256:r.get(3)?,
+                               archive_sha256:r.get(4)?,publisher_fingerprint:r.get(5)? },
+                r.get::<_,String>(2)?,
+            )))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let mut statuses = std::collections::BTreeMap::new();
-            for (name,version,kind,text) in pins {
-                let mut served = if let Some(text) = text {
-                    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e|rusqlite::Error::FromSqlConversionFailure(3,rusqlite::types::Type::Text,Box::new(e)))?;
+            for (pack,kind) in pins {
+                let mut served = if let Some(value) = crate::catalog_trust::effective_status(conn, &pack)? {
                     serde_json::json!({"state":value["state"],"blocked":crate::catalog_agent::status_blocks(&value)})
                 } else { serde_json::Value::Null };
                 if kind == "flow" && !served.is_null() {
-                    if let Some(since) = stale_since(conn,&name,&version)? { served["stale_since_ms"] = serde_json::json!(since); }
+                    if let Some(since) = stale_since(conn,&pack.name,&pack.version)? { served["stale_since_ms"] = serde_json::json!(since); }
                 }
-                statuses.insert((name,version),served);
+                let key = (pack.name,pack.version);
+                // If two installed identities share a version, do not hide a block.
+                if served["blocked"] == true || !statuses.get(&key).is_some_and(|s: &serde_json::Value| s["blocked"] == true) {
+                    statuses.insert(key,served);
+                }
             }
             Ok(statuses)
         })

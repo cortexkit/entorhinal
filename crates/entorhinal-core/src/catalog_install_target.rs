@@ -36,14 +36,26 @@ pub(crate) fn protected_pins(conn: &Connection) -> rusqlite::Result<Vec<CatalogP
 pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     for id in active_install_ids(tx)? {
         let generation = read_generation(tx, &id)?;
-        if let Some(status) = blocked_status(tx, &generation.closure)? {
+        if let Some(status) = generation
+            .pinned_status
+            .iter()
+            .find(|s| crate::catalog_agent::status_blocks(s))
+        {
             let code = if status["state"] == "tombstoned" {
                 "pinned_tombstoned"
             } else {
                 "pinned_revoked"
             };
             let error = json!({"code":code,"name":status["name"],"version":status["version"],"reason":status["reason"]}).to_string();
-            tx.execute("UPDATE catalog_generation SET state='degraded',error=?1 WHERE generation_id=?2 AND (state!='degraded' OR error IS NOT ?1)", params![error, id])?;
+            let provisional = code == "pinned_revoked" && status["published_at"].is_null();
+            tx.execute("UPDATE catalog_generation SET state='degraded',error=?1,
+                        provisional_key_revocation=?3 AND (state='active' OR provisional_key_revocation)
+                        WHERE generation_id=?2 AND (state!='degraded' OR error IS NOT ?1
+                            OR (provisional_key_revocation AND NOT ?3))", params![error, id, provisional])?;
+        } else {
+            // Only undo degradation caused by a revocation with no attested publication time.
+            tx.execute("UPDATE catalog_generation SET state='active',error=NULL,provisional_key_revocation=0
+                        WHERE generation_id=?1 AND provisional_key_revocation", [&id])?;
         }
     }
     Ok(())
@@ -1011,15 +1023,15 @@ fn finish_install_activation(
     generation: CatalogGeneration,
     now: i64,
 ) -> Result<CatalogGeneration, CatalogWriteError> {
-    let remaining: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_install_ack WHERE generation_id=?1 AND acknowledged=0)", [&generation.generation_id], |r| r.get(0)).map_err(store_error)?;
-    if remaining {
-        return Ok(generation);
-    }
     if blocked_status(tx, &generation.closure)
         .map_err(store_error)?
         .is_some()
     {
         return Err(CatalogWriteError::Refused("activation_blocked"));
+    }
+    let remaining: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_install_ack WHERE generation_id=?1 AND acknowledged=0)", [&generation.generation_id], |r| r.get(0)).map_err(store_error)?;
+    if remaining {
+        return Ok(generation);
     }
     let active = step_generation(tx, &generation, None, "active", None, now)?;
     approval::finish_activated_proof(tx, &active.generation_id).map_err(store_error)?;

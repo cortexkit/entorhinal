@@ -23,6 +23,7 @@ fn fast_delay(failures: u64) -> Duration {
 }
 const ERRORS: &[&str] = &[
     "catalog_poll_failed",
+    "catalog_timeout",
     "store_unavailable",
     "storage_error",
     "store_error",
@@ -608,6 +609,9 @@ impl Worker {
     }
 }
 async fn poll(trust: &mut CatalogTrust) -> Result<(), &'static str> {
+    let revocations = trust.poll_scope_revocations().await.map_err(|e| e.code());
+    // Either read may fail independently. A failed key-list read must not stop
+    // the feed from updating signed statuses and freshness confirmations.
     let applied = trust.apply_scope_feed().await.map_err(|e| e.code())?;
     if let Some(e) = applied.refusal {
         return Err(e.code);
@@ -615,7 +619,7 @@ async fn poll(trust: &mut CatalogTrust) -> Result<(), &'static str> {
     for (_, result) in applied.results {
         result.map_err(|e| e.code)?;
     }
-    Ok(())
+    revocations
 }
 impl ProjectsHandler {
     #[cfg(test)]

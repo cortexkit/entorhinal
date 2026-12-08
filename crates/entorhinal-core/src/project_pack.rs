@@ -573,15 +573,19 @@ fn trust_state(conn: &Connection, pack: &PackIdentity) -> Result<TrustState, Reg
         .into_iter()
         .find(|r| r.url == url)
         .ok_or_else(|| domain("registry_unknown", url.as_str()))?;
-    let status: String = conn
+    let status: Option<String> = conn
         .query_row(
             "SELECT canonical FROM catalog_status WHERE name=?1 AND version=?2 AND registry_url=?3",
             params![pack.name, pack.version, url],
             |r| r.get(0),
         )
-        .optional()?
-        .ok_or_else(|| domain("status_unknown", "verified package status is missing"))?;
-    let value: Value = serde_json::from_str(&status).map_err(decode_error)?;
+        .optional()?;
+    let value = crate::catalog_trust::with_publisher_revocation(
+        conn,
+        pack,
+        status.as_deref().map(|text| (text, true)),
+    )?
+    .ok_or_else(|| domain("status_unknown", "verified package status is missing"))?;
     if crate::catalog_agent::status_blocks(&value) {
         let code = if value["state"] == "tombstoned" {
             "version_tombstoned"
@@ -604,7 +608,11 @@ fn trust_state(conn: &Connection, pack: &PackIdentity) -> Result<TrustState, Reg
             "verified pack no longer matches held status",
         ));
     }
-    Ok(TrustState { registry, status })
+    Ok(TrustState {
+        registry,
+        status: status
+            .ok_or_else(|| domain("status_unknown", "verified package status is missing"))?,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -771,7 +779,7 @@ fn reply(
 ) -> Result<Value, RegistryError> {
     Ok(match pack {
         Some(pack) => json!({"project_id":project,"state":"set","pack":pack,"local":local,
-            "status":crate::context::package_status(conn, &pack.name, &pack.version)?}),
+            "status":crate::context::package_status(conn, pack)?}),
         None => json!({"project_id":project,"state":"unset"}),
     })
 }

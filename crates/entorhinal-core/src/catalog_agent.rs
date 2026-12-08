@@ -839,15 +839,8 @@ pub(crate) fn status_blocks(value: &Value) -> bool {
 pub(crate) fn pin_statuses(conn: &Connection, pins: &[CatalogPin]) -> rusqlite::Result<Vec<Value>> {
     let mut statuses = Vec::new();
     for pin in pins {
-        let text: Option<String> = conn
-            .query_row(
-                "SELECT canonical FROM catalog_status WHERE name=?1 AND version=?2",
-                params![pin.name, pin.version],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(text) = text {
-            let mut value: Value = decode(text)?;
+        let identity = crate::project_pack::PackIdentity::from_pin(pin);
+        if let Some(mut value) = crate::catalog_trust::effective_status(conn, &identity)? {
             if pin.kind == Kind::Flow {
                 if let Some(since) =
                     crate::catalog_freshness::stale_since(conn, &pin.name, &pin.version)?

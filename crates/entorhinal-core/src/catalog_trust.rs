@@ -2,9 +2,20 @@
 //! transaction, so concurrent status or registry changes cannot be overwritten.
 use crate::catalog::{read_registries, registry_for_scope, CatalogRegistry, CatalogWriteError};
 use crate::sql_integer::{to_i64, unsigned};
-use crate::RegistryStore;
-use rusqlite::{params, OptionalExtension};
+use crate::{project_pack::PackIdentity, RegistryStore};
+use entorhinal_catalog::{statements::Revocation, status::revoked_at};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use serde_json::{json, Value};
+
+pub(crate) const V52_PUBLISHER_REVOCATIONS: &str = r#"
+CREATE TABLE catalog_publisher_revocation (
+    scope TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    compromise_from TEXT NOT NULL, reason TEXT NOT NULL,
+    PRIMARY KEY (scope, fingerprint)
+);
+ALTER TABLE catalog_generation ADD COLUMN provisional_key_revocation INTEGER NOT NULL DEFAULT 0;
+"#;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CatalogStatus {
@@ -26,6 +37,8 @@ pub struct CatalogStatus {
 pub struct TrustWrite {
     pub keys: Option<Vec<crate::catalog::RegistryKey>>,
     pub statuses: Vec<CatalogStatus>,
+    /// Publisher fingerprints and revocations from the verified scope key list.
+    pub publisher_revocations: Vec<(String, Revocation)>,
     pub feed_seq: Option<u64>,
     pub feed_etag: Option<String>,
     /// Local receipt time, never the signed status change time.
@@ -70,6 +83,20 @@ impl RegistryStore {
                     }
                 }
                 write_statuses(tx, &write.statuses).map_err(sql)?;
+                let mut revocations_changed = false;
+                for (fingerprint, revocation) in write.publisher_revocations {
+                    // A missing entry or a later cutoff cannot rescind a held revocation.
+                    revocations_changed |= tx.execute(
+                        "INSERT INTO catalog_publisher_revocation VALUES(?1,?2,?3,?4)
+                         ON CONFLICT(scope,fingerprint) DO UPDATE
+                         SET compromise_from=excluded.compromise_from,reason=excluded.reason
+                         WHERE excluded.compromise_from < catalog_publisher_revocation.compromise_from",
+                        params![scope,fingerprint,revocation.compromise_from,revocation.reason],
+                    ).map_err(sql)? != 0;
+                }
+                if revocations_changed || !write.statuses.is_empty() {
+                    crate::catalog_install_target::apply_status_effects(tx).map_err(sql)?;
+                }
                 if let Some(now) = write.confirmed_at_ms {
                     for row in &write.statuses {
                         crate::catalog_freshness::confirm(tx, &row.name, &row.version, now).map_err(sql)?;
@@ -114,6 +141,9 @@ impl RegistryStore {
                         return Err(E::from(CatalogWriteError::Refused("status_invalid")));
                     }
                     write_statuses(tx, &statuses).map_err(sql)?;
+                    if !statuses.is_empty() {
+                        crate::catalog_install_target::apply_status_effects(tx).map_err(sql)?;
+                    }
                     Ok(value)
                 })();
                 result.map_err(|e| {
@@ -155,6 +185,73 @@ impl RegistryStore {
         })
     }
 }
+
+pub(crate) fn effective_status(
+    conn: &Connection,
+    pack: &PackIdentity,
+) -> rusqlite::Result<Option<Value>> {
+    let held: Option<(String, bool)> = conn
+        .query_row(
+            "SELECT canonical,registry_url IS NOT NULL FROM catalog_status WHERE name=?1 AND version=?2",
+            params![pack.name, pack.version],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    with_publisher_revocation(
+        conn,
+        pack,
+        held.as_ref()
+            .map(|(text, registry)| (text.as_str(), *registry)),
+    )
+}
+
+pub(crate) fn with_publisher_revocation(
+    conn: &Connection,
+    pack: &PackIdentity,
+    status: Option<(&str, bool)>,
+) -> rusqlite::Result<Option<Value>> {
+    let held: Option<Value> = status
+        .map(|(canonical, _)| serde_json::from_str(canonical))
+        .transpose()
+        .map_err(crate::shared_entry::decode_error)?;
+    if held
+        .as_ref()
+        .is_some_and(crate::catalog_agent::status_blocks)
+    {
+        return Ok(held);
+    }
+    let Some((scope, _)) = pack.name.split_once('/') else {
+        return Ok(held);
+    };
+    let revocation: Option<(String, String)> = conn
+        .query_row(
+            "SELECT compromise_from,reason FROM catalog_publisher_revocation
+             WHERE scope=?1 AND fingerprint=?2",
+            params![scope, pack.publisher_fingerprint],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((compromise_from, reason)) = revocation {
+        // A starter bundle or a status for a different archive or publisher
+        // cannot attest when the registry published this pin.
+        let published_at = held
+            .as_ref()
+            .filter(|_| status.is_some_and(|(_, registry_attested)| registry_attested))
+            .filter(|s| {
+                s["archive_sha256"] == pack.archive_sha256
+                    && s["publisher_key"] == pack.publisher_fingerprint
+            })
+            .and_then(|s| s["published_at"].as_str());
+        if revoked_at(published_at, &compromise_from) {
+            return Ok(Some(json!({
+                "name": pack.name, "version": pack.version, "state": "revoked",
+                "reason": reason, "compromise_from": compromise_from, "published_at": published_at
+            })));
+        }
+    }
+    Ok(held)
+}
+
 fn read_statuses(
     conn: &rusqlite::Connection,
     url: Option<&str>,
@@ -183,9 +280,6 @@ fn write_statuses(
                 params![row.name, row.version, proof],
             )?;
         }
-    }
-    if !statuses.is_empty() {
-        crate::catalog_install_target::apply_status_effects(tx)?;
     }
     Ok(())
 }

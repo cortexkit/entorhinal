@@ -917,6 +917,7 @@ mod tests {
                     "project_pack_resolution",
                     "project_pack_certification",
                     "catalog_status",
+                    "catalog_publisher_revocation",
                     // When this machine last confirmed a version's status, and
                     // which pinned flows it polls every ten minutes.
                     "catalog_status_confirmation",

@@ -11,6 +11,9 @@ use entorhinal_core::catalog_trust::{CatalogStatus, TrustWrite};
 use entorhinal_core::RegistryStore;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::Duration;
+
+pub(super) const REVOCATION_SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Public key of the offline CortexKit root that certifies publishing keys
 /// (Ed25519, key_id d4c16842f73cac77). Its private half exists only sealed in
@@ -453,6 +456,46 @@ impl CatalogTrust {
                 .await?,
         )?;
         scope_keys(&reply, scope_path(&self.scope)?, root).map_err(Into::into)
+    }
+
+    pub(super) async fn poll_scope_revocations(&self) -> Result<(), NetworkError> {
+        let publisher_revocations: Vec<_> = self
+            .scope_keys(self.cortexkit_root.as_deref())
+            .await?
+            .into_iter()
+            .filter_map(|key| {
+                Some((
+                    entorhinal_catalog::key_fingerprint(&key.public_key)?,
+                    key.revocation?,
+                ))
+            })
+            .collect();
+        if publisher_revocations.is_empty() {
+            return Ok(());
+        }
+        let store = self.store()?;
+        let scope = self.scope.clone();
+        let expected = self.registry.clone();
+        tokio::time::timeout(
+            REVOCATION_SQL_TIMEOUT,
+            sql(&self.sql, move || {
+                store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, _, _| {
+                    identity(&expected, current)?;
+                    Ok((
+                        (),
+                        TrustWrite {
+                            publisher_revocations,
+                            ..Default::default()
+                        },
+                    ))
+                })
+            }),
+        )
+        .await
+        .map_err(|_| {
+            CatalogError::new("catalog_timeout", "publisher revocation write timed out")
+        })??;
+        Ok(())
     }
     pub async fn verify_version(
         &mut self,
