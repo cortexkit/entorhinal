@@ -2407,12 +2407,8 @@ type Replay = fn(&Transaction<'_>, Value) -> rusqlite::Result<()>;
 
 fn typed_replay(op: &str) -> Option<Replay> {
     Some(match op {
-        "catalog.pin" => super::catalog_agent::replay_pin,
-        super::catalog_install_target::SET_OP => super::catalog_install_target::replay,
-        super::catalog_use::ENTRY_OP => super::catalog_use::apply_entry,
-        super::project_pack::SET_OP => super::project_pack::replay,
         crate::user_profile::SET_OP => super::user_profile::replay_user,
-        _ => return None,
+        _ => return crate::catalog_replay::for_op(op),
     })
 }
 

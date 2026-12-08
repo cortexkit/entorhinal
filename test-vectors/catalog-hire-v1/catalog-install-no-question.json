@@ -1,0 +1,3 @@
+[
+  {"case":"no_question","outcome":"response","reply_bytes":"{\"generation\":7,\"package\":\"@cortexkit/hire-persona\",\"state\":\"installed\",\"version\":\"1.0.0\"}","request_bytes":"{\"arguments\":{\"package\":\"@cortexkit/hire-persona\"},\"name\":\"catalog_install\"}"}
+]

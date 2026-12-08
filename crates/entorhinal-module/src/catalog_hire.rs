@@ -2,24 +2,24 @@ use std::{sync::Arc, time::Duration};
 
 use entorhinal_core::{
     agent::{
-        consent::{Authorization, ConsentCommit, ConsentRequest, RequestIdentity},
+        consent::{ConsentRequest, ConsentWrite, RequestIdentity, RequestState},
         validate_project_id,
     },
     catalog_agent::{
         hire_args_digest, mint_connect_ref, review_expired, CatalogHireInstall, CatalogHireOffer,
-        CatalogHireSpec, CatalogPlan, CatalogReview, CatalogSpec, PreparedPlan,
+        CatalogHireSpec, CatalogReview, CatalogSpec, HireAlready, HirePersona, HIRE_INSTALL,
     },
-    catalog_grants::app_untrusted_package,
+    catalog_install_target::{InstallApprovalSource, InstallApprovalWrite, InstalledBy},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
 
 use crate::{
     agent_ops::ConfirmationGuard,
-    catalog_agent,
-    catalog_app_install::{install_summary, operator_request, APPROVE_REVIEW_WITH_PICKS},
+    catalog_app_install::{operator_request, APPROVE_REVIEW_WITH_PICKS},
+    catalog_install_target::{pin_conflict, Change, Proposal},
     catalog_sql, consent, encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey,
     WireRequest,
 };
@@ -34,6 +34,13 @@ struct Prepare {
     project_id: String,
     request_key: String,
     agent_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CheckedHire {
+    persona: HirePersona,
+    proposal: Option<Proposal>,
+    approval: Option<InstallApprovalWrite>,
 }
 
 fn lease_identity(request_key: &str, tool: &str) -> RequestIdentity {
@@ -96,7 +103,7 @@ impl ProjectsHandler {
             .consent_coordinator
             .try_lease(&identity)
             .ok_or_else(|| crate::tool_provider::writes::pending(None))?;
-        let range = match input.version {
+        let range = match &input.version {
             Some(version) => {
                 version
                     .parse::<entorhinal_catalog::semver::Version>()
@@ -126,10 +133,14 @@ impl ProjectsHandler {
                         "request key has different arguments",
                     ));
                 }
+                if let Some(reply) = row.outcome {
+                    return Ok((row.identity.agent_id, Some(reply)));
+                }
                 let id = row.elicitation_id.as_deref().ok_or_else(review_expired)?;
                 let review = store.catalog_review(id)?.ok_or_else(review_expired)?;
                 review.check_expiry(clock())?;
-                return Ok((row.identity.agent_id, Some(review)));
+                let reply = review_reply(&row.identity.agent_id, &review);
+                return Ok((row.identity.agent_id, Some(reply)));
             }
             let agent = match requested_id {
                 Some(id) => {
@@ -148,8 +159,8 @@ impl ProjectsHandler {
             Ok((agent, None))
         })
         .await?;
-        if let Some(review) = replay {
-            return encode_result(review_reply(&agent_id, &review));
+        if let Some(reply) = replay {
+            return encode_result(reply);
         }
         let spec = CatalogHireSpec {
             request_key: input.request_key,
@@ -167,13 +178,50 @@ impl ProjectsHandler {
             args_digest,
             clock(),
         );
-        let detail = Box::pin(self.prepare_hire_closure(
-            &agent_id,
-            &spec.package,
-            deadline,
-            &mint_connect_ref()?,
-        ))
-        .await?;
+        let package = spec.package.package.clone();
+        let change = Change::single(
+            spec.request_key.clone(),
+            package.clone(),
+            input.version.clone(),
+        )?;
+        let work = self.install_work();
+        let pin = work
+            .db_until(deadline, "installed hire persona", {
+                let package = package.clone();
+                move |store| {
+                    Ok(store
+                        .catalog_install_selection()?
+                        .closure
+                        .into_iter()
+                        .find(|pin| pin.name == package))
+                }
+            })
+            .await?;
+        if let Some(pin) = pin {
+            if let Some(version) = input.version.filter(|version| *version != pin.version) {
+                return Err(pin_conflict(
+                    &package,
+                    &pin.version,
+                    format!("={version}"),
+                    "(root)".into(),
+                ));
+            }
+            let persona = HirePersona {
+                name: pin.name,
+                version: pin.version,
+            };
+            let reply = work
+                .db_until(deadline, "save installed hire offer", move |store| {
+                    Ok(store.catalog_offer_installed_hire(&request, &persona)?)
+                })
+                .await?;
+            return encode_result(reply);
+        }
+        let proposal =
+            Box::pin(self.prepare_hire_proposal(change, deadline, &mint_connect_ref()?)).await?;
+        let detail = proposal
+            .review_detail
+            .expect("hire checks come from its target add");
         let db = Arc::downgrade(&self.store);
         let review = catalog_sql::until(deadline, "hire review", move || {
             let store = consent::open_store(&db)?;
@@ -190,64 +238,42 @@ impl ProjectsHandler {
         encode_result(review_reply(&agent_id, &review))
     }
 
-    async fn prepare_hire_closure(
+    async fn prepare_hire_proposal(
         &self,
-        agent: &str,
-        spec: &CatalogSpec,
+        change: Change,
         deadline: Instant,
         connect_ref: &str,
-    ) -> Result<PreparedPlan, HandlerError> {
-        let slot = Arc::downgrade(&self.store);
-        let plan = CatalogPlan {
-            // Both prepares for this id must give consumers the same check identity.
-            plan_id: format!("hire-check:{agent}"),
-            agent_id: agent.into(),
-            operation: "install".into(),
-            spec: spec.clone(),
-            state: "pending".into(),
-            closure: None,
-            refusal: None,
-            base_pin_digest: String::new(),
-            created_at_ms: (self.clock)(),
-            ready_at_ms: None,
-        };
-        let prepared = timeout_at(
+    ) -> Result<Proposal, HandlerError> {
+        let work = self.install_work();
+        let proposal = timeout_at(
             deadline,
-            Box::pin(catalog_agent::prepare_hire(
-                &slot,
-                &plan,
-                self.catalog_agent.consumers.as_ref(),
-                &self.catalog_agent.sources,
-                self.catalog_agent.capabilities.as_ref(),
-                connect_ref,
-            )),
+            work.propose_with_kind(
+                change,
+                (self.clock)(),
+                Some(connect_ref),
+                deadline,
+                Some(entorhinal_catalog::Kind::Persona),
+            ),
         )
         .await
-        .map_err(|_| catalog_sql::expired("hire preparation"))?
-        .map_err(|mut error| {
-            let detail = error
-                .detail
-                .as_mut()
-                .filter(|_| error.code == "kind_not_allowed")
-                .and_then(|reply| reply.get_mut("detail"));
-            if let Some(detail) = detail {
-                error.detail = Some(detail.take());
+        .map_err(|_| catalog_sql::expired("hire preparation"))??;
+        if proposal.serializes_review() {
+            let _guard = timeout_at(deadline, self.install_review_commit.clone().lock_owned())
+                .await
+                .map_err(|_| catalog_sql::expired("prepare hire review"))?;
+            if work
+                .db_until(deadline, "pending computer install card", |store| {
+                    Ok(store.catalog_pending_install_card()?.is_some())
+                })
+                .await?
+            {
+                return Err(HandlerError::new(
+                    "install_review_pending",
+                    "another install review is waiting for activation",
+                ));
             }
-            error
-        })?;
-        catalog_sql::until(deadline, "hire publisher trust", move || {
-            let grants = consent::open_store(&slot)?.publisher_grants()?;
-            if let Some(package) = app_untrusted_package(&prepared.packages, &grants, &plan.agent_id, &plan.spec.package) {
-                let scope = entorhinal_catalog::names::map_name(&package.pin.name)
-                    .expect("prepared package name is canonical").scope;
-                return Err(HandlerError {
-                    code: "publisher_not_trusted".into(),
-                    message: "trust this publisher for the Alfonso before installing".into(),
-                    detail: Some(json!({"publisher":{"scope":format!("@{scope}"),"fingerprint":package.pin.publisher_fingerprint}})),
-                });
-            }
-            Ok(prepared)
-        }).await
+        }
+        Ok(proposal)
     }
 
     pub(super) async fn create_with_catalog_hire(
@@ -258,22 +284,6 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_hire("agent.create", key)?;
         let fields = &request.params["install"];
-        let has_approval = fields.get("approval").is_some();
-        if fields.is_object() && has_approval == fields.get("ask_id").is_some() {
-            return Err(HandlerError::new(
-                "invalid_request",
-                "provide exactly one of install.ask_id or install.approval",
-            ));
-        }
-        let install: CatalogHireInstall =
-            serde_json::from_value(fields.clone()).map_err(|error| {
-                if has_approval {
-                    HandlerError::new("invalid_request", error.to_string())
-                } else {
-                    invalid_params(error)
-                }
-            })?;
-        install.ask_id()?;
         let request_key = checked_key(&request.params)?.to_owned();
         let identity = lease_identity(&request_key, "agent.create");
         identity.validate()?;
@@ -292,7 +302,48 @@ impl ProjectsHandler {
         .await?;
         let (receipt, write_start, guard) = match saved {
             Some(row) => (row, received, None),
+            None if fields.get("persona").is_some() => {
+                let already: HireAlready =
+                    serde_json::from_value(fields.clone()).map_err(invalid_params)?;
+                let agent = request.params["agent_id"].as_str().ok_or_else(|| {
+                    HandlerError::new(
+                        "invalid_request",
+                        "hire with an installed persona requires agent_id",
+                    )
+                })?;
+                let checked = CheckedHire {
+                    persona: already.persona,
+                    proposal: None,
+                    approval: None,
+                };
+                let row = operator_request(
+                    RequestIdentity {
+                        agent_id: agent.into(),
+                        tool: HIRE_INSTALL.into(),
+                        request_key: request_key.clone(),
+                    },
+                    digest,
+                    (self.clock)(),
+                );
+                let params = request.params.clone();
+                let clock = self.clock;
+                let row = self
+                    .install_work()
+                    .db_until(
+                        received + Duration::from_secs(60),
+                        "validate installed persona hire",
+                        move |store| {
+                            store.precheck_catalog_hire_create(params, clock())?;
+                            Ok(store.catalog_stage_fleet_hire(&row, &hire_write_plan(&checked))?)
+                        },
+                    )
+                    .await?;
+                (row, received, None)
+            }
             None => {
+                let install: CatalogHireInstall = serde_json::from_value(fields.clone())
+                    .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
+                install.ask_id()?;
                 Box::pin(self.check_hire_approval(
                     &request.params,
                     &request_key,
@@ -304,9 +355,38 @@ impl ProjectsHandler {
                 .await?
             }
         };
+        let deadline = write_start + Duration::from_secs(60);
+        let work = self.install_work();
+        let identity = receipt.identity.clone();
+        let write = work
+            .db_until(deadline, "load checked hire plan", move |store| {
+                Ok(store.consent_write_plan(&identity)?)
+            })
+            .await?
+            .ok_or_else(review_expired)?;
+        let checked: CheckedHire = serde_json::from_value(write.target).map_err(invalid_params)?;
+        let mut generation = receipt
+            .outcome
+            .as_ref()
+            .and_then(|saved| saved.pointer("/result/generation"))
+            .cloned();
+        if receipt.state != RequestState::Applied {
+            if let (Some(proposal), Some(approval)) = (checked.proposal, checked.approval) {
+                let change = Change::single(
+                    format!("{request_key}:install"),
+                    checked.persona.name.clone(),
+                    Some(checked.persona.version.clone()),
+                )?;
+                let bytes =
+                    Box::pin(self.commit_fleet_proposal(change, proposal, approval, deadline))
+                        .await?;
+                let body: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
+                generation = body.pointer("/result/generation").cloned();
+            }
+        }
 
-        // The ordinary create writer also resumes an uncertain hub create and
-        // its residence claim. The checked receipt makes the second write replayable.
+        // The target edit is committed before the identity write. The ordinary
+        // create writer checks the exact persona again at its own log position.
         let bytes = self.write_wait(request, key, write_start).await?;
         let mut envelope: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
         let agent = &receipt.identity.agent_id;
@@ -316,21 +396,14 @@ impl ProjectsHandler {
                 "request key belongs to a different create",
             ));
         }
-        let deadline = write_start + Duration::from_secs(60);
-        let outcome = match receipt.outcome {
-            Some(outcome) => outcome,
-            None => Box::pin(self.write_hire_install(receipt, install, deadline)).await?,
-        };
         drop(guard);
-        let generation = outcome["generation_id"]
-            .as_str()
-            .ok_or_else(|| HandlerError::new("invalid_reply", "missing install generation id"))?;
-        let agent = envelope["result"]["agent"]["agent_id"].as_str().unwrap();
-        Box::pin(self.prefetch_catalog(agent, generation, deadline)).await?;
         envelope["result"]["install"] = json!({
-            "state":"installed", "package":outcome["package"],
-            "version":outcome["version"], "generation":generation,
+            "state":"installed", "package":checked.persona.name,
+            "version":checked.persona.version,
         });
+        if let Some(generation) = generation {
+            envelope["result"]["install"]["generation"] = generation;
+        }
         serde_json::to_vec(&envelope).map_err(invalid_params)
     }
 
@@ -389,9 +462,21 @@ impl ProjectsHandler {
                 &new_ref
             }
         };
-        let detail =
-            Box::pin(self.prepare_hire_closure(agent, &offer.spec.package, deadline, connect_ref))
-                .await?;
+        let package = &offer.spec.package.package;
+        let version = offer
+            .spec
+            .package
+            .range
+            .strip_prefix('=')
+            .map(str::to_owned);
+        let change = Change::single(format!("{request_key}:install"), package.clone(), version)?;
+        let mut proposal =
+            Box::pin(self.prepare_hire_proposal(change, deadline, connect_ref)).await?;
+        let detail = proposal
+            .review_detail
+            .as_deref()
+            .expect("hire checks come from its target add")
+            .clone();
         let db = Arc::downgrade(&self.store);
         let review_id = install.review_id.clone();
         let review_digest = install.review_digest.clone();
@@ -416,19 +501,14 @@ impl ProjectsHandler {
             Ok((offer, detail))
         })
         .await?;
-        let (write_start, guard) = if offer.review.presence && install.ask_id()?.is_none() {
-            install.approval().check_selections(&detail)?;
-            let summary = install_summary(
-                create["name"]
-                    .as_str()
-                    .unwrap_or(&offer.request.identity.agent_id),
-                &offer.spec.package.package,
-                detail.packages.iter().map(|package| &package.pin),
-            );
+        let proof = install.approval();
+        proof.check_selections(&detail)?;
+        let ask = install.ask_id()?;
+        let (write_start, guard) = if offer.review.presence && ask.is_none() {
             let guard = Box::pin(self.confirm_catalog_install(
                 key,
                 received,
-                &summary,
+                &proposal.summary,
                 APPROVE_REVIEW_WITH_PICKS,
             ))
             .await?;
@@ -436,52 +516,70 @@ impl ProjectsHandler {
         } else {
             (received, None)
         };
-        let db = Arc::downgrade(&self.store);
-        let request_key = request_key.to_owned();
-        let install = install.clone();
-        let receipt = catalog_sql::until(
-            write_start + Duration::from_secs(60),
-            "hire approval",
-            move || {
-                let store = consent::open_store(&db)?;
-                Ok(store.catalog_stage_hire(
-                    &offer,
-                    &request_key,
-                    args_digest,
-                    &install,
-                    &detail,
-                    clock(),
-                )?)
+        let root = proposal
+            .selection
+            .pins
+            .iter_mut()
+            .find(|pin| pin.name == offer.spec.package.package)
+            .expect("hire proposal has the persona");
+        if let Some(ask) = ask {
+            root.installed_by = InstalledBy::AgentRequest;
+            root.card_id = Some(ask.into());
+        }
+        let persona = HirePersona {
+            name: root.name.clone(),
+            version: root.version.clone(),
+        };
+        let mut row = operator_request(
+            RequestIdentity {
+                agent_id: offer.request.identity.agent_id,
+                tool: HIRE_INSTALL.into(),
+                request_key: request_key.into(),
             },
+            args_digest,
+            clock(),
+        );
+        row.elicitation_id = Some(offer.review.id);
+        let source = if ask.is_some() {
+            InstallApprovalSource::HireAsk
+        } else if guard.is_some() {
+            InstallApprovalSource::ComputerPrompt
+        } else {
+            InstallApprovalSource::DesktopSkipped
+        };
+        let approval = InstallApprovalWrite {
+            source,
+            packages: proposal.third_party.clone(),
+            review: Some((row.clone(), proof)),
+            tool_request: None,
+        };
+        let checked = CheckedHire {
+            persona,
+            proposal: Some(proposal),
+            approval: Some(approval),
+        };
+        let create = create.clone();
+        let receipt = timeout_at(
+            write_start + Duration::from_secs(60),
+            self.install_work().db(move |store| {
+                store.precheck_catalog_hire_create(create, clock())?;
+                Ok(store.catalog_stage_fleet_hire(&row, &hire_write_plan(&checked))?)
+            }),
         )
-        .await?;
+        .await
+        .map_err(|_| catalog_sql::expired("checked hire"))??;
         Ok((receipt, write_start, guard))
     }
+}
 
-    async fn write_hire_install(
-        &self,
-        request: ConsentRequest,
-        install: CatalogHireInstall,
-        deadline: Instant,
-    ) -> Result<Value, HandlerError> {
-        let id = CatalogHireInstall::plan_id(&request.identity.request_key);
-        let lookup = id.clone();
-        let agent = request.identity.agent_id.clone();
-        let db = Arc::downgrade(&self.store);
-        let target = catalog_sql::until(deadline, "checked hire plan", move || {
-            Ok(consent::open_store(&db)?.catalog_hire_install_target(&lookup, &agent)?)
-        })
-        .await?;
-        let commit = ConsentCommit {
-            action: request.identity.tool.clone(),
-            request,
-            authorization: Authorization::Operator,
-            target: json!({"target":target, "hire":install}),
-            granted: None,
-            now_ms: (self.clock)(),
-        };
-        let bytes = Box::pin(self.catalog_install_write_wait(id, commit, deadline)).await?;
-        let mut envelope: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
-        Ok(envelope["result"].take())
+fn hire_write_plan(checked: &CheckedHire) -> ConsentWrite {
+    ConsentWrite {
+        tool: HIRE_INSTALL.into(),
+        arguments: Value::Null,
+        target: json!(checked),
+        grant_class: None,
+        scope_id: None,
+        folder_checkout: None,
+        card_policy: Default::default(),
     }
 }

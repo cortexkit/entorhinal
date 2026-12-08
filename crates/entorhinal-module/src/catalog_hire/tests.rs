@@ -1,6 +1,6 @@
 use super::*;
 use crate::catalog_hire::METHOD;
-use entorhinal_core::catalog_agent::CatalogHireInstall;
+use entorhinal_core::catalog_install_target::InstalledBy;
 
 #[path = "wire_refusals.rs"]
 mod wire_refusals;
@@ -19,6 +19,10 @@ fn expired_clock() -> i64 {
 }
 
 fn serve_persona(f: &Fixture, name: &str, certified: bool) {
+    serve_persona_version(f, name, "1.0.0", certified);
+}
+
+fn serve_persona_version(f: &Fixture, name: &str, version: &str, certified: bool) {
     let statements = vectors("statements");
     let records = vectors("record");
     let publisher = if certified {
@@ -29,7 +33,7 @@ fn serve_persona(f: &Fixture, name: &str, certified: bool) {
     let status_key = &statements["keys"]["registry_status"][0];
     let prompt = b"You are a catalog hire.\n";
     let manifest = json!({
-        "schema":"ck-package/v1", "name":name, "version":"1.0.0", "kind":"persona",
+        "schema":"ck-package/v1", "name":name, "version":version, "kind":"persona",
         "summary":"A persona for catalog hire tests", "license":"MIT",
         "source":"https://example.invalid/persona",
         "requires":{"capabilities":[],"packages":{}},
@@ -44,21 +48,25 @@ fn serve_persona(f: &Fixture, name: &str, certified: bool) {
     .unwrap();
     let mut record = records["valid"][0]["record"].clone();
     record["name"] = json!(name);
+    record["version"] = json!(version);
     record["public_key"] = publisher["public_key_hex"].clone();
     record["manifest_sha256"] = json!(sha256_hex(&manifest));
     record["archive_sha256"] = json!(sha256_hex(&bytes));
     record["archive_bytes"] = json!(bytes.len());
     let mut status = vectors("status")["records"][0]["record"].clone();
     status["name"] = json!(name);
+    status["version"] = json!(version);
     status["publisher_key"] = publisher["fingerprint"].clone();
     status["archive_sha256"] = record["archive_sha256"].clone();
     let signed_record = signed(record.clone(), publisher);
     let lookup = format!("/v1/packages/{}", &name[1..]);
     f.registry.serve(&lookup, Reply::bytes(json!({"name":name,"versions":[{
-        "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":signed(status,status_key)
+        "version":version,"record":record,"signature":signed_record["signature"],"status":signed(status,status_key)
     }]}).to_string()));
-    f.registry
-        .serve(&format!("{lookup}/1.0.0/ck.json"), Reply::bytes(manifest));
+    f.registry.serve(
+        &format!("{lookup}/{version}/ck.json"),
+        Reply::bytes(manifest),
+    );
     f.registry.serve(
         &format!(
             "/v1/archives/{}",
@@ -126,29 +134,30 @@ async fn catalog_hire_refused_install_creates_no_alfonso() {
 }
 
 #[tokio::test]
-async fn catalog_hire_resumes_after_pin_write_failure() {
+async fn catalog_hire_resumes_after_agent_write_failure() {
     let mut f = fixture().await;
     let review = offered(&f, request(PERSONA, "prepare-retry", None)).await;
     let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
-    db.execute_batch("CREATE TRIGGER fail_hire_pins BEFORE INSERT ON catalog_pin BEGIN SELECT RAISE(ABORT,'test pin write failure'); END").unwrap();
+    db.execute_batch("CREATE TRIGGER fail_hire_create BEFORE INSERT ON agent BEGIN SELECT RAISE(ABORT,'test agent write failure'); END").unwrap();
     let input = create(&review, "create-retry");
-    let generation = format!("generation:{}", CatalogHireInstall::plan_id("create-retry"));
     assert_eq!(
         error_code(hire(&f, "agent.create", input.clone()).await),
         "storage_error"
     );
     let store = f.store();
-    let created = store.agent_row(AGENT).unwrap().unwrap();
-    assert_eq!(created.request_key.as_deref(), Some("create-retry"));
+    assert!(store.agent_row(AGENT).unwrap().is_none());
     assert!(store.catalog_pins(AGENT).unwrap().is_empty());
-    assert!(store.catalog_generation(&generation, AGENT).is_err());
+    let selection = store.catalog_install_selection().unwrap();
+    assert_eq!(selection.pins[0].name, PERSONA);
+    assert_eq!(selection.pins[0].installed_by, InstalledBy::AgentRequest);
+    assert_eq!(selection.pins[0].card_id.as_deref(), Some("hire-ask-123"));
+    let generation = store.generation().unwrap();
     assert_eq!(
         review_status(&f, "prefrontal", &review["review_id"]).await["state"],
-        "pending"
+        "approved"
     );
-    db.execute_batch("DROP TRIGGER fail_hire_pins").unwrap();
+    db.execute_batch("DROP TRIGGER fail_hire_create").unwrap();
     f.tools.handler.clock = expired_clock;
-    f.consumers.consumer.ready.store(false, Ordering::SeqCst);
     let mut changed_request = input.clone();
     changed_request["install"]["ask_id"] = json!("other-ask");
     assert_eq!(
@@ -158,19 +167,18 @@ async fn catalog_hire_resumes_after_pin_write_failure() {
     let installed = result(hire(&f, "agent.create", input.clone()).await);
     assert_eq!(installed["install"]["state"], "installed");
     assert_eq!(installed["install"]["generation"], generation);
-    assert_eq!(store.agent_row(AGENT).unwrap().unwrap(), created);
-    let saved = store.catalog_generation(&generation, AGENT).unwrap();
-    assert_ne!(saved.state, "ready");
-    assert!(saved.error.is_some());
-    assert_eq!(saved.installed_by.as_deref(), Some("hire"));
-    assert_eq!(saved.card_id.as_deref(), Some("hire-ask-123"));
-    assert_eq!(store.catalog_pins(AGENT).unwrap()[0].name, PERSONA);
-    f.consumers.consumer.ready.store(true, Ordering::SeqCst);
-    assert_eq!(result(hire(&f, "agent.create", input).await), installed);
     assert_eq!(
-        store.catalog_generation(&generation, AGENT).unwrap().state,
-        "ready"
+        store
+            .agent_row(AGENT)
+            .unwrap()
+            .unwrap()
+            .request_key
+            .as_deref(),
+        Some("create-retry")
     );
+    assert_eq!(store.catalog_install_selection().unwrap(), selection);
+    assert_eq!(store.generation().unwrap(), generation + 1);
+    assert_eq!(result(hire(&f, "agent.create", input).await), installed);
     let calls = f.consumers.consumer.calls.lock().unwrap();
     assert_eq!(
         calls
@@ -179,13 +187,131 @@ async fn catalog_hire_resumes_after_pin_write_failure() {
             .count(),
         2
     );
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|(method, _)| method == "catalog_consumer.prefetch")
-            .count(),
-        2
+}
+
+#[tokio::test]
+async fn catalog_hire_retry_refuses_if_the_committed_persona_was_removed_or_updated() {
+    let mut records = Vec::new();
+    let mut reviews = Vec::new();
+    for (update, expected) in [(false, "package_not_installed"), (true, "pin_conflict")] {
+        let mut f = fixture().await;
+        f.tools.handler.operator_confirmer = Arc::new(AppConfirmation::default());
+        let review = offered(&f, request(PERSONA, "prepare-resume-refusal", None)).await;
+        let input = create(&review, "create-resume-refusal");
+        let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_agent BEFORE INSERT ON agent BEGIN SELECT RAISE(ABORT,'test agent write failure'); END").unwrap();
+        assert_eq!(
+            error_code(hire(&f, "agent.create", input.clone()).await),
+            "storage_error"
+        );
+        assert_eq!(
+            f.store().catalog_install_selection().unwrap().pins[0].name,
+            PERSONA
+        );
+        db.execute_batch("DROP TRIGGER fail_agent").unwrap();
+        let mut edit = if update {
+            serve_persona_version(&f, PERSONA, "2.0.0", true);
+            json!({"request_key":"change-persona","update":{"name":PERSONA,"version":"2.0.0"}})
+        } else {
+            json!({"request_key":"remove-persona","remove":[PERSONA]})
+        };
+        let target = crate::catalog_install_target::SET;
+        let reply = result(f.op(Principal::Direct, target, edit.clone()).await);
+        if update {
+            edit["approve"] = json!({"review_digest":reply["review_digest"]});
+            result(f.op(Principal::Direct, target, edit).await);
+        }
+        let before = f.store().generation().unwrap();
+        let refusal = record(
+            expected,
+            "agent.create",
+            &input,
+            hire(&f, "agent.create", input.clone()).await,
+            &mut records,
+        );
+        assert_eq!(refusal["code"], expected, "{refusal}");
+        assert_eq!(f.store().generation().unwrap(), before);
+        assert!(f.store().agent_row(AGENT).unwrap().is_none());
+        reviews.push(review);
+    }
+    normalize_review_ids(&mut records, &reviews);
+    published_file("catalog-hire-v1", "retry-refusals.json", records);
+}
+
+#[tokio::test]
+async fn catalog_install_tool_no_question_places_certified_persona_without_card() {
+    let f = fixture().await;
+    crate::agent_requests::apply_for_test(
+        &f.tools.handler,
+        json!({"agent_requests":"no_question"}),
+    )
+    .await;
+    let args = json!({"package":PERSONA});
+    let reply = crate::tool_provider::tests::response_body(
+        f.tools.call("catalog_install", args.clone()).await,
     );
+    assert_eq!(
+        tool_result(HandlerOutcome::Response(reply.clone()))["state"],
+        "installed"
+    );
+    assert_eq!(f.cingulate.card_count(), 0);
+    let selection = f.store().catalog_install_selection().unwrap();
+    assert_eq!(selection.pins[0].installed_by, InstalledBy::AgentRequest);
+    assert!(selection.pins[0].card_id.is_none());
+    assert!(f
+        .store()
+        .catalog_pins(&f.tools.agents[0])
+        .unwrap()
+        .is_empty());
+    published_file(
+        "catalog-hire-v1",
+        "catalog-install-no-question.json",
+        vec![format!(
+            "  {}",
+            json!({
+                "case":"no_question","request_bytes":json!({"name":"catalog_install","arguments":args}).to_string(),
+                "outcome":"response","reply_bytes":String::from_utf8(reply).unwrap(),
+            })
+        )],
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_target_reviews_admit_skill_flow_and_persona_roots() {
+    let skill = Fixture::new().await;
+    let flow = Fixture::flow().await;
+    let persona = fixture().await;
+    let mut records = Vec::new();
+    let mut ids = Vec::new();
+    for (f, name, kind) in [
+        (&skill, NAME, "skill"),
+        (&flow, FLOW_NAME, "flow"),
+        (&persona, PERSONA, "persona"),
+    ] {
+        *f.consumers.consumer.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Computer install review","card_facts":{"computer_install":true}});
+        let op = crate::catalog_install_target::SET;
+        let input =
+            json!({"request_key":format!("review-{kind}"),"add":[{"name":name,"version":"1.0.0"}]});
+        let body = record(
+            kind,
+            op,
+            &input,
+            f.op(Principal::Direct, op, input.clone()).await,
+            &mut records,
+        );
+        let reply = body["result"].clone();
+        assert_eq!(reply["state"], "review", "{kind}: {body}");
+        assert_eq!(reply["subject"]["kind"], kind);
+        assert!(f
+            .store()
+            .catalog_install_selection()
+            .unwrap()
+            .closure
+            .is_empty());
+        ids.push(reply);
+    }
+    normalize_review_ids(&mut records, &ids);
+    published_file("catalog-hire-v1", "new-root-reviews.json", records);
 }
 
 fn app_create(review: &Value, key: &str) -> Value {
@@ -196,16 +322,15 @@ fn app_create(review: &Value, key: &str) -> Value {
     input
 }
 
-fn assert_app_provenance(f: &Fixture, install: &Value, review: &Value) {
-    let saved = f
-        .store()
-        .catalog_generation(
-            install["generation"].as_str().unwrap(),
-            review["agent_id"].as_str().unwrap(),
-        )
+fn assert_app_provenance(f: &Fixture, install: &Value) {
+    let selection = f.store().catalog_install_selection().unwrap();
+    let saved = selection
+        .pins
+        .iter()
+        .find(|pin| pin.name == install["package"])
         .unwrap();
-    assert_eq!(saved.installed_by.as_deref(), Some("person"));
-    assert_eq!(saved.card_id.as_deref(), review["review_id"].as_str());
+    assert_eq!(saved.installed_by, InstalledBy::Person);
+    assert!(saved.card_id.is_none());
 }
 
 #[tokio::test]
@@ -300,24 +425,17 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
     )["result"]
         .clone();
     assert_eq!(installed["install"]["state"], "installed");
-    assert_app_provenance(&f, &installed["install"], &review);
+    assert_app_provenance(&f, &installed["install"]);
     assert_eq!(result(hire(&f, "agent.create", input).await), installed);
-    assert_eq!(
-        confirm
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(op, summary, _)| (op.clone(), summary.clone()))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                Some(APPROVE_REVIEW_WITH_PICKS.into()),
-                format!("Install {PERSONA} for Catalog hire"),
-            );
-            2
-        ],
-    );
+    assert_eq!(confirm.calls.lock().unwrap().len(), 2);
+    assert!(confirm
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(op, summary, _)| {
+            op.as_deref() == Some(APPROVE_REVIEW_WITH_PICKS) && summary.contains(PERSONA)
+        }));
 
     let mut f = fixture().await;
     let confirm = Arc::new(AppConfirmation::default());
@@ -344,7 +462,7 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
         installed["result"]["install"]["state"], "installed",
         "{installed}"
     );
-    assert_app_provenance(&f, &installed["result"]["install"], &no_picks);
+    assert_app_provenance(&f, &installed["result"]["install"]);
     assert!(confirm.calls.lock().unwrap().is_empty());
 
     normalize_review_ids(&mut records, &[review, no_picks]);
@@ -422,7 +540,7 @@ async fn catalog_hire_records_match_published_files() {
         .unwrap()
         .iter()
         .filter(|(method, _)| method == "catalog_consumer.check")
-        .all(|(_, params)| params["agent_id"] == AGENT));
+        .all(|(_, params)| params.get("agent_id").is_none()));
     let status = json!({"card_id":fresh["review_id"]});
     let approved = record(
         "card_status",
@@ -448,7 +566,36 @@ async fn catalog_hire_records_match_published_files() {
         "agent_id_taken"
     );
 
-    let other = offered(&f, request(PERSONA, "hire-other", Some(OTHER))).await;
+    let already_request = request(PERSONA, "hire-already", Some(OTHER));
+    let already = record(
+        "already",
+        METHOD,
+        &already_request,
+        hire(&f, METHOD, already_request.clone()).await,
+        &mut records,
+    )["result"]
+        .clone();
+    assert_eq!(
+        already,
+        json!({"already":true,"agent_id":OTHER,"persona":{"name":PERSONA,"version":"1.0.0"}})
+    );
+    let mut already_create = create(&fresh, "hire-already-create");
+    already_create["name"] = json!("Second hire");
+    already_create["agent_id"] = already["agent_id"].clone();
+    already_create["install"] = json!({"persona":already["persona"]});
+    let result = record(
+        "create_already",
+        "agent.create",
+        &already_create,
+        hire(&f, "agent.create", already_create.clone()).await,
+        &mut records,
+    );
+    assert_eq!(result["result"]["agent"]["agent_id"], OTHER);
+
+    let mut f = fixture().await;
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        card_picks_case("check_answer_with_picks")["reply"].clone();
+    let other = offered(&f, request(OUTSIDE, "hire-other", Some(OTHER))).await;
     let mut attempt = create(&other, "hire-other-create");
     attempt["name"] = json!("Another catalog hire");
     *f.consumers.consumer.check_reply.lock().unwrap() =
@@ -475,18 +622,7 @@ async fn catalog_hire_records_match_published_files() {
     assert_eq!(wrong_kind["code"], "kind_not_allowed");
     assert_eq!(
         wrong_kind["detail"],
-        json!({"field":"spec.package","name":NAME,"kind":"skill"})
-    );
-    let outside = request(OUTSIDE, "hire-outside", Some(OTHER));
-    assert_eq!(
-        record(
-            "publisher_not_trusted",
-            METHOD,
-            &outside,
-            hire(&f, METHOD, outside.clone()).await,
-            &mut records
-        )["code"],
-        "publisher_not_trusted"
+        json!({"name":NAME,"expected_kind":"persona"})
     );
     f.tools.handler.clock = expired_clock;
     let mut expired = create(&changed["detail"], "hire-expired-create");

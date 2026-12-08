@@ -302,7 +302,7 @@ async fn catalog_install_target_ability_review_picks_and_activation() {
 }
 
 #[tokio::test]
-async fn catalog_install_target_ability_is_refused_for_an_alfonso() {
+async fn catalog_install_target_ability_tool_checks_target_picks_instead_of_agent_kind_slots() {
     let mut f = Fixture::new().await;
     let confirm = configure_ability(&mut f, "macos");
     let app = f.op(Principal::Direct, crate::catalog_app_install::APP_INSTALL, json!({
@@ -310,9 +310,19 @@ async fn catalog_install_target_ability_is_refused_for_an_alfonso() {
     })).await;
     assert_eq!(error_code(app), "kind_not_allowed");
     let agent = f.install_package(ABILITY).await;
-    assert_eq!(error_code(agent), "kind_not_allowed");
+    assert_eq!(error_code(agent), "consent_picks_unsupported");
     assert!(confirm.0.lock().unwrap().is_empty());
-    assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
+    let calls = f.consumers.consumer.calls.lock().unwrap();
+    assert!(calls
+        .iter()
+        .any(|(method, params)| method == "catalog_consumer.check"
+            && params.get("agent_id").is_none()));
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .closure
+        .is_empty());
 }
 
 #[tokio::test]

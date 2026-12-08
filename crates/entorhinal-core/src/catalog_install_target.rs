@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const SET_OP: &str = "catalog.install_target_set";
 pub const INSTALL_SET: &str = "catalog.install_set";
+pub const CUTOVER: &str = "catalog.cutover";
 pub const LEGACY_INCARNATION: &str = "legacy";
 
 fn active_install_ids(conn: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -82,6 +83,26 @@ INSERT INTO catalog_install_pin SELECT * FROM catalog_install_pin_v46;
 DROP TABLE catalog_install_pin_v46;
 "#;
 
+pub(crate) const V50_CATALOG_CUTOVER_ROWS: &str = r#"
+ALTER TABLE catalog_install_pin RENAME TO catalog_install_pin_v49;
+CREATE TABLE catalog_install_pin(
+ name TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('role','plugin','ability','skill','flow','persona','memory-profile')),
+ role TEXT, manifest_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL, publisher_fingerprint TEXT NOT NULL,
+ installed_by TEXT NOT NULL CHECK(installed_by IN ('person','agent_request','default')), card_id TEXT, set_at_ms INTEGER NOT NULL);
+INSERT INTO catalog_install_pin SELECT * FROM catalog_install_pin_v49;
+DROP TABLE catalog_install_pin_v49;
+ALTER TABLE project_pack RENAME TO project_pack_v49;
+CREATE TABLE project_pack(
+ project_id TEXT NOT NULL PRIMARY KEY REFERENCES project(project_id) ON DELETE CASCADE,
+ name TEXT, version TEXT, manifest_sha256 TEXT, archive_sha256 TEXT, publisher_fingerprint TEXT,
+ set_at_ms INTEGER NOT NULL, set_by TEXT NOT NULL,
+ CHECK((version IS NULL AND manifest_sha256 IS NULL AND archive_sha256 IS NULL AND publisher_fingerprint IS NULL)
+    OR (name IS NOT NULL AND version IS NOT NULL AND manifest_sha256 IS NOT NULL AND archive_sha256 IS NOT NULL AND publisher_fingerprint IS NOT NULL)));
+INSERT INTO project_pack SELECT * FROM project_pack_v49;
+DROP TABLE project_pack_v49;
+"#;
+
 pub(crate) const V41_CATALOG_INSTALL_TARGET: &str = r#"
 CREATE TABLE catalog_install_pin(
  name TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('role','plugin')),
@@ -137,6 +158,7 @@ CREATE TRIGGER catalog_install_generation_delete AFTER DELETE ON catalog_generat
 pub enum InstalledBy {
     Person,
     AgentRequest,
+    Default,
 }
 
 impl InstalledBy {
@@ -144,6 +166,7 @@ impl InstalledBy {
         match self {
             Self::Person => "person",
             Self::AgentRequest => "agent_request",
+            Self::Default => "default",
         }
     }
 }
@@ -227,9 +250,9 @@ pub(crate) struct InstallPinSet {
     pub op: String,
     pub selection: InstallSelection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    edit: Option<InstallEdit>,
+    pub(crate) edit: Option<InstallEdit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    base_pin_digest: Option<String>,
+    pub(crate) base_pin_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,16 +358,24 @@ fn invalid(message: &str) -> rusqlite::Error {
     )))
 }
 
-pub fn is_root_kind(kind: Kind) -> bool {
-    root_kind_name(kind).is_some()
+pub fn is_root_kind(kind: Kind, role: Option<MemoryRole>) -> bool {
+    kind != Kind::MemoryProfile || role == Some(MemoryRole::Project)
 }
 
-fn root_kind_name(kind: Kind) -> Option<&'static str> {
+pub fn requires_cutover(pin: &InstallPin) -> bool {
+    !matches!(pin.kind, Kind::Role | Kind::Plugin | Kind::Ability)
+        || pin.installed_by == InstalledBy::Default
+}
+
+fn root_kind_name(kind: Kind) -> &'static str {
     match kind {
-        Kind::Role => Some("role"),
-        Kind::Plugin => Some("plugin"),
-        Kind::Ability => Some("ability"),
-        _ => None,
+        Kind::Role => "role",
+        Kind::Plugin => "plugin",
+        Kind::Ability => "ability",
+        Kind::Persona => "persona",
+        Kind::Skill => "skill",
+        Kind::Flow => "flow",
+        Kind::MemoryProfile => "memory-profile",
     }
 }
 
@@ -398,9 +429,10 @@ impl InstallSelection {
             || self.closure.iter().filter(|p| p.root).count() != self.pins.len()
             || self.pins.is_empty() != self.closure.is_empty()
             || self.pins.iter().any(|p| {
-                !is_root_kind(p.kind)
+                !is_root_kind(p.kind, p.role)
                     || p.set_at_ms < 0
                     || p.card_id.as_ref().is_some_and(String::is_empty)
+                    || (p.installed_by == InstalledBy::Default && p.card_id.is_some())
             })
         {
             return Err(invalid("invalid computer install pin"));
@@ -452,8 +484,7 @@ impl InstallPinSet {
                 params![
                     p.name,
                     p.version,
-                    root_kind_name(p.kind)
-                        .ok_or_else(|| invalid("invalid computer install kind"))?,
+                    root_kind_name(p.kind),
                     p.role.map(MemoryRole::as_str),
                     p.manifest_sha256,
                     p.archive_sha256,
@@ -625,6 +656,16 @@ impl JournalWriter<'_> {
         check: Option<InstallEditCheck<'_>>,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.catalog_set_install_pins_approved(req, check, None, now)
+    }
+
+    pub fn catalog_set_install_pins_approved(
+        &self,
+        req: InstallPinRequest,
+        check: Option<InstallEditCheck<'_>>,
+        approval: Option<&InstallApprovalWrite>,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
         self.mutation_checked(
             SET_OP,
             Some(&req.request_key),
@@ -666,6 +707,10 @@ impl JournalWriter<'_> {
                 let pin_digest = req.selection.digest()?;
                 let value = json!({"pin_digest":pin_digest});
                 if old.pins == req.selection.pins && old.closure == req.selection.closure {
+                    if let Some(approval) = approval {
+                        let generation: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0) FROM registry_journal", [], |row| row.get(0))?;
+                        approval.apply(tx, &pin_digest, &json!({"result":{"pin_digest":pin_digest,"generation":generation,"noop":true}}), now)?;
+                    }
                     return Ok(crate::mutations::Action {
                         seq: None,
                         changed: false,
@@ -674,23 +719,7 @@ impl JournalWriter<'_> {
                     });
                 }
                 let mut selection = req.selection;
-                let op_id = match crate::mutations::pending::entry_id() {
-                    Some(id) => id,
-                    None => {
-                        let mut random = [0; 16];
-                        getrandom::getrandom(&mut random)
-                            .map_err(|_| invalid("could not mint local install operation id"))?;
-                        random.iter().map(|byte| format!("{byte:02x}")).collect()
-                    }
-                };
-                selection.incarnations = selection
-                    .closure
-                    .iter()
-                    .map(|pin| {
-                        let id = old.incarnations.get(&pin.name).unwrap_or(&op_id);
-                        (pin.name.clone(), id.clone())
-                    })
-                    .collect();
+                let op_id = stamp_install(&mut selection, &old)?;
                 let entry = InstallPinSet {
                     op: SET_OP.into(),
                     selection,
@@ -709,6 +738,9 @@ impl JournalWriter<'_> {
                     self.principal,
                 )?;
                 entry.apply(tx)?;
+                if let Some(approval) = approval {
+                    approval.apply(tx, &pin_digest, &json!({"result":{"pin_digest":pin_digest,"generation":seq,"noop":false}}), now)?;
+                }
                 Ok(crate::mutations::Action {
                     seq: Some(seq),
                     changed: true,
@@ -720,7 +752,31 @@ impl JournalWriter<'_> {
     }
 }
 
-fn stale_confirmation() -> RegistryError {
+pub(crate) fn stamp_install(
+    selection: &mut InstallSelection,
+    old: &InstallSelection,
+) -> rusqlite::Result<String> {
+    let op_id = match crate::mutations::pending::entry_id() {
+        Some(id) => id,
+        None => {
+            let mut random = [0; 16];
+            getrandom::getrandom(&mut random)
+                .map_err(|_| invalid("could not mint local install operation id"))?;
+            random.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+    };
+    selection.incarnations = selection
+        .closure
+        .iter()
+        .map(|pin| {
+            let id = old.incarnations.get(&pin.name).unwrap_or(&op_id);
+            (pin.name.clone(), id.clone())
+        })
+        .collect();
+    Ok(op_id)
+}
+
+pub(crate) fn stale_confirmation() -> RegistryError {
     RegistryError::Domain {
         code: "operator_approval_stale".into(),
         message: "computer install proposal changed before confirmation".into(),

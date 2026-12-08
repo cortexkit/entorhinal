@@ -28,6 +28,8 @@ use tokio::time::{timeout_at, Instant};
 pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 const BUDGET: Duration = Duration::from_secs(60);
+mod propose_tool;
+pub(super) mod remove;
 mod replan;
 mod update;
 pub(super) use replan::HubInstall;
@@ -48,6 +50,13 @@ pub(super) struct Change {
 }
 
 impl Change {
+    pub(super) fn single(
+        request_key: String,
+        name: String,
+        version: Option<String>,
+    ) -> Result<Self, HandlerError> {
+        Self::decode(json!({"request_key":request_key,"add":[{"name":name,"version":version}]}))
+    }
     fn summary(
         &self,
         before: &InstallSelection,
@@ -274,6 +283,17 @@ impl Work {
         .await
     }
 
+    pub(super) async fn db_until<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        operation: &'static str,
+        work: impl FnOnce(RegistryStore) -> Result<T, HandlerError> + Send + 'static,
+    ) -> Result<T, HandlerError> {
+        timeout_at(deadline, self.db(work))
+            .await
+            .map_err(|_| catalog_sql::expired(operation))?
+    }
+
     async fn candidates(
         &self,
         mut queue: VecDeque<String>,
@@ -356,7 +376,7 @@ fn package_pin(candidate: &VerifiedPackage, root: bool) -> Result<CatalogPin, Ha
 fn kind_refusal(name: &str, field: &str) -> HandlerError {
     HandlerError {
         code: "kind_not_allowed".into(),
-        message: "only roles, plugins, and abilities can be direct computer installs".into(),
+        message: "base and agent memory profiles can only be installed as dependencies".into(),
         detail: Some(json!({"field":field,"name":name})),
     }
 }
@@ -406,11 +426,6 @@ fn resolve(
     let mut registry = BTreeMap::<_, Vec<_>>::new();
     for ((name, version), (package, _)) in candidates {
         let manifest = &package.manifest;
-        if roots.contains_key(name)
-            && !entorhinal_core::catalog_install_target::is_root_kind(manifest.kind)
-        {
-            return Err(kind_refusal(name, "add"));
-        }
         let state = match statuses
             .iter()
             .find(|r| r["name"] == *name && r["version"] == *version)
@@ -445,10 +460,9 @@ fn resolve(
             )
         },
     );
-    let resolution = resolver::resolve_roots(&registry, roots, &subjects, &held, caps)
+    let picks = resolve_install_roots(registry, roots, &subjects, &held, caps)
         .map_err(|error| held_conflict(error, held_versions))?;
-    resolution
-        .picks
+    picks
         .iter()
         .map(|(name, version)| {
             let package = &candidates[&(name.clone(), version.clone())].0;
@@ -465,12 +479,76 @@ fn resolve(
                     detail: Some(json!({"field":"body.ability.platforms","platform":platform})),
                 });
             }
-            package_pin(package, roots.contains_key(name))
+            let pin = package_pin(package, roots.contains_key(name))?;
+            if pin.root
+                && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind, pin.role)
+            {
+                return Err(kind_refusal(name, "add"));
+            }
+            Ok(pin)
         })
         .collect()
 }
 
-fn pin_conflict(
+fn resolve_install_roots(
+    mut registry: BTreeMap<String, Vec<resolver::RegistryVersion>>,
+    roots: &BTreeMap<String, String>,
+    subjects: &[String],
+    held: &BTreeMap<String, String>,
+    caps: &[String],
+) -> Result<BTreeMap<String, String>, resolver::ResolveError> {
+    // Resolve the packages together without treating the fleet as a single
+    // agent. Individual persona references still have their role checked.
+    const SET: &str = "\0catalog-install";
+    let ranges = resolver::synthetic_root_ranges(&registry, roots, subjects, held)?;
+    registry.insert(
+        SET.into(),
+        vec![resolver::RegistryVersion {
+            version: "0.0.0".into(),
+            kind: Kind::Skill,
+            role: None,
+            status: State::Available,
+            requires: entorhinal_catalog::record::Requires {
+                capabilities: vec![],
+                packages: ranges,
+            },
+            refs: vec![],
+        }],
+    );
+    let mut resolution = resolver::resolve(
+        &registry,
+        &resolver::Root {
+            package: SET.into(),
+            range: "*".into(),
+        },
+        caps,
+        None,
+    )
+    .map_err(|mut error| {
+        let source = format!("{SET}@0.0.0");
+        match &mut error {
+            resolver::ResolveError::RangeConflict { ranges, .. }
+            | resolver::ResolveError::NoMatchingVersion { ranges, .. } => {
+                for constraint in ranges {
+                    if constraint.requested_by == source {
+                        constraint.requested_by = "(root)".into();
+                    }
+                }
+            }
+            resolver::ResolveError::RangeInvalid { requested_by, .. }
+                if *requested_by == source =>
+            {
+                *requested_by = "(root)".into();
+            }
+            _ => {}
+        }
+        error
+    })?;
+    resolution.picks.remove(SET);
+    Ok(resolution.picks)
+}
+
+pub(super) fn pin_conflict(
     package: &str,
     pinned_version: &str,
     range: String,
@@ -551,9 +629,11 @@ pub(super) struct Proposal {
     pub stamp: String,
     pub summary: String,
     pub now: i64,
-    review_detail: Option<Box<PreparedPlan>>,
+    pub(super) review_detail: Option<Box<PreparedPlan>>,
     pub(super) update_review: Option<Value>,
     pub(super) third_party: Vec<CatalogPin>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    added: Vec<PreparedPackage>,
 }
 
 impl Proposal {
@@ -575,6 +655,17 @@ impl Proposal {
         membership: entorhinal_core::catalog_use::Membership<'_>,
         now: i64,
     ) -> Result<Vec<u8>, entorhinal_core::RegistryError> {
+        self.apply_approved(writer, change, membership, None, now)
+    }
+
+    pub(super) fn apply_approved(
+        &self,
+        writer: &entorhinal_core::JournalWriter<'_>,
+        change: Change,
+        membership: entorhinal_core::catalog_use::Membership<'_>,
+        approval: Option<&InstallApprovalWrite>,
+        now: i64,
+    ) -> Result<Vec<u8>, entorhinal_core::RegistryError> {
         let digest = change
             .digest()
             .map_err(|error| entorhinal_core::RegistryError::Domain {
@@ -583,7 +674,7 @@ impl Proposal {
                 detail: error.detail,
             })?;
         let edit = change.edit();
-        writer.catalog_set_install_pins_checked(
+        writer.catalog_set_install_pins_approved(
             entorhinal_core::catalog_install_target::InstallPinRequest {
                 request_digest: digest,
                 request_key: change.request_key,
@@ -597,6 +688,7 @@ impl Proposal {
                 membership,
                 used_by_digest: self.used_by_digest(),
             }),
+            approval,
             now,
         )
     }
@@ -667,6 +759,7 @@ impl ApprovedReview {
             source: InstallApprovalSource::ComputerPrompt,
             packages,
             review: Some((self.request.clone(), self.proof.clone())),
+            tool_request: None,
         }
     }
     pub(super) fn check_expiry(&self, now: i64) -> Result<(), HandlerError> {
@@ -729,6 +822,18 @@ impl Work {
         connect_ref: Option<&str>,
         deadline: Instant,
     ) -> Result<Proposal, HandlerError> {
+        self.propose_with_kind(change, now, connect_ref, deadline, None)
+            .await
+    }
+
+    pub(super) async fn propose_with_kind(
+        &self,
+        change: Change,
+        now: i64,
+        connect_ref: Option<&str>,
+        deadline: Instant,
+        required_kind: Option<Kind>,
+    ) -> Result<Proposal, HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
@@ -740,6 +845,20 @@ impl Work {
             selection,
             candidates,
         } = plan;
+        if let Some(kind) = required_kind {
+            let name = &change.add[0].name;
+            if !selection
+                .pins
+                .iter()
+                .any(|pin| pin.name == *name && pin.kind == kind)
+            {
+                return Err(HandlerError {
+                    code: "kind_not_allowed".into(),
+                    message: "a catalog hire requires a persona".into(),
+                    detail: Some(json!({"name":name,"expected_kind":kind})),
+                });
+            }
+        }
         self.refuse_leaving_uses(&old, &selection, deadline).await?;
         let (update_review, _) = self
             .review_update(&old, &selection, change.update.as_ref(), deadline)
@@ -832,6 +951,7 @@ impl Work {
             review_detail,
             update_review,
             third_party,
+            added,
         })
     }
 
@@ -842,9 +962,25 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<SelectionPlan, HandlerError> {
-        let mut held: BTreeMap<_, _> = old
-            .closure
-            .iter()
+        self.resolve_edit_holding(old, change, None, now, deadline)
+            .await
+    }
+
+    async fn resolve_edit_holding(
+        &self,
+        old: &InstallSelection,
+        change: &InstallEdit,
+        before_remove: Option<&InstallSelection>,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<SelectionPlan, HandlerError> {
+        let held_pins = before_remove
+            .into_iter()
+            .flat_map(|before| &before.closure)
+            .filter(|pin| !old.closure.iter().any(|current| current.name == pin.name))
+            .chain(&old.closure);
+        let mut held: BTreeMap<_, _> = held_pins
+            .clone()
             .map(|p| (p.name.clone(), p.version.clone()))
             .collect();
         let mut roots: BTreeMap<_, _> = old
@@ -855,7 +991,7 @@ impl Work {
         for remove in &change.remove {
             if old.closure.iter().any(|pin| {
                 pin.name == *remove
-                    && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind)
+                    && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind, pin.role)
             }) {
                 return Err(kind_refusal(remove, "remove"));
             }
@@ -894,7 +1030,7 @@ impl Work {
         let candidates = self
             .candidates(roots.keys().cloned().collect(), &versions, false)
             .await?;
-        for pin in &old.closure {
+        for pin in held_pins {
             if let Some((candidate, _)) = candidates.get(&(pin.name.clone(), pin.version.clone())) {
                 if package_pin(candidate, pin.root)? != *pin {
                     return Err(HandlerError::new(

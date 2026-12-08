@@ -156,9 +156,11 @@ pub(super) fn render_card(
         prompt = removal_summary(&context.caller_label, &drops);
     }
     if context.policy == CardPolicy::PublisherCheck {
-        prompt.push_str(
-            " This install includes packages from an outside publisher without a covering grant.",
-        );
+        if context.target_scope["fleet"] == true {
+            prompt.push_str(" Approve the disclosed outside publishers on this computer.");
+        } else {
+            prompt.push_str(" This install includes packages from an outside publisher without a covering grant.");
+        }
     }
     if row.identity.tool == "projects_register" && context.approves_folder {
         prompt.push_str(" The folder will be approved for agents on this computer.");

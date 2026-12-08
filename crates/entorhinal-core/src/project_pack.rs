@@ -36,6 +36,16 @@ pub struct PackIdentity {
 }
 
 impl PackIdentity {
+    fn from_pin(pin: &crate::catalog_agent::CatalogPin) -> Self {
+        Self {
+            name: pin.name.clone(),
+            version: pin.version.clone(),
+            manifest_sha256: pin.manifest_sha256.clone(),
+            archive_sha256: pin.archive_sha256.clone(),
+            publisher_fingerprint: pin.publisher_fingerprint.clone(),
+        }
+    }
+
     pub fn from_verified(package: &record::VerifiedPackage) -> Result<Self, RegistryError> {
         let record = &package.record;
         if !package.manifest.memory_profile().is_ok_and(|profile| {
@@ -176,6 +186,27 @@ pub(crate) fn validate_snapshot_row(
     row: &SharedRow,
     folder: Option<&Path>,
 ) -> rusqlite::Result<()> {
+    if row.get("version") == Some(&Value::Null) {
+        if ["manifest_sha256", "archive_sha256", "publisher_fingerprint"]
+            .into_iter()
+            .any(|field| row.get(field) != Some(&Value::Null))
+        {
+            return Err(invalid("name-only project pack has legacy digests"));
+        }
+        let name: Option<String> = serde_json::from_value(
+            row.get("name")
+                .cloned()
+                .ok_or_else(|| invalid("missing pack name"))?,
+        )
+        .map_err(decode_error)?;
+        validate_name(name.as_deref())?;
+        let entry: PackEntry = serde_json::from_value(json!({
+            "op":SET_OP,"project_id":row.get("project_id"),"pack":null,
+            "set_at_ms":row.get("set_at_ms"),"set_by":row.get("set_by"),
+        }))
+        .map_err(decode_error)?;
+        return entry.validate_fields();
+    }
     let value = json!({"op":SET_OP,"project_id":row.get("project_id"),"set_at_ms":row.get("set_at_ms"),"set_by":row.get("set_by"),"pack":{
         "name":row.get("name"),"version":row.get("version"),"manifest_sha256":row.get("manifest_sha256"),"archive_sha256":row.get("archive_sha256"),"publisher_fingerprint":row.get("publisher_fingerprint")
     }});
@@ -184,6 +215,38 @@ pub(crate) fn validate_snapshot_row(
         Some(folder) => entry.check_held_manifest(folder),
         None => entry.validate_fields(),
     }
+}
+
+fn validate_name(name: Option<&str>) -> rusqlite::Result<()> {
+    if name.is_some_and(|name| !names::map_name(name).is_ok_and(|mapped| mapped.canonical == name))
+    {
+        return Err(invalid("invalid project pack name"));
+    }
+    Ok(())
+}
+
+/// Apply a name-only pack row. Without `keep_unset`, a null reset removes the
+/// row so an automatic default can be assigned later.
+pub(crate) fn apply_name(
+    tx: &Transaction<'_>,
+    project: &str,
+    name: Option<&str>,
+    keep_unset: bool,
+    now: i64,
+    setter: &str,
+) -> rusqlite::Result<()> {
+    validate_name(name)?;
+    if name.is_none() && !keep_unset {
+        tx.execute("DELETE FROM project_pack WHERE project_id=?1", [project])?;
+    } else {
+        tx.execute(
+            "INSERT INTO project_pack(project_id,name,set_at_ms,set_by) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,version=NULL,manifest_sha256=NULL,
+                 archive_sha256=NULL,publisher_fingerprint=NULL,set_at_ms=excluded.set_at_ms,set_by=excluded.set_by",
+            params![project, name, now, setter],
+        )?;
+    }
+    Ok(())
 }
 
 pub(crate) fn identity_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<PackIdentity> {
@@ -201,11 +264,30 @@ pub(crate) fn read(conn: &Connection, project_id: &str) -> rusqlite::Result<Opti
 }
 
 fn held(conn: &Connection, project: &str) -> rusqlite::Result<Option<(PackIdentity, i64, String)>> {
-    conn.query_row(
+    let row = conn.query_row(
         "SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint,set_at_ms,set_by FROM project_pack WHERE project_id=?1",
         [project],
-        |r| Ok((identity_at(r)?, r.get(5)?, r.get(6)?)),
-    ).optional()
+        |r| {
+            let version: Option<String> = r.get(1)?;
+            let name: Option<String> = r.get(0)?;
+            Ok((version.map(|_| identity_at(r)).transpose()?, name, r.get(5)?, r.get(6)?))
+        },
+    ).optional()?;
+    let Some((legacy, name, at, by)) = row else {
+        return Ok(None);
+    };
+    let pack = if legacy.is_some() {
+        legacy
+    } else if let Some(name) = name {
+        crate::catalog_install_target::read(conn)?
+            .closure
+            .iter()
+            .find(|pin| pin.name == name)
+            .map(PackIdentity::from_pin)
+    } else {
+        None
+    };
+    Ok(pack.map(|pack| (pack, at, by)))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -600,8 +682,13 @@ impl RegistryStore {
 
     pub fn project_packs(&self) -> Result<Vec<PackIdentity>, RegistryError> {
         self.read(|conn| {
-            conn.prepare("SELECT DISTINCT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack")?
-                .query_map([], identity_at)?.collect()
+            let mut rows = conn.prepare("SELECT DISTINCT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack WHERE version IS NOT NULL")?
+                .query_map([], identity_at)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let names = conn.prepare("SELECT DISTINCT name FROM project_pack WHERE name IS NOT NULL AND version IS NULL")?
+                .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+            rows.extend(crate::catalog_install_target::read(conn)?.closure.iter()
+                .filter(|pin| names.contains(&pin.name)).map(PackIdentity::from_pin));
+            Ok(rows)
         })
     }
 

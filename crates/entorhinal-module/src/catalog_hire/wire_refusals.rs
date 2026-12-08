@@ -55,11 +55,10 @@ async fn catalog_hire_app_approval_requires_one_valid_source() {
     );
     *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
     let installed = result(hire(&f, "agent.create", input).await);
-    let saved = f
-        .store()
-        .catalog_generation(installed["install"]["generation"].as_str().unwrap(), AGENT)
-        .unwrap();
-    assert_eq!(saved.installed_by.as_deref(), Some("hire"));
+    let selection = f.store().catalog_install_selection().unwrap();
+    let saved = &selection.pins[0];
+    assert_eq!(installed["install"]["package"], saved.name);
+    assert_eq!(saved.installed_by, InstalledBy::AgentRequest);
     assert_eq!(saved.card_id.as_deref(), Some("nested-ask-id"));
     assert!(confirm.calls.lock().unwrap().is_empty());
 }
@@ -158,34 +157,20 @@ async fn catalog_hire_final_refusals_match_published_file() {
     refuse(&f, &mut records, "not_found", input).await;
 
     let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
-    // A public grant needs a live agent. Seed trust for the reserved id to
-    // exercise trust loss between the offer and the create with no live agent.
-    let fingerprint = vectors("record")["keys"]["trusted"]["fingerprint"]
-        .as_str()
+    // Outside publishers now use the computer's approval, not an agent grant.
+    let trusted = offered(&f, request(OUTSIDE, "prepare-outside", Some(OTHER))).await;
+    assert_eq!(trusted["presence"], true);
+    let mut outside = app_create(&trusted, "create-outside");
+    outside["install"]["selections"] =
+        card_picks_case("approve_answer")["request"]["selections"].clone();
+    *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
+    refuse(&f, &mut records, "operator_declined", outside).await;
+    assert!(f
+        .store()
+        .catalog_install_selection()
         .unwrap()
-        .to_owned();
-    db.execute(
-        "INSERT INTO catalog_publisher_grant VALUES ('test-grant',?1,'install',?2,'[]',1,NULL,NULL)",
-        rusqlite::params![fingerprint, OTHER],
-    )
-    .unwrap();
-    let trusted = offered(
-        &f,
-        request(OUTSIDE, "prepare-before-trust-loss", Some(OTHER)),
-    )
-    .await;
-    db.execute(
-        "UPDATE catalog_publisher_grant SET revoked_at_ms=100 WHERE id='test-grant'",
-        [],
-    )
-    .unwrap();
-    refuse(
-        &f,
-        &mut records,
-        "publisher_not_trusted",
-        app_create(&trusted, "create-after-trust-loss"),
-    )
-    .await;
+        .closure
+        .is_empty());
 
     db.execute("DELETE FROM project_workspace WHERE project_id='P'", [])
         .unwrap();

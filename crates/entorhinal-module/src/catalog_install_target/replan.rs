@@ -27,6 +27,9 @@ impl Confirmed {
         proposal: &Proposal,
         id: &str,
     ) -> Result<HubPreview, HandlerError> {
+        if let Some(approval) = &self.approval {
+            store.catalog_check_fleet_proposal_request(approval)?;
+        }
         let writer = store.with_principal(&self.principal);
         let preview = preview_local(store, id, None, None, self.approved.now, || {
             membership.with(true, |membership| {
@@ -132,6 +135,7 @@ impl Confirmed {
                 })
                 .await;
         }
+        let edit = change.edit();
         let mut latest = self
             .work
             .propose(change, approved.now, approved.connect_ref(), deadline)
@@ -148,6 +152,25 @@ impl Confirmed {
         {
             return Err(Proposal::stale());
         }
+        for root in &mut latest.selection.pins {
+            if !edit.add.iter().any(|a| a.name == root.name)
+                && !edit
+                    .update
+                    .as_ref()
+                    .is_some_and(|update| update.name == root.name)
+            {
+                continue;
+            }
+            if let Some(approved) = approved
+                .selection
+                .pins
+                .iter()
+                .find(|pin| pin.name == root.name)
+            {
+                root.installed_by = approved.installed_by;
+                root.card_id.clone_from(&approved.card_id);
+            }
+        }
         Ok(latest)
     }
 }
@@ -162,6 +185,122 @@ pub(crate) struct HubInstall<'a> {
 }
 
 impl ProjectsHandler {
+    pub(crate) async fn commit_fleet_proposal(
+        &self,
+        change: Change,
+        mut proposal: Proposal,
+        approval: InstallApprovalWrite,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let work = self.install_work();
+        let key = change.request_key.clone();
+        let digest = change.digest()?;
+        let (hub, reply, saved) = work
+            .db_until(deadline, "catalog install receipt", {
+                let key = key.clone();
+                let digest = digest.clone();
+                move |store| {
+                    let hub = store.hub_log_base()?.is_some();
+                    let reply = if hub {
+                        store.hub_local_reply(&key, &digest)?
+                    } else {
+                        store.catalog_cached_install_request(&key, &digest)?
+                    };
+                    Ok((
+                        hub,
+                        reply,
+                        if hub {
+                            store
+                                .hub_install_continuation(&key)?
+                                .filter(|saved| saved.install_replan.is_some())
+                        } else {
+                            None
+                        },
+                    ))
+                }
+            })
+            .await?;
+        if let Some(reply) = reply {
+            return Ok(reply);
+        }
+        self.health.hub.require_not_seeding()?;
+        if self
+            .health
+            .hub
+            .movement
+            .join_applying
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(HandlerError::new("hub_not_ready", "joining another hub"));
+        }
+        let _proof_guard = if proposal.serializes_review() {
+            let guard = timeout_at(deadline, self.install_review_commit.clone().lock_owned())
+                .await
+                .map_err(|_| crate::catalog_sql::expired("commit computer install review"))?;
+            if saved.is_none()
+                && work
+                    .db_until(deadline, "pending computer install card", |store| {
+                        Ok(store.catalog_pending_install_card()?.is_some())
+                    })
+                    .await?
+            {
+                return Err(HandlerError::new(
+                    "install_review_pending",
+                    "another install review is waiting for activation",
+                ));
+            }
+            Some(guard)
+        } else {
+            None
+        };
+        proposal.omit_connection_needs();
+        let now = (self.clock)();
+        let reply = if hub {
+            let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+                HandlerError::new("hub_not_ready", "hub identity writer is not installed")
+            })?;
+            Box::pin(self.hub_install_target(
+                log,
+                HubInstall {
+                    key: &key,
+                    digest: &digest,
+                    principal: "entorhinal",
+                    change,
+                    approval: Some((proposal, Some(Box::new(approval)))),
+                    saved,
+                },
+                deadline,
+            ))
+            .await?
+        } else {
+            let membership = work.membership(deadline).await;
+            let writer = timeout_at(deadline, self.writer.clone().lock_owned())
+                .await
+                .map_err(|_| crate::catalog_sql::expired("commit computer install"))?;
+            work.db_until(deadline, "write computer install", move |store| {
+                let _writer = writer;
+                if store.identity_log_status()?.state != "disabled" {
+                    return Err(HandlerError::new(
+                        "hub_not_ready",
+                        "install requires the installed hub log",
+                    ));
+                }
+                membership.with(false, |membership| {
+                    Ok(proposal.apply_approved(
+                        &store.with_principal("entorhinal"),
+                        change,
+                        membership,
+                        Some(&approval),
+                        now,
+                    )?)
+                })
+            })
+            .await?
+        };
+        self.commits.notify_waiters();
+        self.record_mutation(Ok(reply))
+    }
+
     pub(crate) async fn hub_install_target(
         &self,
         log: Arc<dyn SharedLog>,

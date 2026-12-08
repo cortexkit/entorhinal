@@ -6686,6 +6686,8 @@ mod memory_pack_v1_4;
 #[path = "project_pack_tests.rs"]
 pub(crate) mod project_pack_tests;
 
+#[path = "catalog_install_target/remove_tests.rs"]
+mod catalog_remove_tests;
 #[path = "project_pack_defaults_tests.rs"]
 mod project_pack_defaults_tests;
 

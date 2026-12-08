@@ -3,16 +3,59 @@ use super::{
     CatalogReview, CatalogReviewApproval, CatalogSpec, Kind, PreparedPlan, RegistryError,
     RegistryStore,
 };
-use crate::agent::consent::{self, ConsentRequest, RequestIdentity, RequestState};
+use crate::agent::consent::{self, ConsentRequest, ConsentWrite, RequestIdentity, RequestState};
 use crate::agent::{load_row, valid_agent_id, AgentMutationError};
 use crate::mutations::domain;
 use entorhinal_catalog::{jcs, sha256_hex};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub const HIRE_PREPARE: &str = "catalog.hire_prepare";
-pub(super) const HIRE_INSTALL: &str = "catalog.hire_install";
+pub const HIRE_INSTALL: &str = "catalog.hire_install";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct HirePersona {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HireAlready {
+    pub persona: HirePersona,
+}
+
+fn check_persona(conn: &Connection, persona: &HirePersona) -> Result<(), RegistryError> {
+    let selection = crate::catalog_install_target::read(conn)?;
+    let pin = selection
+        .closure
+        .iter()
+        .find(|pin| pin.name == persona.name)
+        .ok_or_else(|| RegistryError::Domain {
+            code: "package_not_installed".into(),
+            message: "the hire persona is not installed".into(),
+            detail: Some(json!({"packages":[persona.name]})),
+        })?;
+    if pin.version != persona.version {
+        return Err(RegistryError::Domain {
+            code: "pin_conflict".into(),
+            message: "catalog resolution refused".into(),
+            detail: Some(
+                json!({"code":"pin_conflict","package":pin.name,"pinned_version":pin.version,
+                "range":format!("={}",persona.version),"requested_by":"(root)"}),
+            ),
+        });
+    }
+    if pin.kind != Kind::Persona {
+        return Err(domain(
+            "kind_not_allowed",
+            "a catalog hire requires a persona",
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) const V44_CATALOG_HIRE: &str = r#"
 CREATE UNIQUE INDEX catalog_hire_request ON consent_request(tool, request_key)
@@ -190,6 +233,45 @@ fn request_by_key(
 }
 
 impl RegistryStore {
+    pub fn catalog_offer_installed_hire(
+        &self,
+        request: &ConsentRequest,
+        persona: &HirePersona,
+    ) -> Result<Value, RegistryError> {
+        Ok(self.consent_transaction(|tx| {
+            require_unused_id(tx.tx, &request.identity.agent_id)?;
+            check_persona(tx.tx, persona)?;
+            let reply =
+                json!({"already":true,"agent_id":request.identity.agent_id,"persona":persona});
+            tx.begin_request(request)?;
+            tx.finish_request(
+                &request.identity,
+                &request.args_digest,
+                RequestState::Applied,
+                &reply,
+            )?;
+            Ok(reply)
+        })?)
+    }
+
+    pub fn catalog_stage_fleet_hire(
+        &self,
+        receipt: &ConsentRequest,
+        write: &ConsentWrite,
+    ) -> Result<ConsentRequest, RegistryError> {
+        Ok(self.consent_transaction(|consent| {
+            require_unused_id(consent.tx, &receipt.identity.agent_id)?;
+            if write.target["proposal"].is_null() {
+                let persona: HirePersona = serde_json::from_value(write.target["persona"].clone())
+                    .map_err(crate::shared_entry::decode_error)?;
+                check_persona(consent.tx, &persona)?;
+            }
+            let stored = consent.begin_request(receipt)?;
+            consent.save_write_plan(&receipt.identity, write)?;
+            Ok(stored)
+        })?)
+    }
+
     pub fn catalog_hire_check_id(&self, agent: &str) -> Result<(), RegistryError> {
         self.read(|conn| Ok(require_unused_id(conn, agent)))??;
         Ok(())
@@ -379,8 +461,17 @@ pub(crate) fn checked_hire_create_id(
             "request key has different arguments",
         ));
     }
-    let agent = receipt.identity.agent_id;
+    let agent = receipt.identity.agent_id.clone();
     require_unused_id(conn, &agent)?;
+    if let Some(plan) = conn.query_row(
+        "SELECT plan_json FROM consent_write_plan WHERE agent_id=?1 AND tool=?2 AND request_key=?3",
+        params![agent,HIRE_INSTALL,key], |row| row.get::<_, String>(0),
+    ).optional()? {
+        let plan: ConsentWrite = serde_json::from_str(&plan).map_err(crate::shared_entry::decode_error)?;
+        let persona: HirePersona = serde_json::from_value(plan.target["persona"].clone()).map_err(crate::shared_entry::decode_error)?;
+        check_persona(conn, &persona)?;
+        return Ok(agent);
+    }
     let review_id = receipt.elicitation_id.ok_or_else(review::review_expired)?;
     let saved = review::read(conn, &review_id)?.ok_or_else(review::review_expired)?;
     saved.spec()?.check_expiry(now)?;
