@@ -911,6 +911,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_reopens_after_stopping_kind_default_reconciliation() {
+        let (dir, descriptor) = crate::tests::scratch_descriptor("default-sql-restart");
+        let handler = ProjectsHandler::with_runtime("default-sql-restart".into(), || 0);
+        *handler.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(Some((entered, gate)));
+        let mut defaults = handler.kind_default_work();
+        defaults.before_automatic_sql = Some(Arc::new(move || {
+            let (entered, gate) = gate.lock().unwrap().take().unwrap();
+            entered.send(()).unwrap();
+            let _ = gate.recv();
+        }));
+
+        handler.start_move_driver();
+        let move_sql = handler
+            .move_driver_task
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .sql
+            .clone();
+        // Hold the move SQL tracker open to pause shutdown after the hub drains
+        // and before catalog shutdown. The queued job doesn't own a store handle.
+        let queued_move = move_sql.tracked(|| ());
+        let mut restart = std::pin::pin!(async {
+            crate::tests::stop_store_tasks(&handler).await;
+            drop(handler.store.lock().unwrap().take());
+            RegistryStore::open(&descriptor)
+        });
+        tokio::select! {
+            _ = &mut restart => panic!("shutdown skipped the move SQL drain"),
+            _ = move_sql.waiting.notified() => {},
+        }
+
+        // Run only the catalog's automatic reconciliation, so unrelated poll
+        // jobs cannot mask a drain that missed the kind-default SQL job.
+        *handler.catalog_poll_task.lock().unwrap() = Some(tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            let _ = defaults.reconcile(deadline).await;
+        }));
+        tokio::time::timeout(Duration::from_secs(30), running)
+            .await
+            .expect("kind-default SQL did not take the store")
+            .unwrap();
+        queued_move();
+
+        let early_reopen = tokio::select! {
+            biased;
+            result = &mut restart => Some(result),
+            _ = handler.catalog_sql.waiting.notified() => None,
+        };
+        let catalog_waits_for_default = handler.catalog_sql.count.load(Ordering::Acquire) == 1;
+        release.send(()).unwrap();
+        let reopened = match early_reopen {
+            Some(result) => result,
+            None => restart.await,
+        };
+        handler.hub_sql.wait().await;
+        drop(reopened.expect("restart found the old kind-default job still holding the store"));
+        assert!(
+            catalog_waits_for_default,
+            "catalog stop missed its kind-default job"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn stop_move_driver_waits_for_blocking_sql_before_store_reopen() {
         let (dir, descriptor) = crate::tests::scratch_descriptor("move-driver-stop");
         let handler = ProjectsHandler::with_runtime("sql-drain".into(), || 0);

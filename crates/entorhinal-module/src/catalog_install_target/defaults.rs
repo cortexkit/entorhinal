@@ -25,6 +25,8 @@ pub(crate) struct DefaultWork {
     writer: Arc<tokio::sync::Mutex<()>>,
     health: Arc<crate::HealthGauges>,
     clock: fn() -> i64,
+    #[cfg(test)]
+    pub(crate) before_automatic_sql: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Work {
@@ -68,13 +70,22 @@ impl Work {
 
 impl ProjectsHandler {
     pub(crate) fn kind_default_work(&self) -> DefaultWork {
+        self.default_work(
+            HubSql::new(&self.store, self.catalog_sql.clone())
+                .with_refusal(self.health.store_refusal.clone()),
+        )
+    }
+
+    fn default_work(&self, sql: HubSql) -> DefaultWork {
         DefaultWork {
             work: self.install_work(),
-            sql: self.served_hub_sql(),
+            sql,
             log: self.hub_shared_log.clone(),
             writer: self.writer.clone(),
             health: self.health.clone(),
             clock: self.clock,
+            #[cfg(test)]
+            before_automatic_sql: None,
         }
     }
 
@@ -86,7 +97,7 @@ impl ProjectsHandler {
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit_store_method(SET_DEFAULT)?;
-        let worker = self.kind_default_work();
+        let worker = self.default_work(self.served_hub_sql());
         let body = timeout_at(
             deadline,
             worker.run(Some(request), expected, principal, deadline),
@@ -241,8 +252,14 @@ impl DefaultWork {
             req.request_key.clone()
         } else {
             let automatic_digest = digest.clone();
+            #[cfg(test)]
+            let before_automatic_sql = self.before_automatic_sql.clone();
             self.sql
                 .run(deadline, "saved kind default follow-up", move |store| {
+                    #[cfg(test)]
+                    if let Some(probe) = before_automatic_sql {
+                        probe();
+                    }
                     Ok(store
                         .open_hub_attempts("local:project_pack.default_set")?
                         .into_iter()

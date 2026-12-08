@@ -769,7 +769,7 @@ struct ProjectsHandler {
     catalog_poll_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     catalog_poll_wake: Arc<tokio::sync::Notify>,
     /// Counts the catalog's blocking jobs that hold a store handle: the poll
-    /// worker's SQL and the startup seed. Stopping the catalog waits on it.
+    /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
     door_client: door_client::DoorClient,
     move_wake: Arc<move_driver::MoveWake>,
@@ -4006,6 +4006,9 @@ mod tests {
         handler.stop_catalog_install_target().await;
         handler.stop_session_upkeep().await;
         handler.stop_bus_changes().await;
+        // The catalog poller can submit SQL through the active hub log. Drain it
+        // again after the poller has stopped so no new hub job can outlive stop.
+        handler.hub_sql.wait().await;
         // Every store install starts blocking catalog jobs (the built-in registry
         // and the starter seed) that hold a store handle; Windows cannot delete a
         // scratch folder while one is still open.
