@@ -15,6 +15,13 @@ Run the `catalog_install_target_served_vectors` test to compare the capture with
 the handler. Set `ENTO_WRITE_SERVED_VECTORS=1` for the same test to regenerate
 the capture, then update `SHA256SUMS`.
 
+`detach-from-lock.json` captures `catalog.install_generation` after a package
+is removed. The remaining selection cannot activate (`publisher_trust_required`),
+but the removed package is already absent from `locked`, so its owner can detach.
+Run the `catalog_install_target_use_owner_detaches_while_reconcile_is_blocked`
+test to compare the capture with the handler. To regenerate it, set
+`ENTO_WRITE_SERVED_VECTORS=1` for that test and update `SHA256SUMS`.
+
 `pending.json` captures the refusal to start a new review while another review
 with picks is pending, and the waiting reply for an already-offered review.
 

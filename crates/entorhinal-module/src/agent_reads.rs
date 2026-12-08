@@ -1887,6 +1887,7 @@ mod tests {
             "catalog.agent_generation",
             "catalog.agent_remove_preview",
             "catalog.install_generation",
+            "catalog.used_by",
             "catalog.card_status",
             "permissions.list",
             "agent.audit_list",
@@ -1965,6 +1966,9 @@ mod tests {
             "catalog.registry_repin",
             "catalog.registry_remove",
             "catalog.install_target_set",
+            "catalog.use_set",
+            "catalog.use_clear",
+            "catalog.use_sync",
             "catalog.agent_remove",
             "catalog.ack_activation",
             "permissions.revoke",
@@ -2043,6 +2047,27 @@ mod tests {
             operations.len(),
             expected_queries.len() + expected_mutations.len()
         );
+        for (name, description) in [
+            (
+                "catalog.used_by",
+                "List a catalog package's fleet users (Direct or reserved module routes).",
+            ),
+            (
+                "catalog.use_set",
+                "Record a use of an installed package (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum).",
+            ),
+            (
+                "catalog.use_clear",
+                "Clear a use of an installed package incarnation (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum).",
+            ),
+            (
+                "catalog.use_sync",
+                "Report package uses for the listed users (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum).",
+            ),
+        ] {
+            let operation = operations.iter().find(|op| op["name"] == name).unwrap();
+            assert_eq!(operation["description"], description, "{name}");
+        }
         let avatar = operations
             .iter()
             .find(|op| op["name"] == "agent.set_avatar")

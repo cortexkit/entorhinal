@@ -9,4 +9,5 @@ Changed and unchanged writes both return `{generation, incarnation, noop}`.
 A retry of a successful request returns its recorded reply. `used_by` returns
 the package and its current users sorted by user kind, user id and owner.
 
-Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_use_wire_and_disjoint_reports_replan`.
+Regenerate with `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_use_wire_and_disjoint_reports_replan`,
+then update `SHA256SUMS`.
