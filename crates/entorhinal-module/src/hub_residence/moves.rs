@@ -104,6 +104,26 @@ impl Residence {
     }
 
     pub(crate) async fn watched_node(&self, box_id: &str) -> Result<Option<Node>, HandlerError> {
+        self.watched_node_body(box_id)
+            .await?
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(crate::invalid_params)
+    }
+
+    pub(crate) async fn watched_node_readiness(
+        &self,
+        box_id: &str,
+    ) -> Result<Option<(Node, Option<crate::move_readiness::InstallReadiness>)>, HandlerError> {
+        let Some(body) = self.watched_node_body(box_id).await? else {
+            return Ok(None);
+        };
+        let node = Node::deserialize(&body).map_err(crate::invalid_params)?;
+        let readiness = crate::move_readiness::InstallReadiness::from_node(&node, &body);
+        Ok(Some((node, readiness)))
+    }
+
+    async fn watched_node_body(&self, box_id: &str) -> Result<Option<Value>, HandlerError> {
         let key = moves::node_key(box_id);
         let Some(row) = self.move_cached(&key).await? else {
             return Ok(None);
@@ -115,9 +135,7 @@ impl Residence {
         if self.move_member(box_id).await? != Some(writer.header().writer_ep) {
             return Ok(None);
         }
-        Ok(Some(
-            serde_json::from_value(body).map_err(crate::invalid_params)?,
-        ))
+        Ok(Some(body))
     }
 
     pub(super) async fn judge_move_signal(
@@ -694,19 +712,58 @@ impl Residence {
         participants: Vec<Participant>,
         engram_hub_cuts: bool,
     ) -> Result<(), HandlerError> {
-        let key = moves::node_key(&self.box_id);
         let shared_ops = Some(vec![
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
             entorhinal_core::catalog_install_target::INSTALL_SET.into(),
             entorhinal_core::catalog_install_target::SET_OP.into(),
         ]);
-        let previous = self.move_cached(&key).await?;
-        if self.watched_node(&self.box_id).await?.is_some_and(|node| {
-            node.participants == participants
-                && node.engram_hub_cuts == engram_hub_cuts
-                && node.shared_ops == shared_ops
-        }) {
+        let candidate = json!(Node {
+            v: 1,
+            box_id: self.box_id.clone(),
+            participants,
+            engram_hub_cuts,
+            shared_ops,
+            install_pin_digest: None,
+            install_incarnation_digest: None,
+            install_trust_waiting: None,
+            written_at: (self.clock)()
+        });
+        self.publish_node(candidate, false).await
+    }
+
+    pub(crate) async fn refresh_node_readiness(&self) -> Result<(), HandlerError> {
+        // Discovery can be down while the install set changes. Keep the last
+        // verified declarations in that case, but never invent a first one.
+        let Some(mut candidate) = self.watched_node_body(&self.box_id).await? else {
             return Ok(());
+        };
+        candidate["written_at"] = json!((self.clock)());
+        self.publish_node(candidate, true).await
+    }
+
+    async fn publish_node(
+        &self,
+        mut candidate: Value,
+        keep_declarations: bool,
+    ) -> Result<(), HandlerError> {
+        let key = moves::node_key(&self.box_id);
+        let deadline = Instant::now() + BUDGET;
+        let readiness = self
+            .sql
+            .run(
+                deadline,
+                "read install readiness",
+                crate::move_readiness::InstallReadiness::read,
+            )
+            .await?;
+        let overflow =
+            readiness.write_to_node(&key, &self.box_id, &mut candidate, keep_declarations)?;
+        let previous = self.move_cached(&key).await?;
+        if let Some(mut advertised) = self.watched_node_body(&self.box_id).await? {
+            advertised["written_at"] = candidate["written_at"].clone();
+            if advertised == candidate {
+                return Ok(());
+            }
         }
         let expected = previous.as_ref().map_or(0, |row| row.revision);
         // Revisions can repeat on a new hub. A retry on the same hub reuses
@@ -716,24 +773,20 @@ impl Residence {
             |hub| format!("{hub}:{}", self.box_id),
         );
         let request_key = format!("node.advertise:{attempt_id}:{expected}");
-        let deadline = Instant::now() + BUDGET;
         let body = if let Some(attempt) = self.sql.attempt(&request_key, deadline).await? {
             self.backend
                 .verify(&key, &attempt.write.value, deadline)
                 .await?
                 .body
         } else {
-            json!(Node {
-                v: 1,
-                box_id: self.box_id.clone(),
-                participants,
-                engram_hub_cuts,
-                shared_ops,
-                install_pin_digest: None,
-                install_incarnation_digest: None,
-                install_trust_waiting: None,
-                written_at: (self.clock)()
-            })
+            if let Some((full, published)) = overflow {
+                tracing::warn!(
+                    full,
+                    published,
+                    "install readiness waiting list exceeds the node record limit"
+                );
+            }
+            candidate
         };
         self.write_move_step(
             &attempt_id,

@@ -84,7 +84,6 @@ fn worker(node: &Node, door: &FakeDoor, peer: Arc<FakeParticipant>) -> Worker {
         sql_operations: Arc::new(SqlOperations::default()),
         door: door.client(),
         discovery: Arc::new(Discovery(daemon, peer)),
-        catalog: None,
         health: handler.health.clone(),
         clock: crate::unix_millis,
         wake: handler.move_wake.clone(),

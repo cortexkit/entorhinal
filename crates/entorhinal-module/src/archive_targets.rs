@@ -212,11 +212,19 @@ fn archived_source(row: &AgentMove) -> Option<Vec<SourceModule>> {
     Some(
         plan.participants
             .into_iter()
-            .map(|participant| SourceModule {
-                kinds: participant.refs.into_iter().map(|r| r.ref_kind).collect(),
-                module: participant.module,
-                optional: participant.optional,
-                writes: participant.formats.unwrap_or_default(),
+            .filter_map(|participant| {
+                let kinds: BTreeSet<_> = participant
+                    .refs
+                    .into_iter()
+                    .map(|r| r.ref_kind)
+                    .filter(|kind| kind != PACKAGE_CLOSURE_KIND)
+                    .collect();
+                (!kinds.is_empty()).then_some(SourceModule {
+                    kinds,
+                    module: participant.module,
+                    optional: participant.optional,
+                    writes: participant.formats.unwrap_or_default(),
+                })
             })
             .collect(),
     )
@@ -311,17 +319,15 @@ impl ProjectsHandler {
 }
 
 /// The ref kinds a live agent has data under, as move admission builds its
-/// refs: its bound sessions, its pins and bindings when it has any, and
+/// refs: its bound sessions, its bindings when it has any, and
 /// agent-wide data.
 fn agent_kinds(store: &RegistryStore, agent_id: &str) -> Result<BTreeSet<String>, HandlerError> {
     let mut kinds: BTreeSet<String> = store
         .agent_bound_refs(agent_id)?
         .into_iter()
         .map(|r| r.ref_kind)
+        .filter(|kind| kind != PACKAGE_CLOSURE_KIND)
         .collect();
-    if !store.catalog_pins(agent_id)?.is_empty() {
-        kinds.insert(PACKAGE_CLOSURE_KIND.into());
-    }
     if store.agent_has_bindings(agent_id)? {
         kinds.insert(SESSION_BINDINGS_KIND.into());
     }
@@ -682,14 +688,13 @@ mod tests {
         let plan = json!({
             "agent_id":agent,"from":A,"to":A,"claim_version":1,
             "participants":[
-                {"module_id":"entorhinal","refs":[{"ref_kind":"session-bindings","ref":agent}],
+                {"module_id":"entorhinal","refs":[{"ref_kind":"package-closure","ref":agent},{"ref_kind":"session-bindings","ref":agent}],
                     "external":[]},
                 {"module_id":"prefrontal","refs":[{"ref_kind":"agent","ref":agent}],
                     "external":[],"optional":true},
             ],
-            // A format for a ref kind the participant has no refs under is
-            // not part of what the archive holds.
-            "formats":{"entorhinal":{"session-bindings":"sb/1","package-closure":"pc/1"},
+            // Restoring this archive still requires bindings but no packages.
+            "formats":{"entorhinal":{"session-bindings":"sb/1","package-closure":"package-closure/v1"},
                 "prefrontal":{"agent":"pf/1"}},
         });
         f.archive_row(
@@ -703,7 +708,7 @@ mod tests {
             &f.handler,
             A,
             json!({"v":1,"box":A,"engram_hub_cuts":true,"written_at":11,"participants":[
-                {"module":"entorhinal","optional":false,"ref_kinds":["package-closure","session-bindings"],
+                {"module":"entorhinal","optional":false,"ref_kinds":["session-bindings"],
                     "formats":{"writes":{"session-bindings":"sb/1"},"reads":["sb/1"]}},
                 {"module":"prefrontal","optional":true,"ref_kinds":["agent"],
                     "formats":{"writes":{"agent":"pf/1"},"reads":["pf/1"]}},

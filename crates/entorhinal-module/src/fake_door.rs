@@ -288,7 +288,7 @@ fn session(
     let key = (author.to_string(), session.to_string());
     match method {
         "session.admit" => {
-            let bytes = crate::catalog_move::stream_bytes(
+            let bytes = crate::session_move::unhex(
                 params["bytes"]
                     .as_str()
                     .ok_or_else(|| refuse("invalid_request", None))?,
@@ -945,6 +945,21 @@ impl FakeDoor {
     pub(crate) fn archive(&self, cut_id: &str) -> Option<ArchiveCut> {
         self.state.lock().unwrap().archives.get(cut_id).cloned()
     }
+
+    pub(crate) fn replace_archive_item(&self, cut_id: &str, session_ref: &str, bytes: Vec<u8>) {
+        let mut state = self.state.lock().unwrap();
+        let archive = state.archives.get_mut(cut_id).unwrap();
+        let item = archive
+            .items
+            .iter_mut()
+            .find(|item| item.session_ref == session_ref)
+            .unwrap();
+        item.end_offset = bytes.len() as u64;
+        item.digest = entorhinal_catalog::sha256_hex(&bytes);
+        let key = (archive.author.clone(), item.session_ref.clone());
+        state.payloads.insert(key, bytes);
+    }
+
     pub(crate) fn restore(&self, cut_id: &str) -> Option<RestoreCut> {
         self.state.lock().unwrap().restores.get(cut_id).cloned()
     }

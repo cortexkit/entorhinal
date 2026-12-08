@@ -236,6 +236,23 @@ fn called<'a>(plan: &'a MoveRecord, progress: &Progress) -> Vec<&'a wire::MovePa
         .collect()
 }
 
+fn ignore_package_closure(plan: &mut MoveRecord, progress: &mut Progress) {
+    plan.participants.retain_mut(|p| {
+        if crate::move_readiness::keep_live_refs(p) {
+            true
+        } else {
+            if progress
+                .pending
+                .as_ref()
+                .is_some_and(|call| call.module == p.module_id)
+            {
+                progress.pending = None;
+            }
+            false
+        }
+    });
+}
+
 /// Plan participants this machine neither configures nor registers.
 fn absent_participants<'a>(
     plan: &'a MoveRecord,
@@ -584,10 +601,11 @@ impl Receiver {
             .transpose()
             .map_err(|e| HandlerError::new("plan_malformed", e.to_string()))?
             .unwrap_or_default();
-        let plan: MoveRecord = serde_json::from_value(plan_value)
+        let mut plan: MoveRecord = serde_json::from_value(plan_value)
             .map_err(|e| HandlerError::new("plan_malformed", e.to_string()))?;
         wire::check_pinned_plan(&hub_plan.body.participant_plan(), &plan)
             .map_err(|err| error(err.code()))?;
+        ignore_package_closure(&mut plan, &mut progress);
         let mut aborting =
             row.abort_requested.is_some() && row.step.before_boundary(MoveSide::Receiver);
         let result: Result<Duration, Failure> = async {
@@ -811,7 +829,6 @@ impl Receiver {
                 json!({"code":"identity_log_disabled"}),
             ));
         }
-        self.catalog_preflight(plan).await?;
         let (supervisor, catalog) = self.discovery_lists().await?;
         if row.kind == Some(MoveKind::Restore) {
             self.check_restore_participants(row, plan, progress, &supervisor, &catalog)
@@ -944,31 +961,6 @@ impl Receiver {
                 "carried session bindings collided with bindings on this machine and were installed as placeholders"
             );
         }
-    }
-
-    async fn catalog_preflight(&self, plan: &MoveRecord) -> Result<(), Failure> {
-        let Some(expected) = &plan.pin_digest else {
-            return Ok(());
-        };
-        let catalog = self.worker.catalog.as_ref().ok_or_else(|| Failure::abort(MoveReason::IncompatibleVersion, json!({"code":"incompatible_version","module_id":"entorhinal","note":"Both machines need catalog move support"})))?;
-        catalog
-            .preflight(&plan.agent_id, expected)
-            .await
-            .map(|_| ())
-            .map_err(|e| match e.code.as_str() {
-                "pin_digest_mismatch" => Failure::abort(
-                    MoveReason::PinDigestMismatch,
-                    e.detail.unwrap_or(Value::Null),
-                ),
-                "trust_unavailable" => Failure::hold(
-                    "trust_unavailable",
-                    json!({"message":e.message,"detail":e.detail}),
-                ),
-                "trust_missing" => {
-                    Failure::abort(MoveReason::TrustMissing, e.detail.unwrap_or(Value::Null))
-                }
-                _ => Failure::hold(&e.code, json!({"message":e.message,"detail":e.detail})),
-            })
     }
 
     async fn local_writers(
@@ -1314,11 +1306,9 @@ impl Receiver {
                 // the cut. A host can write while that call is in flight, so recheck
                 // session-binding ownership and active local writers before import.
                 self.local_writers(plan, progress).await?;
-                self.catalog_preflight(plan).await?;
                 self.import_participants(row, plan, progress).await?;
             }
             Step::Imported => {
-                self.catalog_preflight(plan).await?;
                 if observed.state == State::Published {
                     let mut staged = observed.clone();
                     staged.skipped = progress.optional_skips(plan);
@@ -1573,7 +1563,6 @@ mod tests {
                 sql_operations: Arc::new(SqlOperations::default()),
                 door: FakeDoor::new([2; 16]).client(),
                 discovery: Arc::new(daemon.clone()),
-                catalog: None,
                 health: Arc::new(HealthGauges::default()),
                 clock: || 1000,
                 wake: Arc::new(MoveWake::default()),

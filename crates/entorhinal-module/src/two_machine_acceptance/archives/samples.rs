@@ -14,8 +14,11 @@ use tokio::sync::{mpsc, oneshot};
 mod catalog_remove;
 mod catalog_use;
 mod failures;
+mod install_readiness;
+mod legacy_archive;
 mod move_record_gone;
 mod race;
+mod readiness_discovery;
 mod review;
 
 fn archive_request(key: &str) -> Value {

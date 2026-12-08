@@ -862,7 +862,6 @@ mod restore_driver {
                 sql_operations: Arc::new(SqlOperations::default()),
                 door: self.handler.door_client.clone(),
                 discovery: self.handler.participant_discovery.clone(),
-                catalog: None,
                 health: self.handler.health.clone(),
                 clock: self.handler.clock,
                 wake,
@@ -1289,7 +1288,6 @@ mod archive_driver {
                 .unwrap()
                 .push((method.into(), params.clone()));
             let reply = crate::session_move::execute_participant(
-                &self.handler.catalog_move_context(),
                 &self.handler.session_move_context(),
                 method,
                 params,
@@ -1360,7 +1358,6 @@ mod archive_driver {
             sql_operations: Arc::new(SqlOperations::default()),
             door: door.client(),
             discovery: Arc::new(Discovery(peer.clone())),
-            catalog: None,
             health: f.residence.health.clone(),
             clock: || NOW.get(),
             wake,
@@ -1691,24 +1688,33 @@ async fn hub_node_record_advertisement_keeps_legacy_bytes() {
         .unwrap_err();
     assert_eq!(error.code, "captured_node");
     let mut body = f.backend.advertised_node.lock().unwrap().take().unwrap();
-    assert_eq!(body, node_with_shared_ops(NODE_WITHOUT_FORMATS));
+    assert_eq!(body, node_with_install_readiness(NODE_WITHOUT_FORMATS));
 
-    // Apart from the advertised capabilities, the writer should still emit
-    // the legacy bytes when the participant declares no formats.
-    body.as_object_mut().unwrap().remove("shared_ops");
+    // The new fields are additive; the rest still matches the legacy record.
+    for field in [
+        "shared_ops",
+        "install_pin_digest",
+        "install_incarnation_digest",
+        "install_trust_waiting",
+    ] {
+        body.as_object_mut().unwrap().remove(field);
+    }
     assert_eq!(
         entorhinal_catalog::jcs::to_string(&body).unwrap(),
         NODE_WITHOUT_FORMATS
     );
 }
 
-fn node_with_shared_ops(record: &str) -> Value {
+fn node_with_install_readiness(record: &str) -> Value {
     let mut body: Value = serde_json::from_str(record).unwrap();
     body["shared_ops"] = json!([
         "agent.set_supervisor",
         "catalog.install_set",
         "catalog.install_target_set"
     ]);
+    body["install_pin_digest"] = Value::Null;
+    body["install_incarnation_digest"] = Value::Null;
+    body["install_trust_waiting"] = json!([]);
     body
 }
 
@@ -1782,7 +1788,7 @@ async fn hub_node_record_advertises_declared_formats() {
         .with_formats(runner_formats());
     let (body, logs) =
         advertise_described(&f, &mut InvalidFormats::new(), vec![("runner", reply)]).await;
-    assert_eq!(body, node_with_shared_ops(NODE_WITH_FORMATS));
+    assert_eq!(body, node_with_install_readiness(NODE_WITH_FORMATS));
     assert!(!logs.contains("WARN"), "unexpected warning: {logs}");
     let accepted = f.judge_node(body).await.unwrap();
     let node: Node = serde_json::from_value(accepted.body).unwrap();
@@ -1796,7 +1802,7 @@ async fn hub_node_record_drops_formats_beyond_record_limits() {
         .with_formats(Formats::new(BTreeMap::new(), vec!["session 2".into()]));
     let (body, logs) =
         advertise_described(&f, &mut InvalidFormats::new(), vec![("runner", reply)]).await;
-    assert_eq!(body, node_with_shared_ops(NODE_WITHOUT_FORMATS));
+    assert_eq!(body, node_with_install_readiness(NODE_WITHOUT_FORMATS));
     assert_eq!(logs.matches("WARN").count(), 1, "logs: {logs}");
     assert!(logs.contains("module=runner"), "logs: {logs}");
     f.judge_node(body).await.unwrap();
