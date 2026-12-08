@@ -434,7 +434,7 @@ fn memory_context_session_is_one_read_transaction() {
 }
 
 #[test]
-fn memory_context_session_includes_only_memory_persona_pins_and_live_generations() {
+fn memory_context_session_includes_only_active_install_pins_and_live_install_generations() {
     let f = Fixture::new();
     let id = "agent_0000000000000001";
     f.store.apply_entry("fixture","{}","test",None,|tx|{
@@ -445,7 +445,7 @@ fn memory_context_session_includes_only_memory_persona_pins_and_live_generations
    tx.execute("INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms) VALUES(?1,?2,?3,?4,'[]','',1)",params![generation,id,plan,state])?;
   }Ok(())
  }).unwrap();
-    let pins = [
+    let pins: Vec<_> = [
         ("@example/memory", entorhinal_catalog::Kind::MemoryProfile),
         ("@example/persona", entorhinal_catalog::Kind::Persona),
         ("@example/skill", entorhinal_catalog::Kind::Skill),
@@ -454,7 +454,8 @@ fn memory_context_session_includes_only_memory_persona_pins_and_live_generations
     .map(|(name, kind)| crate::catalog_agent::CatalogPin {
         name: name.into(),
         kind,
-        role: None,
+        role: (kind == entorhinal_catalog::Kind::MemoryProfile)
+            .then_some(entorhinal_catalog::record::MemoryRole::Agent),
         version: "1.0.0".into(),
         manifest_sha256: "a".repeat(64),
         archive_sha256: "b".repeat(64),
@@ -468,16 +469,25 @@ fn memory_context_session_includes_only_memory_persona_pins_and_live_generations
         .catalog_set_pins(
             crate::catalog_agent::PinWriteRequest {
                 agent_id: id.into(),
-                pins,
+                pins: pins.clone(),
                 request_key: Some("pins".into()),
             },
             700,
         )
         .unwrap();
+    f.store.apply_entry("fixture","{}","test",None,|tx| {
+        let graph = json!({"pins":[],"requires":{"@example/persona":["@example/memory"]},"dependency_of":{}}).to_string();
+        for state in ["active","ready","superseded"] {
+            let closure = if state == "degraded" || state == "active" { json!(pins) } else { json!([]) };
+            tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,install_pins) VALUES(?1,'install',?1,?2,'',2,?3)", params![state,closure.to_string(),graph])?;
+        }
+        tx.execute("INSERT INTO catalog_use VALUES('@example/persona','agent',?1,'prefrontal','auto','legacy')", [id])?;
+        Ok(())
+    }).unwrap();
     let reply = f.store.context_session(id, "fixed").unwrap();
     assert_eq!(
         reply["catalog_generations"],
-        json!([{"generation_id":"generation-0","state":"active"},{"generation_id":"generation-1","state":"ready"},{"generation_id":"generation-2","state":"degraded"}])
+        json!([{"generation_id":"active","state":"active"},{"generation_id":"ready","state":"ready"}])
     );
     assert_eq!(reply["pins"].as_array().unwrap().len(), 2);
     assert_eq!(reply["pins"][0]["name"], "@example/memory");
@@ -488,6 +498,7 @@ fn memory_context_session_includes_only_memory_persona_pins_and_live_generations
     // compromise window blocks; a withdrawal is reported but doesn't block.
     f.store
         .apply_entry("fixture", "{}", "test", None, |tx| {
+            tx.execute("UPDATE catalog_generation SET state='degraded' WHERE target='install' AND state='active'", [])?;
             for (name, state) in [("@example/memory", "revoked"), ("@example/persona", "withdrawn")] {
                 let canonical = json!({"name":name,"version":"1.0.0","state":state,"published_at":"2026-10-01T00:00:00Z"}).to_string();
                 tx.execute(

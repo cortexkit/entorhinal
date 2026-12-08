@@ -205,8 +205,9 @@ async fn catalog_packs_v1_records_match_published_files() {
     )
     .await;
     assert!(fresh["result"]["active"].get("pinned_status").is_none());
+    crate::catalog_agent::tests::stage_context_active_flow(&store, ASSISTANT, GENERATION);
     let mut context = Vec::new();
-    record(
+    let fresh_context = record(
         &f,
         &mut context,
         "fresh-flow-context",
@@ -215,6 +216,10 @@ async fn catalog_packs_v1_records_match_published_files() {
         READER,
     )
     .await;
+    assert_eq!(fresh_context["result"]["pins"][0]["kind"], "flow");
+    assert!(fresh_context["result"]["pins"][0]["status"]
+        .get("stale_since_ms")
+        .is_none());
     f.handler
         .watches
         .observe_catalog(store.catalog_served_statuses().unwrap());
@@ -251,7 +256,7 @@ async fn catalog_packs_v1_records_match_published_files() {
         stale["result"]["active"]["pinned_status"][0]["stale_since_ms"],
         900_100
     );
-    record(
+    let stale_context = record(
         &f,
         &mut context,
         "stale-flow-context",
@@ -260,6 +265,10 @@ async fn catalog_packs_v1_records_match_published_files() {
         READER,
     )
     .await;
+    assert_eq!(
+        stale_context["result"]["pins"][0]["status"]["stale_since_ms"],
+        900_100
+    );
     // A foreign token gets a resync, while the first watch stays open for
     // the clearing and revocation notices that follow.
     let (foreign_sender, mut foreign_receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -341,7 +350,8 @@ async fn catalog_packs_v1_records_match_published_files() {
     .await;
     assert_eq!(blocked["code"], "activation_blocked");
     published_file("catalog-packs-v1", "generations.json", generations);
-    published_file("catalog-packs-v1", "context.json", context);
+    // The fresh/stale legacy flow context is replaced by the fleet flow samples.
+    published_file("context-v1", "flow-status.json", context);
     published_file("catalog-packs-v1", "status-watch.json", watches);
     let folder =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/catalog-packs-v1");

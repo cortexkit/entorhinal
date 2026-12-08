@@ -86,7 +86,7 @@ fn result(response: HandlerOutcome) -> Value {
         .clone()
 }
 
-fn replace(store: &RegistryStore, selection: InstallSelection, request_key: &str) {
+pub(crate) fn replace(store: &RegistryStore, selection: InstallSelection, request_key: &str) {
     let before = store.catalog_install_selection().unwrap();
     let confirmation_stamp = store
         .catalog_install_confirmation_stamp(&selection.closure)
@@ -629,10 +629,12 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
     // the install target, so that case is skipped here and the new reply is
     // recorded separately.
     let historical = include_str!("../../../test-vectors/catalog-install-target-v1/served.json");
-    let historical = historical
+    let (index, line) = historical
         .lines()
-        .filter(|line| !line.contains("\"case\":\"not-a-computer-kind\""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_eq!(format!("[\n{}\n]", records.join(",\n")), historical);
+        .skip(1)
+        .enumerate()
+        .find(|(_, line)| line.contains("\"case\":\"not-a-computer-kind\""))
+        .expect("the historical skill refusal stays in the sample");
+    records.insert(index, line.trim_end_matches(',').to_owned());
+    crate::served_vectors::published_file("catalog-install-target-v1", "served.json", records);
 }

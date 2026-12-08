@@ -101,6 +101,8 @@ impl Fixture {
             watches: Arc::default(),
             freshness_wake: Arc::default(),
             pack_wake: Arc::default(),
+            defaults_wake: Arc::default(),
+            defaults: None,
             snapshots: tokio::sync::Mutex::new(()),
             sources: Arc::new(move |store, scope| {
                 CatalogTrust::with_client(

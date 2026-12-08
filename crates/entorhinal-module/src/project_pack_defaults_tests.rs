@@ -71,6 +71,10 @@ pub(super) fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistrySto
         CatalogTrust::with_client(store, scope, client)
             .map(|trust| trust.with_test_root(root.clone()))
     });
+    f.handler.catalog_agent.consumers = crate::catalog_agent::tests::fixture_consumer_for_kind(
+        &store,
+        crate::catalog_consumer::MEMORY_PROFILE,
+    );
     store
 }
 
@@ -80,6 +84,15 @@ fn serve_packs(fake: &FakeRegistry) -> Value {
 }
 
 pub(super) fn serve_cortexkit_pack(fake: &FakeRegistry, name: &str, template: &Value) -> Value {
+    serve_cortexkit_pack_versions(fake, name, template, ["1.0.0", "2.0.0"])
+}
+
+pub(super) fn serve_cortexkit_pack_versions(
+    fake: &FakeRegistry,
+    name: &str,
+    template: &Value,
+    [current, revoked]: [&str; 2],
+) -> Value {
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
     let cert = &statements["ck-key-cert/v1"]["cases"][0]["served"];
@@ -99,7 +112,7 @@ pub(super) fn serve_cortexkit_pack(fake: &FakeRegistry, name: &str, template: &V
         "public_key_hex":defaults_vectors()["key_chain"]["keys"][0]["statement"]["public_key"]});
     let mut entries = Vec::new();
     let mut expected = Value::Null;
-    for (version, blocked) in [("1.0.0", false), ("2.0.0", true)] {
+    for (version, blocked) in [(current, false), (revoked, true)] {
         let mut manifest = template.clone();
         manifest["version"] = json!(version);
         let manifest = manifest.to_string();
@@ -288,6 +301,73 @@ async fn catalog_defaults_records_a_first_default_without_prompt() {
         SET_DEFAULT
     );
     assert!(confirmer.summaries.lock().unwrap().is_empty());
+    let selection = store.catalog_install_selection().unwrap();
+    assert_eq!(selection.pins.len(), 1);
+    assert_eq!(selection.pins[0].name, PACK);
+    assert_eq!(
+        selection.pins[0].installed_by,
+        entorhinal_core::catalog_install_target::InstalledBy::Default
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT name,version FROM project_pack WHERE project_id='served-project'",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        )
+        .unwrap(),
+        (PACK.into(), None)
+    );
+    let kind = refusal(
+        f.outcome(
+            DIRECT,
+            crate::catalog_install_target::remove::PREVIEW,
+            json!({"package":PACK}),
+        )
+        .await,
+    );
+    assert_eq!(kind["code"], "package_in_use");
+    assert_eq!(
+        kind["detail"]["users"][0]["user"],
+        json!({"kind":"kind","id":DOMAIN})
+    );
+    assert!(store.verify().unwrap().ok);
+}
+
+#[tokio::test]
+async fn catalog_defaults_requires_root_certificate_to_install() {
+    let fake = FakeRegistry::start().await;
+    let _pack = serve_packs(&fake);
+    let mut f = Fixture::new("defaults-uncertified").await;
+    let store = trust_fixture(&mut f, &fake);
+    vector_reply(&fake, "two_domains");
+    poll(&f, &store).await.unwrap();
+    domain(&f, "served-project", DOMAIN).await;
+    let url = fake.url.clone();
+    f.handler.catalog_agent.sources = Arc::new(move |store, scope| {
+        CatalogTrust::with_client(
+            store,
+            scope,
+            RegistryClient::loopback(&url, std::slice::from_ref(&url), Limits::MODULE),
+        )
+    });
+    let error = refusal(
+        f.outcome(
+            CORE,
+            SET_DEFAULT,
+            json!({"request_key":"uncertified-default","project_id":"served-project"}),
+        )
+        .await,
+    );
+    assert_eq!(error["code"], "no_default_pack");
+    assert!(store
+        .catalog_install_selection()
+        .unwrap()
+        .closure
+        .is_empty());
+    assert_eq!(
+        store.project_pack("served-project").unwrap()["state"],
+        "unset"
+    );
     assert!(store.verify().unwrap().ok);
 }
 

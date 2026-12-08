@@ -82,14 +82,9 @@ fn envelope(position: i64, body: &Value, snapshot: bool) -> RemoteEntry {
 fn row(store: &RegistryStore) -> Option<(Value, i64, String)> {
     store
         .read(|conn| {
-            let Some(pack) = read(conn, PROJECT)? else {
+            let Some((pack, ms, by)) = held(conn, PROJECT)? else {
                 return Ok(None);
             };
-            let (ms, by) = conn.query_row(
-                "SELECT set_at_ms,set_by FROM project_pack WHERE project_id=?1",
-                [PROJECT],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )?;
             Ok(Some((json!(pack), ms, by)))
         })
         .unwrap()
@@ -207,7 +202,10 @@ fn project_pack_journal_sync_snapshot_clear_cascade_and_rebuild() {
         .store
         .apply_remote_entry(&envelope(2, &clear, false), None)
         .unwrap();
-    for store in [&local.store, &remote.store] {
+    join.store
+        .apply_remote_entry(&envelope(2, &clear, false), None)
+        .unwrap();
+    for store in [&local.store, &remote.store, &join.store] {
         assert!(row(store).is_none());
         verify_rebuild(store);
     }

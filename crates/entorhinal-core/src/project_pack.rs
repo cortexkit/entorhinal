@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 
-pub(crate) const SET_OP: &str = "project_pack.set";
+pub const SET_OP: &str = "project_pack.set";
 pub(crate) const V32_PROJECT_PACK: &str = r#"
 ALTER TABLE catalog_pin ADD COLUMN role TEXT CHECK(role IS NULL OR
     (kind='memory-profile' AND role IN ('project','agent','base')));
@@ -36,7 +36,7 @@ pub struct PackIdentity {
 }
 
 impl PackIdentity {
-    fn from_pin(pin: &crate::catalog_agent::CatalogPin) -> Self {
+    pub(crate) fn from_pin(pin: &crate::catalog_agent::CatalogPin) -> Self {
         Self {
             name: pin.name.clone(),
             version: pin.version.clone(),
@@ -120,10 +120,38 @@ impl PackIdentity {
 pub(crate) struct PackEntry {
     op: String,
     project_id: String,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    pack: Option<PackIdentity>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pack: Option<Option<PackIdentity>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    package: Option<PackName>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    clear: Option<bool>,
     pub(crate) set_at_ms: i64,
     pub(crate) set_by: String,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PackName {
+    name: String,
 }
 
 fn invalid(message: impl Into<String>) -> rusqlite::Error {
@@ -134,6 +162,18 @@ fn invalid(message: impl Into<String>) -> rusqlite::Error {
 }
 
 impl PackEntry {
+    fn named(project: &str, name: Option<&str>, now: i64, setter: &str) -> Self {
+        Self {
+            op: SET_OP.into(),
+            project_id: project.into(),
+            pack: None,
+            package: name.map(|name| PackName { name: name.into() }),
+            clear: name.is_none().then_some(true),
+            set_by: setter.into(),
+            set_at_ms: now,
+        }
+    }
+
     fn validate_fields(&self) -> rusqlite::Result<()> {
         if self.op != SET_OP
             || self.set_at_ms < 0
@@ -142,15 +182,26 @@ impl PackEntry {
         {
             return Err(invalid("invalid project pack op or setter"));
         }
-        if let Some(pack) = &self.pack {
-            pack.validate()?;
+        match (&self.pack, &self.package, self.clear) {
+            (Some(pack), None, None) => {
+                if let Some(pack) = pack {
+                    pack.validate()?;
+                }
+            }
+            (None, Some(package), None) => validate_name(Some(&package.name))?,
+            (None, None, Some(true)) => (),
+            _ => {
+                return Err(invalid(
+                    "pack entry must contain exactly one of pack, package or clear: true",
+                ))
+            }
         }
         Ok(())
     }
 
     pub(crate) fn check_held_manifest(&self, folder: &Path) -> rusqlite::Result<()> {
         self.validate_fields()?;
-        if let Some(pack) = &self.pack {
+        if let Some(Some(pack)) = &self.pack {
             pack.check_held_manifest(folder)?;
         }
         Ok(())
@@ -166,7 +217,18 @@ impl PackEntry {
         if !exists {
             return Err(invalid("project pack project is missing"));
         }
-        if let Some(pack) = &self.pack {
+        if self.pack.is_none() {
+            let name = self.package.as_ref().map(|package| package.name.as_str());
+            apply_name(
+                tx,
+                &self.project_id,
+                name,
+                true,
+                self.set_at_ms,
+                &self.set_by,
+            )?;
+            replace_project_use(tx, &self.project_id, name)?;
+        } else if let Some(Some(pack)) = &self.pack {
             tx.execute(
                 "INSERT INTO project_pack(project_id,name,version,manifest_sha256,archive_sha256,publisher_fingerprint,set_at_ms,set_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
                  ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,version=excluded.version,manifest_sha256=excluded.manifest_sha256,archive_sha256=excluded.archive_sha256,publisher_fingerprint=excluded.publisher_fingerprint,set_at_ms=excluded.set_at_ms,set_by=excluded.set_by",
@@ -180,6 +242,29 @@ impl PackEntry {
         }
         Ok(())
     }
+}
+
+fn replace_project_use(
+    tx: &Transaction<'_>,
+    project: &str,
+    name: Option<&str>,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM catalog_use WHERE owner='entorhinal' AND user_kind='project' AND user_id=?1",
+        [project],
+    )?;
+    if let Some(name) = name {
+        let changed = tx.execute(
+            "INSERT INTO catalog_use(package,user_kind,user_id,owner,detach,incarnation)
+             SELECT name,'project',?1,'entorhinal','auto',incarnation FROM catalog_install_lock
+             WHERE name=?2 AND json_extract(pin,'$.kind')='memory-profile' AND json_extract(pin,'$.role')='project'",
+            [project, name],
+        )?;
+        if changed != 1 {
+            return Err(invalid("project pack does not match the install lock"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_snapshot_row(
@@ -259,33 +344,45 @@ pub(crate) fn identity_at(row: &rusqlite::Row<'_>) -> rusqlite::Result<PackIdent
     })
 }
 
-pub(crate) fn read(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<PackIdentity>> {
-    Ok(held(conn, project_id)?.map(|(pack, ..)| pack))
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StoredPack {
+    Cleared,
+    Name(String),
+    Legacy(PackIdentity),
 }
 
-fn held(conn: &Connection, project: &str) -> rusqlite::Result<Option<(PackIdentity, i64, String)>> {
-    let row = conn.query_row(
+pub(crate) fn stored(
+    conn: &Connection,
+    project: &str,
+) -> rusqlite::Result<Option<(StoredPack, i64, String)>> {
+    conn.query_row(
         "SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint,set_at_ms,set_by FROM project_pack WHERE project_id=?1",
         [project],
         |r| {
             let version: Option<String> = r.get(1)?;
             let name: Option<String> = r.get(0)?;
-            Ok((version.map(|_| identity_at(r)).transpose()?, name, r.get(5)?, r.get(6)?))
+            let pack = if version.is_some() {
+                StoredPack::Legacy(identity_at(r)?)
+            } else {
+                name.map_or(StoredPack::Cleared, StoredPack::Name)
+            };
+            Ok((pack, r.get(5)?, r.get(6)?))
         },
-    ).optional()?;
-    let Some((legacy, name, at, by)) = row else {
+    ).optional()
+}
+
+fn held(conn: &Connection, project: &str) -> rusqlite::Result<Option<(PackIdentity, i64, String)>> {
+    let Some((pack, at, by)) = stored(conn, project)? else {
         return Ok(None);
     };
-    let pack = if legacy.is_some() {
-        legacy
-    } else if let Some(name) = name {
-        crate::catalog_install_target::read(conn)?
+    let pack = match pack {
+        StoredPack::Legacy(identity) => Some(identity),
+        StoredPack::Name(name) => crate::catalog_install_target::read(conn)?
             .closure
             .iter()
             .find(|pin| pin.name == name)
-            .map(PackIdentity::from_pin)
-    } else {
-        None
+            .map(PackIdentity::from_pin),
+        StoredPack::Cleared => None,
     };
     Ok(pack.map(|pack| (pack, at, by)))
 }
@@ -343,24 +440,6 @@ impl Request {
         Ok(())
     }
 
-    fn matches_current(
-        &self,
-        current: Option<&PackIdentity>,
-        resolved: Option<&PackIdentity>,
-    ) -> bool {
-        match self {
-            Self::Default(_) => false,
-            Self::Clear(_) => current.is_none(),
-            Self::Set(r) => current.is_some_and(|pack| {
-                pack.name == r.name
-                    && Some(pack.version.as_str())
-                        == r.version
-                            .as_deref()
-                            .or_else(|| resolved.map(|p| p.version.as_str()))
-            }),
-        }
-    }
-
     fn cache(&self, conn: &Connection) -> Result<Option<Vec<u8>>, RegistryError> {
         let prior = conn
             .query_row(
@@ -378,7 +457,7 @@ impl Request {
         let Some((op, payload, reply)) = prior else {
             return Ok(None);
         };
-        if op != SET_OP {
+        if op != SET_OP && !(matches!(self, Self::Default(_)) && op == defaults::ENTRY_OP) {
             return Err(domain(
                 "request_key_reused_across_ops",
                 format!("request_key is already bound to op '{op}'"),
@@ -408,6 +487,47 @@ pub fn validate_target(name: &str, version: Option<&str>) -> Result<(), Registry
     Ok(())
 }
 
+fn locked_pack(
+    conn: &Connection,
+    name: &str,
+    version: Option<&str>,
+) -> Result<PackIdentity, RegistryError> {
+    validate_target(name, version)?;
+    let selection = crate::catalog_install_target::read(conn)?;
+    let pin = selection
+        .closure
+        .iter()
+        .find(|pin| pin.name == name)
+        .ok_or_else(|| RegistryError::Domain {
+            code: "package_not_installed".into(),
+            message: "package is not in the install lock".into(),
+            detail: Some(json!({"packages":[name]})),
+        })?;
+    if pin.kind != entorhinal_catalog::Kind::MemoryProfile
+        || pin.role != Some(record::MemoryRole::Project)
+    {
+        return Err(RegistryError::Domain {
+            code: "not_project_pack".into(),
+            message: "package must be a memory profile with role project".into(),
+            detail: Some(json!({"name":name,"version":pin.version})),
+        });
+    }
+    if let Some(version) = version.filter(|version| *version != pin.version) {
+        let detail = json!(entorhinal_catalog::resolver::ResolveError::PinConflict {
+            package: name.into(),
+            pinned_version: pin.version.clone(),
+            range: format!("={version}"),
+            requested_by: "project pack".into(),
+        });
+        return Err(RegistryError::Domain {
+            code: "pin_conflict".into(),
+            message: "requested version differs from the install lock".into(),
+            detail: Some(detail),
+        });
+    }
+    Ok(PackIdentity::from_pin(pin))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Project {
     name: String,
@@ -415,6 +535,7 @@ struct Project {
     created: i64,
     updated: i64,
     pack: Option<(PackIdentity, i64, String)>,
+    stored: Option<StoredPack>,
 }
 
 fn project(conn: &Connection, id: &str) -> Result<Project, RegistryError> {
@@ -432,6 +553,7 @@ fn project(conn: &Connection, id: &str) -> Result<Project, RegistryError> {
         created,
         updated,
         pack: held(conn, id)?,
+        stored: stored(conn, id)?.map(|(pack, ..)| pack),
     })
 }
 
@@ -515,7 +637,6 @@ pub struct Plan {
     request: Request,
     before: Project,
     pack: Option<PackIdentity>,
-    trust: Option<TrustState>,
     clear_preview: Option<ClearPreview>,
     summary: String,
 }
@@ -561,7 +682,6 @@ impl Plan {
 pub enum Precheck {
     Done(Vec<u8>),
     Ready(Box<Plan>),
-    Resolve,
 }
 
 fn prompt(
@@ -655,6 +775,14 @@ fn reply(
 }
 
 impl RegistryStore {
+    pub fn locked_project_pack(
+        &self,
+        name: &str,
+        version: Option<&str>,
+    ) -> Result<PackIdentity, RegistryError> {
+        self.read(|conn| Ok(locked_pack(conn, name, version)))?
+    }
+
     pub fn project_pack_identity(&self, id: &str) -> Result<Option<PackIdentity>, RegistryError> {
         self.project_pack_preview_state(id).map(|(pack, _)| pack)
     }
@@ -682,8 +810,7 @@ impl RegistryStore {
 
     pub fn project_packs(&self) -> Result<Vec<PackIdentity>, RegistryError> {
         self.read(|conn| {
-            let mut rows = conn.prepare("SELECT DISTINCT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack WHERE version IS NOT NULL")?
-                .query_map([], identity_at)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut rows = legacy_packs(conn)?;
             let names = conn.prepare("SELECT DISTINCT name FROM project_pack WHERE name IS NOT NULL AND version IS NULL")?
                 .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
             rows.extend(crate::catalog_install_target::read(conn)?.closure.iter()
@@ -692,11 +819,11 @@ impl RegistryStore {
         })
     }
 
-    pub fn precheck_project_pack(
-        &self,
-        req: Request,
-        resolved: Option<PackIdentity>,
-    ) -> Result<Precheck, RegistryError> {
+    pub fn legacy_project_packs(&self) -> Result<Vec<PackIdentity>, RegistryError> {
+        self.read(legacy_packs)
+    }
+
+    pub fn precheck_project_pack(&self, req: Request) -> Result<Precheck, RegistryError> {
         req.validate()?;
         self.read(|conn| {
             Ok((|| {
@@ -704,49 +831,35 @@ impl RegistryStore {
                     return Ok(Precheck::Done(bytes));
                 }
                 let before = project(conn, req.project())?;
-                let current = before.pack.as_ref().map(|(pack, ..)| pack);
-                if req.matches_current(current, resolved.as_ref()) {
-                    let local = current.is_some_and(|p| p.is_local(self.store_folder()));
-                    let mut value = reply(conn, req.project(), current, local)?;
+                let resolved = match &req {
+                    Request::Set(r) => Some(locked_pack(conn,&r.name,r.version.as_deref())?),
+                    Request::Clear(_) => None,
+                    Request::Default(_) => return Err(defaults::no_default()),
+                };
+                if matches!((&before.stored, &resolved), (Some(StoredPack::Cleared), None))
+                    || matches!((&before.stored, &resolved), (Some(StoredPack::Name(name)), Some(pack)) if name == &pack.name) {
+                    let local = resolved.as_ref().is_some_and(|p| p.is_local(self.store_folder()));
+                    let mut value = reply(conn, req.project(), resolved.as_ref(), local)?;
                     value["generation"] = json!(self.generation_from_connection(conn)?);
                     value["noop"] = json!(true);
                     return Ok(Precheck::Done(wire_value(value)?));
                 }
-                let trust = match (&req, &resolved) {
-                    (Request::Set(_), None) => return Ok(Precheck::Resolve),
-                    (Request::Set(r), Some(pack))
-                        if pack.name == r.name
-                            && r.version.as_ref().is_none_or(|v| *v == pack.version) =>
-                    {
-                        pack.validate()?;
-                        if !pack.is_local(self.store_folder()) {
-                            return Err(domain(
-                                "blob_unknown",
-                                "verified project pack bytes are unavailable",
-                            ));
-                        }
-                        Some(trust_state(conn, pack)?)
-                    }
-                    (Request::Clear(_), None) => None,
-                    _ => {
-                        return Err(domain(
-                            "record_mismatch",
-                            "resolved pack differs from request",
-                        ))
-                    }
-                };
                 let summary = prompt(&before.name, req.project(), resolved.as_ref(), None)?;
                 Ok(Precheck::Ready(Box::new(Plan {
                     request: req,
                     before,
                     pack: resolved,
-                    trust,
                     clear_preview: None,
                     summary,
                 })))
             })())
         })?
     }
+}
+
+fn legacy_packs(conn: &Connection) -> rusqlite::Result<Vec<PackIdentity>> {
+    conn.prepare("SELECT DISTINCT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack WHERE version IS NOT NULL ORDER BY name,version")?
+        .query_map([], identity_at)?.collect()
 }
 
 impl JournalWriter<'_> {
@@ -786,20 +899,21 @@ impl JournalWriter<'_> {
                     return Err(stale());
                 }
                 if let Some(pack) = &plan.pack {
-                    if !pack.is_local(self.store_folder())
-                        || Some(trust_state(tx, pack).map_err(recheck)?) != plan.trust
-                    {
+                    if locked_pack(tx, &pack.name, Some(&pack.version)).map_err(recheck)? != *pack {
                         return Err(stale());
                     }
                 }
-                let entry = PackEntry {
-                    op: SET_OP.into(),
-                    project_id: id.into(),
-                    pack: plan.pack.clone(),
-                    set_at_ms: now,
-                    set_by: self.principal.into(),
-                };
-                let value = reply(tx, id, plan.pack.as_ref(), true)?;
+                let entry = PackEntry::named(
+                    id,
+                    plan.pack.as_ref().map(|pack| pack.name.as_str()),
+                    now,
+                    self.principal,
+                );
+                let local = plan
+                    .pack
+                    .as_ref()
+                    .is_some_and(|pack| pack.is_local(self.store_folder()));
+                let value = reply(tx, id, plan.pack.as_ref(), local)?;
                 let mut action = record_change(tx, &entry, self.principal, Some(key), value)?;
                 // Replay uses the entry, not the arguments that selected it.
                 action.payload["pack_request"] = json!(plan.request);

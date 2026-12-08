@@ -59,6 +59,7 @@ pub(crate) struct Gauges {
     last_error: AtomicU64,
     failures: AtomicU64,
     scopes: AtomicU64,
+    pub(crate) kind_defaults_pending: AtomicU64,
     #[cfg(test)]
     pub(crate) pack_scans: AtomicU64,
     #[cfg(test)]
@@ -88,7 +89,8 @@ impl Gauges {
             "catalogLastSuccessMs": succeeded.then_some(success),
             "catalogLastError": error.checked_sub(1).map(|i| ERRORS[i as usize]),
             "catalogConsecutiveFailures": self.failures.load(Ordering::Relaxed),
-            "catalogScopesPolled": self.scopes.load(Ordering::Relaxed)
+            "catalogScopesPolled": self.scopes.load(Ordering::Relaxed),
+            "catalogKindDefaultsPending": self.kind_defaults_pending.load(Ordering::Relaxed),
         })
     }
     fn finish(&self, result: Result<(), &'static str>, now: i64) -> u64 {
@@ -144,6 +146,8 @@ struct Worker {
     watches: Arc<crate::watches::Watches>,
     freshness_wake: Arc<tokio::sync::Notify>,
     pack_wake: Arc<tokio::sync::Notify>,
+    defaults_wake: Arc<tokio::sync::Notify>,
+    defaults: Option<crate::catalog_install_target::defaults::DefaultWork>,
     snapshots: tokio::sync::Mutex<()>,
 }
 impl Worker {
@@ -330,10 +334,39 @@ impl Worker {
         if let Some(store) = self.store() {
             let freshness = self.freshness_wake.clone();
             let packs = self.pack_wake.clone();
+            let defaults = self.defaults_wake.clone();
             store.set_catalog_change_listener(Arc::new(move || {
                 freshness.notify_one();
                 packs.notify_one();
+                defaults.notify_one();
             }));
+        }
+    }
+
+    async fn run_defaults(&self) {
+        let Some(defaults) = &self.defaults else {
+            return;
+        };
+        while self.store.upgrade().is_some() {
+            let wake = self.defaults_wake.notified();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            if self.store().is_some() {
+                let result = tokio::time::timeout_at(deadline, defaults.reconcile(deadline)).await;
+                if let Ok(Err(error)) = result {
+                    if !matches!(
+                        error.code.as_str(),
+                        "hub_not_ready" | "peer_build_too_old" | "head_moved"
+                    ) {
+                        tracing::warn!(code = error.code, "kind default reconciliation will retry");
+                    }
+                }
+            }
+            // Catalog verification can notify while the pass is still running.
+            // Bound retry traffic even if those writes wake the same worker.
+            tokio::select! {
+                _ = wake => tokio::time::sleep(Duration::from_secs(1)).await,
+                _ = tokio::time::sleep(Duration::from_secs(60)) => (),
+            }
         }
     }
 
@@ -358,7 +391,7 @@ impl Worker {
             };
             let result = crate::catalog_sql::run(
                 self.sql
-                    .tracked(move || Ok::<_, crate::HandlerError>(store.project_packs()?)),
+                    .tracked(move || Ok::<_, crate::HandlerError>(store.legacy_project_packs()?)),
             )
             .await;
             let packs = match result {
@@ -473,7 +506,12 @@ impl Worker {
     async fn run(self) {
         // Aborting the supervised task stops the network lanes; shutdown then
         // waits for their tracked blocking SQL jobs.
-        tokio::join!(self.run_polls(), self.run_freshness(), self.run_packs());
+        tokio::join!(
+            self.run_polls(),
+            self.run_freshness(),
+            self.run_packs(),
+            self.run_defaults()
+        );
     }
     async fn run_polls(&self) {
         let mut offset = None;
@@ -607,6 +645,8 @@ impl ProjectsHandler {
             watches: self.watches.clone(),
             freshness_wake: Arc::default(),
             pack_wake: Arc::default(),
+            defaults_wake: Arc::default(),
+            defaults: Some(self.kind_default_work()),
             snapshots: tokio::sync::Mutex::new(()),
         };
         *task = Some(tokio::spawn(worker.run()));

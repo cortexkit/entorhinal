@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::catalog_defaults;
-use entorhinal_catalog::defaults::held_mapping;
+mod apply;
+pub(crate) use apply::{replay, Entry};
+pub use apply::{DefaultInputs, FollowUp, ENTRY_OP};
 
 pub const SET_DEFAULT: &str = "project.set_default_pack";
 
@@ -38,11 +40,6 @@ pub struct PackSeedProgress {
     pub generation: Option<i64>,
 }
 
-pub enum DefaultPrecheck {
-    Cached(Vec<u8>),
-    Resolve(DefaultTarget),
-}
-
 pub fn no_default() -> RegistryError {
     domain(
         "no_default_pack",
@@ -52,7 +49,10 @@ pub fn no_default() -> RegistryError {
 
 fn target(conn: &Connection, id: &str) -> Result<DefaultTarget, RegistryError> {
     let project = project(conn, id)?;
-    if project.pack.is_some() {
+    if matches!(
+        project.stored,
+        Some(StoredPack::Name(_) | StoredPack::Legacy(_))
+    ) {
         return Err(domain(
             "pack_already_set",
             "project already has a pack record",
@@ -61,13 +61,20 @@ fn target(conn: &Connection, id: &str) -> Result<DefaultTarget, RegistryError> {
     let domain_name = project
         .domain
         .ok_or_else(|| domain("no_domain", "project has no domain"))?;
-    let registry_url = catalog_defaults::selected_registry(conn)?.ok_or_else(no_default)?;
-    let held = catalog_defaults::held(conn, &registry_url)?.ok_or_else(no_default)?;
-    let pack_name = held_mapping(&held.canonical)
-        .map_err(decode_error)?
-        .remove(&domain_name)
-        .filter(|name| name.starts_with("@cortexkit/"))
-        .ok_or_else(no_default)?;
+    let registry_url = catalog_defaults::selected_registry(conn)?.unwrap_or_default();
+    let held = catalog_defaults::held(conn, &registry_url)?;
+    let mappings = match held {
+        Some(held)
+            if Some(
+                i64::try_from(held.seq)
+                    .map_err(|_| invalid("invalid stored statement sequence"))?,
+            ) > apply::applied_seq(conn)? =>
+        {
+            entorhinal_catalog::defaults::held_mapping(&held.canonical).map_err(decode_error)?
+        }
+        _ => apply::applied_domains(conn)?,
+    };
+    let pack_name = mappings.get(&domain_name).cloned().ok_or_else(no_default)?;
     Ok(DefaultTarget {
         project: SeedProject {
             project_id: id.into(),
@@ -160,7 +167,7 @@ impl RegistryStore {
             conn.prepare(
                 "SELECT p.project_id,p.name,p.domain FROM project p
                  LEFT JOIN project_pack pp USING(project_id)
-                 WHERE p.domain IS NOT NULL AND pp.project_id IS NULL ORDER BY p.project_id",
+                 WHERE p.domain IS NOT NULL AND pp.name IS NULL ORDER BY p.project_id",
             )?
             .query_map([], |row| {
                 Ok(SeedProject {
@@ -173,77 +180,12 @@ impl RegistryStore {
         })
     }
 
-    pub fn precheck_project_default(
+    pub fn cached_project_default(
         &self,
         req: &DefaultRequest,
-    ) -> Result<DefaultPrecheck, RegistryError> {
+    ) -> Result<Option<Vec<u8>>, RegistryError> {
         let request = Request::Default(req.clone());
         request.validate()?;
-        self.read(|conn| {
-            Ok((|| {
-                if let Some(bytes) = request.cache(conn)? {
-                    return Ok(DefaultPrecheck::Cached(bytes));
-                }
-                Ok(DefaultPrecheck::Resolve(target(conn, &req.project_id)?))
-            })())
-        })?
-    }
-}
-
-impl JournalWriter<'_> {
-    pub fn write_project_default(
-        &self,
-        req: &DefaultRequest,
-        planned: &DefaultTarget,
-        pack: &PackIdentity,
-        now: i64,
-    ) -> Result<Vec<u8>, RegistryError> {
-        if !matches!(self.principal, "direct" | "reserved:prefrontal") {
-            return Err(domain(
-                "write_not_permitted",
-                "caller cannot record project defaults",
-            ));
-        }
-        let request = Request::Default(req.clone());
-        request.validate()?;
-        self.mutation_checked(
-            SET_OP,
-            Some(request.key()),
-            |tx| request.cache(tx).map(|_| ()),
-            |tx| {
-                let current = target(tx, &req.project_id)?;
-                // Recheck the record, domain, mapping and pack status while recording the pin.
-                if current != *planned || pack.name != current.pack_name {
-                    return Err(no_default());
-                }
-                pack.validate()?;
-                if !pack.is_local(self.store_folder()) {
-                    return Err(no_default());
-                }
-                if trust_state(tx, pack)
-                    .map_err(|error| match error {
-                        RegistryError::Domain { .. } => no_default(),
-                        other => other,
-                    })?
-                    .registry
-                    .url
-                    != current.registry_url
-                {
-                    return Err(no_default());
-                }
-                let entry = PackEntry {
-                    op: SET_OP.into(),
-                    project_id: req.project_id.clone(),
-                    pack: Some(pack.clone()),
-                    set_at_ms: now,
-                    set_by: SET_DEFAULT.into(),
-                };
-                let value = reply(tx, &req.project_id, Some(pack), true)?;
-                let mut action =
-                    record_change(tx, &entry, self.principal, Some(request.key()), value)?;
-                action.payload["pack_request"] = json!(request);
-                Ok(action)
-            },
-        )
+        self.read(|conn| Ok(request.cache(conn)))?
     }
 }

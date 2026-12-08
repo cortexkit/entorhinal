@@ -1,12 +1,14 @@
 use super::*;
 use super::{project_pack_defaults_tests as cortexkit, project_pack_tests as example};
-use crate::{catalog_blob::BlobStore, fake_registry::FakeRegistry, project_pack::SET};
+use crate::{catalog_blob::BlobStore, fake_registry::FakeRegistry};
 use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
 use std::time::Duration;
 
 const SWE: &str = "@cortexkit/memory-swe";
 const BASE: &str = "@cortexkit/memory-base";
 const PROJECT: &str = "served-project";
+
+mod fleet_context;
 
 async fn fixture(label: &str) -> Fixture {
     let f = Fixture::new(label).await;
@@ -38,13 +40,16 @@ fn certified() -> Value {
     json!({"scope":"@cortexkit","first_party":true})
 }
 
-async fn set_pack(f: &Fixture, name: &str) -> Value {
-    f.success(
-        DIRECT,
-        SET,
-        json!({"project_id":PROJECT,"name":name,"request_key":"set-pack"}),
-    )
-    .await
+async fn set_legacy_pack(f: &Fixture, name: &str) -> Value {
+    let pack = f.handler.resolve_project_pack(name, None).await.unwrap();
+    f.handler
+        .with_store(|store| {
+            store.with_principal("test").set_project_pack_for_test(json!({
+        "op":"project_pack.set","project_id":PROJECT,"pack":pack,"set_at_ms":700,"set_by":"direct",
+    }))
+        })
+        .unwrap();
+    json!(pack)
 }
 
 #[tokio::test]
@@ -64,7 +69,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
     publish_project_pack("context-project-pack-unset.json", record, &root);
 
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
-    assert_eq!(set_pack(&f, SWE).await["pack"], pack);
+    assert_eq!(set_legacy_pack(&f, SWE).await, pack);
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     let mut pack = pack;
     pack["publisher"] = certified();
@@ -83,16 +88,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
 
     let (fake, pack) = example::registry().await;
     example::connect(&mut f.handler, &fake);
-    let set = f
-        .success(
-            DIRECT,
-            SET,
-            json!({
-                "project_id":PROJECT,"name":example::PACK,"request_key":"set-third-party-pack",
-            }),
-        )
-        .await;
-    assert_eq!(set["pack"], pack);
+    assert_eq!(set_legacy_pack(&f, example::PACK).await, pack);
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     let mut pack = pack;
     pack["publisher"] = json!({"scope":"@example"});
@@ -144,7 +140,7 @@ fn publish_project_pack(name: &str, record: String, root: &Path) {
 async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
     let mut f = fixture("project-pack-certified-closure").await;
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
-    assert_eq!(set_pack(&f, SWE).await["pack"], pack);
+    assert_eq!(set_legacy_pack(&f, SWE).await, pack);
     let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
     let mut expected_pack = pack;
     expected_pack["publisher"] = certified();
@@ -276,11 +272,11 @@ async fn memory_pack_v1_4_backfills_local_legacy_record() {
 }
 
 #[tokio::test]
-async fn memory_pack_v1_4_third_party_and_agent_pin() {
+async fn memory_pack_v1_4_third_party_and_ignored_legacy_agent_pin() {
     let mut f = fixture("project-pack-third-party").await;
     let (fake, pack) = example::registry().await;
     example::connect(&mut f.handler, &fake);
-    assert_eq!(set_pack(&f, example::PACK).await["pack"], pack);
+    assert_eq!(set_legacy_pack(&f, example::PACK).await, pack);
     f.handler
         .with_store(|store| {
             store.with_principal("test").catalog_set_pins(
@@ -305,16 +301,12 @@ async fn memory_pack_v1_4_third_party_and_agent_pin() {
         .unwrap();
     let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
     let result = &reply["result"];
-    assert_eq!(result["pins"][0]["role"], "agent");
-    assert_eq!(result["pins"][0]["publisher"], json!({"scope":"@example"}));
+    assert_eq!(result["pins"], json!([]));
     assert_eq!(
         result["project_pack"]["pack"]["publisher"],
         json!({"scope":"@example"})
     );
     assert_eq!(result["project_pack"]["dependencies"], json!([]));
-    published_file(
-        "memory-pack-v1",
-        "project-pack-v1.4-third-party.json",
-        vec![record],
-    );
+    // Replaces the legacy agent-pin projection in project-pack-v1.4-third-party.json.
+    published_file("context-v1", "third-party-legacy-pack.json", vec![record]);
 }

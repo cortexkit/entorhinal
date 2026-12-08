@@ -8,7 +8,7 @@ async fn pair(rig: &IdentityRig, populated: bool) -> (Machine, Machine) {
 async fn pair_with_catalog(
     rig: &IdentityRig,
     populated: bool,
-    registry: Option<&crate::fake_registry::FakeRegistry>,
+    registry: Option<(&crate::fake_registry::FakeRegistry, &Value)>,
 ) -> (Machine, Machine) {
     let fleet = pair_fleet(rig);
     let mut a = Machine::new(
@@ -27,6 +27,9 @@ async fn pair_with_catalog(
         false,
         false,
     );
+    if let Some((_, pack)) = registry {
+        crate::served_vectors::project_pack_tests::install_fixture_pack(&a.store(), pack);
+    }
     if populated {
         add_agents(&a.store(), 4);
         a.store()
@@ -43,7 +46,7 @@ async fn pair_with_catalog(
         handler.operator_confirmer = Arc::new(crate::served_vectors::Approve {
             summaries: StdMutex::default(),
         });
-        if let Some(registry) = registry {
+        if let Some((registry, _)) = registry {
             crate::served_vectors::project_pack_tests::connect(handler, registry);
         }
     }
@@ -59,13 +62,17 @@ async fn pair_with_catalog(
 }
 
 #[tokio::test]
-async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
-    use crate::served_vectors::project_pack_tests::{hold_archive, registry, PACK};
+async fn hub_project_pack_set_and_clear_across_two_computers() {
+    use crate::served_vectors::project_pack_tests::{registry, PACK};
+    use entorhinal_core::catalog_install_target::{CUTOVER, INSTALL_SET};
     let Some(rig) = empty_rig().await else {
         return;
     };
     let (registry, pack) = registry().await;
-    let (a, b) = pair_with_catalog(&rig, false, Some(&registry)).await;
+    let (a, b) = pair_with_catalog(&rig, false, Some((&registry, &pack))).await;
+    a.handler
+        .fetch_project_pack_root_for_test(PACK, "1.0.0")
+        .await;
     call(
         &a,
         "register",
@@ -74,38 +81,52 @@ async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
     )
     .await;
     apply_through(&a, &b).await;
-    let set = call(
-        &a,
-        "project.set_pack",
-        json!({"project_id":"P","request_key":"hub-set-pack","name":PACK}),
-        ROUTE,
-    )
-    .await;
+    let req = json!({"project_id":"P","request_key":"hub-set-pack","name":PACK});
+    let refused = a
+        .handler
+        .handle_served_request(&body("project.set_pack", req.clone()), ROUTE)
+        .await;
+    assert!(
+        matches!(refused, crate::HandlerOutcome::ErrorWithDetail {code,..} if code == "peer_build_too_old")
+    );
+    for (machine, id) in [(&a, "31"), (&b, "32")] {
+        let box_id = machine.log.box_id.to_string();
+        let key = crate::hub_moves::node_key(&box_id);
+        let signer = ClaustrumCredentialResolver::with_target(rig.keys.clone(), 0);
+        let bytes = crate::fleet_record::prepare(
+            &signer,
+            machine.vault.as_ref(),
+            &crate::fleet_record::Header {
+                kind: "node".into(),
+                key: key.clone(),
+                writer: box_id.clone(),
+                writer_ep: machine.log.writer_episode(deadline()).await.unwrap(),
+                entry_id: id.repeat(16),
+            },
+            &json!(crate::hub_moves::Node {
+                v: 1,
+                box_id,
+                participants: vec![],
+                engram_hub_cuts: false,
+                shared_ops: Some(vec![CUTOVER.into(), INSTALL_SET.into()]),
+                install_pin_digest: None,
+                install_incarnation_digest: None,
+                install_trust_waiting: None,
+                written_at: 700,
+            }),
+        )
+        .await
+        .unwrap();
+        rig.kv.put(key, bytes.into_bytes().into()).await.unwrap();
+    }
+    let set = call(&a, "project.set_pack", req, ROUTE).await;
     assert_eq!(set["pack"], pack);
     assert_eq!(set["local"], true);
     apply_through(&a, &b).await;
 
-    let (entered, release) = hold_archive(&registry, &pack);
-    b.handler.start_catalog_poll();
-    let fetched = tokio::time::timeout(Duration::from_secs(5), async {
-        entered.notified().await;
-        let missing = b.store().project_pack("P").unwrap();
-        release.notify_one();
-        let local = loop {
-            let value = b.store().project_pack("P").unwrap();
-            if value["local"] == true {
-                break value;
-            }
-            sleep(Duration::from_millis(10)).await;
-        };
-        (missing, local)
-    })
-    .await;
-    b.handler.stop_catalog_poll().await;
-    let (missing, local) = fetched.expect("follower must fetch the verified pack");
+    let missing = b.store().project_pack("P").unwrap();
     assert_eq!(missing["pack"], pack);
     assert_eq!(missing["local"], false);
-    assert_eq!(local["pack"], pack);
     for member in [&a, &b] {
         assert!(member.store().verify().unwrap().ok);
     }

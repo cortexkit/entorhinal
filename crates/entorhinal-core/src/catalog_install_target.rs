@@ -507,6 +507,7 @@ impl InstallPinSet {
             )?;
         }
         tx.execute("DELETE FROM catalog_use WHERE NOT EXISTS (SELECT 1 FROM catalog_install_lock WHERE name=package)", [])?;
+        sync_kind_uses(tx)?;
         Ok(())
     }
 
@@ -515,6 +516,17 @@ impl InstallPinSet {
         approval::prune_missing_proof(tx)?;
         advance_marker(tx)
     }
+}
+
+fn sync_kind_uses(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO catalog_use(package,user_kind,user_id,owner,detach,incarnation)
+         SELECT d.package,'kind',d.domain,'entorhinal','refuse',l.incarnation
+         FROM catalog_kind_default d JOIN catalog_install_lock l ON l.name=d.package
+         WHERE true ON CONFLICT(package,user_kind,user_id,owner) DO UPDATE SET incarnation=excluded.incarnation,detach=excluded.detach",
+        [],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn advance_marker(conn: &Connection) -> rusqlite::Result<()> {
@@ -844,19 +856,50 @@ fn read_install_generation(conn: &Connection, id: &str) -> rusqlite::Result<Cata
     read_generation(conn, id)
 }
 
+fn read_install_generations(
+    conn: &Connection,
+) -> rusqlite::Result<Vec<(CatalogGeneration, InstallGenerationFacts)>> {
+    let rows = conn.prepare("SELECT generation_id,install_pins,incarnation_digest FROM catalog_generation WHERE target='install' AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(id, facts, incarnation_digest)| {
+            let mut facts: InstallGenerationFacts =
+                serde_json::from_str(&facts).map_err(crate::shared_entry::decode_error)?;
+            facts.incarnation_digest = incarnation_digest;
+            Ok((read_generation(conn, &id)?, facts))
+        })
+        .collect()
+}
+
+pub struct InstallGenerationSnapshot {
+    pub generation: i64,
+    pub generations: Vec<(CatalogGeneration, InstallGenerationFacts)>,
+    pub selection: InstallSelection,
+    pub error: Option<String>,
+}
+
 impl RegistryStore {
     pub fn catalog_install_generations(
         &self,
     ) -> Result<Vec<(CatalogGeneration, InstallGenerationFacts)>, RegistryError> {
+        self.read(read_install_generations)
+    }
+
+    pub fn catalog_install_generation_snapshot(
+        &self,
+    ) -> Result<InstallGenerationSnapshot, RegistryError> {
         self.read(|conn| {
-            let rows = conn.prepare("SELECT generation_id,install_pins,incarnation_digest FROM catalog_generation WHERE target='install' AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows.into_iter().map(|(id, facts, incarnation_digest)| {
-                let mut facts: InstallGenerationFacts = serde_json::from_str(&facts).map_err(crate::shared_entry::decode_error)?;
-                facts.incarnation_digest = incarnation_digest;
-                Ok((read_generation(conn, &id)?, facts))
-            }).collect()
+            Ok(InstallGenerationSnapshot {
+                generation: self.generation_from_connection(conn)?,
+                generations: read_install_generations(conn)?,
+                selection: read(conn)?,
+                error: conn.query_row(
+                    "SELECT error_code FROM catalog_install_marker WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )?,
+            })
         })
     }
 

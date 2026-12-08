@@ -6486,20 +6486,18 @@ async fn memory_context_v1_records_match_published_files() {
             700,
         )
         .unwrap();
-    let mut records = Vec::new();
-    for id in [ASSISTANT, NO_AVATAR] {
-        let (record, reply) = fixture
-            .record("context.session", json!({"agent_id":id}))
-            .await;
-        assert_eq!(
-            reply["result"]["pins"].as_array().unwrap().len(),
-            usize::from(id == ASSISTANT)
-        );
-        records.push(record);
-    }
-    // Then the registry revokes that version. The trust sync writes the status
-    // row; here the test writes the same row directly so the sample shows the
-    // populated `status` shape a reader polling for revocations sees.
+    let (unchanged, _) = fixture
+        .record("context.session", json!({"agent_id":NO_AVATAR}))
+        .await;
+    let historical = include_str!("../../../test-vectors/memory-context-v1/context-session.json");
+    assert_eq!(
+        unchanged,
+        historical.lines().nth(2).unwrap().trim_end_matches(',')
+    );
+    let legacy = fixture
+        .record("context.session", json!({"agent_id":ASSISTANT}))
+        .await;
+    assert_eq!(legacy.1["result"]["pins"], json!([]));
     rusqlite::Connection::open(fixture.dir.join("store.db"))
         .unwrap()
         .execute(
@@ -6510,12 +6508,13 @@ async fn memory_context_v1_records_match_published_files() {
     let (record, reply) = fixture
         .record("context.session", json!({"agent_id":ASSISTANT}))
         .await;
-    assert_eq!(
-        reply["result"]["pins"][0]["status"],
-        json!({"state":"revoked","blocked":true})
+    assert_eq!(reply["result"]["pins"], json!([]));
+    // The pinned and revoked assistant cases move to the fleet context samples.
+    published_file(
+        "context-v1",
+        "ignored-agent-pins.json",
+        vec![legacy.0, record],
     );
-    records.push(record);
-    published_file("memory-context-v1", "context-session.json", records);
     let mut records = Vec::new();
     for revision in [None, Some(1), Some(99)] {
         let (record, reply) = fixture
@@ -6645,18 +6644,10 @@ async fn memory_pack_v1_records_match_published_files() {
         )
         .unwrap();
     let (record, reply) = fixture.record("context.session", head.clone()).await;
-    let pins = reply["result"]["pins"].as_array().unwrap();
-    assert_eq!(pins.len(), 2);
-    assert_eq!(pins[0]["role"], "agent");
-    assert_eq!(pins[0]["publisher"], json!({"scope":"@example"}));
-    assert_eq!(pins[1]["kind"], "persona");
-    assert_eq!(pins[1]["publisher"], json!({"scope":"@example"}));
+    assert_eq!(reply["result"]["pins"], json!([]));
     assert_eq!(reply["result"]["project_pack"]["pack"], context_pack);
-    published_file(
-        "memory-pack-v1",
-        "agent-part-via-persona.json",
-        vec![record],
-    );
+    // Replaces agent-part-via-persona.json, which read retired agent pins.
+    let legacy = record;
 
     rusqlite::Connection::open(fixture.dir.join("store.db")).unwrap().execute(
         "INSERT INTO catalog_status(name,version,sequence,changed_at,published_at,signer_index,canonical,signature) VALUES(?1,'1.0.0',2,'2026-10-02T00:00:00Z','2026-10-01T00:00:00Z',0,?2,'')",
@@ -6668,10 +6659,11 @@ async fn memory_pack_v1_records_match_published_files() {
         json!({"state":"revoked","blocked":true})
     );
     assert_eq!(reply["result"]["project_pack"]["local"], true);
+    // Replaces project-pack-set-blocked.json without the old agent pins.
     published_file(
-        "memory-pack-v1",
-        "project-pack-set-blocked.json",
-        vec![record],
+        "context-v1",
+        "legacy-project-with-agent-pins.json",
+        vec![legacy, record],
     );
 
     let (record, reply) = fixture
@@ -6804,6 +6796,10 @@ async fn memory_context_v1_populated_records_match_published_file() {
     store
         .catalog_activate_generation("generation:context-active", ASSISTANT, 700)
         .unwrap();
+    rusqlite::Connection::open(fixture.dir.join("store.db")).unwrap().execute(
+        "UPDATE catalog_generation SET target='install',agent_id=NULL,plan_id=NULL,install_pins=?1 WHERE agent_id=?2",
+        params![json!({"pins":[],"dependency_of":{}}).to_string(),ASSISTANT],
+    ).unwrap();
 
     store
         .apply_remote_entry(

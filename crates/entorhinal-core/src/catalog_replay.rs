@@ -10,6 +10,7 @@ pub(crate) fn for_op(op: &str) -> Option<Replay> {
         crate::catalog_use::ENTRY_OP => crate::catalog_use::apply_entry,
         crate::catalog_remove::OP => crate::catalog_remove::replay,
         crate::project_pack::SET_OP => crate::project_pack::replay,
+        crate::project_pack::defaults::ENTRY_OP => crate::project_pack::defaults::replay,
         _ => return None,
     })
 }
