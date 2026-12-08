@@ -121,6 +121,25 @@
           "field": "json"
         }
       }
+    },
+    {
+      "name": "skill_version_at_64_bytes",
+      "note": "a version of exactly 64 bytes is accepted",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 92\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "skill_version_over_64_bytes",
+      "note": "a version of 65 bytes is refused at version",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-skill\",\n  \"version\": \"1.0.0-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n  \"kind\": \"skill\",\n  \"summary\": \"Test-vector skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-skill\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 92\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "version"
+        }
+      }
     }
   ]
 }

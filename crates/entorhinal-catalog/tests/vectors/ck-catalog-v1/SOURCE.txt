@@ -4,7 +4,7 @@ plugin.json comes from Git commit 62e153a47a37f308fa7d568ef204b637993f1e31 (tag 
   plugin.json SHA-256: 6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1
 ability-package.json comes from Git commit c145ab7fbc75a01fabfedc1d1d08a72fac3b7722 (tag ck-catalog-v1-ability).
   ability-package.json SHA-256: 298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95
-README.md, record.json, resolver.json and starter-bundle.json come from Git commit 06cdaff97893207e28a6ad196e74020b70524a8a (tag ck-catalog-v1-plugin).
+README.md, resolver.json and starter-bundle.json come from Git commit 06cdaff97893207e28a6ad196e74020b70524a8a (tag ck-catalog-v1-plugin).
 generate.ts and persona-v2.json come from Git commit 6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268 (tag ck-catalog-v1-persona-v2).
 generate.test.ts comes from Git commit 5e88294e11375382cb9fce0a6992df72fe271c69 (tag ck-catalog-v1-full-path-fields).
 refusals/ (refusals.json, refusals.test.ts) comes from Git commit d67a0e4c6c4dcead9e3535b358f1af8145390d7c (tag ck-catalog-v1-publish-refusals).
@@ -13,8 +13,9 @@ defaults/display-text.json and defaults/reference.ts come from Git commit 98d344
 card-picks.json and card-proof.json come from Git commit 3afba4a90d2ec2ecf039a7001f7997925b58bbb4 (tag ck-catalog-v1-card-picks-r2).
   card-picks.json SHA-256: 2d6fcc25e50b1c157dee25f2e1d8ea089a5b15a304fc0835add4bf319cbc13be
   card-proof.json SHA-256: 9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1
-unknown-member.json comes from Git commit 9efdf89f7c03939f37c7efebefffa7699752f9cd (tag ck-catalog-v1-unknown-member-r2).
-  unknown-member.json SHA-256: e1405e2ff37c08f664a7fc319ab36b4b966fc985fb95a87743daf3ab06000818
+unknown-member.json and record.json come from Git commit fe9a6b1f529b8d2a538bee9fce1fb967d9f1f986 (tag ck-catalog-v1-version-length).
+  unknown-member.json SHA-256: 1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d
+  record.json SHA-256: 8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9
 role.json comes from Git commit fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35 (tag ck-catalog-v1-unknown-member).
   role.json SHA-256: 16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae
 The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.

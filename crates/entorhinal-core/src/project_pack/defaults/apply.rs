@@ -390,6 +390,9 @@ impl JournalWriter<'_> {
                     });
                 }
                 let changed = selection != current.selection;
+                if changed {
+                    selection.validate_version_lengths()?;
+                }
                 let op_id = changed
                     .then(|| install::stamp_install(&mut selection, &current.selection))
                     .transpose()?;

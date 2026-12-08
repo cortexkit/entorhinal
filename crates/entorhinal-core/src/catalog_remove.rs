@@ -324,6 +324,7 @@ impl JournalWriter<'_> {
                 return Err(target::stale_confirmation());
             }
             checked.plan.check(Some(&checked.request.plan_digest))?;
+            selection.validate_version_lengths()?;
             let op_id = target::stamp_install(&mut selection, &current.before)?;
             let uses = reset_uses(
                 tx,

@@ -8,6 +8,14 @@ use crate::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Maximum byte length of a package version in the catalog contract.
+pub const PACKAGE_VERSION_MAX_BYTES: usize = 64;
+
+fn valid_package_version(version: &str) -> bool {
+    version.len() <= PACKAGE_VERSION_MAX_BYTES && version.parse::<crate::semver::Version>().is_ok()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -150,10 +158,7 @@ fn trusted_record(
         .filter(|n| names::canonical(n))
         .ok_or_else(|| invalid("name"))?;
     let id = names::map_name(name).map_err(|_| invalid("name"))?.id;
-    if !r["version"]
-        .as_str()
-        .is_some_and(|v| v.parse::<crate::semver::Version>().is_ok())
-    {
+    if !r["version"].as_str().is_some_and(valid_package_version) {
         return Err(invalid("version"));
     }
     for f in ["manifest_sha256", "archive_sha256", "public_key"] {
@@ -447,7 +452,7 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
     if !names::canonical(&m.name) {
         return Err(err("name"));
     }
-    if m.version.parse::<crate::semver::Version>().is_err() {
+    if !valid_package_version(&m.version) {
         return Err(err("version"));
     }
     if (m.kind == Kind::Role && !m.requires.capabilities.is_empty())

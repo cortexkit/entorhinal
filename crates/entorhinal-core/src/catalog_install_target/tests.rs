@@ -74,6 +74,74 @@ fn apply(store: &RegistryStore, position: i64, id: &str, body: &Value, snapshot:
 }
 
 #[test]
+fn catalog_install_target_refuses_local_65_byte_versions_without_writing() {
+    let f = Fixture::new("install-version-length");
+    let store = &f.store;
+    let mut root = pin("@x/plugin");
+    root.version = format!("1.0.0-{}", "a".repeat(58));
+    replace(store, selection(vec![root.clone()]), "at-limit");
+    let before = store.catalog_install_selection().unwrap();
+    let revision = store.catalog_install_revision().unwrap();
+    let journal_rows = || {
+        store
+            .read(|conn| {
+                conn.query_row("SELECT count(*) FROM registry_journal", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+            })
+            .unwrap()
+    };
+    let rows = journal_rows();
+
+    let mut dependency = pin("@y/dep").exact_pin();
+    dependency.root = false;
+    dependency.range = None;
+    dependency.version = format!("{}a", root.version);
+    let mut long_dependency = selection(vec![root.clone()]);
+    long_dependency.closure.push(dependency);
+    root.version.push('a');
+    for (key, next) in [
+        ("long-root", selection(vec![root])),
+        ("long-dependency", long_dependency),
+    ] {
+        let err = store
+            .with_principal("test")
+            .catalog_set_install_pins(request(store, next, key), 101)
+            .expect_err(key);
+        assert!(
+            err.to_string().contains("version exceeds 64 bytes"),
+            "{err}"
+        );
+        assert_eq!(store.catalog_install_selection().unwrap(), before);
+        assert_eq!(store.catalog_install_revision().unwrap(), revision);
+        assert_eq!(journal_rows(), rows);
+        assert!(store
+            .catalog_cached_install_request(key, "fixture")
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn catalog_install_target_replays_a_legacy_65_byte_version() {
+    let f = Fixture::new("legacy-install-version-length");
+    let mut root = pin("@x/plugin");
+    root.version = format!("1.0.0-{}", "a".repeat(59));
+    let expected = selection(vec![root]);
+    let body = json!({"op": SET_OP, "selection": expected});
+    apply(&f.store, 1, "legacy-install-version", &body, false);
+    assert_eq!(
+        f.store.catalog_install_selection().unwrap().pins,
+        expected.pins
+    );
+    f.store.rebuild().unwrap();
+    assert_eq!(
+        f.store.catalog_install_selection().unwrap().closure,
+        expected.closure
+    );
+}
+
+#[test]
 fn catalog_install_target_status_protects_active_and_locked_packages_without_agent_pins() {
     let f = Fixture::new("install-status");
     let store = &f.store;

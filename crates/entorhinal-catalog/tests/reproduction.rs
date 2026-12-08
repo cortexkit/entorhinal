@@ -200,6 +200,8 @@ fn reproduce_readme() {
                 "plugin.json" => "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1",
                 // Role revision that adds publish-time contract checks.
                 "role.json" => "16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae",
+                // Record revision that adds the package version length cases.
+                "record.json" => "8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9",
                 _ => cols[2].trim_matches('`'),
             };
             assert_eq!(
@@ -225,12 +227,17 @@ fn reproduce_unknown_manifest_members() {
     let bytes = fs::read(dir().join("unknown-member.json")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "e1405e2ff37c08f664a7fc319ab36b4b966fc985fb95a87743daf3ab06000818"
+        "1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d"
     );
     let vector = jcs::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
     for case in a(&vector["cases"]) {
-        let refusal = record::parse_manifest(s(&case["manifest_text"]).as_bytes()).unwrap_err();
+        let result = record::parse_manifest(s(&case["manifest_text"]).as_bytes());
         let name = s(&case["name"]);
+        if case["expect"]["ok"] == true {
+            assert!(result.is_ok(), "{name}: {result:?}");
+            continue;
+        }
+        let refusal = result.expect_err(name);
         assert_eq!(refusal.code.as_str(), s(&case["expect"]["code"]), "{name}");
         assert_eq!(
             refusal.field.as_deref(),
@@ -291,7 +298,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "10495ebd01d3285e478046ac25e746874e65ccbc2cb0f40406cc5296ca142ee6"
+        "1c3b9cfc1856756f111a98e2efe2256f010451b8cf625f89439b693f56582435"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -313,8 +320,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-card-picks-r2"));
     assert!(text.contains("fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35"));
     assert!(text.contains("ck-catalog-v1-unknown-member"));
-    assert!(text.contains("9efdf89f7c03939f37c7efebefffa7699752f9cd"));
-    assert!(text.contains("ck-catalog-v1-unknown-member-r2"));
+    assert!(text.contains("fe9a6b1f529b8d2a538bee9fce1fb967d9f1f986"));
+    assert!(text.contains("ck-catalog-v1-version-length"));
 }
 #[test]
 fn reproduce_generator() {

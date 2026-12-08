@@ -5,7 +5,11 @@ use crate::catalog_agent::{
     CatalogGeneration, CatalogPin, PreparedPlan,
 };
 use crate::{JournalWriter, RegistryError, RegistryStore};
-use entorhinal_catalog::{jcs, record::MemoryRole, sha256_hex, Kind};
+use entorhinal_catalog::{
+    jcs,
+    record::{MemoryRole, PACKAGE_VERSION_MAX_BYTES},
+    sha256_hex, Kind,
+};
 use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -411,6 +415,21 @@ impl InstallSelection {
             .collect();
     }
 
+    // Only writers check the byte limit. Older install selections must still
+    // produce a digest and apply when the hub or the local journal replays them.
+    pub(crate) fn validate_version_lengths(&self) -> rusqlite::Result<()> {
+        if self
+            .pins
+            .iter()
+            .map(|pin| &pin.version)
+            .chain(self.closure.iter().map(|pin| &pin.version))
+            .any(|version| version.len() > PACKAGE_VERSION_MAX_BYTES)
+        {
+            return Err(invalid("computer install package version exceeds 64 bytes"));
+        }
+        Ok(())
+    }
+
     pub fn digest(&self) -> rusqlite::Result<String> {
         validate_pins(
             &self
@@ -716,6 +735,7 @@ impl JournalWriter<'_> {
                 {
                     return Err(stale_confirmation());
                 }
+                req.selection.validate_version_lengths()?;
                 let pin_digest = req.selection.digest()?;
                 let value = json!({"pin_digest":pin_digest});
                 if old.pins == req.selection.pins && old.closure == req.selection.closure {
