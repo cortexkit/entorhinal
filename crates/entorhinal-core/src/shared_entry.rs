@@ -902,6 +902,7 @@ mod tests {
                     "catalog_install_ack",
                     "catalog_install_approval",
                     "catalog_install_marker",
+                    "catalog_install_pending_proof",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.
