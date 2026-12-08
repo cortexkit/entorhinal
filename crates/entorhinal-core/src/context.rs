@@ -325,7 +325,17 @@ pub(crate) fn package_status(
     conn: &Connection,
     pack: &PackIdentity,
 ) -> Result<Value, RegistryError> {
-    let status = crate::catalog_trust::effective_status(conn, pack)?;
+    let status =
+        crate::catalog_trust::effective_status(conn, pack).map_err(|error| match error {
+            rusqlite::Error::ToSqlConversionFailure(cause) if cause.is::<serde_json::Error>() => {
+                RegistryError::Domain {
+                    code: "store_corrupt".into(),
+                    message: format!("stored catalog status is not JSON: {cause}"),
+                    detail: None,
+                }
+            }
+            other => other.into(),
+        })?;
     Ok(match status {
         Some(status) => {
             json!({"state":status["state"],"blocked":crate::catalog_agent::status_blocks(&status)})

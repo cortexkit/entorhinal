@@ -2468,7 +2468,7 @@ mod tests {
 
     #[test]
     fn catalog_card_proof_migration_preserves_pre_proof_plan_and_generation() {
-        use crate::catalog_agent::{tests, CatalogSpec, CatalogTarget};
+        use crate::catalog_agent::{tests, CatalogPin, CatalogSpec, CatalogTarget};
         use serde_json::json;
 
         let scratch = TestStore::new("catalog-card-proof-upgrade");
@@ -2509,12 +2509,30 @@ mod tests {
         let detail = upgraded.catalog_prepared(&plan.plan_id, &agent).unwrap();
         assert_eq!(detail.checks[0].card_section, "Review skill");
         assert!(detail.checks[0].card_facts.is_none());
-        let generation = upgraded
-            .catalog_generation("old-generation", &agent)
+        // Read the historical row directly: v51 retires agent generations,
+        // and the live generation reader projects status using the v52 schema.
+        let (closure, card_id, installed_by) = upgraded
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT closure,card_id,installed_by FROM catalog_generation
+                     WHERE generation_id='old-generation' AND agent_id=?1",
+                    [&agent],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+            })
             .unwrap();
-        assert_eq!(generation.closure, vec![pin]);
-        assert!(generation.card_id.is_none());
-        assert!(generation.installed_by.is_none());
+        assert_eq!(
+            serde_json::from_str::<Vec<CatalogPin>>(&closure).unwrap(),
+            vec![pin]
+        );
+        assert!(card_id.is_none());
+        assert!(installed_by.is_none());
     }
 
     #[test]

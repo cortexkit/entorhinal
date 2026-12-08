@@ -874,9 +874,30 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_kind_default",
         "catalog_kind_default_statement",
         "catalog_use",
+        "catalog_publisher_revocation",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("catalog_publisher_revocation"),
+            json!("catalog_publisher_revocation"),
+            json!(concat!(
+                "CREATE TABLE catalog_publisher_revocation (\n",
+                "    scope TEXT NOT NULL, fingerprint TEXT NOT NULL,\n",
+                "    compromise_from TEXT NOT NULL, reason TEXT NOT NULL,\n",
+                "    PRIMARY KEY (scope, fingerprint)\n",
+                ")"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_catalog_publisher_revocation_1"),
+            json!("catalog_publisher_revocation"),
+            Value::Null,
+        ],
+    ]);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -951,9 +972,15 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     "card_id",
                     "target",
                     "install_pins",
-                    "incarnation_digest"
+                    "incarnation_digest",
+                    "provisional_key_revocation"
                 ],
-                "{name}: install-target columns"
+                "{name}: added catalog generation columns"
+            );
+            assert_eq!(
+                &added.last().unwrap()[2..],
+                &[json!("INTEGER"), json!(1), json!("0"), json!(0)],
+                "{name}: provisional revocation defaults to false"
             );
             for name in ["agent_id", "plan_id"] {
                 let column = actual_columns
