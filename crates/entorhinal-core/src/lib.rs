@@ -31,6 +31,7 @@ pub mod catalog_install_target;
 pub mod catalog_installed;
 pub mod catalog_resolution;
 pub mod catalog_trust;
+pub mod catalog_use;
 pub mod claim_cache;
 pub mod context;
 mod derived_tables;
@@ -288,7 +289,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 48] = [
+const MIGRATIONS: [Migration; 49] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -480,6 +481,10 @@ const MIGRATIONS: [Migration; 48] = [
     Migration {
         version: 48,
         statements: catalog_install_target::V48_CATALOG_INSTALL_SET,
+    },
+    Migration {
+        version: 49,
+        statements: catalog_use::V49_CATALOG_USE_LIFETIME,
     },
 ];
 

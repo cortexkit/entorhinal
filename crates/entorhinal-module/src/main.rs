@@ -80,6 +80,7 @@ mod catalog_publish;
 mod catalog_seed;
 mod catalog_sql;
 mod catalog_trust;
+mod catalog_use;
 mod catch_up;
 mod claims;
 mod cli;
@@ -186,7 +187,9 @@ mod store_open_tests;
 mod store_origin;
 mod tool_provider;
 mod watches;
+mod write_admission;
 use shared_write::placement_confirmation;
+use write_admission::SELF_ADMITTED_METHODS;
 #[cfg(test)]
 mod two_machine_acceptance;
 
@@ -749,6 +752,7 @@ struct ProjectsHandler {
     participant_discovery: Arc<dyn participant_discovery::ParticipantDiscovery>,
     catalog_agent: catalog_agent::CatalogAgent,
     install_review_commit: Arc<tokio::sync::Mutex<()>>,
+    catalog_use_writer: tokio::sync::Mutex<()>,
     #[cfg(test)]
     install_platform_override: Option<&'static str>,
     #[cfg(test)]
@@ -940,36 +944,9 @@ const MUTATING_METHODS: &[&str] = &[
     hub_join::APPLY,
     hub_join::CANCEL,
     permissions::REVOKE,
-];
-
-/// Mutations that `authorize_write` passes through because each is admitted
-/// by its own rule in `admit` instead of by the operator-or-executive gate.
-/// `agent.register_session` is admitted from whichever module the daemon
-/// resolves as the sole provider of a session capability, so a fixed module
-/// name here would refuse a correctly bound provider. `agent.end_session` and
-/// `agent.set_session_network` are admitted the same way, from the
-/// orchestrator's provider only.
-/// Claim refresh instead has its own Direct-only rule.
-const SELF_ADMITTED_METHODS: &[&str] = &[
-    catalog_agent::ACK_ACTIVATION,
-    sessions::REGISTER_SESSION,
-    sessions::END_SESSION,
-    sessions::SET_SESSION_NETWORK,
-    claims::REFRESH,
-    member::SET_NAME,
-    roles::TAKE,
-    role_leases::ACK,
-    role_leases::RELEASE,
-    role_leases::YIELD,
-    hub_residence::TAKE,
-    move_admission::MOVE,
-    archive_ops::ARCHIVE,
-    archive_ops::RESTORE,
-    archive_ops::ARCHIVE_CANCEL,
-    archive_ops::RESTORE_CANCEL,
-    move_ops::ABORT,
-    move_ops::SET_LID,
-    permissions::REVOKE,
+    catalog_use::SET,
+    catalog_use::CLEAR,
+    catalog_use::SYNC,
 ];
 
 const CONFIRMED_FOLDER_WRITES: &[&str] = &[
@@ -1263,6 +1240,7 @@ impl ProjectsHandler {
             participant_discovery,
             catalog_agent: catalog_agent::CatalogAgent::default(),
             install_review_commit: Arc::default(),
+            catalog_use_writer: Default::default(),
             #[cfg(test)]
             install_platform_override: None,
             #[cfg(test)]
@@ -1907,6 +1885,19 @@ impl ProjectsHandler {
             )
             .await
             .and_then(encode_result)
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if catalog_use::handles(&request.method) {
+            return match Box::pin(self.serve_catalog_use(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
             {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
@@ -2996,6 +2987,10 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_agent::REMOVE_PREVIEW, ManagementOperationKind::Query, "Preview the exact package drops from an agent and bind them to a digest. Direct only."),
                 management_operation(catalog_agent::REMOVE, ManagementOperationKind::Mutate, "Remove a pinned package and its unused dependencies after Direct operator confirmation."),
                 management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
+                management_operation(catalog_use::USED_BY, ManagementOperationKind::Query, "List the fleet users of a locked catalog package."),
+                management_operation(catalog_use::SET, ManagementOperationKind::Mutate, "Record an owner's use of an installed package."),
+                management_operation(catalog_use::CLEAR, ManagementOperationKind::Mutate, "Clear an owner's use of an installed package incarnation."),
+                management_operation(catalog_use::SYNC, ManagementOperationKind::Mutate, "Report an owner's package uses for the listed users."),
                 management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
@@ -4317,6 +4312,9 @@ mod tests {
                 "agent.move_abort",
                 "agent.set_lid_close_moves",
                 "permissions.revoke",
+                "catalog.use_set",
+                "catalog.use_clear",
+                "catalog.use_sync",
             ]
         );
         for method in SELF_ADMITTED_METHODS {

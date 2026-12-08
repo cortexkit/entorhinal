@@ -1402,6 +1402,9 @@ impl Source {
             }
         }
         let (staged, transfer) = plan.source.handing.as_ref().ok_or_else(state_conflict)?;
+        hub.settle_catalog_uses(&row.agent_id)
+            .await
+            .map_err(hub_failure)?;
         let mut handing = staged.body.clone();
         handing.state = HubState::Handing;
         let handing_revision = match hub.write_move(&handing, Some(staged)).await {

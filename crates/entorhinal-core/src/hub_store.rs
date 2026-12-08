@@ -366,6 +366,12 @@ pub struct HubAttempt {
     pub outcome: Option<HubAttemptOutcome>,
 }
 
+pub struct CatalogUseAttempt {
+    pub attempt: HubAttempt,
+    pub incarnation: String,
+    pub now: i64,
+}
+
 fn load_attempt(conn: &Connection, request_key: &str) -> rusqlite::Result<Option<HubAttempt>> {
     let mut attempt = conn
         .query_row(
@@ -750,6 +756,29 @@ impl RegistryStore {
         })
     }
 
+    pub fn open_catalog_use_attempts(
+        &self,
+        agent: &str,
+    ) -> Result<Vec<CatalogUseAttempt>, RegistryError> {
+        self.read(|conn| {
+            let mut query = conn.prepare(
+                "SELECT request_key,json_extract(continuation,'$.reply.result.incarnation'),json_extract(continuation,'$.now')
+                 FROM hub_attempt WHERE outcome IS NULL AND step='local:catalog.use'
+                 AND EXISTS(SELECT 1 FROM json_each(continuation,'$.catalog_use_agents') WHERE value=?1)
+                 ORDER BY request_key",
+            )?;
+            let keys = query.query_map([agent], |row| Ok((row.get::<_, String>(0)?,row.get(1)?,row.get(2)?)))?;
+            let mut attempts = Vec::new();
+            for key in keys {
+                let (key, incarnation, now) = key?;
+                if let Some(attempt) = load_attempt(conn, &key)? {
+                    attempts.push(CatalogUseAttempt { attempt, incarnation, now });
+                }
+            }
+            Ok(attempts)
+        })
+    }
+
     pub fn hub_membership_scan(&self) -> Result<HubMembershipScan, RegistryError> {
         self.read(|conn| {
             let mut rows = conn
@@ -902,7 +931,9 @@ impl RegistryStore {
         previous: Option<&HubAttempt>,
         continuation: Option<&crate::HubContinuation>,
     ) -> Result<bool, RegistryError> {
-        self.db
+        let mut moving = Vec::new();
+        let saved = self
+            .db
             .with_conn_fenced(|tx| {
                 let current = load_attempt(tx, &write.request_key)?;
                 if current.as_ref() != previous
@@ -911,6 +942,22 @@ impl RegistryStore {
                     })
                 {
                     return Ok(false);
+                }
+                // The move admission and first send use the same database.
+                // If the send wins, the move source can find and settle it
+                // before handing over. If the move wins, the send is refused.
+                if previous.is_none() {
+                    for agent in continuation
+                        .into_iter()
+                        .flat_map(|local| &local.catalog_use_agents)
+                    {
+                        if crate::move_store::where_moves(tx, agent)?.0.is_some() {
+                            moving.push(serde_json::json!({"kind":"agent","id":agent}));
+                        }
+                    }
+                    if !moving.is_empty() {
+                        return Ok(false);
+                    }
                 }
                 save_attempt(tx, write, send)?;
                 if let Some(continuation) = continuation {
@@ -924,7 +971,15 @@ impl RegistryStore {
                 }
                 Ok(true)
             })
-            .map_err(RegistryError::Store)
+            .map_err(RegistryError::Store)?;
+        if !moving.is_empty() {
+            return Err(RegistryError::Domain {
+                code: "use_user_not_resident".into(),
+                message: "some users are not resident on this computer".into(),
+                detail: Some(serde_json::json!({"users":moving})),
+            });
+        }
+        Ok(saved)
     }
 
     pub fn hub_local_reply(

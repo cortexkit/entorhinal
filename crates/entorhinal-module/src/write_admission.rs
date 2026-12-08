@@ -1,0 +1,32 @@
+use crate::{
+    archive_ops, catalog_agent, catalog_use, claims, hub_residence, member, move_admission,
+    move_ops, permissions, role_leases, roles, sessions,
+};
+
+/// Writes that have their own route admission instead of the usual operator
+/// or executive gate. For example, session operations check the daemon's
+/// resolved provider, and use reports check the package owner's module id.
+pub(super) const SELF_ADMITTED_METHODS: &[&str] = &[
+    catalog_agent::ACK_ACTIVATION,
+    sessions::REGISTER_SESSION,
+    sessions::END_SESSION,
+    sessions::SET_SESSION_NETWORK,
+    claims::REFRESH,
+    member::SET_NAME,
+    roles::TAKE,
+    role_leases::ACK,
+    role_leases::RELEASE,
+    role_leases::YIELD,
+    hub_residence::TAKE,
+    move_admission::MOVE,
+    archive_ops::ARCHIVE,
+    archive_ops::RESTORE,
+    archive_ops::ARCHIVE_CANCEL,
+    archive_ops::RESTORE_CANCEL,
+    move_ops::ABORT,
+    move_ops::SET_LID,
+    permissions::REVOKE,
+    catalog_use::SET,
+    catalog_use::CLEAR,
+    catalog_use::SYNC,
+];

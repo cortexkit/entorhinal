@@ -435,6 +435,7 @@ pub(crate) fn record_local_entry(
                     | "user.set"
                     | crate::project_pack::SET_OP
                     | crate::catalog_install_target::SET_OP
+                    | crate::catalog_use::ENTRY_OP
             )
         {
             canonical_bytes(payload.get("entry").unwrap_or(&payload))
@@ -637,6 +638,11 @@ impl ProjectEntry {
         cascade: bool,
     ) -> rusqlite::Result<()> {
         self.validate(tx)?;
+        let before = self
+            .tables
+            .contains_key("catalog_install_lock")
+            .then(|| crate::catalog_install_target::read(tx))
+            .transpose()?;
         if let Some(name) = &self.member_name {
             name.restore(tx)?;
         }
@@ -686,7 +692,13 @@ impl ProjectEntry {
             )?;
         }
         crate::catalog_agent::validate_pin_projection(tx)?;
-        crate::catalog_install_target::read(tx)?.digest()?;
+        let install = crate::catalog_install_target::read(tx)?;
+        install.digest()?;
+        if before.is_some_and(|before| {
+            before.closure != install.closure || before.incarnations != install.incarnations
+        }) {
+            crate::catalog_install_target::advance_marker(tx)?;
+        }
         crate::user_profile::validate_projection(tx)?;
         // Which workspace a project belongs to is shared; `workspace_member` is
         // this machine's own index of it, so rebuild its local rows from the

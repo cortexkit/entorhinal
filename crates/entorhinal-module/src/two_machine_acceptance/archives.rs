@@ -10,6 +10,7 @@ mod samples;
 mod vectors;
 
 const AGENT: &str = "agent_0000000000000042";
+const CATALOG_AGENT: &str = "agent_0000000000000043";
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const C: &str = "cccccccccccccccccccccccccccccccc";

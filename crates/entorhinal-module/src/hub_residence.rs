@@ -196,6 +196,14 @@ trait Backend: Send + Sync {
         revision: u64,
         deadline: Instant,
     ) -> Result<(), HandlerError>;
+    async fn resume_catalog_use(
+        &self,
+        _attempt: &entorhinal_core::hub_store::HubAttempt,
+        _replan: crate::hub_identity_log::LocalReplan,
+        _deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        Err(not_ready())
+    }
     async fn write(
         &self,
         request: &hub_write::Request<'_>,
@@ -277,6 +285,24 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> Backend for IdentityLog<
     ) -> Result<(), HandlerError> {
         self.record_residence_applied(record, revision, deadline)
             .await
+    }
+    async fn resume_catalog_use(
+        &self,
+        attempt: &entorhinal_core::hub_store::HubAttempt,
+        replan: crate::hub_identity_log::LocalReplan,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        crate::hub_identity_log::SharedLog::append_local(
+            self,
+            &attempt.write.request_key,
+            &attempt.write.params_digest,
+            attempt.write.expected,
+            serde_json::json!({"op":entorhinal_core::catalog_use::ENTRY_OP}),
+            None,
+            replan,
+            deadline,
+        )
+        .await
     }
     async fn write(
         &self,
@@ -539,6 +565,59 @@ fn deferred(error: &HandlerError) -> bool {
 }
 
 impl Residence {
+    pub(super) fn use_member_ids(&self, position: i64) -> std::collections::BTreeSet<String> {
+        position
+            .checked_sub(self.base)
+            .and_then(|sequence| self.backend.current_members(sequence as u64))
+            .into_iter()
+            .flatten()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    pub(crate) async fn settle_catalog_uses(
+        self: &Arc<Self>,
+        agent: &str,
+    ) -> Result<(), HandlerError> {
+        let deadline = Instant::now() + BUDGET;
+        let agent = agent.to_owned();
+        let attempts = self
+            .sql
+            .run(deadline, "open_catalog_use_attempts", move |store| {
+                Ok(store.open_catalog_use_attempts(&agent)?)
+            })
+            .await?;
+        for entorhinal_core::hub_store::CatalogUseAttempt {
+            attempt,
+            incarnation,
+            now,
+        } in attempts
+        {
+            let replan = crate::catalog_use::replan(
+                self.clone(),
+                attempt.write.request_key.clone(),
+                attempt.write.params_digest.clone(),
+                incarnation,
+                now,
+            );
+            if let Err(error) = self
+                .backend
+                .resume_catalog_use(&attempt, replan, deadline)
+                .await
+            {
+                if self
+                    .sql
+                    .attempt(&attempt.write.request_key, deadline)
+                    .await?
+                    .is_some_and(|row| row.outcome.is_none())
+                {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn not_ready(&self) -> HandlerError {
         self.health
             .hub

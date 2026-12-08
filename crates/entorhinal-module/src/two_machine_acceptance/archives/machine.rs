@@ -41,7 +41,11 @@ struct Image;
 
 impl SnapshotClaims for Image {
     fn claim(&self, agent: &str) -> Option<(Option<String>, i64)> {
-        (agent == AGENT).then(|| (Some(A.into()), 1))
+        match agent {
+            AGENT => Some((Some(A.into()), 1)),
+            CATALOG_AGENT => Some((Some(B.into()), 1)),
+            _ => None,
+        }
     }
 
     fn hub_ready(&self) -> bool {
@@ -235,6 +239,87 @@ pub(super) struct ArchiveMachine {
 }
 
 impl ArchiveMachine {
+    pub(super) async fn refresh_catalog_roster(&self) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let head = self.log.log_head(deadline).await.unwrap();
+        self.log
+            .discover_bootstrap_membership(head, deadline)
+            .await
+            .unwrap();
+    }
+
+    pub(super) async fn restart_catalog_log(
+        &mut self,
+        keys: &Arc<TestKeys>,
+        peers: Arc<ChangingRoster>,
+    ) {
+        let door = self.machine.handler.door_client.clone();
+        let discovery = self.machine.handler.participant_discovery.clone();
+        let resolver = self.machine.handler.provider_resolver.clone();
+        self.machine.restart().await;
+        let handler = self.machine.hub_handler();
+        handler.door_client = door;
+        handler.participant_discovery = discovery;
+        handler.provider_resolver = resolver;
+        handler.route_admissions().insert(
+            RELAY,
+            RouteAdmission::from_bind(Some(reserved("prefrontal")), None),
+        );
+        self.log = Arc::new(
+            handler
+                .activate_hub_identity_log(
+                    self.box_id.parse().unwrap(),
+                    Link {
+                        transport: Arc::new(LinkTransport(
+                            self.broker.clone(),
+                            handler.health.clone(),
+                            self.box_id,
+                        )),
+                        trust: keys.clone(),
+                        signer: Arc::new(signer(keys)),
+                        vault: keys.clone(),
+                        peers,
+                    },
+                )
+                .unwrap(),
+        );
+        self.restart_residence_with_latest();
+        self.enable_catalog_log();
+    }
+
+    pub(super) fn enable_catalog_log(&self) {
+        *self.machine.handler.hub_shared_log.lock().unwrap() = Some(self.log.clone());
+    }
+
+    pub(super) async fn catch_up_catalog_log(&self) {
+        use crate::hub_identity_log::SharedLog;
+        self.log
+            .catch_up(Instant::now() + std::time::Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
+
+    pub(super) async fn append_catalog_fixture(&self, key: &str, body: Value) {
+        use crate::hub_identity_log::{PlannedAppend, SharedLog};
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        self.log.catch_up(deadline).await.unwrap();
+        self.log
+            .append(
+                PlannedAppend {
+                    request_key: key,
+                    params_digest: key,
+                    writer_ep: self.log.writer_episode(deadline).await.unwrap(),
+                    expected: self.log.applied(deadline).await.unwrap(),
+                    body,
+                },
+                |_, _| unreachable!("fixture appends do not race"),
+                deadline,
+            )
+            .await
+            .unwrap();
+        self.log.catch_up(deadline).await.unwrap();
+    }
+
     pub(super) fn new(
         box_id: &'static str,
         broker: &Arc<Broker>,

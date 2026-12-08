@@ -252,6 +252,111 @@ async fn catalog_install_target_checks_locked_dependencies_and_requires_local_tr
 }
 
 #[tokio::test]
+async fn catalog_install_target_use_owner_detaches_while_reconcile_is_blocked() {
+    const WAITING: &str = "@example/waiting-plugin";
+    let mut source = Fixture::new().await;
+    serve_plugin(&source.registry);
+    serve_named_plugin(&source.registry, WAITING);
+    plugin_consumers(&source);
+    source.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    result(source.op(Principal::Direct, SET, json!({
+        "request_key":"add-both", "add":[{"name":PLUGIN,"version":"1.0.0"},{"name":WAITING,"version":"1.0.0"}],"remove":[]
+    })).await);
+
+    let receiving = Fixture::new().await;
+    serve_plugin(&receiving.registry);
+    serve_named_plugin(&receiving.registry, WAITING);
+    plugin_consumers(&receiving);
+    let store = receiving.store();
+    replace(
+        &store,
+        source.store().catalog_install_selection().unwrap(),
+        "receive-both",
+    );
+    let project = store
+        .register(entorhinal_core::RegisterRequest {
+            project_id: Some("fixture-project".into()),
+            name: "Fixture project".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let project: Value = serde_json::from_slice(&project).unwrap();
+    let owner = crate::tests::reserved("plexus");
+    let consumer = crate::tests::reserved(crate::WRITER_MODULE);
+    let before = result(receiving.op(consumer.clone(), GENERATION, json!({})).await);
+    let attached = before["locked"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == PLUGIN)
+        .unwrap()["incarnation"]
+        .clone();
+    let mut request = json!({"package":PLUGIN,"incarnation":attached,"user":{"kind":"project","id":project["result"]["projectId"]},"owner":"plexus","request_key":"attach"});
+    assert_eq!(
+        result(
+            receiving
+                .op(owner.clone(), crate::catalog_use::SET, request.clone())
+                .await
+        )["noop"],
+        false
+    );
+
+    let revision = store.catalog_install_revision().unwrap();
+    let mut retained = store.catalog_install_selection().unwrap();
+    retained.pins.retain(|p| p.name != PLUGIN);
+    retained.closure.retain(|p| p.name != PLUGIN);
+    retained.incarnations.remove(PLUGIN);
+    replace(&store, retained, "remove-one");
+    assert!(store.catalog_install_revision().unwrap() > revision);
+    let error = receiving
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("not-ready".into()), 110)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "publisher_trust_required");
+    store
+        .catalog_set_install_error(Some(&error.code), None)
+        .unwrap();
+    let mut records = Vec::new();
+    let after = result(
+        call(
+            &receiving,
+            &mut records,
+            "waiting-after-removal",
+            consumer,
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(after["active"], Value::Null);
+    let lock = after["locked"].as_array().unwrap();
+    assert_eq!(lock.len(), 1);
+    assert_eq!(lock[0]["name"], WAITING);
+    assert_eq!(after["pending_error"]["code"], "publisher_trust_required");
+    request["request_key"] = json!("detach");
+    assert_eq!(
+        result(
+            receiving
+                .op(owner, crate::catalog_use::CLEAR, request)
+                .await
+        )["noop"],
+        true
+    );
+    let stamp = lock[0]["incarnation"].as_str().unwrap();
+    for record in &mut records {
+        *record = record.replace(stamp, &"42".repeat(16));
+    }
+    crate::served_vectors::published_file(
+        "catalog-install-target-v1",
+        "detach-from-lock.json",
+        records,
+    );
+}
+
+#[tokio::test]
 async fn catalog_install_target_reconciles_identical_selection_after_remove_and_reinstall() {
     let mut f = Fixture::new().await;
     serve_plugin(&f.registry);

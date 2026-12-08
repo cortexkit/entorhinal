@@ -832,6 +832,8 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             "catalog_kind_default_statement_one",
             "catalog_use",
             "catalog_use_by_user",
+            "catalog_use_remove_project",
+            "catalog_use_terminal_agent",
             "sqlite_autoindex_catalog_kind_default_1",
             "sqlite_autoindex_catalog_use_1",
         ]

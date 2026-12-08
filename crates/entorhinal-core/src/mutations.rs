@@ -1879,14 +1879,8 @@ pub(crate) fn replay_with_observer(
                     )
                 })?;
                 crate::hub_store::replay_membership(tx, &op, &image, position)?;
-            } else if op == "catalog.pin" {
-                super::catalog_agent::replay_pin(tx, image)?;
-            } else if op == super::catalog_install_target::SET_OP {
-                super::catalog_install_target::replay(tx, image)?;
-            } else if op == super::project_pack::SET_OP {
-                super::project_pack::replay(tx, image)?;
-            } else if op == crate::user_profile::SET_OP {
-                super::user_profile::replay_user(tx, image)?;
+            } else if let Some(apply) = typed_replay(&op) {
+                apply(tx, image)?;
             } else if op.starts_with("agent.") && image["op"] != "project.shared" {
                 super::agent::replay_agent_entry(tx, &op, &image)?;
             } else {
@@ -2061,17 +2055,8 @@ fn replay(
         )?;
         return Ok(());
     }
-    if op == "catalog.pin" {
-        return super::catalog_agent::replay_pin(tx, v);
-    }
-    if op == super::catalog_install_target::SET_OP {
-        return super::catalog_install_target::replay(tx, v);
-    }
-    if op == super::project_pack::SET_OP {
-        return super::project_pack::replay(tx, v);
-    }
-    if op == crate::user_profile::SET_OP {
-        return super::user_profile::replay_user(tx, v);
+    if let Some(apply) = typed_replay(op) {
+        return apply(tx, v);
     }
     if super::agent::replay_agent_entry(tx, op, &v)? {
         return Ok(());
@@ -2416,6 +2401,19 @@ fn replay(
         _ => {}
     }
     Ok(())
+}
+
+type Replay = fn(&Transaction<'_>, Value) -> rusqlite::Result<()>;
+
+fn typed_replay(op: &str) -> Option<Replay> {
+    Some(match op {
+        "catalog.pin" => super::catalog_agent::replay_pin,
+        super::catalog_install_target::SET_OP => super::catalog_install_target::replay,
+        super::catalog_use::ENTRY_OP => super::catalog_use::apply_entry,
+        super::project_pack::SET_OP => super::project_pack::replay,
+        crate::user_profile::SET_OP => super::user_profile::replay_user,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

@@ -3389,12 +3389,12 @@ fn hub_request(
     Ok((key, digest))
 }
 
-enum HubPreview {
+pub(super) enum HubPreview {
     Local(Vec<u8>),
     Shared(Value, Box<entorhinal_core::HubContinuation>),
 }
 
-fn preview_local(
+pub(super) fn preview_local(
     store: &RegistryStore,
     entry_id: &str,
     consent: Option<&entorhinal_core::agent::consent::ConsentCommit>,

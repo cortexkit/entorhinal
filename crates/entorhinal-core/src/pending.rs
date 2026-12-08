@@ -68,9 +68,16 @@ pub struct HubContinuation {
     catalog_generation: Option<Box<crate::catalog_agent::CatalogGenerationWrite>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     install_approval: Option<Box<crate::catalog_install_target::InstallApprovalWrite>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) catalog_use_agents: Vec<String>,
 }
 
 impl HubContinuation {
+    pub fn with_catalog_use_agents(mut self, agents: Vec<String>) -> Self {
+        self.catalog_use_agents = agents;
+        self
+    }
+
     pub fn with_install_approval(
         mut self,
         approval: Option<Box<crate::catalog_install_target::InstallApprovalWrite>>,
@@ -149,6 +156,7 @@ impl HubContinuation {
             folder_approvals,
             catalog_generation: None,
             install_approval: None,
+            catalog_use_agents: Vec::new(),
         })
     }
 }

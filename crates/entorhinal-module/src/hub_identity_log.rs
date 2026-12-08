@@ -767,7 +767,8 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
         let capability = match op {
             entorhinal_core::agent::SET_SUPERVISOR_OP => op,
-            entorhinal_core::catalog_install_target::SET_OP => {
+            entorhinal_core::catalog_install_target::SET_OP
+            | entorhinal_core::catalog_use::ENTRY_OP => {
                 entorhinal_core::catalog_install_target::INSTALL_SET
             }
             _ => return Box::pin(std::future::ready(Ok(()))),
@@ -1106,7 +1107,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             sql: &self.sql,
             base: self.base,
         };
-        self.check_shared_op(&kind, deadline).await?;
+        // A saved use send must settle even if a member's advertisement
+        // changed since the send. Any replacement is gated by the replan.
+        if kind != entorhinal_core::catalog_use::ENTRY_OP || !matches!(local, Some(None)) {
+            self.check_shared_op(&kind, deadline).await?;
+        }
         let planner = Planner {
             log: self,
             replan,
@@ -1177,7 +1182,15 @@ where
         let writer_ep = self.writer_ep;
         let base = self.log.base;
         Box::pin(async move {
-            self.log.check_shared_op(op(&saved)?, deadline).await?;
+            let saved_op = op(&saved)?;
+            if let Err(error) = self.log.check_shared_op(saved_op, deadline).await {
+                if saved_op == entorhinal_core::catalog_use::ENTRY_OP
+                    && error.code == "peer_build_too_old"
+                {
+                    return Ok(Replanned::Refused(error));
+                }
+                return Err(error);
+            }
             self.log
                 .sql
                 .run(deadline, "replan_hub_write", move |store| {

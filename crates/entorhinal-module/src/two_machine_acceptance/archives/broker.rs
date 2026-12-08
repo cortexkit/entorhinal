@@ -15,11 +15,15 @@ use tokio::sync::{watch, Barrier, Notify};
 pub(super) struct Broker {
     bucket: Mutex<Vec<(String, Vec<u8>)>>,
     changed: watch::Sender<usize>,
+    journal: Mutex<Vec<Vec<u8>>>,
+    journal_changed: watch::Sender<usize>,
     race: Mutex<Option<Arc<Race>>>,
     pub(super) fail_fence: Mutex<Option<(&'static str, String)>>,
     pub(super) log_head: Gates,
     pub(super) caught_up_delivery: Gates,
     pub(super) residence_delivery: Gates,
+    pub(super) log_send: Gates,
+    pub(super) drop_log_sends: Mutex<bool>,
 }
 
 struct Race {
@@ -72,14 +76,26 @@ impl Broker {
     }
 
     pub(super) async fn put_residence(&self, keys: &Arc<TestKeys>, expected: u64, body: Value) {
-        let key = format!("residence.{AGENT}");
+        self.put_agent_residence(keys, AGENT, A, expected, body)
+            .await;
+    }
+
+    pub(super) async fn put_agent_residence(
+        &self,
+        keys: &Arc<TestKeys>,
+        agent: &str,
+        writer: &str,
+        expected: u64,
+        body: Value,
+    ) {
+        let key = format!("residence.{agent}");
         let signed = fleet_record::prepare(
             &signer(keys),
             keys.as_ref(),
             &Header {
                 kind: "residence".into(),
                 key: key.clone(),
-                writer: A.into(),
+                writer: writer.into(),
                 writer_ep: 0,
                 entry_id: format!("{:032x}", expected + 1),
             },
@@ -178,11 +194,13 @@ pub(super) struct LinkTransport(pub Arc<Broker>, pub Arc<HealthGauges>, pub &'st
 impl Transport for LinkTransport {
     async fn log_head(&self, _: Instant) -> Result<u64, HandlerError> {
         self.0.log_head.pause(self.2).await;
-        Ok(0)
+        Ok(*self.0.journal_changed.borrow() as u64)
     }
 
-    async fn log_entry(&self, _: u64, _: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
-        Ok(None)
+    async fn log_entry(&self, position: u64, _: Instant) -> Result<Option<Vec<u8>>, HandlerError> {
+        Ok(position
+            .checked_sub(1)
+            .and_then(|index| self.0.journal.lock().unwrap().get(index as usize).cloned()))
     }
 
     async fn kv_entry(&self, key: &str, _: Instant) -> Result<Option<KvEntry>, HandlerError> {
@@ -226,13 +244,25 @@ impl Transport for LinkTransport {
     async fn send(
         &self,
         write: &HubAttemptWrite,
-        _: &str,
+        op_id: &str,
         _: Instant,
     ) -> Result<Option<u64>, HandlerError> {
-        assert_ne!(
-            write.key, LOG_KEY,
-            "the acceptance fixture installs its identity snapshot"
-        );
+        if write.key == LOG_KEY {
+            self.0.log_send.pause(self.2).await;
+            if *self.0.drop_log_sends.lock().unwrap() {
+                return Err(crate::hub_transport::unsettled(op_id));
+            }
+            let mut journal = self.0.journal.lock().unwrap();
+            if journal.len() as u64 != write.expected {
+                return Err(HandlerError::new(
+                    "head_moved",
+                    "the simulated journal advanced",
+                ));
+            }
+            journal.push(write.value.clone());
+            self.0.journal_changed.send_replace(journal.len());
+            return Ok(Some(journal.len() as u64));
+        }
         let race = self.0.race.lock().unwrap().clone().filter(|race| {
             race.revision == write.expected && write.key == format!("residence.{AGENT}")
         });
@@ -266,7 +296,24 @@ impl Transport for LinkTransport {
 
 impl LogTransport for LinkTransport {
     fn tail(self: &Arc<Self>, applied: u64) -> Feed<LogDelivery> {
-        test_tail_feed(self.1.clone(), applied, |_| stream::pending())
+        let broker = self.0.clone();
+        test_tail_feed(self.1.clone(), applied, move |cursor| {
+            stream::unfold(
+                (broker.clone(), broker.journal_changed.subscribe(), cursor),
+                |(broker, mut progress, cursor)| async move {
+                    progress
+                        .wait_for(|count| *count as u64 > cursor)
+                        .await
+                        .ok()?;
+                    let bytes = broker.journal.lock().unwrap()[cursor as usize].clone();
+                    let sequence = cursor + 1;
+                    Some((
+                        Some(LogDelivery { sequence, bytes }),
+                        (broker, progress, sequence),
+                    ))
+                },
+            )
+        })
     }
 
     async fn kv_published_at(

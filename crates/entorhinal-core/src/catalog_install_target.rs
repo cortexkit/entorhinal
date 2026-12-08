@@ -383,12 +383,16 @@ impl InstallPinSet {
     pub(crate) fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         self.restore(tx)?;
         approval::prune_missing_proof(tx)?;
-        tx.execute(
-            "UPDATE catalog_install_marker SET revision=revision+1 WHERE id=1",
-            [],
-        )?;
-        Ok(())
+        advance_marker(tx)
     }
+}
+
+pub(crate) fn advance_marker(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE catalog_install_marker SET revision=revision+1 WHERE id=1",
+        [],
+    )?;
+    Ok(())
 }
 
 fn read_pins(conn: &Connection) -> rusqlite::Result<Vec<InstallPin>> {

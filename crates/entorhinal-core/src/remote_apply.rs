@@ -50,6 +50,7 @@ enum Decoded {
     MemberBox(crate::member_box::MemberBox),
     Pins(crate::catalog_agent::CatalogPinSet),
     InstallPins(crate::catalog_install_target::InstallPinSet),
+    CatalogUse(crate::catalog_use::Entry),
     ProjectPack(crate::project_pack::PackEntry),
     User(crate::user_profile::UserEntry),
     Membership(Value),
@@ -693,6 +694,9 @@ fn apply(
                 pins.selection.digest()?;
                 Decoded::InstallPins(pins)
             }
+            ("change", crate::catalog_use::ENTRY_OP) => {
+                Decoded::CatalogUse(serde_json::from_value(value).map_err(decode_error)?)
+            }
             ("change", "user.set") => {
                 let user: crate::user_profile::UserEntry =
                     serde_json::from_value(value).map_err(decode_error)?;
@@ -787,6 +791,21 @@ fn apply(
                     "entorhinal",
                 )?;
                 pack.restore(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
+            Decoded::CatalogUse(uses) => {
+                let payload = json!({"entry":uses});
+                let seq = append(
+                    tx,
+                    crate::catalog_use::ENTRY_OP,
+                    &payload,
+                    "log",
+                    None,
+                    0,
+                    "entorhinal",
+                )?;
+                uses.apply(tx)?;
                 tag(tx, seq, entry, &payload)?;
                 seq
             }

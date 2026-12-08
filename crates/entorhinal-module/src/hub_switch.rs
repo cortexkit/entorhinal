@@ -148,6 +148,10 @@ impl Runtime {
 }
 
 impl Switch {
+    pub(super) async fn local_box(&self, deadline: Instant) -> Result<String, HandlerError> {
+        self.probe.local_box(deadline).await
+    }
+
     pub(super) async fn resume_join(
         &self,
         runtime: &Runtime,
