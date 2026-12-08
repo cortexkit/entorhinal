@@ -1200,8 +1200,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             sql: &self.sql,
             base: self.base,
         };
-        // A saved send must settle even if a member's advertisement
-        // changed since the send. Any replacement is gated by the replan.
+        // A use report or removal already saved for sending must still reach
+        // the hub even if another computer's advertised supported ops changed
+        // since it was saved. If the hub head moved and the entry has to be
+        // planned again, the replan runs the op check itself.
         if !matches!(local, Some(None))
             || !matches!(
                 kind.as_str(),

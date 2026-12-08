@@ -624,8 +624,10 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
     for record in &mut records {
         *record = record.replace(selection.incarnation(&plugin.name), &"41".repeat(16));
     }
-    // Keep checking the unchanged replies in the original sample. Skill admission
-    // supersedes its step-1 refusal and is recorded separately.
+    // Keep checking the unchanged replies in the original sample. Its
+    // `not-a-computer-kind` case refused a skill; skills are now admitted to
+    // the install target, so that case is skipped here and the new reply is
+    // recorded separately.
     let historical = include_str!("../../../test-vectors/catalog-install-target-v1/served.json");
     let historical = historical
         .lines()

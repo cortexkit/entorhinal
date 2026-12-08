@@ -2699,8 +2699,10 @@ impl ProjectsHandler {
                     HandlerError::new("request_key_required", "request_key is required")
                 })?;
             let digest = crate::hub_write::params_digest(&request.method, &request.params)?;
-            // A hire must supply its preview again if a saved create loses the
-            // head, so the exact persona is rechecked before a replacement send.
+            // A retried create with no `install` resumes its saved hub write.
+            // A hire carries `install` again on every retry: if another
+            // computer appended first and the saved entry must be replaced,
+            // the exact persona version is checked again before the new send.
             if request.params.get("install").is_none()
                 && hub_sql.attempt(key, early_deadline).await?.is_some()
             {
