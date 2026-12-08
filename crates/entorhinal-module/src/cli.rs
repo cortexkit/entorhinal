@@ -265,7 +265,9 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 args.push(argument.clone());
                 args.push(value.clone());
             }
-            "--default" | "--computer" if face == Face::Catalog => args.push(argument.clone()),
+            "--default" | "--computer" | "--all" if face == Face::Catalog => {
+                args.push(argument.clone())
+            }
             "--reason" if face == Face::Roles => {
                 let Some(value) = rest.next() else {
                     return Invocation::Refuse("--reason needs a value".into());
@@ -2058,12 +2060,12 @@ fn call(
                 &mut std::io::stderr(),
             )
             .await
-        } else if method == super::catalog_agent::REMOVE {
+        } else if catalog::is_remove(method) {
             catalog::execute_remove(
                 &ConsumerCaller {
                     consumer: &consumer,
                 },
-                params,
+                (method, params),
                 &mut std::io::stderr(),
             )
             .await
@@ -2197,7 +2199,7 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
     }
     if super::catalog_ops::WRITES.contains(&method)
         || method == super::catalog_install_target::SET
-        || method == super::catalog_agent::REMOVE
+        || catalog::is_remove(method)
     {
         subc_client_rs::CallOptions {
             timeout: Duration::from_secs(300),

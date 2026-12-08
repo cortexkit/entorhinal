@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use entorhinal_core::move_store::MoveStep;
 use tokio::sync::{mpsc, oneshot};
 
+mod catalog_remove;
 mod catalog_use;
 mod failures;
 mod move_record_gone;

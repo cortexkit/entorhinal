@@ -45,7 +45,7 @@ const TOOLS: &[AgentTool] = &[
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"] },
     AgentTool { name: "catalog_install", role: "*", writes: true,
-        description: "Install a catalog package (skill, flow, persona or memory pack) for yourself. After it's installed, find a skill with knowhow and turn on a flow from your flows; a persona or memory pack takes effect only when the person picks it. The person approves the install on a card first. Give the package name, and a version only if you need one. If the reply says preparing or waiting for approval, call again with the same arguments later.",
+        description: "Propose installing a catalog package for the fleet. If the requested version is already installed, no approval is needed. Otherwise the person may need to approve a card on this computer. Installing a package does not select it for an Alfonso or project. Give the package name, and a version only if you need one. If the reply says preparing or waiting for approval, call again with the same arguments later.",
         fields: &["package"] },
 ];
 

@@ -59,7 +59,12 @@ impl CatalogReview {
             .scope;
         let sections = catalog_facts(&prepared.checks)?;
         let picks = prepared.picks();
-        let presence = picks.is_some();
+        let presence = picks.is_some()
+            || spec.hire.is_some()
+                && prepared
+                    .packages
+                    .iter()
+                    .any(|package| !package.root_certified);
         let mut content = json!({
             "subject": {"name":package.pin.name, "version":package.pin.version},
             "publisher": {"scope":format!("@{scope}"), "fingerprint":package.pin.publisher_fingerprint},

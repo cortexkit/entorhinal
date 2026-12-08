@@ -904,6 +904,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
+    catalog_install_target::remove::REMOVE,
     catalog_agent::REMOVE,
     "remove_root",
     "move_root_to_new_project",
@@ -1892,6 +1893,22 @@ impl ProjectsHandler {
             )
             .await
             .and_then(encode_result)
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if matches!(
+            request.method.as_str(),
+            catalog_install_target::remove::PREVIEW | catalog_install_target::remove::REMOVE
+        ) {
+            return match Box::pin(self.serve_remove_from_all(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
             {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
@@ -3008,7 +3025,9 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_use::CLEAR, ManagementOperationKind::Mutate, "Clear a use of an installed package incarnation (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
                 management_operation(catalog_use::SYNC, ManagementOperationKind::Mutate, "Report package uses for the listed users (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
                     management_operation(catalog_install_target::UPDATE_PREVIEW, ManagementOperationKind::Query, "Preview verified file changes and use of packages affected by a computer-wide update."),
-                    management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
+                     management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide package roots with operator confirmation."),
+                     management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
+                     management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),

@@ -51,7 +51,7 @@ impl RegistryStore {
                 .flatten();
             let manifests = conn
                 .prepare(
-                    "SELECT name,version,manifest_sha256 FROM project_pack
+                    "SELECT name,version,manifest_sha256 FROM project_pack WHERE version IS NOT NULL
                      UNION SELECT name,version,manifest_sha256 FROM catalog_pin
                      WHERE kind='memory-profile'",
                 )?

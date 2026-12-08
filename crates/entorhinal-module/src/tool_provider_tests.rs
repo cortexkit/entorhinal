@@ -849,7 +849,7 @@ async fn catalog_install_tool_provider_served_vectors_match_published_file() {
             })
         ));
     }
-    crate::served_vectors::published_file("tool-provider-v1", "catalog.json", records);
+    crate::served_vectors::published_file("catalog-hire-v1", "tool-catalog.json", records);
 }
 
 #[tokio::test]

@@ -544,13 +544,6 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
     }
     assert!(store.catalog_install_revision().unwrap() > before);
 
-    let refused = call(&f, &mut records, "not-a-computer-kind", Principal::Direct, SET,
-        json!({"request_key":"wrong-kind","add":[{"name":NAME,"version":"1.0.0"}],"remove":[plugin.name,role.name]})).await;
-    assert!(
-        matches!(refused, HandlerOutcome::ErrorWithDetail { ref code, ref detail, .. } if code == "kind_not_allowed" && detail["field"] == "add")
-    );
-    assert_eq!(store.catalog_install_selection().unwrap(), selection);
-
     let remove = json!({"request_key":"operator-remove","add":[],"remove":[plugin.name,role.name]});
     for (case, error) in [
         (
@@ -631,5 +624,13 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
     for record in &mut records {
         *record = record.replace(selection.incarnation(&plugin.name), &"41".repeat(16));
     }
-    crate::served_vectors::published_file("catalog-install-target-v1", "served.json", records);
+    // Keep checking the unchanged replies in the original sample. Skill admission
+    // supersedes its step-1 refusal and is recorded separately.
+    let historical = include_str!("../../../test-vectors/catalog-install-target-v1/served.json");
+    let historical = historical
+        .lines()
+        .filter(|line| !line.contains("\"case\":\"not-a-computer-kind\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(format!("[\n{}\n]", records.join(",\n")), historical);
 }

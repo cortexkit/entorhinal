@@ -2699,7 +2699,11 @@ impl ProjectsHandler {
                     HandlerError::new("request_key_required", "request_key is required")
                 })?;
             let digest = crate::hub_write::params_digest(&request.method, &request.params)?;
-            if hub_sql.attempt(key, early_deadline).await?.is_some() {
+            // A hire must supply its preview again if a saved create loses the
+            // head, so the exact persona is rechecked before a replacement send.
+            if request.params.get("install").is_none()
+                && hub_sql.attempt(key, early_deadline).await?.is_some()
+            {
                 return self.attach_incarnation(
                     Box::pin(residence.create(key, &digest, None, received + DEADLINE)).await?,
                 );
@@ -3101,6 +3105,7 @@ impl ProjectsHandler {
                 Box::new(match &install_review {
                     Some((review, _)) => review.local_write(packages),
                     None => entorhinal_core::catalog_install_target::InstallApprovalWrite {
+                        tool_request: None,
                         source: entorhinal_core::catalog_install_target::InstallApprovalSource::ComputerPrompt,
                         packages,
                         review: None,
@@ -3184,6 +3189,7 @@ impl ProjectsHandler {
                             review.record(&store, &digest, packages, &body, reviewed_at)?;
                         } else {
                             let local = entorhinal_core::catalog_install_target::InstallApprovalWrite {
+                                tool_request: None,
                                 source: entorhinal_core::catalog_install_target::InstallApprovalSource::ComputerPrompt,
                                 packages,
                                 review: None,

@@ -3,9 +3,9 @@
 `hire.json` records requests and replies from the served handler on a scratch
 store. The fixture fixes the drawn Alfonso id and replaces only the random
 review ids with `review-<generated-N>` tokens, consistently across the requests
-and replies. The cases cover prepare, id reuse, an id already in use, create
-with install, a changed review, expiry, an uncovered publisher, a non-persona
-root, and the approved hire review's card status.
+and replies. The cases cover the fleet install review, id reuse, create with
+install, create using `install.persona` from an `already` reply, a changed
+review, expiry, a non-persona root, and the approved hire review's card status.
 
 `app-approval.json` records desktop approval of a review with picks (decline
 and then approval) and a separate hire without picks on a fresh scratch store.
@@ -13,9 +13,21 @@ and then approval) and a separate hire without picks on a fresh scratch store.
 an Alfonso. The fixture normalizes the generated review ids and the existing
 project head's id in the placement conflict reply.
 
+`retry-refusals.json` records an identical create retry after the target write
+committed but the agent write failed. The retry refuses if the persona was
+removed or changed versions. `new-root-reviews.json` records target reviews for
+skill, flow and persona roots. Project memory profile admission is recorded
+with the project reset samples in `catalog-remove-v1/`.
+
+`catalog-install-tool.json` records preparation, the pending card, approval and
+the `already` replies from the fleet proposal tool. `catalog-install-no-question.json`
+records installing a package certified by the CortexKit root without opening a card.
+`tool-catalog.json` records the tool description and catalog digest for the
+fleet proposal tool.
+
 To regenerate the samples from the worktree root:
 
 ```sh
-ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_hire
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_hire catalog_install_tool catalog_install_target_reviews_admit
 (cd test-vectors/catalog-hire-v1 && shasum -a 256 *.json > SHA256SUMS)
 ```

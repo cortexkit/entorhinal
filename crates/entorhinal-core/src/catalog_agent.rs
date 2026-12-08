@@ -113,7 +113,8 @@ mod hire;
 pub(crate) use hire::checked_hire_create_id;
 pub(crate) use hire::V44_CATALOG_HIRE;
 pub use hire::{
-    hire_args_digest, CatalogHireInstall, CatalogHireOffer, CatalogHireSpec, HIRE_PREPARE,
+    hire_args_digest, CatalogHireInstall, CatalogHireOffer, CatalogHireSpec, HireAlready,
+    HirePersona, HIRE_INSTALL, HIRE_PREPARE,
 };
 mod removal;
 pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};
@@ -443,6 +444,42 @@ pub(crate) fn replay_pin(tx: &Transaction<'_>, value: Value) -> rusqlite::Result
     entry.restore(tx)
 }
 impl RegistryStore {
+    pub fn catalog_pending_proposal(
+        &self,
+        agent: &str,
+        prefix: &str,
+    ) -> Result<
+        Option<(
+            crate::agent::consent::ConsentRequest,
+            crate::agent::consent::ConsentWrite,
+        )>,
+        RegistryError,
+    > {
+        self.read(|conn| {
+            use crate::agent::consent::{load_request, RequestIdentity};
+            let row = conn
+                .query_row(
+                    "SELECT request_key,plan_json FROM consent_request
+                 JOIN consent_write_plan USING(agent_id,tool,request_key)
+                 WHERE agent_id=?1 AND tool='catalog_install' AND state='awaiting'
+                   AND substr(request_key,1,length(?2))=?2 ORDER BY request_key DESC LIMIT 1",
+                    params![agent, prefix],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            let Some((request_key, plan)) = row else {
+                return Ok(None);
+            };
+            let id = RequestIdentity {
+                agent_id: agent.into(),
+                tool: "catalog_install".into(),
+                request_key,
+            };
+            load_request(conn, &id)?
+                .map(|request| Ok((request, decode(plan)?)))
+                .transpose()
+        })
+    }
     /// An archive may be inspected before any pin exists, but an existing
     /// identity must not disagree with the digest of its embedded manifest.
     pub fn catalog_manifest_mismatch(
@@ -630,6 +667,39 @@ fn install_card(
         expires_at_ms,
         hire: false,
     })
+}
+
+pub(crate) fn read_fleet_install_card(
+    conn: &Connection,
+    card_id: &str,
+) -> rusqlite::Result<Option<CatalogInstallCard>> {
+    let mut query = conn.prepare(
+        "SELECT w.plan_json,r.settlement_json FROM consent_request r
+         JOIN consent_write_plan w USING(agent_id,tool,request_key)
+         WHERE r.tool='catalog_install' AND r.elicitation_id=?1
+           AND json_type(w.plan_json,'$.target.package')='text' LIMIT 2",
+    )?;
+    let mut rows = query.query([card_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let mut write: crate::agent::consent::ConsentWrite = decode(row.get::<_, String>(0)?)?;
+    let settlement: Option<String> = row.get(1)?;
+    if rows.next()?.is_some() {
+        return Ok(None);
+    }
+    let name = write.target["package"]
+        .as_str()
+        .expect("query required a package name")
+        .to_owned();
+    let detail = serde_json::from_value(write.target["prepared"].take())
+        .map_err(crate::shared_entry::decode_error)?;
+    Ok(Some(install_card(
+        name,
+        detail,
+        settlement.map(decode).transpose()?,
+        None,
+    )?))
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CatalogTarget {
@@ -878,7 +948,7 @@ impl RegistryStore {
     pub fn catalog_pinned_scopes(&self) -> Result<Vec<String>, RegistryError> {
         self.read(|conn| {
             let names = conn
-                .prepare(&format!("{} SELECT name FROM catalog_pin UNION SELECT name FROM project_pack UNION SELECT name FROM protected ORDER BY name", crate::catalog_freshness::PROTECTED))?
+                .prepare(&format!("{} SELECT name FROM catalog_pin UNION SELECT name FROM project_pack WHERE name IS NOT NULL UNION SELECT name FROM protected ORDER BY name", crate::catalog_freshness::PROTECTED))?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(names
@@ -1012,6 +1082,9 @@ impl RegistryStore {
         card_id: &str,
     ) -> Result<Option<CatalogInstallCard>, RegistryError> {
         self.read(|conn| {
+            if let Some(card) = read_fleet_install_card(conn, card_id)? {
+                return Ok(Some(card));
+            }
             let mut query = conn.prepare(
                 "SELECT p.spec, w.plan_json, r.settlement_json
                  FROM consent_request r

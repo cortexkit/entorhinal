@@ -1,5 +1,7 @@
 use super::{read, InstallSelection};
-use crate::agent::consent::{ConsentRequest, ConsentTransaction, RequestState};
+use crate::agent::consent::{
+    AuditRow, Authorization, ConsentRequest, ConsentTransaction, RequestState,
+};
 use crate::agent::AgentMutationError;
 use crate::catalog_agent::{
     approve_saved_review, read_review_card, CatalogPin, CatalogReviewApproval,
@@ -16,6 +18,7 @@ use serde_json::Value;
 pub enum InstallApprovalSource {
     ComputerPrompt,
     CardWithComputerPresence,
+    CardWithoutComputerPresence,
     DesktopSkipped,
     FedPhone,
     HireAsk,
@@ -34,6 +37,8 @@ pub struct InstallApprovalWrite {
     pub source: InstallApprovalSource,
     pub packages: Vec<CatalogPin>,
     pub review: Option<(ConsentRequest, CatalogReviewApproval)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_request: Option<ConsentRequest>,
 }
 
 fn record_packages(conn: &Connection, packages: &[CatalogPin]) -> rusqlite::Result<()> {
@@ -65,7 +70,11 @@ fn save_pending_card(
     selection: &InstallSelection,
     id: &str,
 ) -> rusqlite::Result<bool> {
-    let Some(card) = read_review_card(conn, id)? else {
+    let card = match crate::catalog_agent::read_fleet_install_card(conn, id)? {
+        Some(card) => Some(card),
+        None => read_review_card(conn, id)?,
+    };
+    let Some(card) = card else {
         return Ok(true);
     };
     if (card.facts.is_empty() && card.picks.is_none())
@@ -136,6 +145,35 @@ pub(crate) fn migrate_legacy_approvals(conn: &Connection) -> rusqlite::Result<()
 }
 
 impl InstallApprovalWrite {
+    fn check_tool_request(
+        &self,
+        conn: &Connection,
+    ) -> Result<Option<ConsentRequest>, RegistryError> {
+        let Some(request) = &self.tool_request else {
+            return Ok(None);
+        };
+        if !crate::agent::load_row(conn, &request.identity.agent_id)?
+            .is_some_and(|agent| agent.status == "live")
+        {
+            return Err(crate::mutations::domain("gone", "requesting agent is gone"));
+        }
+        let checked =
+            crate::agent::consent::load_request(conn, &request.identity)?.ok_or_else(|| {
+                crate::mutations::domain("consent_lost", "install request is no longer available")
+            })?;
+        if checked.args_digest != request.args_digest
+            || checked.state != RequestState::Awaiting
+            || checked.scope_ref != request.scope_ref
+            || checked.scope_epoch != request.scope_epoch
+        {
+            return Err(crate::mutations::domain(
+                "consent_lost",
+                "install request is no longer awaiting this approval",
+            ));
+        }
+        Ok(Some(checked))
+    }
+
     pub(crate) fn apply(
         &self,
         tx: &Transaction<'_>,
@@ -173,11 +211,73 @@ impl InstallApprovalWrite {
                 outcome,
             )?;
         }
+        if let Some(checked) = self.check_tool_request(tx)? {
+            let request = &checked.identity;
+            let consent = ConsentTransaction { tx };
+            let auth = if matches!(self.source, InstallApprovalSource::NoQuestion) {
+                Authorization::AgentRequestsNoQuestion
+            } else {
+                let answer = checked
+                    .settlement
+                    .filter(|answer| {
+                        answer.state.as_ref() == "answered"
+                            && answer.choice.as_deref() == Some("approve_once")
+                            && checked.elicitation_id.as_deref()
+                                == Some(answer.elicitation_id.as_str())
+                    })
+                    .ok_or_else(|| {
+                        crate::mutations::domain("consent_lost", "install card has no approval")
+                    })?;
+                if self.source.checked_here()
+                    && !answer
+                        .picks
+                        .as_ref()
+                        .is_some_and(|picks| picks.presence.as_deref() == Some("verified"))
+                {
+                    return Err(crate::mutations::domain(
+                        "presence_required",
+                        "install card requires this computer's presence check",
+                    ));
+                }
+                if !save_pending_card(tx, &selection, &answer.elicitation_id)? {
+                    return Err(crate::mutations::domain(
+                        "install_review_pending",
+                        "another install review is waiting for activation",
+                    ));
+                }
+                Authorization::Card {
+                    id: answer.elicitation_id,
+                    answer: "approve_once".into(),
+                }
+            };
+            consent.append_audit(&AuditRow {
+                row_id: 0,
+                time_ms: now,
+                agent_id: request.agent_id.clone(),
+                action: "catalog_install".into(),
+                target: serde_json::json!({"pin_digest":digest}),
+                authorization: auth,
+                outcome: outcome.clone(),
+            })?;
+            consent.finish_request(
+                request,
+                &checked.args_digest,
+                RequestState::Applied,
+                outcome,
+            )?;
+        }
         Ok(())
     }
 }
 
 impl RegistryStore {
+    pub fn catalog_check_fleet_proposal_request(
+        &self,
+        approval: &InstallApprovalWrite,
+    ) -> Result<(), RegistryError> {
+        self.read(|conn| Ok(approval.check_tool_request(conn).map(|_| ())))?
+    }
+
     pub fn catalog_install_has_local_approval(
         &self,
         pin: &CatalogPin,

@@ -156,7 +156,7 @@ impl Changes {
         self.delete.is_empty() && self.write.is_empty()
     }
 
-    fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    pub(crate) fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         for key in &self.delete {
             tx.execute(
                 "DELETE FROM catalog_use WHERE package=?1 AND user_kind=?2 AND user_id=?3 AND owner=?4",

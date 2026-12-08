@@ -29,6 +29,8 @@ pub mod catalog_freshness;
 pub mod catalog_grants;
 pub mod catalog_install_target;
 pub mod catalog_installed;
+pub mod catalog_remove;
+mod catalog_replay;
 pub mod catalog_resolution;
 pub mod catalog_trust;
 pub mod catalog_use;
@@ -289,7 +291,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 49] = [
+const MIGRATIONS: [Migration; 50] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -485,6 +487,10 @@ const MIGRATIONS: [Migration; 49] = [
     Migration {
         version: 49,
         statements: catalog_use::V49_CATALOG_USE_LIFETIME,
+    },
+    Migration {
+        version: 50,
+        statements: catalog_install_target::V50_CATALOG_CUTOVER_ROWS,
     },
 ];
 

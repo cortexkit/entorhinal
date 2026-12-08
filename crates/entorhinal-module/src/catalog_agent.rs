@@ -6,10 +6,7 @@ use crate::catalog_blob::CatalogError;
 use crate::catalog_consumer::{self, ConsumerDiscovery};
 use crate::catalog_sql;
 use crate::catalog_trust::CatalogTrust;
-use crate::{
-    encode_result, tool_provider::encode_tool_reply, HandlerError, Principal, ProjectsHandler,
-    RouteAdmission, RouteKey,
-};
+use crate::{encode_result, HandlerError, Principal, ProjectsHandler, RouteAdmission, RouteKey};
 use entorhinal_catalog::{names, record::VerifiedPackage};
 use entorhinal_core::catalog_agent::{PreparedPackage, PreparedPlan};
 use entorhinal_core::catalog_resolution::CatalogSubject;
@@ -112,6 +109,7 @@ pub struct CatalogAgent {
 
 #[derive(Default)]
 pub(super) struct CatalogTasks {
+    #[cfg(test)]
     preparing: BTreeMap<String, tokio::sync::watch::Receiver<()>>,
     pub install: Option<tokio::task::JoinHandle<()>>,
 }
@@ -129,7 +127,9 @@ impl Default for CatalogAgent {
         }
     }
 }
+#[cfg(test)]
 mod install_tool;
+#[cfg(test)]
 #[cfg(test)]
 pub(crate) use install_tool::plan_id as install_plan_id;
 pub(super) fn failure(error: &HandlerError) -> Value {
@@ -171,6 +171,7 @@ impl From<entorhinal_core::catalog_resolution::CatalogResolveError> for HandlerE
     }
 }
 impl CatalogAgent {
+    #[cfg(test)]
     fn start(
         &self,
         slot: crate::consent::StoreSlot,
@@ -247,7 +248,6 @@ pub(super) async fn prepare_and_save(
         daemon,
         factory,
         capabilities,
-        false,
         connect_ref,
     ))
     .await?;
@@ -354,27 +354,6 @@ pub(super) async fn prepare_for_review(
         daemon,
         factory,
         capabilities,
-        false,
-        Some(connect_ref),
-    ))
-    .await
-}
-
-pub(super) async fn prepare_hire(
-    slot: &crate::consent::StoreSlot,
-    plan: &entorhinal_core::catalog_agent::CatalogPlan,
-    daemon: &dyn ConsumerDiscovery,
-    factory: &Arc<TrustFactory>,
-    capabilities: &dyn LocalCapabilities,
-    connect_ref: &str,
-) -> Result<PreparedPlan, HandlerError> {
-    Box::pin(prepare_target(
-        slot,
-        plan,
-        daemon,
-        factory,
-        capabilities,
-        true,
         Some(connect_ref),
     ))
     .await
@@ -386,7 +365,6 @@ async fn prepare_target(
     daemon: &dyn ConsumerDiscovery,
     factory: &Arc<TrustFactory>,
     capabilities: &dyn LocalCapabilities,
-    hire: bool,
     connect_ref: Option<&str>,
 ) -> Result<PreparedPlan, HandlerError> {
     let db = slot.clone();
@@ -478,9 +456,7 @@ async fn prepare_target(
         detail: Some(json!({"module_id":"daemon"})),
     })?;
     let caps = capabilities.tokens(&catalog);
-    let subject = if hire {
-        CatalogSubject::Hire(plan.spec.clone())
-    } else if plan.operation == "install" {
+    let subject = if plan.operation == "install" {
         CatalogSubject::Install(plan.spec.clone())
     } else {
         CatalogSubject::Upgrade(plan.spec.clone())
@@ -872,6 +848,7 @@ impl ProjectsHandler {
         })
         .await
     }
+    #[cfg(test)]
     async fn refuse_catalog_write(
         &self,
         store: &RegistryStore,
@@ -898,6 +875,7 @@ impl ProjectsHandler {
         })
         .await
     }
+    #[cfg(test)]
     async fn install_catalog_plan(
         &self,
         caller: &str,

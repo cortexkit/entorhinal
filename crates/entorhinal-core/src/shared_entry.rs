@@ -435,6 +435,7 @@ pub(crate) fn record_local_entry(
                     | "user.set"
                     | crate::project_pack::SET_OP
                     | crate::catalog_install_target::SET_OP
+                    | crate::catalog_remove::OP
                     | crate::catalog_use::ENTRY_OP
             )
         {

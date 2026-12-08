@@ -275,6 +275,7 @@ fn catalog_install_target_approvals_record_only_the_packages_checked_on_this_com
             source,
             packages: current.closure.clone(),
             review: None,
+            tool_request: None,
         };
         f.store
             .catalog_record_local_install_approval(&write, &digest, &Value::Null, 100)
@@ -290,6 +291,7 @@ fn catalog_install_target_approvals_record_only_the_packages_checked_on_this_com
         source: InstallApprovalSource::CardWithComputerPresence,
         packages: vec![approved.exact_pin()],
         review: None,
+        tool_request: None,
     };
     f.store
         .catalog_record_local_install_approval(&write, &digest, &Value::Null, 100)
@@ -373,6 +375,7 @@ fn offer(
     InstallApprovalWrite {
         source: InstallApprovalSource::HireAsk,
         packages: vec![],
+        tool_request: None,
         review: Some((
             request,
             CatalogReviewApproval {

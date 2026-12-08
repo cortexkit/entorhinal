@@ -839,6 +839,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
         let capability = match op {
             entorhinal_core::agent::SET_SUPERVISOR_OP => op,
+            entorhinal_core::catalog_remove::OP => entorhinal_core::catalog_install_target::CUTOVER,
             entorhinal_core::catalog_install_target::SET_OP
             | entorhinal_core::catalog_use::ENTRY_OP => {
                 entorhinal_core::catalog_install_target::INSTALL_SET
@@ -846,6 +847,26 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             _ => return Box::pin(std::future::ready(Ok(()))),
         };
         Box::pin(self.require_shared_op(capability, deadline))
+    }
+
+    async fn check_target_cutover(
+        &self,
+        body: &Value,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        use entorhinal_core::catalog_install_target::{
+            requires_cutover, InstallPin, CUTOVER, SET_OP,
+        };
+        if body["op"] == SET_OP {
+            if let Some(pins) = body.pointer("/selection/pins") {
+                let pins: Vec<InstallPin> =
+                    serde_json::from_value(pins.clone()).map_err(crate::invalid_params)?;
+                if pins.iter().any(requires_cutover) {
+                    self.require_shared_op(CUTOVER, deadline).await?;
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn require_shared_op(&self, op: &str, deadline: Instant) -> Result<(), HandlerError> {
@@ -1179,11 +1200,17 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             sql: &self.sql,
             base: self.base,
         };
-        // A saved use send must settle even if a member's advertisement
+        // A saved send must settle even if a member's advertisement
         // changed since the send. Any replacement is gated by the replan.
-        if kind != entorhinal_core::catalog_use::ENTRY_OP || !matches!(local, Some(None)) {
+        if !matches!(local, Some(None))
+            || !matches!(
+                kind.as_str(),
+                entorhinal_core::catalog_use::ENTRY_OP | entorhinal_core::catalog_remove::OP
+            )
+        {
             self.check_shared_op(&kind, deadline).await?;
         }
+        self.check_target_cutover(&plan.body, deadline).await?;
         let planner = Planner {
             log: self,
             replan,
@@ -1256,8 +1283,10 @@ where
         Box::pin(async move {
             let saved_op = op(&saved)?;
             if let Err(error) = self.log.check_shared_op(saved_op, deadline).await {
-                if saved_op == entorhinal_core::catalog_use::ENTRY_OP
-                    && error.code == "peer_build_too_old"
+                if matches!(
+                    saved_op,
+                    entorhinal_core::catalog_use::ENTRY_OP | entorhinal_core::catalog_remove::OP
+                ) && error.code == "peer_build_too_old"
                 {
                     return Ok(Replanned::Refused(error));
                 }
@@ -1282,6 +1311,14 @@ where
                         }
                         return Ok(match result? {
                             Replanned::WithLocal(body, local) if op(&body)? == saved_op => {
+                                if let Err(error) =
+                                    self.log.check_target_cutover(&body, deadline).await
+                                {
+                                    if error.code == "peer_build_too_old" {
+                                        return Ok(Replanned::Refused(error));
+                                    }
+                                    return Err(error);
+                                }
                                 Replanned::AtHead(head, body, local)
                             }
                             Replanned::Refused(error) => Replanned::Refused(error),

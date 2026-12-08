@@ -229,6 +229,13 @@ pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
         cingulate_picks: AtomicBool::new(false),
     })
 }
+
+pub(crate) fn fixture_consumer_for_kind(store: &RegistryStore, kind: &str) -> Arc<FakeConsumers> {
+    let daemon = fixture_consumers(store);
+    *daemon.capability.lock().unwrap() = kind.into();
+    *daemon.consumer.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Computer install review","card_facts":{"computer_install":true}});
+    daemon
+}
 #[async_trait]
 impl ConsumerDiscovery for FakeConsumers {
     async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
@@ -883,7 +890,7 @@ async fn catalog_install_tool_reply_excludes_large_consumer_sections() {
     let section = "é".repeat(35_000);
     *f.consumers.consumer.check_reply.lock().unwrap() = json!({"ok":true,"card_section":section});
     f.cingulate
-        .script("consent.await", Effect::Answer("approve_once"));
+        .script("consent.await", Effect::AnswerWithPresence);
     let reply = tool_result(f.install_package(NAME).await);
     assert_eq!(reply["state"], "installed");
     assert!(legacy_model_visible_bytes(&reply) <= MAX_MODEL_VISIBLE_BYTES - 16_384);
@@ -1787,16 +1794,13 @@ async fn catalog_flow_fresh_stale_context_generation_and_ack() {
 }
 
 #[tokio::test]
-async fn catalog_install_tool_card_pins_ready_ack_active() {
+async fn catalog_install_tool_card_writes_target_and_consumers_ack_active() {
     let f = Fixture::new().await;
     f.cingulate
-        .script("consent.await", Effect::Answer("approve_once"));
+        .script("consent.await", Effect::AnswerWithPresence);
     let installed = tool_result(f.install_package(NAME).await);
-    let generation = installed["generation"].as_str().unwrap();
-    assert_eq!(
-        installed,
-        json!({"state":"installed","package":NAME,"version":"1.0.0","generation":generation})
-    );
+    assert_eq!(installed["state"], "installed");
+    assert!(installed["generation"].is_number());
     assert_eq!(f.cingulate.card_count(), 1);
     let card = f
         .cingulate
@@ -1807,26 +1811,41 @@ async fn catalog_install_tool_card_pins_ready_ack_active() {
         .params;
     assert_eq!(card["facts"][0]["value"], "Verified skill section");
     assert_eq!(card["facts"][0]["label"], "Skills (prefrontal)");
+    let selection = f.store().catalog_install_selection().unwrap();
+    assert_eq!(selection.pins.len(), 1);
+    assert!(f
+        .store()
+        .catalog_pins(&f.tools.agents[0])
+        .unwrap()
+        .is_empty());
     assert_eq!(
-        f.store().catalog_pins(&f.tools.agents[0]).unwrap()[0].archive_sha256,
+        selection.pins[0].archive_sha256,
         card["scope"]["target"]["target"]["prepared"]["packages"][0]["archive_sha256"]
     );
+    let generation = "generation:install:tool";
+    assert!(f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok(generation.into()), clock())
+        .await
+        .unwrap());
     let read = result(
         f.op(
             crate::tests::reserved(crate::WRITER_MODULE),
-            AGENT_GENERATION,
-            json!({"agent_id":f.tools.agents[0]}),
+            crate::catalog_install_target::GENERATION,
+            json!({}),
         )
         .await,
     );
     assert_eq!(read["ready"][0]["generation_id"], generation);
-    assert_eq!(read["ready"][0]["installed_by"], "agent_request");
-    assert_eq!(read["ready"][0]["card_id"], "el_1");
     assert_eq!(
-        read["ready"][0]["pin_digest"],
-        f.store().catalog_pin_digest(&f.tools.agents[0]).unwrap()
+        read["ready"][0]["closure"][0]["installed_by"],
+        "agent_request"
     );
-    let ack = json!({"agent_id":f.tools.agents[0],"generation_id":generation});
+    assert_eq!(read["ready"][0]["closure"][0]["card_id"], "el_1");
+    assert_eq!(read["ready"][0]["pin_digest"], selection.digest().unwrap());
+    let ack = json!({"target":"install","generation":generation});
     let active = result(
         f.op(
             crate::tests::reserved(crate::WRITER_MODULE),
@@ -1870,8 +1889,9 @@ async fn catalog_install_tool_card_wait_holds_no_store_handle() {
     let reopened = RegistryStore::open(&f.tools.descriptor)
         .expect("a pending consent card must not hold the store open");
     assert!(reopened
-        .catalog_pins(&f.tools.agents[0])
+        .catalog_install_selection()
         .unwrap()
+        .closure
         .is_empty());
     drop(reopened);
     drop(install);
@@ -1952,43 +1972,29 @@ async fn catalog_install_tool_served_vectors_resume_the_same_plan_and_card() {
     tokio::time::advance(Duration::from_millis(110_001)).await;
     let reply = record("waiting_for_approval", &requested, resumed.await);
     tokio::time::resume();
-    assert_eq!(reply, json!({"state":"waiting_for_approval"}));
-    assert_eq!(f.cingulate.card_count(), 1);
     assert_eq!(
-        f.registry
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| p.as_str() == path)
-            .count(),
-        1
+        reply,
+        json!({"state":"waiting_for_approval","card_id":"el_1"})
     );
-
+    assert_eq!(f.cingulate.card_count(), 1);
     f.cingulate
-        .script("consent.await", Effect::Answer("approve_once"));
+        .script("consent.await", Effect::AnswerWithPresence);
     let reply = record(
         "installed",
         &requested,
         f.tools.call("catalog_install", requested.clone()).await,
     );
-    let generation = reply["generation"].as_str().unwrap();
-    let saved = f
-        .store()
-        .catalog_generation(generation, &f.tools.agents[0])
-        .unwrap();
-    assert_eq!(
-        saved.plan_id,
-        install_plan_id(&f.tools.agents[0], NAME, Some("1.0.0"))
-    );
+    let selection = f.store().catalog_install_selection().unwrap();
+    let saved = &selection.pins[0];
     assert_eq!(saved.card_id.as_deref(), Some("el_1"));
+    assert_eq!(reply["state"], "installed");
     assert_eq!(
-        reply,
-        json!({"state":"installed","package":NAME,"version":"1.0.0","generation":generation})
-    );
-    assert_eq!(
-        tool_result(f.tools.call("catalog_install", requested.clone()).await),
-        reply
+        record(
+            "already",
+            &requested,
+            f.tools.call("catalog_install", requested.clone()).await
+        ),
+        json!({"installed":true,"already":true})
     );
     assert_eq!(f.cingulate.card_count(), 1);
 
@@ -2001,36 +2007,22 @@ async fn catalog_install_tool_served_vectors_resume_the_same_plan_and_card() {
         1
     );
 
-    // Omitted version is a separate plan even when latest selects the same release.
+    // Omitted version also matches the fixed fleet version, without a new card.
     let latest = json!({"package":NAME});
-    f.cingulate.script("consent.await", Effect::Answer("deny"));
     let reply = record(
-        "declined",
+        "already_latest",
         &latest,
         f.tools.call("catalog_install", latest.clone()).await,
     );
-    assert_eq!(reply, json!({"state":"declined"}));
-    assert_eq!(
-        tool_result(f.tools.call("catalog_install", latest.clone()).await),
-        reply
-    );
-    assert_eq!(f.cingulate.card_count(), 2);
-    // Exact versions get separate persisted plans, even when the version cannot be resolved.
+    assert_eq!(reply, json!({"installed":true,"already":true}));
+    assert_eq!(f.cingulate.card_count(), 1);
     let unavailable = json!({"package":NAME,"version":"1.2.0"});
     assert_eq!(
         error_code(f.tools.call("catalog_install", unavailable).await),
-        "no_matching_version"
+        "pin_conflict"
     );
-    let different = f
-        .store()
-        .catalog_plan(
-            &install_plan_id(&f.tools.agents[0], NAME, Some("1.2.0")),
-            &f.tools.agents[0],
-        )
-        .unwrap();
-    assert_eq!(different.spec.range, "=1.2.0");
-    assert_eq!(f.cingulate.card_count(), 2);
-    published_file("catalog-agent-tools-v1", "served.json", samples);
+    assert_eq!(f.cingulate.card_count(), 1);
+    published_file("catalog-hire-v1", "catalog-install-tool.json", samples);
 }
 
 #[tokio::test]
@@ -2297,13 +2289,11 @@ async fn assert_agent_requests_install_audit(f: &Fixture, reply: &Value, kind: &
     assert_eq!(row["agent_id"], f.tools.agents[0]);
     assert_eq!(row["action"], "catalog_install");
     assert_eq!(row["authorization"]["kind"], kind);
-    let generation = reply
-        .get("generation_id")
-        .or_else(|| reply.get("generation"))
-        .unwrap()
-        .as_str()
-        .unwrap();
-    assert_eq!(row["outcome"]["generation_id"], generation);
+    if let Some(generation) = reply.get("generation_id") {
+        assert_eq!(&row["outcome"]["generation_id"], generation);
+    } else {
+        assert_eq!(row["outcome"]["result"]["generation"], reply["generation"]);
+    }
 }
 
 #[tokio::test]
@@ -2339,7 +2329,7 @@ async fn catalog_always_publisher_then_covers_next_install() {
     );
 }
 
-async fn first_party_ready_plan(f: &Fixture, source: &Value, package: &str) {
+async fn first_party_ready_plan(f: &Fixture, source: &Value, package: &str) -> Value {
     let mut detail = f.prepared_detail(source);
     // Keep real fixture archives and consumer checks, but simulate a
     // root-certified, script-free package so only the consumer section can
@@ -2372,10 +2362,11 @@ async fn first_party_ready_plan(f: &Fixture, source: &Value, package: &str) {
             clock(),
         )
         .unwrap();
+    json!({"plan_id":id})
 }
 
 #[tokio::test]
-async fn agent_requests_catalog_no_question_skips_only_when_no_choice_is_required() {
+async fn legacy_agent_requests_catalog_no_question_skips_only_when_no_choice_is_required() {
     let f = Fixture::new().await;
     crate::agent_requests::apply_for_test(
         &f.tools.handler,
@@ -2383,8 +2374,8 @@ async fn agent_requests_catalog_no_question_skips_only_when_no_choice_is_require
     )
     .await;
     let source = f.prepare("first-party-skill").await;
-    first_party_ready_plan(&f, &source, NAME).await;
-    let reply = tool_result(f.install_package(NAME).await);
+    let plan = first_party_ready_plan(&f, &source, NAME).await;
+    let reply = tool_result(f.install(&plan).await);
     assert!(f.cingulate.calls().is_empty());
     assert!(f.store().publisher_grants().unwrap().is_empty());
     assert_agent_requests_install_audit(&f, &reply, "agent_requests_no_question").await;
@@ -2396,10 +2387,10 @@ async fn agent_requests_catalog_no_question_skips_only_when_no_choice_is_require
     )
     .await;
     let source = flow.prepare_flow("first-party-flow").await;
-    first_party_ready_plan(&flow, &source, FLOW_NAME).await;
+    let plan = first_party_ready_plan(&flow, &source, FLOW_NAME).await;
     flow.cingulate
         .script("consent.await", Effect::Answer("approve_once"));
-    let reply = tool_result(flow.install_package(FLOW_NAME).await);
+    let reply = tool_result(flow.install(&plan).await);
     let card = agent_requests_install_card(&flow);
     assert_eq!(card["facts"][0]["value"], "Verified flow section");
     assert_eq!(card["options"].as_array().unwrap().len(), 2);
@@ -2882,7 +2873,14 @@ async fn catalog_install_tool_corrupt_bytes_never_raise_card() {
         ),
         Reply::bytes(b"corrupt archive".to_vec()),
     );
-    assert_eq!(error_code(f.install_package(NAME).await), "record_mismatch");
+    assert_eq!(
+        error_code(
+            f.tools
+                .call("catalog_install", json!({"package":NAME,"version":"1.0.0"}))
+                .await
+        ),
+        "record_mismatch"
+    );
     assert!(f.consumers.consumer.calls.lock().unwrap().is_empty());
     assert_eq!(f.cingulate.card_count(), 0);
 }
@@ -3519,8 +3517,10 @@ async fn catalog_install_tool_preparation_sql_is_off_runtime_and_bounded() {
         matches!(answer, std::task::Poll::Ready(outcome) if tool_result(outcome.clone()) == json!({"state":"preparing","package":NAME}))
     );
     drop(request);
-    f.grant();
-    let reply = tool_result(finish(f.install_package(NAME)).await);
+    tokio::time::resume();
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    let reply = tool_result(f.install_package(NAME).await);
     assert_eq!(reply["state"], "installed");
 }
 

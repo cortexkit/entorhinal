@@ -1127,6 +1127,7 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
         }
         let op_id = if write.step.starts_with(SNAPSHOT)
             || write.step == "local:catalog.install_target_set"
+            || write.step == "local:catalog.remove_from_all"
         {
             op_id.into()
         } else {
