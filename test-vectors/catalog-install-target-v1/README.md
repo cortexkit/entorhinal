@@ -25,6 +25,11 @@ test to compare the capture with the handler. To regenerate it, set
 `pending.json` captures the refusal to start a new review while another review
 with picks is pending, and the waiting reply for an already-offered review.
 
+`version-holds.json` captures `pin_conflict` for a held root and a held
+dependency, and the approval that leaves an already selected version unchanged.
+Run `catalog_install_target_holds_versions_and_approves_unchanged` with
+`ENTO_WRITE_SERVED_VECTORS=1` to regenerate it, then update `SHA256SUMS`.
+
 `platform-unsupported.json` captures `catalog.install_target_set` refusing a
 macOS-only ability on a computer configured as Linux in the test. The handler
 returns `platform_unsupported` before it contacts the consumer or offers a review.

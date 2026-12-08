@@ -228,6 +228,7 @@ pub(super) trait LogReplan: Sync {
 pub(super) enum Replanned {
     Body(Value),
     WithLocal(Value, Box<entorhinal_core::HubContinuation>),
+    AtHead(u64, Value, Box<entorhinal_core::HubContinuation>),
     Refused(HandlerError),
 }
 
@@ -526,7 +527,7 @@ fn conflict() -> HandlerError {
     )
 }
 
-fn moved() -> HandlerError {
+pub(super) fn moved() -> HandlerError {
     HandlerError::new("head_moved", "hub log position is occupied")
 }
 
@@ -1124,7 +1125,9 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
                 "writer fence is behind the saved record",
             ));
         }
-        let op_id = if write.step.starts_with(SNAPSHOT) {
+        let op_id = if write.step.starts_with(SNAPSHOT)
+            || write.step == "local:catalog.install_target_set"
+        {
             op_id.into()
         } else {
             new_op_id()?
@@ -1155,12 +1158,13 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
             return Err(invalid_attempt());
         }
         let op_id = new_op_id()?;
-        let (body, continuation) = match replan
+        let (expected, body, continuation) = match replan
             .after_image(saved_body, op_id.clone(), deadline)
             .await?
         {
-            Replanned::Body(body) => (body, None),
-            Replanned::WithLocal(body, continuation) => (body, Some(continuation)),
+            Replanned::Body(body) => (expected, body, None),
+            Replanned::WithLocal(body, continuation) => (expected, body, Some(continuation)),
+            Replanned::AtHead(head, body, continuation) => (head, body, Some(continuation)),
             Replanned::Refused(error) => return Ok(Rebase::Refused(error)),
         };
         header.writer_ep = request.writer_ep;

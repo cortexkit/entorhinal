@@ -13,8 +13,9 @@ use entorhinal_core::catalog_agent::{
     PreparedPackage, PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::{
-    InstallApprovalSource, InstallApprovalWrite, InstallGenerationFacts, InstallGenerationGraph,
-    InstallPin, InstallSelection, InstalledBy, LEGACY_INCARNATION,
+    InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstallEdit, InstallGenerationFacts,
+    InstallGenerationGraph, InstallPin, InstallSelection, InstallUpdate, InstalledBy,
+    LEGACY_INCARNATION,
 };
 use entorhinal_core::RegistryStore;
 use serde::{Deserialize, Serialize};
@@ -27,25 +28,81 @@ use tokio::time::{timeout_at, Instant};
 pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 const BUDGET: Duration = Duration::from_secs(60);
+mod replan;
+mod update;
+pub(super) use replan::HubInstall;
+pub(super) use update::{admit as admit_preview, PREVIEW as UPDATE_PREVIEW};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Change {
     pub request_key: String,
-    add: Vec<Add>,
+    #[serde(default)]
+    add: Vec<InstallAdd>,
+    #[serde(default)]
     remove: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update: Option<InstallUpdate>,
     #[serde(default, skip_serializing)]
     pub approve: Option<Approve>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Add {
-    name: String,
-    version: Option<String>,
-}
-
 impl Change {
+    fn summary(
+        &self,
+        before: &InstallSelection,
+        locked: usize,
+        third_party: usize,
+        digest: &str,
+    ) -> String {
+        let subject = if let Some(update) = &self.update {
+            let name: String = update.name.chars().take(40).collect();
+            if self.add.is_empty() && self.remove.is_empty() {
+                let from: String = before
+                    .pins
+                    .iter()
+                    .find(|pin| pin.name == update.name)
+                    .expect("update root was checked")
+                    .version
+                    .chars()
+                    .take(12)
+                    .collect();
+                let to: String = update.version.chars().take(12).collect();
+                format!("update {name} {from} -> {to}")
+            } else {
+                format!(
+                    "{} add, {} remove, update {name}",
+                    self.add.len(),
+                    self.remove.len()
+                )
+            }
+        } else {
+            let name: String = self
+                .add
+                .first()
+                .map(|a| a.name.as_str())
+                .or_else(|| self.remove.first().map(String::as_str))
+                .expect("decoded change")
+                .chars()
+                .take(45)
+                .collect();
+            format!(
+                "{} add, {} remove ({name})",
+                self.add.len(),
+                self.remove.len()
+            )
+        };
+        format!("Computer packages: {subject}; {locked} locked, {third_party} third-party; SHA-256 {digest}")
+    }
+
+    pub(super) fn edit(&self) -> InstallEdit {
+        InstallEdit {
+            add: self.add.clone(),
+            remove: self.remove.clone(),
+            update: self.update.clone(),
+        }
+    }
+
     pub(super) fn digest(&self) -> Result<String, HandlerError> {
         crate::hub_write::params_digest(SET, &json!(self))
     }
@@ -63,13 +120,31 @@ impl Change {
         let change: Self = serde_json::from_value(value).map_err(invalid_params)?;
         if change.request_key.is_empty()
             || change.request_key.len() > 256
-            || change.add.len() + change.remove.len() > 128
-            || (change.add.is_empty() && change.remove.is_empty())
+            || change.add.len() + change.remove.len() + usize::from(change.update.is_some()) > 128
+            || (change.add.is_empty() && change.remove.is_empty() && change.update.is_none())
         {
             return Err(HandlerError::new(
                 "invalid_params",
                 "request_key and between 1 and 128 changes are required",
             ));
+        }
+        if let Some(update) = &change.update {
+            if change.add.iter().any(|add| add.name == update.name)
+                || change.remove.contains(&update.name)
+            {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "cannot add or remove a root named in update",
+                ));
+            }
+            if !names::map_name(&update.name).is_ok_and(|mapped| mapped.canonical == update.name)
+                || update.version.parse::<semver::Version>().is_err()
+            {
+                return Err(HandlerError::new(
+                    "invalid_params",
+                    "update requires a canonical name and exact version",
+                ));
+            }
         }
         let mut seen = BTreeSet::new();
         for name in change.add.iter().map(|p| &p.name).chain(&change.remove) {
@@ -108,11 +183,81 @@ pub(super) struct Work {
     review_commit: Arc<tokio::sync::Mutex<()>>,
     commits: Arc<tokio::sync::Notify>,
     platform: &'static str,
+    residence: Option<Arc<crate::hub_residence::Residence>>,
+    hub_switch: Option<crate::hub_switch::Switch>,
+}
+
+#[derive(Clone)]
+pub(super) struct InstallMembership {
+    residence: Option<Arc<crate::hub_residence::Residence>>,
+    local_box: Option<String>,
+}
+
+impl InstallMembership {
+    pub(super) fn with<T>(
+        &self,
+        shared: bool,
+        f: impl FnOnce(entorhinal_core::catalog_use::Membership<'_>) -> T,
+    ) -> T {
+        use entorhinal_core::catalog_use::Membership;
+        let members = |position| {
+            self.residence
+                .as_ref()
+                .map_or_else(BTreeSet::new, |r| r.use_member_ids(position))
+        };
+        f(if shared {
+            Membership::Shared(&members)
+        } else {
+            Membership::Local(self.local_box.as_deref())
+        })
+    }
 }
 
 type Candidates = BTreeMap<(String, String), (VerifiedPackage, bool)>;
 
+struct SelectionPlan {
+    selection: InstallSelection,
+    candidates: Candidates,
+}
+
 impl Work {
+    async fn trust(
+        &self,
+        scope: String,
+    ) -> Result<crate::catalog_trust::CatalogTrust, HandlerError> {
+        let source = self.sources.clone();
+        let slot = self.slot.clone();
+        let sql = self.sql.clone();
+        let mut trust = self
+            .db(move |store| {
+                let mut trust = source(store, &scope)?;
+                trust.use_weak_store(slot);
+                trust.use_tracked_sql(sql);
+                Ok(trust)
+            })
+            .await?;
+        crate::catalog_agent::refresh(&mut trust).await?;
+        Ok(trust)
+    }
+    pub(super) async fn membership(&self, deadline: Instant) -> InstallMembership {
+        let local_box = if self.residence.is_none() {
+            if let Some(switch) = &self.hub_switch {
+                timeout_at(deadline, switch.local_box(deadline))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        InstallMembership {
+            residence: self.residence.clone(),
+            local_box,
+        }
+    }
+
     pub(super) async fn db<T: Send + 'static>(
         &self,
         work: impl FnOnce(RegistryStore) -> Result<T, HandlerError> + Send + 'static,
@@ -152,19 +297,7 @@ impl Work {
                     .scope
             );
             if let std::collections::btree_map::Entry::Vacant(entry) = trusts.entry(scope.clone()) {
-                let source = self.sources.clone();
-                let slot = self.slot.clone();
-                let sql = self.sql.clone();
-                let mut trust = self
-                    .db(move |store| {
-                        let mut trust = source(store, &scope)?;
-                        trust.use_weak_store(slot);
-                        trust.use_tracked_sql(sql);
-                        Ok(trust)
-                    })
-                    .await?;
-                crate::catalog_agent::refresh(&mut trust).await?;
-                entry.insert(trust);
+                entry.insert(self.trust(scope).await?);
             }
             let scope = name.split_once('/').expect("validated package name").0;
             let trust = trusts.get_mut(scope).expect("scope was opened");
@@ -264,6 +397,7 @@ fn resolve(
     caps: &[String],
     statuses: &[Value],
     locked: Option<&InstallSelection>,
+    held_versions: &BTreeMap<String, String>,
     platform: &str,
 ) -> Result<Vec<CatalogPin>, HandlerError> {
     if roots.is_empty() {
@@ -311,10 +445,8 @@ fn resolve(
             )
         },
     );
-    let resolution =
-        resolver::resolve_roots(&registry, roots, &subjects, &held, caps).map_err(|error| {
-            entorhinal_core::catalog_resolution::CatalogResolveError::Refusal(json!(error))
-        })?;
+    let resolution = resolver::resolve_roots(&registry, roots, &subjects, &held, caps)
+        .map_err(|error| held_conflict(error, held_versions))?;
     resolution
         .picks
         .iter()
@@ -336,6 +468,49 @@ fn resolve(
             package_pin(package, roots.contains_key(name))
         })
         .collect()
+}
+
+fn pin_conflict(
+    package: &str,
+    pinned_version: &str,
+    range: String,
+    requested_by: String,
+) -> HandlerError {
+    resolve_refusal(resolver::ResolveError::PinConflict {
+        package: package.into(),
+        pinned_version: pinned_version.into(),
+        range,
+        requested_by,
+    })
+}
+
+fn resolve_refusal(error: resolver::ResolveError) -> HandlerError {
+    entorhinal_core::catalog_resolution::CatalogResolveError::Refusal(json!(error)).into()
+}
+
+fn held_conflict(error: resolver::ResolveError, held: &BTreeMap<String, String>) -> HandlerError {
+    if let resolver::ResolveError::RangeConflict { package, ranges }
+    | resolver::ResolveError::NoMatchingVersion { package, ranges } = &error
+    {
+        if let Some(version) = held
+            .get(package)
+            .and_then(|v| v.parse::<semver::Version>().ok())
+        {
+            if let Some(clash) = ranges.iter().find(|r| {
+                r.range
+                    .parse::<semver::Range>()
+                    .is_ok_and(|r| !r.satisfies(&version))
+            }) {
+                return pin_conflict(
+                    package,
+                    &held[package],
+                    clash.range.clone(),
+                    clash.requested_by.clone(),
+                );
+            }
+        }
+    }
+    resolve_refusal(error)
 }
 
 fn prepared_packages(
@@ -367,7 +542,7 @@ fn prepared_packages(
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Proposal {
     pub base_pin_digest: String,
     pub base_incarnation_digest: String,
@@ -377,10 +552,54 @@ pub(super) struct Proposal {
     pub summary: String,
     pub now: i64,
     review_detail: Option<Box<PreparedPlan>>,
+    pub(super) update_review: Option<Value>,
     pub(super) third_party: Vec<CatalogPin>,
 }
 
 impl Proposal {
+    pub(super) fn used_by_digest(&self) -> Option<&str> {
+        self.update_review.as_ref()?.get("used_by_digest")?.as_str()
+    }
+
+    pub(super) fn stale() -> HandlerError {
+        HandlerError::new(
+            "operator_approval_stale",
+            "computer install proposal changed during confirmation",
+        )
+    }
+
+    pub(super) fn apply(
+        &self,
+        writer: &entorhinal_core::JournalWriter<'_>,
+        change: Change,
+        membership: entorhinal_core::catalog_use::Membership<'_>,
+        now: i64,
+    ) -> Result<Vec<u8>, entorhinal_core::RegistryError> {
+        let digest = change
+            .digest()
+            .map_err(|error| entorhinal_core::RegistryError::Domain {
+                code: error.code,
+                message: error.message,
+                detail: error.detail,
+            })?;
+        let edit = change.edit();
+        writer.catalog_set_install_pins_checked(
+            entorhinal_core::catalog_install_target::InstallPinRequest {
+                request_digest: digest,
+                request_key: change.request_key,
+                selection: self.selection.clone(),
+                base_pin_digest: self.base_pin_digest.clone(),
+                base_incarnation_digest: self.base_incarnation_digest.clone(),
+                confirmation_stamp: self.confirmation_stamp.clone(),
+            },
+            Some(entorhinal_core::catalog_install_target::InstallEditCheck {
+                edit,
+                membership,
+                used_by_digest: self.used_by_digest(),
+            }),
+            now,
+        )
+    }
     pub(super) fn serializes_review(&self) -> bool {
         self.review_detail.as_ref().is_some_and(|detail| {
             detail
@@ -508,119 +727,33 @@ impl Work {
         change: Change,
         now: i64,
         connect_ref: Option<&str>,
+        deadline: Instant,
     ) -> Result<Proposal, HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
         let base_pin_digest = old.digest().map_err(entorhinal_core::RegistryError::from)?;
-        let mut versions: BTreeMap<_, _> = old
-            .closure
-            .iter()
-            .map(|p| (p.name.clone(), p.version.clone()))
-            .collect();
-        let mut roots: BTreeMap<_, _> = old
-            .pins
-            .iter()
-            .map(|p| (p.name.clone(), format!("={}", p.version)))
-            .collect();
-        let lock_unchanged = change.add.is_empty()
-            || change.add.iter().all(|add| {
-                old.pins
-                    .iter()
-                    .any(|pin| pin.name == add.name && add.version.as_ref() == Some(&pin.version))
-            });
-        for remove in &change.remove {
-            if old.closure.iter().any(|pin| {
-                pin.name == *remove
-                    && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind)
-            }) {
-                return Err(kind_refusal(remove, "remove"));
-            }
-            roots.remove(remove);
-        }
-        if !lock_unchanged {
-            versions.retain(|name, _| roots.contains_key(name));
-        }
-        for add in &change.add {
-            roots.insert(
-                add.name.clone(),
-                add.version
-                    .as_ref()
-                    .map_or_else(|| "*".into(), |v| format!("={v}")),
-            );
-            if let Some(version) = &add.version {
-                versions.insert(add.name.clone(), version.clone());
-            } else {
-                versions.remove(&add.name);
-            }
-        }
-        let candidates = self
-            .candidates(roots.keys().cloned().collect(), &versions, lock_unchanged)
+        let plan = self
+            .resolve_edit(&old, &change.edit(), now, deadline)
             .await?;
-        for pin in &old.closure {
-            if let Some((candidate, _)) = candidates.get(&(pin.name.clone(), pin.version.clone())) {
-                if package_pin(candidate, pin.root)? != *pin {
-                    return Err(HandlerError::new(
-                        "install_lock_mismatch",
-                        format!(
-                            "{}@{} no longer matches the held lock",
-                            pin.name, pin.version
-                        ),
-                    ));
-                }
-            }
-        }
-        let caps = if roots.is_empty() {
-            vec![]
-        } else {
-            self.caps().await?
-        };
-        let closure = resolve(
-            &roots,
-            &candidates,
-            &caps,
-            &self.statuses(&candidates).await?,
-            None,
-            self.platform,
-        )?;
-        let pins = closure
-            .iter()
-            .filter(|p| p.root)
-            .map(|p| {
-                old.pins
-                    .iter()
-                    .find(|old| old.exact_pin() == *p)
-                    .cloned()
-                    .unwrap_or_else(|| InstallPin {
-                        name: p.name.clone(),
-                        version: p.version.clone(),
-                        kind: p.kind,
-                        role: p.role,
-                        manifest_sha256: p.manifest_sha256.clone(),
-                        archive_sha256: p.archive_sha256.clone(),
-                        publisher_fingerprint: p.publisher_fingerprint.clone(),
-                        installed_by: InstalledBy::Person,
-                        card_id: None,
-                        set_at_ms: now,
-                    })
-            })
-            .collect();
-        let mut selection = InstallSelection {
-            pins,
-            closure,
-            ..InstallSelection::default()
-        };
-        selection.carry_incarnations(&old);
+        let SelectionPlan {
+            selection,
+            candidates,
+        } = plan;
+        self.refuse_leaving_uses(&old, &selection, deadline).await?;
+        let (update_review, _) = self
+            .review_update(&old, &selection, change.update.as_ref(), deadline)
+            .await?;
         let digest = selection
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let packages = prepared_packages(&selection, &candidates);
-        // The generation check covers the whole replacement. Review only
-        // the newly added packages so existing packages do not add Connect rows.
+        // Check the whole generation, but offer consumer facts and picks only
+        // for the packages that this edit actually changes.
         let added: Vec<_> = packages
             .iter()
             .filter(|pkg| {
-                !change.add.is_empty()
+                (!change.add.is_empty() || change.update.is_some())
                     && !old.closure.iter().any(|pin| {
                         pin.name == pkg.pin.name && pin.archive_sha256 == pkg.pin.archive_sha256
                     })
@@ -657,7 +790,7 @@ impl Work {
         }
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
-        let review_detail = if change.add.is_empty() {
+        let review_detail = if change.add.is_empty() && change.update.is_none() {
             None
         } else {
             let checks = if added.is_empty() {
@@ -682,14 +815,12 @@ impl Work {
                 connect_ref: connect_ref.map(str::to_owned),
             }))
         };
-        let subject = change
-            .add
-            .first()
-            .map(|a| a.name.as_str())
-            .or_else(|| change.remove.first().map(String::as_str))
-            .expect("decoded change");
-        let subject: String = subject.chars().take(45).collect();
-        let summary = format!("Computer packages: {} add, {} remove ({subject}); {} locked, {} third-party; SHA-256 {digest}", change.add.len(), change.remove.len(), packages.len(), packages.iter().filter(|p| !p.root_certified).count());
+        let third_party: Vec<_> = packages
+            .iter()
+            .filter(|p| !p.root_certified)
+            .map(|p| p.pin.clone())
+            .collect();
+        let summary = change.summary(&old, packages.len(), third_party.len(), &digest);
         Ok(Proposal {
             base_pin_digest,
             base_incarnation_digest: old.incarnation_digest(),
@@ -699,11 +830,128 @@ impl Work {
             summary,
             now,
             review_detail,
-            third_party: packages
-                .into_iter()
-                .filter(|p| !p.root_certified)
-                .map(|p| p.pin)
-                .collect(),
+            update_review,
+            third_party,
+        })
+    }
+
+    async fn resolve_edit(
+        &self,
+        old: &InstallSelection,
+        change: &InstallEdit,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<SelectionPlan, HandlerError> {
+        let mut held: BTreeMap<_, _> = old
+            .closure
+            .iter()
+            .map(|p| (p.name.clone(), p.version.clone()))
+            .collect();
+        let mut roots: BTreeMap<_, _> = old
+            .pins
+            .iter()
+            .map(|p| (p.name.clone(), format!("={}", p.version)))
+            .collect();
+        for remove in &change.remove {
+            if old.closure.iter().any(|pin| {
+                pin.name == *remove
+                    && !entorhinal_core::catalog_install_target::is_root_kind(pin.kind)
+            }) {
+                return Err(kind_refusal(remove, "remove"));
+            }
+            roots.remove(remove);
+        }
+        if let Some(update) = &change.update {
+            update::root(old, &update.name)?;
+            let kept = self
+                .held_by_other_roots(old, &roots, &update.name, deadline)
+                .await?;
+            held.retain(|name, _| kept.contains(name));
+            roots.insert(update.name.clone(), format!("={}", update.version));
+        }
+        let mut versions = held.clone();
+        if let Some(update) = &change.update {
+            versions.insert(update.name.clone(), update.version.clone());
+        }
+        for add in &change.add {
+            if let (Some(locked), Some(requested)) = (held.get(&add.name), &add.version) {
+                if locked != requested {
+                    return Err(pin_conflict(
+                        &add.name,
+                        locked,
+                        format!("={requested}"),
+                        "(root)".into(),
+                    ));
+                }
+            }
+            if let Some(version) = add.version.as_ref().or_else(|| held.get(&add.name)) {
+                versions.insert(add.name.clone(), version.clone());
+                roots.insert(add.name.clone(), format!("={version}"));
+            } else {
+                roots.insert(add.name.clone(), "*".into());
+            }
+        }
+        let candidates = self
+            .candidates(roots.keys().cloned().collect(), &versions, false)
+            .await?;
+        for pin in &old.closure {
+            if let Some((candidate, _)) = candidates.get(&(pin.name.clone(), pin.version.clone())) {
+                if package_pin(candidate, pin.root)? != *pin {
+                    return Err(HandlerError::new(
+                        "install_lock_mismatch",
+                        format!(
+                            "{}@{} no longer matches the held lock",
+                            pin.name, pin.version
+                        ),
+                    ));
+                }
+            }
+        }
+        let caps = if roots.is_empty() {
+            vec![]
+        } else {
+            self.caps().await?
+        };
+        let closure = resolve(
+            &roots,
+            &candidates,
+            &caps,
+            &self.statuses(&candidates).await?,
+            None,
+            &held,
+            self.platform,
+        )?;
+        let pins = closure
+            .iter()
+            .filter(|p| p.root)
+            .map(|p| {
+                old.pins
+                    .iter()
+                    .find(|old| old.exact_pin() == *p)
+                    .cloned()
+                    .unwrap_or_else(|| InstallPin {
+                        name: p.name.clone(),
+                        version: p.version.clone(),
+                        kind: p.kind,
+                        role: p.role,
+                        manifest_sha256: p.manifest_sha256.clone(),
+                        archive_sha256: p.archive_sha256.clone(),
+                        publisher_fingerprint: p.publisher_fingerprint.clone(),
+                        installed_by: InstalledBy::Person,
+                        card_id: None,
+                        set_at_ms: now,
+                    })
+            })
+            .collect();
+        let mut selection = InstallSelection {
+            pins,
+            closure,
+            ..InstallSelection::default()
+        };
+        selection.carry_incarnations(old);
+        Ok(SelectionPlan {
+            selection,
+            candidates,
         })
     }
 
@@ -820,6 +1068,7 @@ impl Work {
             &caps,
             &self.statuses(&candidates).await?,
             Some(&selection),
+            &BTreeMap::new(),
             self.platform,
         )? != selection.closure
         {
@@ -1064,7 +1313,7 @@ impl ProjectsHandler {
                 return Ok(Precheck::Reply(encode_result(review.reply())?));
             }
         }
-        let connect_ref = if change.add.is_empty() {
+        let connect_ref = if change.add.is_empty() && change.update.is_none() {
             None
         } else {
             Some(
@@ -1075,8 +1324,13 @@ impl ProjectsHandler {
             )
         };
         let mut proposal = Box::new(
-            work.propose(change.clone(), now, connect_ref.as_deref())
-                .await?,
+            work.propose(
+                change.clone(),
+                now,
+                connect_ref.as_deref(),
+                Instant::now() + BUDGET,
+            )
+            .await?,
         );
         let _offer_guard = if proposal.serializes_review() {
             let guard = self.install_review_commit.clone().lock_owned().await;
@@ -1091,12 +1345,19 @@ impl ProjectsHandler {
             None
         };
         let approval = if let Some(detail) = &proposal.review_detail {
-            if offered.is_some() || !detail.card_modules().is_empty() {
+            if offered.is_some()
+                || proposal.update_review.is_some()
+                || !detail.card_modules().is_empty()
+            {
                 let _offer_lease = (!approving)
                     .then(|| self.take_install_review_lease(&change))
                     .transpose()?;
                 let previous = offered.map(|(_, review)| review);
-                let subject = change.add[0].name.clone();
+                let subject = change
+                    .update
+                    .as_ref()
+                    .map_or_else(|| change.add[0].name.clone(), |update| update.name.clone());
+                let update = proposal.update_review.clone();
                 let detail = detail.clone();
                 let clock = self.clock;
                 let (request, review, previous, detail) = work
@@ -1111,11 +1372,12 @@ impl ProjectsHandler {
                             })?;
                             return Ok((request, review, previous, detail));
                         }
-                        let review = store.catalog_prepare_review(
+                        let review = store.catalog_prepare_target_review(
                             &request,
                             previous.as_ref(),
                             &subject,
                             &detail,
+                            update,
                             now,
                             crate::consent::CARD_LIFETIME_MS,
                         )?;
@@ -1163,6 +1425,8 @@ impl ProjectsHandler {
             review_commit: self.install_review_commit.clone(),
             commits: self.commits.clone(),
             platform,
+            residence: self.residence(),
+            hub_switch: self.hub_switch.clone(),
         }
     }
 

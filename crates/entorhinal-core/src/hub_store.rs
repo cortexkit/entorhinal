@@ -994,6 +994,16 @@ impl RegistryStore {
         self.read(|conn| conn.query_row("SELECT json_extract(continuation,'$.now') FROM hub_attempt WHERE request_key=?1 AND continuation IS NOT NULL", [key], |r| r.get(0)).optional())
     }
 
+    pub fn hub_install_continuation(
+        &self,
+        key: &str,
+    ) -> Result<Option<crate::HubContinuation>, RegistryError> {
+        self.read(|conn| {
+            let json: Option<String> = conn.query_row("SELECT continuation FROM hub_attempt WHERE request_key=?1 AND step='local:catalog.install_target_set' AND continuation IS NOT NULL", [key], |r| r.get(0)).optional()?;
+            json.map(|json| serde_json::from_str(&json).map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error)))).transpose()
+        })
+    }
+
     /// Close requests matching an applied operation and its current target.
     /// An op id in the send history alone does not identify the current step.
     pub fn record_hub_attempt_outcome_by_op(

@@ -11,6 +11,14 @@ CREATE TABLE catalog_fast_lane(name TEXT NOT NULL, version TEXT NOT NULL,
 "#;
 pub const STALE_AFTER_MS: i64 = 900_000;
 
+// Poll both the requested selection and the one whose bytes are still in use.
+pub(crate) const PROTECTED: &str = "WITH protected(name,version,kind,manifest_sha256) AS (
+ SELECT p.name,p.version,p.kind,p.manifest_sha256 FROM catalog_pin p JOIN agent a USING(agent_id) WHERE a.terminal_reason IS NULL
+ UNION SELECT name,pin->>'version',pin->>'kind',pin->>'manifest_sha256' FROM catalog_install_lock
+ UNION SELECT p.value->>'name',p.value->>'version',p.value->>'kind',p.value->>'manifest_sha256'
+ FROM catalog_generation g,json_each(g.closure) p WHERE g.target='install' AND g.state IN ('active','degraded')
+)";
+
 type Listener = std::sync::Arc<dyn Fn() + Send + Sync>;
 #[derive(Clone, Default)]
 pub(crate) struct Notifications(std::sync::Arc<std::sync::Mutex<Option<Listener>>>);
@@ -35,7 +43,7 @@ pub(crate) fn stale_since(
     version: &str,
 ) -> rusqlite::Result<Option<i64>> {
     conn.query_row(
-        "SELECT stale_since_ms FROM catalog_fast_lane f WHERE name=?1 AND version=?2 AND EXISTS(SELECT 1 FROM catalog_pin p JOIN agent a USING(agent_id) WHERE p.name=f.name AND p.version=f.version AND p.kind='flow' AND a.terminal_reason IS NULL)",
+        &format!("{PROTECTED} SELECT stale_since_ms FROM catalog_fast_lane f JOIN protected p USING(name,version) WHERE name=?1 AND version=?2 AND p.kind='flow'"),
         params![name, version],
         |r| r.get(0),
     )
@@ -61,7 +69,7 @@ impl RegistryStore {
         }
     }
     pub fn catalog_next_freshness_deadline(&self) -> Result<Option<i64>, RegistryError> {
-        self.read(|conn| conn.query_row("SELECT min(max(f.entered_at_ms,coalesce(c.last_confirmed_ms,f.entered_at_ms))+?1) FROM catalog_fast_lane f LEFT JOIN catalog_status_confirmation c USING(name,version) WHERE f.stale_since_ms IS NULL AND EXISTS(SELECT 1 FROM catalog_pin p JOIN agent a USING(agent_id) WHERE p.name=f.name AND p.version=f.version AND p.kind='flow' AND a.terminal_reason IS NULL)",[STALE_AFTER_MS],|r|r.get(0)))
+        self.read(|conn| conn.query_row(&format!("{PROTECTED} SELECT min(max(f.entered_at_ms,coalesce(c.last_confirmed_ms,f.entered_at_ms))+?1) FROM catalog_fast_lane f LEFT JOIN catalog_status_confirmation c USING(name,version) JOIN protected p USING(name,version) WHERE f.stale_since_ms IS NULL AND p.kind='flow'"),[STALE_AFTER_MS],|r|r.get(0)))
     }
     /// Only fields that change a consumer's hold decision belong in this watch
     /// snapshot. Signed reason text and confirmation-clock advances are not news.
@@ -70,7 +78,7 @@ impl RegistryStore {
     ) -> Result<std::collections::BTreeMap<(String, String), serde_json::Value>, RegistryError>
     {
         self.read(|conn| {
-            let pins = conn.prepare("SELECT DISTINCT p.name,p.version,p.kind,s.canonical FROM catalog_pin p JOIN agent a USING(agent_id) LEFT JOIN catalog_status s ON s.name=p.name AND s.version=p.version WHERE a.terminal_reason IS NULL ORDER BY p.name,p.version")?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let pins = conn.prepare(&format!("{PROTECTED} SELECT DISTINCT p.name,p.version,p.kind,s.canonical FROM protected p LEFT JOIN catalog_status s USING(name,version) ORDER BY p.name,p.version"))?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let mut statuses = std::collections::BTreeMap::new();
             for (name,version,kind,text) in pins {
                 let mut served = if let Some(text) = text {
@@ -87,7 +95,7 @@ impl RegistryStore {
     }
     pub fn catalog_fast_scopes(&self) -> Result<Vec<String>, RegistryError> {
         self.read(|conn| {
-            let names = conn.prepare("SELECT DISTINCT f.name FROM catalog_fast_lane f JOIN catalog_pin p ON p.name=f.name AND p.version=f.version JOIN agent a USING(agent_id) WHERE a.terminal_reason IS NULL AND p.kind='flow'")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let names = conn.prepare(&format!("{PROTECTED} SELECT DISTINCT f.name FROM catalog_fast_lane f JOIN protected p USING(name,version) WHERE p.kind='flow'"))?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(names.iter().filter_map(|n| entorhinal_catalog::names::map_name(n).ok().map(|n|format!("@{}",n.scope))).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
         })
     }
@@ -111,7 +119,7 @@ impl RegistryStore {
             let mut keep = std::collections::BTreeSet::new();
             for pin in pins {
                 if pin.kind != entorhinal_catalog::Kind::Flow { continue; }
-                let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_pin p JOIN agent a USING(agent_id) WHERE a.terminal_reason IS NULL AND p.kind='flow' AND p.name=?1 AND p.version=?2 AND p.manifest_sha256=?3)", params![pin.name,pin.version,pin.manifest_sha256], |r| r.get(0)).map_err(store_error)?;
+                let live: bool = tx.query_row(&format!("{PROTECTED} SELECT EXISTS(SELECT 1 FROM protected WHERE kind='flow' AND name=?1 AND version=?2 AND manifest_sha256=?3)"), params![pin.name,pin.version,pin.manifest_sha256], |r| r.get(0)).map_err(store_error)?;
                 if live {
                     keep.insert((pin.name.clone(),pin.version.clone()));
                     tx.execute("INSERT OR IGNORE INTO catalog_fast_lane(name,version,entered_at_ms) VALUES(?1,?2,?3)", params![pin.name,pin.version,now]).map_err(store_error)?;
@@ -137,6 +145,11 @@ impl RegistryStore {
             for agent in agents {
                 for pin in crate::catalog_agent::read_pins(conn,&agent)? {
                     if pin.kind == entorhinal_catalog::Kind::Flow { pins.insert((pin.name.clone(),pin.version.clone()),pin); }
+                }
+            }
+            for pin in crate::catalog_install_target::protected_pins(conn)? {
+                if pin.kind == entorhinal_catalog::Kind::Flow {
+                    pins.insert((pin.name.clone(),pin.version.clone()),pin);
                 }
             }
             Ok(pins.into_values().collect())

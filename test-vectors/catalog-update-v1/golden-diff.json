@@ -1,0 +1,10 @@
+{
+  "diff_sha256": "a2f4ce58061995174aa29dcd69b6060329005c5928cc9a477335f9d06c4ab224",
+  "diff": [
+    {"path":"add.txt","change":"added","old_size":null,"new_size":6,"old_sha256":null,"new_sha256":"3428719b7688c78a0cc8ba4b9e80b4e464c815fbccfd4b20695a15ffcefc22af","text_diff":"--- /dev/null\n+++ b/add.txt\n@@ -0,0 +1,1 @@\n+added\n"},
+    {"path":"binary.txt","change":"changed","old_size":5,"new_size":1,"old_sha256":"b9e68e1bea3e5b19ca6b2f98b73a54b73daafaa250484902e09982e07a12e733","new_sha256":"a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89"},
+    {"path":"change.txt","change":"changed","old_size":18,"new_size":18,"old_sha256":"90a4f984ee2b6660e14589aa18bd67846afa82ff6f6cd46a3b7ef487d8499112","new_sha256":"a9d7676923194546872e4b41bd7bef7ff986d65d6f6ef9944b279f2d8ee80394","text_diff":"--- a/change.txt\n+++ b/change.txt\n@@ -1,3 +1,3 @@\n first\r\n-old\r\n+new\r\n last\r\n"},
+    {"path":"nonewline.txt","change":"changed","old_size":6,"new_size":5,"old_sha256":"6db7d803e74f1ffa7d8f5adc0bf95b3e15bf4c8373fffadf546227cc6c6742cb","new_sha256":"f39592393ef0859cb196a52693d2cea00fb2df784b3c04ae54aa7cadb8e562f8","text_diff":"--- a/nonewline.txt\n+++ b/nonewline.txt\n@@ -1,1 +1,1 @@\n-before\n\\ No newline at end of file\n+after\n\\ No newline at end of file\n"},
+    {"path":"remove.txt","change":"removed","old_size":8,"new_size":null,"old_sha256":"6b95743f7339e0aff16c1d1b9f453711ffcdc3fed9b6787af264f9601c4e2961","new_sha256":null,"text_diff":"--- a/remove.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-removed\n"}
+  ]
+}

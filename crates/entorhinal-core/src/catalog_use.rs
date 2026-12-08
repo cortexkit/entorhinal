@@ -10,6 +10,7 @@ use crate::shared_entry::decode_error;
 pub const ENTRY_OP: &str = "catalog.use";
 
 mod report;
+pub(crate) use report::counted_uses;
 pub use report::{Membership, WriteContext};
 #[cfg(test)]
 mod tests;
@@ -93,6 +94,11 @@ impl Request {
         match self {
             Self::Set { owner, .. } | Self::Clear { owner, .. } | Self::Sync { owner, .. } => owner,
         }
+    }
+
+    /// Only these owners carry their per-agent use state across a move.
+    pub fn follows_agent(&self) -> bool {
+        matches!(self.owner(), "basal" | "prefrontal")
     }
 
     pub fn users(&self) -> impl Iterator<Item = &User> {

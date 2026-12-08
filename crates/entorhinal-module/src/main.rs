@@ -756,6 +756,8 @@ struct ProjectsHandler {
     #[cfg(test)]
     install_platform_override: Option<&'static str>,
     #[cfg(test)]
+    install_update_reply_limit: Option<usize>,
+    #[cfg(test)]
     install_review_commit_probe: Option<Arc<catalog_install_target::ReviewCommitProbe>>,
     catalog_publish: catalog_publish::Publisher,
     catalog_seeder: catalog_seed::Seeder,
@@ -1244,6 +1246,8 @@ impl ProjectsHandler {
             #[cfg(test)]
             install_platform_override: None,
             #[cfg(test)]
+            install_update_reply_limit: None,
+            #[cfg(test)]
             install_review_commit_probe: None,
             catalog_publish: catalog_publish::Publisher::default(),
             catalog_seeder: catalog_seed::Seeder::default(),
@@ -1333,6 +1337,9 @@ impl ProjectsHandler {
         }
         if method == catalog_card_status::METHOD {
             catalog_card_status::admit(admission.principal.as_ref())?;
+        }
+        if method == catalog_install_target::UPDATE_PREVIEW {
+            catalog_install_target::admit_preview(&admission)?;
         }
         permissions::admit(method, admission.principal.as_ref())?;
         if method == catalog_publish::PREVIEW_RELEASE && admission.flow_id.is_some() {
@@ -1960,6 +1967,15 @@ impl ProjectsHandler {
         }
         if request.method == project_pack::PREVIEW_SEED {
             return match self.preview_pack_seed(request.params, key, received).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if request.method == catalog_install_target::UPDATE_PREVIEW {
+            return match self
+                .serve_update_preview(request.params, key, received)
+                .await
+            {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };
@@ -2991,7 +3007,8 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_use::SET, ManagementOperationKind::Mutate, "Record a use of an installed package (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
                 management_operation(catalog_use::CLEAR, ManagementOperationKind::Mutate, "Clear a use of an installed package incarnation (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
                 management_operation(catalog_use::SYNC, ManagementOperationKind::Mutate, "Report package uses for the listed users (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
-                management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
+                    management_operation(catalog_install_target::UPDATE_PREVIEW, ManagementOperationKind::Query, "Preview verified file changes and use of packages affected by a computer-wide update."),
+                    management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide role and plugin pins with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
                 management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),

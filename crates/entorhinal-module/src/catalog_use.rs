@@ -79,7 +79,7 @@ impl HubReport {
         };
         let agents: BTreeSet<_> = request
             .users()
-            .filter(|u| u.kind == UserKind::Agent)
+            .filter(|u| u.kind == UserKind::Agent && request.follows_agent())
             .map(|u| u.id.clone())
             .collect();
         let principal = format!("reserved:{}", request.owner());

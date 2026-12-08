@@ -74,6 +74,107 @@ fn apply(store: &RegistryStore, position: i64, id: &str, body: &Value, snapshot:
 }
 
 #[test]
+fn catalog_install_target_status_protects_active_and_locked_packages_without_agent_pins() {
+    let f = Fixture::new("install-status");
+    let store = &f.store;
+    let mut before = selection(vec![pin("@old/plugin")]);
+    let mut flow = pin("@live/flow").exact_pin();
+    flow.root = false;
+    flow.range = None;
+    flow.kind = Kind::Flow;
+    let mut skill = flow.clone();
+    skill.name = "@live/skill".into();
+    skill.kind = Kind::Skill;
+    before.closure = vec![flow.clone(), skill.clone(), before.closure.remove(0)];
+    replace(store, before, "initial");
+    let before = store.catalog_install_selection().unwrap();
+    let detail = PreparedPlan {
+        packages: before
+            .closure
+            .iter()
+            .map(|pin| PreparedPackage {
+                pin: pin.clone(),
+                trust: "trusted".into(),
+                capabilities: vec![],
+                has_scripts: false,
+                root_certified: true,
+            })
+            .collect(),
+        checks: vec![],
+        moves: Value::Null,
+        connect_ref: None,
+    };
+    store
+        .catalog_ready_install_generation(
+            "active",
+            (
+                &before.digest().unwrap(),
+                &before.incarnation_digest(),
+                None,
+            ),
+            InstallGenerationGraph {
+                dependency_of: BTreeMap::new(),
+                requires: BTreeMap::new(),
+            },
+            &detail,
+            BTreeSet::new(),
+            100,
+        )
+        .unwrap();
+    let mut next = selection(vec![pin("@new/plugin")]);
+    let mut new_flow = flow.clone();
+    new_flow.version = "2.0.0".into();
+    next.closure.insert(0, new_flow.clone());
+    replace(store, next, "lock-ahead");
+    assert_eq!(
+        store.catalog_pinned_scopes().unwrap(),
+        ["@live", "@new", "@old"]
+    );
+    assert_eq!(
+        store.catalog_live_flow_pins().unwrap(),
+        vec![flow.clone(), new_flow]
+    );
+    store.catalog_sync_fast_lane(&[flow.clone()], 100).unwrap();
+    assert_eq!(store.catalog_fast_scopes().unwrap(), ["@live"]);
+    assert_eq!(
+        store.catalog_next_freshness_deadline().unwrap(),
+        Some(900_100)
+    );
+    store.catalog_advance_freshness(900_100).unwrap();
+    assert_eq!(
+        store
+            .read(|conn| crate::catalog_freshness::stale_since(conn, &flow.name, &flow.version))
+            .unwrap(),
+        Some(900_100)
+    );
+
+    let write_status = |published: &str| {
+        let canonical = json!({"name":skill.name,"version":skill.version,"state":"revoked","published_at":published,"compromise_from":"2026-03-01T00:00:00Z","reason":"test"});
+        store.catalog_transaction(|tx| {
+            tx.execute("INSERT OR REPLACE INTO catalog_status VALUES(?1,?2,NULL,1,'2026-04-01T00:00:00Z',?3,0,?4,'test')", params![skill.name, skill.version, published, canonical.to_string()]).map_err(store_error)?;
+            crate::catalog_agent::apply_status_effects(tx).map_err(store_error)
+        }).unwrap();
+    };
+    let revision = store.catalog_install_revision().unwrap();
+    write_status("2026-02-01T00:00:00Z");
+    assert_eq!(
+        store.catalog_install_generations().unwrap()[0].0.state,
+        "active"
+    );
+    assert_eq!(store.catalog_install_revision().unwrap(), revision);
+    write_status("2026-03-01T00:00:00Z");
+    assert_eq!(
+        store.catalog_install_generations().unwrap()[0].0.state,
+        "degraded"
+    );
+    assert!(store.catalog_install_revision().unwrap() > revision);
+    assert_eq!(
+        store.catalog_served_statuses().unwrap()[&(skill.name, skill.version)]["blocked"],
+        true
+    );
+}
+
+#[test]
 fn catalog_install_target_migrates_legacy_entries_and_approvals_and_matches_fresh_join() {
     let f = Fixture::new("legacy-install-target-migration");
     let descriptor = StorageDescriptor {

@@ -1887,6 +1887,7 @@ mod tests {
             "catalog.agent_generation",
             "catalog.agent_remove_preview",
             "catalog.install_generation",
+            "catalog.update_preview",
             "catalog.used_by",
             "catalog.card_status",
             "permissions.list",

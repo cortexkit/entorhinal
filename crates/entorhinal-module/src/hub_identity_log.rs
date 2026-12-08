@@ -444,6 +444,26 @@ pub(super) struct PlannedAppend<'a> {
 pub(super) type LocalReplan =
     Arc<dyn Fn(&RegistryStore, &Value, &str) -> Result<Replanned, HandlerError> + Send + Sync>;
 
+pub(super) type TargetReplan = Arc<
+    dyn Fn(Value, String, Instant) -> BoxFuture<'static, Result<Replanned, HandlerError>>
+        + Send
+        + Sync,
+>;
+
+enum ReplanKind {
+    Sql(LocalReplan),
+    Install(TargetReplan),
+}
+
+pub(super) struct TargetAppend<'a> {
+    pub key: &'a str,
+    pub digest: &'a str,
+    pub expected: u64,
+    pub body: Value,
+    pub continuation: Option<&'a entorhinal_core::HubContinuation>,
+    pub replan: TargetReplan,
+}
+
 #[async_trait::async_trait]
 pub(super) trait SharedLog: Send + Sync {
     async fn resume_join(
@@ -476,6 +496,16 @@ pub(super) trait SharedLog: Send + Sync {
     ) -> Result<tokio::task::JoinHandle<()>, HandlerError>;
     async fn applied(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn catch_up(&self, deadline: Instant) -> Result<(), HandlerError>;
+    async fn append_target(
+        &self,
+        _append: TargetAppend<'_>,
+        _deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        Err(HandlerError::new(
+            "hub_not_ready",
+            "hub install writer is not available",
+        ))
+    }
     #[allow(clippy::too_many_arguments)]
     async fn append_local(
         &self,
@@ -578,6 +608,48 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
         body: Value,
         continuation: Option<&entorhinal_core::HubContinuation>,
         replan: LocalReplan,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.append_served(
+            key,
+            digest,
+            expected,
+            body,
+            continuation,
+            ReplanKind::Sql(replan),
+            deadline,
+        )
+        .await
+    }
+
+    async fn append_target(
+        &self,
+        append: TargetAppend<'_>,
+        deadline: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.append_served(
+            append.key,
+            append.digest,
+            append.expected,
+            append.body,
+            append.continuation,
+            ReplanKind::Install(append.replan),
+            deadline,
+        )
+        .await
+    }
+}
+
+impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
+    #[allow(clippy::too_many_arguments)]
+    async fn append_served(
+        &self,
+        key: &str,
+        digest: &str,
+        expected: u64,
+        body: Value,
+        continuation: Option<&entorhinal_core::HubContinuation>,
+        replan: ReplanKind,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let writer_ep = self.writer_episode(deadline).await?;
@@ -1054,7 +1126,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> Result<hub_write::Landed, HandlerError> {
         self.append_inner(
             plan,
-            Arc::new(move |store, body, _| replan(store, body)),
+            ReplanKind::Sql(Arc::new(move |store, body, _| replan(store, body))),
             None,
             deadline,
         )
@@ -1064,7 +1136,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     async fn append_inner(
         &self,
         plan: PlannedAppend<'_>,
-        replan: LocalReplan,
+        replan: ReplanKind,
         local: Option<Option<&entorhinal_core::HubContinuation>>,
         deadline: Instant,
     ) -> Result<hub_write::Landed, HandlerError> {
@@ -1154,7 +1226,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
 
 struct Planner<'a, T, U> {
     log: &'a IdentityLog<T, U>,
-    replan: LocalReplan,
+    replan: ReplanKind,
     writer_ep: u64,
 }
 
@@ -1177,7 +1249,7 @@ where
         id: String,
         deadline: Instant,
     ) -> BoxFuture<'_, Result<Replanned, HandlerError>> {
-        let replan = self.replan.clone();
+        let replan = &self.replan;
         let membership = self.log.membership.clone();
         let writer_ep = self.writer_ep;
         let base = self.log.base;
@@ -1191,6 +1263,40 @@ where
                 }
                 return Err(error);
             }
+            let replan = match replan {
+                ReplanKind::Install(replan) => {
+                    // Registry and consumer I/O run outside SQL. A result only
+                    // describes the log position held throughout that work.
+                    for _ in 0..3 {
+                        let head = self.log.log_head(deadline).await?;
+                        wait_for_applied(self.log, head, deadline).await?;
+                        if membership.can_write(head) != Some(writer_ep) {
+                            return Err(HandlerError::new(
+                                "member_episode_invalid",
+                                "local box cannot replan in that membership episode",
+                            ));
+                        }
+                        let result = replan(saved.clone(), id.clone(), deadline).await;
+                        if self.log.log_head(deadline).await? != head {
+                            continue;
+                        }
+                        return Ok(match result? {
+                            Replanned::WithLocal(body, local) if op(&body)? == saved_op => {
+                                Replanned::AtHead(head, body, local)
+                            }
+                            Replanned::Refused(error) => Replanned::Refused(error),
+                            _ => {
+                                return Err(HandlerError::new(
+                                    "record_invalid",
+                                    "install replan changed the identity-log operation",
+                                ))
+                            }
+                        });
+                    }
+                    return Err(hub_write::moved());
+                }
+                ReplanKind::Sql(replan) => replan.clone(),
+            };
             self.log
                 .sql
                 .run(deadline, "replan_hub_write", move |store| {

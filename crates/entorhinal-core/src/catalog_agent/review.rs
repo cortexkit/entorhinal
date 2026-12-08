@@ -69,6 +69,9 @@ impl CatalogReview {
         if let Some((_, picks)) = picks {
             content["picks"] = picks.card_picks.clone();
         }
+        if let Some(update) = &spec.update {
+            content["update"] = update.clone();
+        }
         let digest = match saved_digest {
             Some(digest) => digest,
             None => {
@@ -152,6 +155,8 @@ pub(super) struct ReviewSpec {
     expires_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hire: Option<CatalogHireSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    update: Option<Value>,
 }
 
 impl ReviewSpec {
@@ -250,7 +255,39 @@ impl RegistryStore {
         now: i64,
         lifetime_ms: i64,
     ) -> Result<CatalogReview, RegistryError> {
-        self.save_catalog_review(request, current, package, prepared, now, lifetime_ms, None)
+        self.save_catalog_review(
+            request,
+            current,
+            package,
+            prepared,
+            now,
+            lifetime_ms,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn catalog_prepare_target_review(
+        &self,
+        request: &ConsentRequest,
+        current: Option<&CatalogReview>,
+        package: &str,
+        prepared: &PreparedPlan,
+        update: Option<Value>,
+        now: i64,
+        lifetime_ms: i64,
+    ) -> Result<CatalogReview, RegistryError> {
+        self.save_catalog_review(
+            request,
+            current,
+            package,
+            prepared,
+            now,
+            lifetime_ms,
+            None,
+            update,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -263,6 +300,7 @@ impl RegistryStore {
         now: i64,
         lifetime_ms: i64,
         hire: Option<CatalogHireSpec>,
+        update: Option<Value>,
     ) -> Result<CatalogReview, RegistryError> {
         let spec = ReviewSpec {
             package: package.into(),
@@ -270,6 +308,7 @@ impl RegistryStore {
                 review.expires_at_ms
             }),
             hire,
+            update,
         };
         let mut review = CatalogReview::new(
             &request.identity.agent_id,

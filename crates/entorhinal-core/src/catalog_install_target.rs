@@ -15,6 +15,35 @@ pub const SET_OP: &str = "catalog.install_target_set";
 pub const INSTALL_SET: &str = "catalog.install_set";
 pub const LEGACY_INCARNATION: &str = "legacy";
 
+fn active_install_ids(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    conn.prepare("SELECT generation_id FROM catalog_generation WHERE target='install' AND state IN ('active','degraded')")?
+        .query_map([], |row| row.get(0))?.collect()
+}
+
+pub(crate) fn protected_pins(conn: &Connection) -> rusqlite::Result<Vec<CatalogPin>> {
+    let mut pins = read(conn)?.closure;
+    for id in active_install_ids(conn)? {
+        pins.extend(read_generation(conn, &id)?.closure);
+    }
+    Ok(pins)
+}
+
+pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    for id in active_install_ids(tx)? {
+        let generation = read_generation(tx, &id)?;
+        if let Some(status) = blocked_status(tx, &generation.closure)? {
+            let code = if status["state"] == "tombstoned" {
+                "pinned_tombstoned"
+            } else {
+                "pinned_revoked"
+            };
+            let error = json!({"code":code,"name":status["name"],"version":status["version"],"reason":status["reason"]}).to_string();
+            tx.execute("UPDATE catalog_generation SET state='degraded',error=?1 WHERE generation_id=?2 AND (state!='degraded' OR error IS NOT ?1)", params![error, id])?;
+        }
+    }
+    Ok(())
+}
+
 mod approval;
 #[cfg(test)]
 mod tests;
@@ -163,11 +192,44 @@ pub struct InstallPinRequest {
     pub confirmation_stamp: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallEdit {
+    pub add: Vec<InstallAdd>,
+    pub remove: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<InstallUpdate>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallAdd {
+    pub name: String,
+    pub version: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallUpdate {
+    pub name: String,
+    pub version: String,
+}
+
+pub struct InstallEditCheck<'a> {
+    pub edit: InstallEdit,
+    pub membership: crate::catalog_use::Membership<'a>,
+    pub used_by_digest: Option<&'a str>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct InstallPinSet {
     pub op: String,
     pub selection: InstallSelection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edit: Option<InstallEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_pin_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +238,43 @@ pub struct InstallSelection {
     pub pins: Vec<InstallPin>,
     pub closure: Vec<CatalogPin>,
     pub incarnations: BTreeMap<String, String>,
+}
+
+impl InstallSelection {
+    pub fn leaving<'a>(&'a self, next: &Self) -> BTreeSet<&'a str> {
+        self.closure
+            .iter()
+            .filter(|pin| !next.closure.iter().any(|next| next.name == pin.name))
+            .map(|pin| pin.name.as_str())
+            .collect()
+    }
+
+    pub fn changing<'a>(&'a self, next: &Self) -> BTreeSet<&'a str> {
+        self.closure
+            .iter()
+            .filter(|pin| {
+                !next
+                    .closure
+                    .iter()
+                    .any(|next| next.name == pin.name && next.version == pin.version)
+            })
+            .map(|pin| pin.name.as_str())
+            .collect()
+    }
+}
+
+pub fn pack_in_use(users: Vec<Value>) -> RegistryError {
+    RegistryError::Domain {
+        code: "package_in_use".into(),
+        message: "some packages leaving the install set are in use".into(),
+        detail: Some(json!({"users":users})),
+    }
+}
+
+pub fn used_by_digest(rows: &[Value]) -> String {
+    let rows =
+        entorhinal_catalog::jcs::to_string(&json!(rows)).expect("use rows are canonicalizable");
+    sha256_hex(rows.as_bytes())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -517,6 +616,15 @@ impl JournalWriter<'_> {
         req: InstallPinRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.catalog_set_install_pins_checked(req, None, now)
+    }
+
+    pub fn catalog_set_install_pins_checked(
+        &self,
+        req: InstallPinRequest,
+        check: Option<InstallEditCheck<'_>>,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
         self.mutation_checked(
             SET_OP,
             Some(&req.request_key),
@@ -528,16 +636,32 @@ impl JournalWriter<'_> {
             },
             |tx| {
                 let old = read(tx)?;
+                if let Some(check) = &check {
+                    let users = crate::catalog_use::counted_uses(
+                        tx,
+                        &old.leaving(&req.selection),
+                        check.membership,
+                    )?;
+                    if !users.is_empty() {
+                        return Err(pack_in_use(users));
+                    }
+                    if let Some(expected) = check.used_by_digest {
+                        let rows = crate::catalog_use::counted_uses(
+                            tx,
+                            &old.changing(&req.selection),
+                            check.membership,
+                        )?;
+                        if used_by_digest(&rows) != expected {
+                            return Err(stale_confirmation());
+                        }
+                    }
+                }
                 if old.digest()? != req.base_pin_digest
                     || old.incarnation_digest() != req.base_incarnation_digest
                     || confirmation_stamp(tx, &req.selection.closure)? != req.confirmation_stamp
                     || blocked_status(tx, &req.selection.closure)?.is_some()
                 {
-                    return Err(RegistryError::Domain {
-                        code: "operator_approval_stale".into(),
-                        message: "computer install pins changed before confirmation".into(),
-                        detail: None,
-                    });
+                    return Err(stale_confirmation());
                 }
                 let pin_digest = req.selection.digest()?;
                 let value = json!({"pin_digest":pin_digest});
@@ -570,6 +694,8 @@ impl JournalWriter<'_> {
                 let entry = InstallPinSet {
                     op: SET_OP.into(),
                     selection,
+                    base_pin_digest: check.as_ref().map(|_| req.base_pin_digest),
+                    edit: check.map(|check| check.edit),
                 };
                 let payload =
                     json!({"entry":entry,"request_digest":req.request_digest,"op_id":op_id});
@@ -591,6 +717,14 @@ impl JournalWriter<'_> {
                 })
             },
         )
+    }
+}
+
+fn stale_confirmation() -> RegistryError {
+    RegistryError::Domain {
+        code: "operator_approval_stale".into(),
+        message: "computer install proposal changed before confirmation".into(),
+        detail: None,
     }
 }
 

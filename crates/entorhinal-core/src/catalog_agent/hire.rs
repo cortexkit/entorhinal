@@ -265,6 +265,7 @@ impl RegistryStore {
             now,
             lifetime_ms,
             Some(spec.clone()),
+            None,
         )
     }
 

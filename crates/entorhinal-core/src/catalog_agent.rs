@@ -841,7 +841,7 @@ pub(crate) fn blocked_status(
 pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     let ids = tx
         .prepare(
-            "SELECT generation_id FROM catalog_generation WHERE state IN ('active','degraded')",
+            "SELECT generation_id FROM catalog_generation WHERE target='agent' AND state IN ('active','degraded')",
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -865,7 +865,7 @@ pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()>
             )?;
         }
     }
-    Ok(())
+    crate::catalog_install_target::apply_status_effects(tx)
 }
 
 impl RegistryStore {
@@ -878,7 +878,7 @@ impl RegistryStore {
     pub fn catalog_pinned_scopes(&self) -> Result<Vec<String>, RegistryError> {
         self.read(|conn| {
             let names = conn
-                .prepare("SELECT name FROM catalog_pin UNION SELECT name FROM project_pack UNION SELECT name FROM catalog_install_lock ORDER BY name")?
+                .prepare(&format!("{} SELECT name FROM catalog_pin UNION SELECT name FROM project_pack UNION SELECT name FROM protected ORDER BY name", crate::catalog_freshness::PROTECTED))?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(names

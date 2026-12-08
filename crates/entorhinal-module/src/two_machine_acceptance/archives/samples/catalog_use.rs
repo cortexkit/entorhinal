@@ -8,6 +8,7 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_install_target::{InstallPin, InstallSelection, InstalledBy};
 
 const OWNER: RouteKey = (103, 1);
+const PLEXUS: RouteKey = (103, 2);
 const PACKAGE: &str = "@example/catalog-use";
 const PERSONA_A: &str = "@example/persona-a";
 const PERSONA_B: &str = "@example/persona-b";
@@ -71,6 +72,10 @@ fn route(machine: &ArchiveMachine) {
         OWNER,
         RouteAdmission::from_bind(Some(reserved("basal")), None),
     );
+    machine.machine.handler.route_admissions().insert(
+        PLEXUS,
+        RouteAdmission::from_bind(Some(reserved("plexus")), None),
+    );
 }
 
 async fn reply(machine: &ArchiveMachine, route: RouteKey, method: &str, params: Value) -> Value {
@@ -88,11 +93,10 @@ async fn record(
     params: Value,
     code: Option<&str>,
 ) -> Value {
-    let route = if method == USED_BY { DIRECT } else { OWNER };
-    let principal = if method == USED_BY {
-        Principal::Direct
-    } else {
-        reserved("basal")
+    let (route, principal) = match (method, params["owner"].as_str()) {
+        (USED_BY, _) => (DIRECT, Principal::Direct),
+        (_, Some("plexus")) => (PLEXUS, reserved("plexus")),
+        _ => (OWNER, reserved("basal")),
     };
     let response = machine.call(route, method, params.clone()).await;
     let request = json!({"method":method,"params":params});
@@ -358,10 +362,109 @@ async fn catalog_use_wire_and_disjoint_reports_replan() {
         let delayed = sync("delayed-sync", vec![agent()], vec![report(PACKAGE,agent(),"initial")], "initial");
         assert_eq!(record(&mut records, &a, "delayed-sync", SYNC, delayed, Some("use_stale")).await["detail"]["packages"], json!([{"package":PACKAGE,"incarnation":"reinstalled"}]));
         assert_eq!(reply(&a, DIRECT, USED_BY, json!({"package":PACKAGE})).await["result"]["users"], read["users"]);
+        let mut plexus = sync("plexus-remote", vec![agent()], vec![report(PACKAGE, agent(), "reinstalled")], "reinstalled");
+        plexus["owner"] = json!("plexus");
+        b.catch_up_catalog_log().await;
+        claim_ready(&b, "held_elsewhere").await;
+        assert_eq!(record(&mut records, &b, "plexus-remote-sync", SYNC, plexus, None).await["noop"], false);
+        a.catch_up_catalog_log().await;
+        assert_eq!(record(&mut records, &a, "plexus-remote-used-by", USED_BY, json!({"package":PACKAGE}), None).await["users"], json!([
+            {"user":agent(),"owner":"basal","detach":"auto"},
+            {"user":agent(),"owner":"plexus","detach":"auto"}
+        ]));
         published_file("catalog-use-v1", "served.json", records);
         ArchiveMachine::close_all([a, b]).await;
     })
     .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_install_target_signed_replan_resumes_saved_edit_after_restart() {
+    use crate::catalog_install_target::SET as EDIT;
+    use crate::fleet_record::UnverifiedRecord;
+
+    drive(async {
+        let world = World::new().await;
+        world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+        let mut a = world.machine(A, &[]);
+        let b = world.machine(B, &[]);
+        let registry = crate::catalog_agent::tests::target_for_fleet_test(a.machine.hub_handler()).await;
+        route(&a);
+        route(&b);
+        a.publish_node().await;
+        world.peers.0.send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+        a.refresh_catalog_roster().await;
+        b.publish_node().await;
+        claim_ready(&a, "held_here").await;
+
+        let request_key = "saved-install";
+        let mut edit = json!({"request_key":request_key,"add":[{"name":"@example/plugin-test","version":"1.0.0"}],"remove":[]});
+        let review = reply(&a, DIRECT, EDIT, edit.clone()).await;
+        if review["result"]["state"] == "review" {
+            edit["approve"] = json!({"review_digest":review["result"]["review_digest"],"selections":{"alfonsos":["agent_a1f00001"]}});
+        } else {
+            panic!("expected a review, got {review}");
+        }
+        let (entered, _resume) = world.broker.log_send.hold(A);
+        let mut submit = Box::pin(a.call(DIRECT, EDIT, edit.clone()));
+        tokio::select! {
+            early = &mut submit => panic!("edit did not reach the hub: {early:?}"),
+            reached = entered => reached.unwrap(),
+        }
+        drop(submit);
+        let stamp = |machine: &ArchiveMachine| {
+            let attempt = machine.machine.store().hub_attempt(request_key).unwrap().unwrap();
+            UnverifiedRecord::parse(&attempt.write.key, &attempt.write.value).unwrap().header().entry_id.clone()
+        };
+        let first = stamp(&a);
+        assert!(a.machine.store().hub_install_continuation(request_key).unwrap().unwrap().install_replan.is_some());
+        b.append_catalog_fixture("advance-while-offline", selection(None)).await;
+        a.restart_catalog_log(&world.keys, world.peers.clone()).await;
+        crate::catalog_agent::tests::configure_fleet_target(a.machine.hub_handler(), &registry);
+        claim_ready(&a, "held_here").await;
+        assert_eq!(reply(&a, DIRECT, EDIT, edit).await["result"]["noop"], false);
+
+        let replanned = stamp(&a);
+        assert_ne!(first, replanned);
+        b.catch_up_catalog_log().await;
+        for machine in [&a, &b] {
+            let selected = machine.machine.store().catalog_install_selection().unwrap();
+            assert_eq!(selected.incarnations.len(), 2);
+            assert!(selected.incarnations.values().all(|value| value == &replanned));
+        }
+        let pending = a.machine.store().catalog_pending_install_card().unwrap().expect("picked review remains local after restart");
+        assert!(b.machine.store().catalog_pending_install_card().unwrap().is_none());
+        a.machine.store().catalog_set_install_error(Some("fixture_error"), Some(&pending)).unwrap();
+        let mut update = json!({"request_key":"stale-update","update":{"name":"@example/plugin-test","version":"2.0.0"}});
+        let review = reply(&a, DIRECT, EDIT, update.clone()).await;
+        assert_eq!(review["result"]["update"]["used_by_total"], 0);
+        update["approve"] = json!({"review_digest":review["result"]["review_digest"],"selections":{"alfonsos":["agent_a1f00001"]}});
+        let (entered, resume) = world.broker.log_send.hold(A);
+        let submit = a.call(DIRECT, EDIT, update);
+        let use_package = async {
+            entered.await.unwrap();
+            let response = reply(&b, PLEXUS, SET, json!({"owner":"plexus","request_key":"added-after-confirm","package":"@example/plugin-test","user":agent(),"incarnation":replanned})).await;
+            assert_eq!(response["result"]["noop"], false);
+            resume.send(()).unwrap();
+        };
+        let (response, ()) = tokio::join!(submit, use_package);
+        assert_eq!(refusal(response)["code"], "operator_approval_stale");
+        assert_eq!(a.machine.store().catalog_install_selection().unwrap().pins[0].version, "1.0.0");
+
+        let mut update = json!({"request_key":"fresh-update","update":{"name":"@example/plugin-test","version":"2.0.0"}});
+        let review = reply(&a, DIRECT, EDIT, update.clone()).await;
+        assert_eq!(review["result"]["update"]["used_by_total"], 1);
+        update["approve"] = json!({"review_digest":review["result"]["review_digest"],"selections":{"alfonsos":["agent_a1f00001"]}});
+        assert_eq!(reply(&a, DIRECT, EDIT, update).await["result"]["noop"], false);
+        b.catch_up_catalog_log().await;
+        let synced = reply(&b, PLEXUS, SYNC, json!({
+            "owner":"plexus","request_key":"sync-before-update-incarnation","users":[agent()],
+            "uses":[report("@example/plugin-test", agent(), &replanned)],
+            "seen":[{"package":"@example/plugin-test","incarnation":replanned}],
+        })).await;
+        assert_eq!(synced["result"]["noop"], true);
+        ArchiveMachine::close_all([a,b]).await;
+    }).await;
 }
 
 #[tokio::test(start_paused = true)]

@@ -1747,6 +1747,7 @@ mod tests {
 struct InstallTargetWrite {
     change: super::catalog_install_target::Change,
     proposal: Option<Box<super::catalog_install_target::Proposal>>,
+    membership: Option<super::catalog_install_target::InstallMembership>,
 }
 
 #[derive(Clone)]
@@ -1802,6 +1803,7 @@ impl Write {
                 Self::InstallTarget(Box::new(InstallTargetWrite {
                     change: super::catalog_install_target::Change::decode(params)?,
                     proposal: None,
+                    membership: None,
                 }))
             }
             super::catalog_agent::REMOVE => {
@@ -2013,24 +2015,22 @@ impl Write {
             Self::Pins(r) => writer.catalog_set_pins(r, now),
             Self::CatalogRemove(req) => writer.catalog_remove(&req, approval, now),
             Self::InstallTarget(write) => {
-                let InstallTargetWrite { change, proposal } = *write;
+                let InstallTargetWrite {
+                    change,
+                    proposal,
+                    membership,
+                } = *write;
                 let approval = proposal.ok_or_else(|| {
                     HandlerError::new(
                         "operator_approval_required",
                         "computer install change was not confirmed",
                     )
                 })?;
-                writer.catalog_set_install_pins(
-                    entorhinal_core::catalog_install_target::InstallPinRequest {
-                        request_digest: change.digest()?,
-                        request_key: change.request_key,
-                        selection: approval.selection,
-                        base_pin_digest: approval.base_pin_digest,
-                        base_incarnation_digest: approval.base_incarnation_digest,
-                        confirmation_stamp: approval.confirmation_stamp,
-                    },
-                    now,
-                )
+                let membership = membership.expect("installed edit has a membership source");
+                let shared = store.hub_log_base()?.is_some();
+                membership.with(shared, |membership| {
+                    approval.apply(&writer, change, membership, now)
+                })
             }
             Self::Assign(r) => writer.assign_workspace_at(r, now),
             Self::Upgrade(r) => writer.upgrade_implicit_at(r, now),
@@ -2645,6 +2645,39 @@ impl ProjectsHandler {
                             Ok(reply)
                         };
                     }
+                    if let Write::InstallTarget(install) = write {
+                        let lookup = install.change.request_key.clone();
+                        let saved = hub_sql
+                            .run(early_deadline, "hub_install_continuation", move |store| {
+                                Ok(store.hub_install_continuation(&lookup)?)
+                            })
+                            .await?;
+                        if let Some(saved) = saved.filter(|saved| saved.install_replan.is_some()) {
+                            let (key, digest) = hub_request(&request, write)?;
+                            let log =
+                                self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+                                    HandlerError::new(
+                                        "hub_not_ready",
+                                        "hub identity writer is not installed",
+                                    )
+                                })?;
+                            let body = Box::pin(self.hub_install_target(
+                                log,
+                                super::catalog_install_target::HubInstall {
+                                    key: key.as_deref().expect("target request has a key"),
+                                    digest: &digest,
+                                    principal: &principal,
+                                    change: install.change.clone(),
+                                    approval: None,
+                                    saved: Some(saved),
+                                },
+                                early_deadline,
+                            ))
+                            .await?;
+                            self.commits.notify_waiters();
+                            return self.record_mutation(Ok(body));
+                        }
+                    }
                 }
             }
         }
@@ -2733,6 +2766,9 @@ impl ProjectsHandler {
                             Some(Write::InstallTarget(Box::new(InstallTargetWrite {
                                 change,
                                 proposal: Some(proposal),
+                                membership: Some(
+                                    self.install_work().membership(early_deadline).await,
+                                ),
                             }))),
                         )
                     }
@@ -2918,7 +2954,12 @@ impl ProjectsHandler {
             let work = self.install_work();
             let recheck = timeout_at(
                 deadline,
-                Box::pin(work.propose(write.change.clone(), approved.now, approved.connect_ref())),
+                Box::pin(work.propose(
+                    write.change.clone(),
+                    approved.now,
+                    approved.connect_ref(),
+                    deadline,
+                )),
             );
             let guard = confirmation
                 .as_mut()
@@ -3214,6 +3255,21 @@ impl ProjectsHandler {
         })?;
         let (key, digest) = hub_request(request, &write)?;
         let key = key.map_or_else(crate::hub_write::new_op_id, Ok)?;
+        if let Write::InstallTarget(write) = write {
+            return Box::pin(self.hub_install_target(
+                log,
+                super::catalog_install_target::HubInstall {
+                    key: &key,
+                    digest: &digest,
+                    principal,
+                    change: write.change,
+                    approval: write.proposal.map(|proposal| (*proposal, install)),
+                    saved: None,
+                },
+                deadline,
+            ))
+            .await;
+        }
         let sql = self.served_hub_sql();
         let lookup = key.clone();
         let proof = digest.clone();
@@ -3259,28 +3315,11 @@ impl ProjectsHandler {
                 } else {
                     None
                 };
-                match preview_local(store, entry_id, consent, label, now, || {
+                preview_local(store, entry_id, consent, label, now, || {
                     write
                         .clone()
                         .run(store, &principal, now, "", None, approval.as_deref())
-                })? {
-                    HubPreview::Shared(body, local) => Ok(HubPreview::Shared(
-                        body,
-                        Box::new(local.with_install_approval(install.clone())),
-                    )),
-                    HubPreview::Local(reply) => {
-                        if let Some(install) = &install {
-                            let outcome: Value =
-                                serde_json::from_slice(&reply).map_err(invalid_params)?;
-                            if let Some(digest) = outcome["result"]["pin_digest"].as_str() {
-                                store.catalog_record_local_install_approval(
-                                    install, digest, &outcome, now,
-                                )?;
-                            }
-                        }
-                        Ok(HubPreview::Local(reply))
-                    }
-                }
+                })
             },
         );
         let attempt = sql.attempt(&key, deadline).await?;

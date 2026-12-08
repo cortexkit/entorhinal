@@ -207,7 +207,9 @@ fn plan(
     }
     let mut elsewhere = Vec::new();
     for user in &users {
-        if !resident(conn, user, context)? {
+        if (user.kind != UserKind::Agent || request.follows_agent())
+            && !resident(conn, user, context)?
+        {
             elsewhere.push(*user);
         }
     }
@@ -314,29 +316,59 @@ fn plan(
 }
 
 impl RegistryStore {
+    pub fn catalog_uses_for(
+        &self,
+        packages: &BTreeSet<&str>,
+        membership: Membership<'_>,
+    ) -> Result<Vec<Value>, RegistryError> {
+        self.read(|conn| counted_uses(conn, packages, membership))
+    }
+
     pub fn catalog_used_by(
         &self,
         package: &str,
         membership: Membership<'_>,
     ) -> Result<Value, RegistryError> {
-        self.read(|conn| {
-            let members = membership.at(conn)?;
-            let mut query = conn.prepare(
-                "SELECT user_kind,user_id,owner,detach FROM catalog_use WHERE package=?1 ORDER BY user_kind,user_id,owner",
-            )?;
-            let rows = query.query_map([package], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-            })?;
-            let mut users = Vec::new();
-            for row in rows {
-                let (kind, id, owner, detach) = row?;
-                if kind != "computer" || members.contains(&id) {
-                    users.push(json!({"user":{"kind":kind,"id":id},"owner":owner,"detach":detach}));
-                }
-            }
-            Ok(json!({"package":package,"users":users}))
-        })
+        let mut users = self.catalog_uses_for(&BTreeSet::from([package]), membership)?;
+        for row in &mut users {
+            row.as_object_mut()
+                .expect("counted use is an object")
+                .remove("package");
+        }
+        Ok(json!({"package":package,"users":users}))
     }
+}
+
+pub(crate) fn counted_uses(
+    conn: &Connection,
+    packages: &BTreeSet<&str>,
+    membership: Membership<'_>,
+) -> rusqlite::Result<Vec<Value>> {
+    if packages.is_empty() {
+        return Ok(vec![]);
+    }
+    let members = membership.at(conn)?;
+    let mut query = conn.prepare(
+        "SELECT user_kind,user_id,owner,detach FROM catalog_use WHERE package=?1 ORDER BY user_kind,user_id,owner",
+    )?;
+    let mut users = Vec::new();
+    for package in packages {
+        let rows = query.query_map([package], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (kind, id, owner, detach) = row?;
+            if kind != "computer" || members.contains(&id) {
+                users.push(json!({"package":package,"user":{"kind":kind,"id":id},"owner":owner,"detach":detach}));
+            }
+        }
+    }
+    Ok(users)
 }
 
 impl JournalWriter<'_> {

@@ -24,6 +24,58 @@ struct TestCapabilities;
 mod app_install;
 #[path = "catalog_install_target_tests.rs"]
 mod install_target;
+
+pub(crate) async fn target_for_fleet_test(handler: &mut crate::ProjectsHandler) -> FakeRegistry {
+    let registry = FakeRegistry::start().await;
+    registry.serve_vectors();
+    let status = script_free_package(&registry);
+    let feed = json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":1,"records":[{"feed_seq":1,"record":status["record"],"signature":status["signature"]}]});
+    for path in [
+        "/v1/scopes/example/status",
+        "/v1/scopes/example/status?after=1",
+    ] {
+        registry.serve(path, Reply::bytes(feed.to_string()));
+    }
+    install_target::serve_versions(
+        &registry,
+        "@example/plugin-test",
+        &[("1.0.0", Some("=1.0.0"), 0), ("2.0.0", Some("=1.0.0"), 0)],
+    );
+    let store = handler.with_store(|store| Ok(store.clone())).unwrap();
+    store
+        .catalog_registry_add(
+            URL,
+            &["@example".into()],
+            false,
+            "test-registry-1",
+            vectors("statements")["keys"]["registry_status"][0]["public_key_hex"]
+                .as_str()
+                .unwrap(),
+            100,
+        )
+        .unwrap();
+    configure_fleet_target(handler, &registry);
+    registry
+}
+
+pub(crate) fn configure_fleet_target(
+    handler: &mut crate::ProjectsHandler,
+    registry: &FakeRegistry,
+) {
+    let url = registry.url.clone();
+    handler.catalog_agent.sources = Arc::new(move |store, scope| {
+        let mut trust = crate::catalog_trust::CatalogTrust::with_client(
+            store,
+            scope,
+            RegistryClient::loopback(&url, std::slice::from_ref(&url), Limits::MODULE),
+        )?;
+        trust.clock = clock;
+        Ok(trust)
+    });
+    handler.catalog_agent.consumers =
+        install_target::fleet_consumers(&handler.with_store(|store| Ok(store.clone())).unwrap());
+    handler.catalog_agent.capabilities = Arc::new(TestCapabilities);
+}
 impl LocalCapabilities for TestCapabilities {
     fn tokens(&self, _: &CatalogList) -> Vec<String> {
         vec!["cap/example.read@1".into()]

@@ -12,6 +12,10 @@ use subc_protocol::Principal;
 
 #[path = "catalog_install_target/review_tests.rs"]
 mod review_tests;
+pub(super) use review_tests::fleet_consumers;
+#[path = "catalog_install_target/update_tests.rs"]
+mod update_tests;
+pub(super) use update_tests::serve_versions;
 
 fn pin(kind: Kind, name: &str) -> InstallPin {
     InstallPin {

@@ -53,6 +53,21 @@ fn check(section: &str) -> Value {
     }})
 }
 
+pub(in crate::catalog_agent::tests) fn fleet_consumers(
+    store: &RegistryStore,
+) -> Arc<dyn ConsumerDiscovery> {
+    Arc::new(Consumers {
+        plugin: Arc::new(FakeConsumer {
+            folder: store.store_folder().to_owned(),
+            check_reply: Mutex::new(check("Plugin may use its bundled skill")),
+            ready: AtomicBool::new(true),
+            prefetch_refusals: Mutex::default(),
+            calls: Mutex::default(),
+        }),
+        skill: fixture_consumers(store).consumer.clone(),
+    })
+}
+
 fn configure(f: &mut Fixture) -> Arc<FakeConsumer> {
     serve_plugin(&f.registry);
     let plugin = Arc::new(FakeConsumer {
