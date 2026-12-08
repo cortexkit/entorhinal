@@ -57,9 +57,9 @@ const MODULE: &str = "prefrontal";
 const DIR: &str = "tests/fixtures/prefrontal-agent-data-archive-v1";
 const SAMPLES_FILE: &str = "samples.json";
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "9eca41f0f422e4395eca1252de83e5d26248870cb08cb9fb1ba8eb8e7958dbc1";
+const SUMS_SHA256: &str = "85f3e08b6c66d675dfb40c44c596ddb1dffb053f7af6d33728f24d5acd6c3eb1";
 // The published checksum list does not cover its README.
-const README_SHA256: &str = "958519254126841a837c649c9dc36c0dd50f540a3524646d55cff8ae3f7f0711";
+const README_SHA256: &str = "9144873ec1173a2db5d5434d7297e91b103d96915cb3c3003d3f5948a2c112ff";
 /// Where Prefrontal's recorded `describe` is pinned; this set has none.
 const DESCRIBE_DIR: &str = "tests/fixtures/prefrontal-agent-data-v1";
 
@@ -378,7 +378,7 @@ async fn prefrontal_archive_samples_prepare_format_is_the_pinned_describe_format
             "{ARCHIVE_PREPARE}: the format describe writes for {}",
             item.ref_kind
         );
-        assert_eq!(item.format, "prefrontal-agent/2", "{ARCHIVE_PREPARE}");
+        assert_eq!(item.format, "prefrontal-agent/3", "{ARCHIVE_PREPARE}");
         assert!(formats.reads.contains(&item.format), "describe reads it");
         assert!(item.frozen, "{ARCHIVE_PREPARE}: the head is frozen");
     }

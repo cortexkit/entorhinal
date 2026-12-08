@@ -24,9 +24,11 @@ use crate::participant_discovery::Participant;
 
 const MODULE: &str = "prefrontal";
 
-const SUMS_SHA256: &str = "0507a8761ab37d2089283c5d6c5c0400ffc675ab8c2855ecb6d53080f3ed0db8";
+// Published at Prefrontal tag `prefrontal-agent-data-v1.2`
+// (commit fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35).
+const SUMS_SHA256: &str = "6d5e6699e42361faf0af66dd56a698f265f92950d9db4c45db69a871a7ba0ea2";
 // The published checksum list does not cover its README.
-const README_SHA256: &str = "0739c5bacf26845d8d64a7591a9b3bb80ebcf1d06cb43d1f8f7fa469f8be918e";
+const README_SHA256: &str = "9ec0c6762fe5389de9e12823dca78c7b89755cfa2f47ff55f8f41d4fc916da15";
 
 fn samples_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/prefrontal-agent-data-v1")
@@ -311,7 +313,7 @@ async fn prefrontal_agent_data_samples_describe_formats_reach_the_hub_record() {
         .expect("describe: formats are read");
     assert_eq!(
         formats.writes,
-        BTreeMap::from([("agent".to_owned(), "prefrontal-agent/2".to_owned())]),
+        BTreeMap::from([("agent".to_owned(), "prefrontal-agent/3".to_owned())]),
         "describe: formats.writes"
     );
     assert_eq!(

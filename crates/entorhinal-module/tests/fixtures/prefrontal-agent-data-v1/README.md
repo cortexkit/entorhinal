@@ -8,8 +8,10 @@ handler serving `reserved:entorhinal` with two scratch stores, a fake Engram doo
 and a fake receiver. The `2222…` cut is aborted; the `1111…` cut is transferred,
 activated, and released. The prepare, export, and import replies for `1111…`
 refer to the same stream. `prepare-busy` is captured while the origin is writing
-an ask answer, before the cut is prepared. The replies were recorded at
-Prefrontal tag `prefrontal-agent-data-v1.1` (commit `807b333de3`).
+an ask answer, before the cut is prepared.
+
+`describe` declares `prefrontal-agent/3` for new writes, matching the stream
+produced by `prepare` and `export`. Readers still accept `/1` and `/2` streams.
 
 Prefrontal is a required participant: `describe` omits `optional` because
 Prefrontal runs on every computer an agent can move to. If Prefrontal has data

@@ -5,7 +5,7 @@ use crate::{
     archive, is_hex, jcs, key_fingerprint, names, positive, sha256_hex, shape, verify_signature,
     Kind, Refusal, RefusalCode,
 };
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -289,13 +289,12 @@ fn manifest_value(bytes: &[u8]) -> Result<Value, Refusal> {
     let value = jcs::parse(text)
         .or_else(|_| jcs::parse_with_overflow_markers(text))
         .map_err(|_| manifest_invalid("json"))?;
+    if !value.is_object() {
+        return Err(manifest_invalid("json"));
+    }
     let mut field = String::new();
     if invalid_manifest_number(&value, &mut field) {
-        return Err(manifest_invalid(if field.is_empty() {
-            "json".into()
-        } else {
-            field
-        }));
+        return Err(manifest_invalid(field));
     }
     Ok(value)
 }
@@ -338,19 +337,85 @@ fn invalid_manifest_number(value: &Value, field: &mut String) -> bool {
 pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Refusal> {
     validate_manifest(manifest_value(bytes)?)
 }
+
+fn manifest_field<T: DeserializeOwned>(value: &Value, field: &str) -> Result<T, Refusal> {
+    T::deserialize(value).map_err(|_| manifest_invalid(field))
+}
+
+fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
+    let m = closed_object(
+        &value,
+        "",
+        &[
+            "schema", "name", "version", "kind", "summary", "license", "source", "requires",
+            "files", "body",
+        ],
+        &[],
+    )?;
+    let requires = closed_object(
+        &m["requires"],
+        "requires",
+        &["capabilities", "packages"],
+        &[],
+    )?;
+    let capabilities = requires["capabilities"]
+        .as_array()
+        .ok_or_else(|| manifest_invalid("requires.capabilities"))?
+        .iter()
+        .map(|v| manifest_field(v, "requires.capabilities[]"))
+        .collect::<Result<_, _>>()?;
+    let packages = requires["packages"]
+        .as_object()
+        .ok_or_else(|| manifest_invalid("requires.packages"))?
+        .iter()
+        .map(|(key, v)| {
+            let range = String::deserialize(v)
+                .map_err(|_| manifest_invalid(format!("requires.packages.{key}")))?;
+            Ok((key.clone(), range))
+        })
+        .collect::<Result<_, Refusal>>()?;
+
+    let files = m["files"]
+        .as_array()
+        .ok_or_else(|| manifest_invalid("files"))?
+        .iter()
+        .map(|v| {
+            let file = closed_object(v, "files[]", &["path", "sha256", "bytes"], &[])?;
+            let bytes = file["bytes"]
+                .as_u64()
+                .filter(|&bytes| bytes <= archive::ARCHIVE_MAX as u64)
+                .ok_or_else(|| manifest_invalid("files[].bytes"))?;
+            Ok(File {
+                path: manifest_field(&file["path"], "files[].path")?,
+                sha256: manifest_field(&file["sha256"], "files[].sha256")?,
+                bytes,
+            })
+        })
+        .collect::<Result<_, Refusal>>()?;
+
+    if !m["kind"].is_string() {
+        return Err(manifest_invalid("kind"));
+    }
+    Ok(Manifest {
+        schema: manifest_field(&m["schema"], "schema")?,
+        name: manifest_field(&m["name"], "name")?,
+        version: manifest_field(&m["version"], "version")?,
+        kind: manifest_field(&m["kind"], "kind")?,
+        summary: manifest_field(&m["summary"], "summary")?,
+        license: manifest_field(&m["license"], "license")?,
+        source: manifest_field(&m["source"], "source")?,
+        requires: Requires {
+            capabilities,
+            packages,
+        },
+        files,
+        body: value["body"].take(),
+    })
+}
+
 fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
     let err = |f: &str| Refusal::field(RefusalCode::ManifestInvalid, f);
-    if v["files"].as_array().is_some_and(|files| {
-        files.iter().any(|file| {
-            file["bytes"].is_number()
-                && !file["bytes"]
-                    .as_u64()
-                    .is_some_and(|bytes| bytes <= archive::ARCHIVE_MAX as u64)
-        })
-    }) {
-        return Err(err("files[].bytes"));
-    }
-    let m: Manifest = serde_json::from_value(v).map_err(|_| err("json"))?;
+    let m = decode_manifest(v)?;
     if m.summary.is_empty() || m.license.is_empty() {
         return Err(err("summary/license"));
     }
@@ -455,16 +520,7 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
         }
     };
     if let Some(key) = body.keys().find(|k| !allowed.contains(&k.as_str())) {
-        return Err(
-            if matches!(
-                m.kind,
-                Kind::Persona | Kind::Role | Kind::Plugin | Kind::Ability
-            ) {
-                manifest_invalid(format!("body.{key}"))
-            } else {
-                err("body")
-            },
-        );
+        return Err(manifest_invalid(format!("body.{key}")));
     }
     match m.kind {
         Kind::Skill => {
@@ -476,11 +532,10 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
                 .as_array()
                 .ok_or_else(|| err("body.scripts"))?
             {
-                check_file(&script["path"])?;
-                if !script["runs_with"].as_str().is_some_and(|s| !s.is_empty())
-                    || script.as_object().is_none_or(|o| o.len() != 2)
-                {
-                    return Err(err("body.scripts"));
+                let script = closed_object(script, "body.scripts[]", &["path", "runs_with"], &[])?;
+                check_file(&script["path"]).map_err(|_| err("body.scripts[].path"))?;
+                if !script["runs_with"].as_str().is_some_and(|s| !s.is_empty()) {
+                    return Err(err("body.scripts[].runs_with"));
                 }
             }
         }
@@ -777,15 +832,24 @@ fn closed_object<'a>(
     required: &[&str],
     optional: &[&str],
 ) -> Result<&'a Map<String, Value>, Refusal> {
-    let object = value.as_object().ok_or_else(|| manifest_invalid(field))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| manifest_invalid(if field.is_empty() { "json" } else { field }))?;
+    let member = |key: &str| {
+        if field.is_empty() {
+            manifest_invalid(key)
+        } else {
+            manifest_invalid(format!("{field}.{key}"))
+        }
+    };
     if let Some(key) = required.iter().find(|&&key| !object.contains_key(key)) {
-        return Err(manifest_invalid(format!("{field}.{key}")));
+        return Err(member(key));
     }
     if let Some(key) = object
         .keys()
         .find(|key| !required.contains(&key.as_str()) && !optional.contains(&key.as_str()))
     {
-        return Err(manifest_invalid(format!("{field}.{key}")));
+        return Err(member(key));
     }
     Ok(object)
 }

@@ -7,9 +7,9 @@
         "external": [],
         "items": [
           {
-            "digest": "726b50f3c93888cdecf45517eae1ac1279e564b28ec241168a69c7912f66c431",
+            "digest": "6882663d8790ffcc1a6bf7eaaaace8e556333a0b4f7593e8042da3daf3f030c2",
             "endOffset": 2736,
-            "format": "prefrontal-agent/2",
+            "format": "prefrontal-agent/3",
             "frozen": true,
             "ref": "head",
             "ref_kind": "agent",
@@ -112,7 +112,7 @@
       "result": {
         "items": [
           {
-            "digest": "726b50f3c93888cdecf45517eae1ac1279e564b28ec241168a69c7912f66c431",
+            "digest": "6882663d8790ffcc1a6bf7eaaaace8e556333a0b4f7593e8042da3daf3f030c2",
             "endOffset": 2736,
             "sessionRef": "f76687d84c4d615535ad3848e9e9754b"
           }
@@ -185,7 +185,7 @@
       "result": {
         "items": [
           {
-            "digest": "726b50f3c93888cdecf45517eae1ac1279e564b28ec241168a69c7912f66c431",
+            "digest": "6882663d8790ffcc1a6bf7eaaaace8e556333a0b4f7593e8042da3daf3f030c2",
             "endOffset": 2736,
             "sessionRef": "f76687d84c4d615535ad3848e9e9754b"
           }

@@ -1,0 +1,60 @@
+{
+  "schema": "ck-catalog-v1/unknown-member",
+  "cases": [
+    {
+      "name": "flow_top_level_flow_version",
+      "note": "flow_version belongs to the signed record, whose version the approval binds; the manifest carries the flow entry instead",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-flow\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"flow\",\n  \"summary\": \"Test-vector flow; only its id and version are exercised\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-flow\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"flow.json\",\n      \"sha256\": \"c0f992df64a0ef9ddbb304220f0d226dcff5aef7c1a6e15a3c61c033c7f02cca\",\n      \"bytes\": 98\n    },\n    {\n      \"path\": \"flow.js\",\n      \"sha256\": \"0f06d3f096af2be7f577b49479db02c912120cc75a3ab728843eec276f6cbc60\",\n      \"bytes\": 27\n    }\n  ],\n  \"body\": {\n    \"manifest\": \"flow.json\",\n    \"script\": \"flow.js\"\n  },\n  \"flow_version\": 1\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "flow_version"
+        }
+      }
+    },
+    {
+      "name": "flow_unknown_body_member",
+      "note": "prompt is a persona and role body member, not a flow one",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-flow\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"flow\",\n  \"summary\": \"Test-vector flow; only its id and version are exercised\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-flow\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"flow.json\",\n      \"sha256\": \"c0f992df64a0ef9ddbb304220f0d226dcff5aef7c1a6e15a3c61c033c7f02cca\",\n      \"bytes\": 98\n    },\n    {\n      \"path\": \"flow.js\",\n      \"sha256\": \"0f06d3f096af2be7f577b49479db02c912120cc75a3ab728843eec276f6cbc60\",\n      \"bytes\": 27\n    }\n  ],\n  \"body\": {\n    \"manifest\": \"flow.json\",\n    \"script\": \"flow.js\",\n    \"prompt\": \"PROMPT.md\"\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.prompt"
+        }
+      }
+    },
+    {
+      "name": "flow_unknown_files_member",
+      "note": "a tar mode leaked into the first files element",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-flow\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"flow\",\n  \"summary\": \"Test-vector flow; only its id and version are exercised\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/hello-flow\",\n  \"requires\": {\n    \"capabilities\": [\n      \"cap/example.read@1\"\n    ],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"flow.json\",\n      \"sha256\": \"c0f992df64a0ef9ddbb304220f0d226dcff5aef7c1a6e15a3c61c033c7f02cca\",\n      \"bytes\": 98,\n      \"mode\": \"0644\"\n    },\n    {\n      \"path\": \"flow.js\",\n      \"sha256\": \"0f06d3f096af2be7f577b49479db02c912120cc75a3ab728843eec276f6cbc60\",\n      \"bytes\": 27\n    }\n  ],\n  \"body\": {\n    \"manifest\": \"flow.json\",\n    \"script\": \"flow.js\"\n  }\n}\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "files[].mode"
+        }
+      }
+    },
+    {
+      "name": "manifest_truncated_json",
+      "note": "cut bytes are not JSON, so no member can be named",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/hello-flow\",\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "json"
+        }
+      }
+    },
+    {
+      "name": "manifest_top_level_array",
+      "note": "valid JSON whose top level is not an object names no member either",
+      "manifest_text": "[]\n",
+      "expect": {
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "json"
+        }
+      }
+    }
+  ]
+}

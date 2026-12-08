@@ -220,11 +220,77 @@ fn reproduce_card_picks_pin() {
     );
 }
 #[test]
+fn reproduce_unknown_manifest_members() {
+    let bytes = fs::read(dir().join("unknown-member.json")).unwrap();
+    assert_eq!(
+        c::sha256_hex(&bytes),
+        "025b289cc9f4d6dc178d65385797b98e3586553f8260bf77e2d7db5490cc93fb"
+    );
+    let vector = jcs::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    for case in a(&vector["cases"]) {
+        let refusal = record::parse_manifest(s(&case["manifest_text"]).as_bytes()).unwrap_err();
+        let name = s(&case["name"]);
+        assert_eq!(refusal.code.as_str(), s(&case["expect"]["code"]), "{name}");
+        assert_eq!(
+            refusal.field.as_deref(),
+            Some(s(&case["expect"]["detail"]["field"])),
+            "{name}"
+        );
+    }
+}
+#[test]
+fn manifest_shape_refusals_name_the_member() {
+    let vector = load("record.json");
+    let text = s(&vector["packages"][s(&vector["valid"][0]["package"])]["manifest_text"]);
+    let mut valid = jcs::parse(text).unwrap();
+    valid["body"]["scripts"] = json!([{"path": valid["files"][0]["path"], "runs_with": "sh"}]);
+    assert!(record::parse_manifest(valid.to_string().as_bytes()).is_ok());
+
+    for (parent, key, value, field) in [
+        ("", "summary", None, "summary"),
+        ("", "kind", Some(json!(null)), "kind"),
+        ("", "files", Some(json!({})), "files"),
+        ("/files/0", "sha256", None, "files[].sha256"),
+        ("/files/0", "bytes", Some(json!("1")), "files[].bytes"),
+        ("/requires", "capabilities", None, "requires.capabilities"),
+        ("/requires", "extra", Some(json!(true)), "requires.extra"),
+        (
+            "/requires/packages",
+            "@example/skill",
+            Some(json!(true)),
+            "requires.packages.@example/skill",
+        ),
+        ("/body", "extra", Some(json!(true)), "body.extra"),
+        (
+            "/body/scripts/0",
+            "extra",
+            Some(json!(true)),
+            "body.scripts[].extra",
+        ),
+    ] {
+        let mut invalid = valid.clone();
+        let object = invalid
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        if let Some(value) = value {
+            object.insert(key.into(), value);
+        } else {
+            assert!(object.remove(key).is_some());
+        }
+        assert_eq!(
+            record::parse_manifest(invalid.to_string().as_bytes()).unwrap_err(),
+            c::Refusal::field(c::RefusalCode::ManifestInvalid, field),
+        );
+    }
+}
+#[test]
 fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "e126f81e257fd9bab757ce1c80b695ad20f0fd112b3cc2f73857114108fa0433"
+        "059581459be7ad602af875e92d2b8cc56800cb50b634543946babe8534538063"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -244,6 +310,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
     assert!(text.contains("3afba4a90d2ec2ecf039a7001f7997925b58bbb4"));
     assert!(text.contains("ck-catalog-v1-card-picks-r2"));
+    assert!(text.contains("fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35"));
+    assert!(text.contains("ck-catalog-v1-unknown-member"));
 }
 #[test]
 fn reproduce_generator() {
