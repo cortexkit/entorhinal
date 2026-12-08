@@ -5925,6 +5925,81 @@ async fn catalog_install_generation_status_and_blob_samples() {
             .unwrap();
     };
     let mut records = Vec::new();
+    let mut status_records: Vec<String> = Vec::new();
+    async fn record_install(
+        f: &Fixture,
+        records: &mut Vec<String>,
+        status_records: &mut Vec<String>,
+        case: &str,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let request = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
+        let request_str = String::from_utf8(request.clone()).unwrap();
+        let outcome = f.handler.handle_served_request(&request, CORE).await;
+        // The install-target samples name the caller, and split handler
+        // refusals into an `error` object instead of a `reply_bytes` string.
+        let principal = reserved(WRITER_MODULE);
+        match outcome {
+            HandlerOutcome::Response(bytes) => {
+                let reply = String::from_utf8(bytes).unwrap();
+                let decoded: Value = serde_json::from_str(&reply).unwrap();
+                records.push(format!(
+                    "  {{\"case\":{},\"request_bytes\":{},\"outcome\":{},\"reply_bytes\":{}}}",
+                    json!(case),
+                    json!(&request_str),
+                    json!("response"),
+                    json!(&reply)
+                ));
+                let mut status =
+                    json!({"case":case,"principal":principal,"request_bytes":request_str});
+                status["outcome"] = json!("response");
+                status["reply_bytes"] = json!(reply);
+                status_records.push(format!("  {status}"));
+                decoded
+            }
+            HandlerOutcome::Error { code, message } => {
+                let reply = json!({"code":code,"message":message,"detail":Value::Null}).to_string();
+                let decoded: Value = serde_json::from_str(&reply).unwrap();
+                records.push(format!(
+                    "  {{\"case\":{},\"request_bytes\":{},\"outcome\":{},\"reply_bytes\":{}}}",
+                    json!(case),
+                    json!(&request_str),
+                    json!("error"),
+                    json!(&reply)
+                ));
+                let mut status =
+                    json!({"case":case,"principal":principal,"request_bytes":request_str});
+                status["outcome"] = json!("error");
+                status["error"] =
+                    json!({"code":decoded["code"].clone(),"message":decoded["message"].clone()});
+                status_records.push(format!("  {status}"));
+                decoded
+            }
+            HandlerOutcome::ErrorWithDetail {
+                code,
+                message,
+                detail,
+            } => {
+                let reply = json!({"code":code,"message":message,"detail":detail}).to_string();
+                let decoded: Value = serde_json::from_str(&reply).unwrap();
+                records.push(format!(
+                    "  {{\"case\":{},\"request_bytes\":{},\"outcome\":{},\"reply_bytes\":{}}}",
+                    json!(case),
+                    json!(&request_str),
+                    json!("error"),
+                    json!(&reply)
+                ));
+                let mut status =
+                    json!({"case":case,"principal":principal,"request_bytes":request_str});
+                status["outcome"] = json!("error");
+                status["error"] = decoded.clone();
+                status_records.push(format!("  {status}"));
+                decoded
+            }
+            _ => panic!("unexpected outcome recording {case}"),
+        }
+    }
     async fn record_at(
         f: &Fixture,
         records: &mut Vec<String>,
@@ -5948,15 +6023,6 @@ async fn catalog_install_generation_status_and_blob_samples() {
             json!(reply)
         ));
         decoded
-    }
-    async fn record(
-        f: &Fixture,
-        records: &mut Vec<String>,
-        case: &str,
-        method: &str,
-        params: Value,
-    ) -> Value {
-        record_at(f, records, case, method, params, CORE).await
     }
     let blob_folder = f
         .handler
@@ -6054,9 +6120,10 @@ async fn catalog_install_generation_status_and_blob_samples() {
         .collect();
     assert_eq!(&records[..blob_samples.len()], blob_samples);
     generation("generation:available");
-    let ready = record(
+    let ready = record_install(
         &f,
         &mut records,
+        &mut status_records,
         "ready",
         "catalog.install_generation",
         json!({}),
@@ -6076,17 +6143,19 @@ async fn catalog_install_generation_status_and_blob_samples() {
     );
     assert_eq!(closure[1]["publisher"]["scope"], "@example");
     assert_eq!(closure[1]["publisher"]["first_party"], false);
-    record(
+    record_install(
         &f,
         &mut records,
+        &mut status_records,
         "ack_success",
         "catalog.ack_activation",
         json!({"target":"install","generation":"generation:available"}),
     )
     .await;
-    let active = record(
+    let active = record_install(
         &f,
         &mut records,
+        &mut status_records,
         "active_available",
         "catalog.install_generation",
         json!({}),
@@ -6094,9 +6163,10 @@ async fn catalog_install_generation_status_and_blob_samples() {
     .await;
     assert!(active["result"]["active"].get("pinned_status").is_none());
     status("withdrawn", 1);
-    let withdrawn = record(
+    let withdrawn = record_install(
         &f,
         &mut records,
+        &mut status_records,
         "active_withdrawn",
         "catalog.install_generation",
         json!({}),
@@ -6109,9 +6179,10 @@ async fn catalog_install_generation_status_and_blob_samples() {
     );
     generation("generation:blocked");
     status("revoked", 2);
-    let degraded = record(
+    let degraded = record_install(
         &f,
         &mut records,
+        &mut status_records,
         "degraded_and_ready_blocked",
         "catalog.install_generation",
         json!({}),
@@ -6122,9 +6193,10 @@ async fn catalog_install_generation_status_and_blob_samples() {
         degraded["result"]["active"]["error"]["code"],
         "pinned_revoked"
     );
-    let refused = record(
+    let refused = record_install(
         &f,
         &mut records,
+        &mut status_records,
         "ack_blocked",
         "catalog.ack_activation",
         json!({"target":"install","generation":"generation:blocked"}),
@@ -6135,6 +6207,14 @@ async fn catalog_install_generation_status_and_blob_samples() {
         degraded["result"]["active"]["pinned_status"][0]["name"],
         pin.name
     );
+    // Incarnations mint a fresh random entry id per run, like the other
+    // install-target samples, so normalize them before comparing.
+    for record in &mut status_records {
+        for incarnation in selection.incarnations.values() {
+            *record = record.replace(incarnation, &"41".repeat(16));
+        }
+    }
+    published_file("catalog-install-target-v1", "status.json", status_records);
 }
 
 #[tokio::test]
