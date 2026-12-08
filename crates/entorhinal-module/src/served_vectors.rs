@@ -1278,85 +1278,10 @@ fn agent_list_reply_absent_and_null_stay_distinct() {
 
 #[tokio::test]
 async fn agent_identity_pin_status_projection_roundtrips() {
-    let fixture = Fixture::new("agent-identity-pin-projection").await;
-    let source = fixture.snapshot();
-    seed_agent(&source, ASSISTANT, "Lin", None, false, false);
-    drop(source);
-    assert!(matches!(
-        fixture.import().await,
-        HandlerOutcome::Response(_)
-    ));
-    let store = fixture.handler.with_store(|s| Ok(s.clone())).unwrap();
-    store
-        .with_principal("reserved:prefrontal")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: ASSISTANT.into(),
-                pins: vec![entorhinal_core::catalog_agent::CatalogPin {
-                    name: "@example/memory".into(),
-                    version: "1.0.0".into(),
-                    kind: entorhinal_catalog::Kind::MemoryProfile,
-                    role: None,
-                    manifest_sha256: "a".repeat(64),
-                    archive_sha256: "b".repeat(64),
-                    publisher_fingerprint: "c".repeat(64),
-                    root: true,
-                    range: Some("^1.0.0".into()),
-                }],
-                request_key: Some("pin-projection".into()),
-            },
-            700,
-        )
-        .unwrap();
-    let conn = Connection::open(fixture.dir.join("store.db")).unwrap();
-    let mut records = Vec::new();
-    for state in [
-        json!("available"),
-        json!("withdrawn"),
-        json!("tombstoned"),
-        json!("revoked"),
-        json!("future-state"),
-        Value::Null,
-        json!(false),
-        json!(7),
-        json!([1, "two"]),
-        json!({"future": [true, null]}),
-    ] {
-        conn.execute("INSERT OR REPLACE INTO catalog_status(name,version,sequence,changed_at,published_at,signer_index,canonical,signature) VALUES('@example/memory','1.0.0',2,'2026-10-02T00:00:00Z','2026-10-01T00:00:00Z',0,?1,'')", [json!({"state":state,"published_at":"2026-10-01T00:00:00Z"}).to_string()]).unwrap();
-        let (record, reply) = fixture
-            .record("context.session", json!({"agent_id":ASSISTANT}))
-            .await;
-        assert_eq!(reply["result"]["pins"][0]["status"]["state"], state);
-        let typed: aid::Outcome<aid::ContextSessionReply> =
-            serde_json::from_value(reply.clone()).unwrap();
-        let aid::Outcome::Success(success) = typed else {
-            panic!("pin projection was refused")
-        };
-        let typed_state = &success.result.pins[0].status.as_ref().unwrap().state;
-        if !state.is_string() {
-            assert!(matches!(typed_state, aid::PinStatusState::Json(value) if value == &state));
-        }
-        records.push(serde_json::from_str(&record).unwrap());
-    }
-    conn.execute("UPDATE catalog_status SET canonical='{}'", [])
-        .unwrap();
-    let (record, reply) = fixture
-        .record("context.session", json!({"agent_id":ASSISTANT}))
-        .await;
-    assert_eq!(
-        reply["result"]["pins"][0]["status"],
-        json!({"state":null,"blocked":false})
-    );
-    records.push(serde_json::from_str(&record).unwrap());
-    conn.execute("UPDATE catalog_status SET canonical='not-json'", [])
-        .unwrap();
-    let (record, reply) = fixture
-        .record("context.session", json!({"agent_id":ASSISTANT}))
-        .await;
-    assert_eq!(reply["code"], "store_corrupt");
-    records.push(serde_json::from_str(&record).unwrap());
-    assert_agent_identity_records("served pin status projections", &records);
+    pin_status_projection::roundtrip().await;
 }
+
+mod pin_status_projection;
 
 #[tokio::test]
 async fn agent_identity_requests_enforce_structure_not_semantics() {

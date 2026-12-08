@@ -27,8 +27,14 @@ Historical captures stay unchanged:
 - `catalog-packs-v1/context.json`: `flow-status.json` replaces the fresh and
   stale flow cases with flows drawn from the active install generation.
 
+`pin-status-projection.json` replaces the legacy-pin setup in the executable
+`agent_identity_pin_status_projection_roundtrips` test. It shows the legacy pin
+being ignored, then tests known and unknown status values, a missing state, and
+invalid stored JSON through an agent memory profile in an active generation.
+
 Run `fleet_context_and_name_only_pack_wire` to compare with the handler. To
 regenerate the capture, set `ENTO_WRITE_SERVED_VECTORS=1` for the same test and
 update `SHA256SUMS`.
 Run `catalog_packs_v1_records_match_published_files` to regenerate the flow
-status cases.
+status cases, or `agent_identity_pin_status_projection_roundtrips` to
+regenerate the pin status cases, with the same environment variable.
