@@ -141,6 +141,8 @@ impl RegistryClient {
                     Some("record_mismatch") => "record_mismatch",
                     Some("archive_invalid") => "archive_invalid",
                     Some("manifest_invalid") => "manifest_invalid",
+                    Some("role_contract_unknown") => "role_contract_unknown",
+                    Some("role_capability_refused") => "role_capability_refused",
                     Some("files_mismatch") => "files_mismatch",
                     Some("flow_id_mismatch") => "flow_id_mismatch",
                     Some("flow_version_not_increasing") => "flow_version_not_increasing",

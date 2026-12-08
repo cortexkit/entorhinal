@@ -674,6 +674,39 @@ fn validate_role(body: &Map<String, Value>) -> Result<(), Refusal> {
     validate_unique_strings(capabilities, field, "body.capabilities[]", tool_capability)
 }
 
+/// Apply publish policy to a role whose manifest shape has already been checked.
+/// Reading an existing role record does not reapply publish policy.
+pub(crate) fn validate_role_contract(body: &Value) -> Result<(), Refusal> {
+    const READ: &str = "code.read/v1";
+    const EDIT: &str = "code.edit/v1";
+    const SHELL: &str = "shell.exec/v1";
+    let (required, refused): (&[&str], &[&str]) = match body["implements"].as_str() {
+        Some("prefrontal/worker.swe@1") => (&[READ, EDIT], &[]),
+        Some("prefrontal/reader@1" | "prefrontal/panelist@1") => (&[READ], &[EDIT, SHELL]),
+        _ => {
+            return Err(Refusal::field(
+                RefusalCode::RoleContractUnknown,
+                "body.implements",
+            ));
+        }
+    };
+    let capabilities = body["capabilities"]
+        .as_array()
+        .ok_or_else(|| manifest_invalid("body.capabilities"))?;
+    let lists = |tag: &&str| {
+        capabilities
+            .iter()
+            .any(|entry| entry.as_str() == Some(*tag))
+    };
+    if !required.iter().all(lists) || refused.iter().any(lists) {
+        return Err(Refusal::field(
+            RefusalCode::RoleCapabilityRefused,
+            "body.capabilities[]",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusal> {
     let pair = (body.get("connector"), body.get("capability"));
     match pair {

@@ -1,5 +1,35 @@
 {
   "schema": "ck-catalog-v1/role",
+  "contracts": [
+    {
+      "id": "prefrontal/worker.swe@1",
+      "required_tags": [
+        "code.read/v1",
+        "code.edit/v1"
+      ],
+      "refused_tags": []
+    },
+    {
+      "id": "prefrontal/reader@1",
+      "required_tags": [
+        "code.read/v1"
+      ],
+      "refused_tags": [
+        "code.edit/v1",
+        "shell.exec/v1"
+      ]
+    },
+    {
+      "id": "prefrontal/panelist@1",
+      "required_tags": [
+        "code.read/v1"
+      ],
+      "refused_tags": [
+        "code.edit/v1",
+        "shell.exec/v1"
+      ]
+    }
+  ],
   "cases": [
     {
       "name": "role_valid",
@@ -121,6 +151,150 @@
         "ok": false,
         "code": "manifest_invalid",
         "field": "body.extends"
+      }
+    },
+    {
+      "name": "role_publish_known_contract",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/worker.swe@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_unknown_contract",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/worker.swe@2\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_contract_unknown",
+        "field": "body.implements"
+      }
+    },
+    {
+      "name": "role_publish_worker_with_code_read",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/worker.swe@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_worker_missing_code_read",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/worker.swe@1\",\n    \"capabilities\": [\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_worker_with_code_edit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/worker.swe@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_worker_missing_code_edit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/worker.swe@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_reader_with_code_read",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/reader@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_reader_missing_code_read",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/reader@1\",\n    \"capabilities\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_reader_without_code_edit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/reader@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_reader_with_code_edit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/reader@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_reader_without_shell_exec",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/reader@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_reader_with_shell_exec",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/reader@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"shell.exec/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_panelist_with_code_read",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/panelist@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_panelist_missing_code_read",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/panelist@1\",\n    \"capabilities\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_panelist_without_code_edit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/panelist@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_panelist_with_code_edit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/panelist@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"code.edit/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
+      }
+    },
+    {
+      "name": "role_publish_panelist_without_shell_exec",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/panelist@1\",\n    \"capabilities\": [\n      \"code.read/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "role_publish_panelist_with_shell_exec",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/role-mason\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"role\",\n  \"summary\": \"Test-vector role prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/role\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"d8024936bb39a6a2a8f8580bc2d5a8ebef102980a5e16d365be3d391a7a81cc5\",\n      \"bytes\": 26\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"implements\": \"prefrontal/panelist@1\",\n    \"capabilities\": [\n      \"code.read/v1\",\n      \"shell.exec/v1\"\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "role_capability_refused",
+        "field": "body.capabilities[]"
       }
     }
   ]

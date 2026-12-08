@@ -794,6 +794,21 @@ async fn publish_refusals_preserve_code_and_field() {
     }
 }
 #[tokio::test]
+async fn publish_role_refusals_preserve_code_and_field() {
+    for (code, field) in [
+        ("role_contract_unknown", "body.implements"),
+        ("role_capability_refused", "body.capabilities[]"),
+    ] {
+        let detail = json!({"field": field});
+        let body = json!({"error": {"code": code, "detail": detail}});
+        let mut f = Fixture::new(FakeVault::new(), Ok(()));
+        let _registry = f.registry(vec![Response::Refused(body.to_string())]).await;
+        let error = f.call().await.unwrap_err();
+        assert_eq!(error.code, code);
+        assert_eq!(error.detail, Some(detail));
+    }
+}
+#[tokio::test]
 async fn publish_reply_invalid_outcome_unknown() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Malformed]).await;

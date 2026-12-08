@@ -190,8 +190,7 @@ fn reproduce_readme() {
         let cols: Vec<_> = line.split('|').map(str::trim).collect();
         if cols[2].starts_with('`') {
             let path = dir().join(cols[1]);
-            // The vendored upstream README predates two later revisions. SOURCE.txt
-            // names the tags these files come from.
+            // SOURCE.txt names the tags for files updated after this README.
             let expected = match cols[1] {
                 // Card proof revision that raises the card facts limit.
                 "card-proof.json" => {
@@ -199,6 +198,8 @@ fn reproduce_readme() {
                 }
                 // Plugin revision that adds connector.auth.key_provider.
                 "plugin.json" => "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1",
+                // Role revision that adds publish-time contract checks.
+                "role.json" => "16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae",
                 _ => cols[2].trim_matches('`'),
             };
             assert_eq!(
@@ -290,7 +291,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "059581459be7ad602af875e92d2b8cc56800cb50b634543946babe8534538063"
+        "ee6863405259864126a6b84e0fc831f1aa95c2e4bf5f3a0e19086a3f3272c217"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
@@ -1070,15 +1071,69 @@ fn reproduce_persona_v2() {
     reproduce_manifest_cases("persona-v2.json", 46, c::Kind::Persona, None);
 }
 
+fn role_archive(manifest: &[u8]) -> Vec<u8> {
+    archive::write(&[
+        Member::regular("ck.json", manifest),
+        Member::regular("PROMPT.md", b"# Test-vector role prompt\n"),
+    ])
+    .unwrap()
+}
+
 #[test]
 fn reproduce_role() {
-    // Restricting which scopes may publish roles is a registry policy.
-    reproduce_manifest_cases(
-        "role.json",
-        14,
-        c::Kind::Role,
-        Some("role_third_party_publisher"),
-    );
+    let vectors = load("role.json");
+    let cases = a(&vectors["cases"]);
+    assert_eq!(cases.len(), 32);
+    for case in cases {
+        let name = s(&case["name"]);
+        let bytes = s(&case["manifest_text"]).as_bytes();
+        let parsed = record::parse_manifest(bytes);
+        if let Ok(manifest) = &parsed {
+            assert_eq!(manifest.kind, c::Kind::Role, "{name}");
+        }
+        let result = if name.starts_with("role_publish_") {
+            let manifest =
+                parsed.unwrap_or_else(|e| panic!("{name} must pass shape checks: {e:?}"));
+            let scope = manifest.name.split_once('/').unwrap().0;
+            success(c::publish::check(&role_archive(bytes), scope))
+        } else if name == "role_third_party_publisher" {
+            // Only the registry authorizes a publisher. The manifest still has valid shape.
+            assert!(parsed.is_ok(), "{name}: {parsed:?}");
+            continue;
+        } else {
+            success(parsed)
+        };
+        assert_eq!(result, case["expect"], "{name}");
+    }
+}
+
+#[test]
+fn role_publish_checks_shape_before_contract_and_tags() {
+    let vectors = load("role.json");
+    let case = a(&vectors["cases"])
+        .iter()
+        .find(|case| case["name"] == "role_publish_unknown_contract")
+        .unwrap();
+    let mut manifest = jcs::parse(s(&case["manifest_text"])).unwrap();
+    for (tags, code, field) in [
+        (
+            json!(["web-search/v1"]),
+            c::RefusalCode::ManifestInvalid,
+            "body.capabilities[]",
+        ),
+        (
+            json!([]),
+            c::RefusalCode::RoleContractUnknown,
+            "body.implements",
+        ),
+    ] {
+        manifest["body"]["capabilities"] = tags;
+        let archive = role_archive(manifest.to_string().as_bytes());
+        assert_eq!(
+            c::publish::check(&archive, "@cortexkit").err(),
+            Some(c::Refusal::field(code, field))
+        );
+    }
 }
 
 #[test]

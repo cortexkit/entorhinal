@@ -40,6 +40,9 @@ pub fn check(archive_bytes: &[u8], scope: &str) -> Result<CheckedArchive, Refusa
             return Err(Refusal::field(RefusalCode::FilesMismatch, path));
         }
     }
+    if manifest.kind == Kind::Role {
+        record::validate_role_contract(&manifest.body)?;
+    }
     let flow_version = if manifest.kind == Kind::Flow {
         let flow = members
             .get(manifest.body["manifest"].as_str().unwrap_or_default())
