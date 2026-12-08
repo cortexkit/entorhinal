@@ -255,7 +255,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 args.push(argument.clone());
                 args.push(value.clone());
             }
-            "--scope" | "--key-id" | "--public-key" | "--valid-from" | "--agent" | "--registry"
+            "--scope" | "--key-id" | "--public-key" | "--valid-from" | "--registry"
                 if face == Face::Catalog =>
             {
                 let Some(value) = rest.next().filter(|v| !v.is_empty() && !v.starts_with('-'))
@@ -462,12 +462,7 @@ fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
                     Face::Roles => arg == "--reason",
                     Face::Catalog => matches!(
                         arg,
-                        "--scope"
-                            | "--key-id"
-                            | "--public-key"
-                            | "--valid-from"
-                            | "--agent"
-                            | "--registry"
+                        "--scope" | "--key-id" | "--public-key" | "--valid-from" | "--registry"
                     ),
                     Face::Entorhinal => false,
                 };
@@ -2065,7 +2060,7 @@ fn call(
                 &ConsumerCaller {
                     consumer: &consumer,
                 },
-                (method, params),
+                params,
                 &mut std::io::stderr(),
             )
             .await

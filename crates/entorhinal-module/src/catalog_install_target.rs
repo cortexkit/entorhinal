@@ -34,6 +34,29 @@ pub(super) mod remove;
 mod replan;
 mod update;
 pub(super) use replan::HubInstall;
+
+pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bool, HandlerError> {
+    let phone = matches!(admission.principal.as_ref(), Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "callosum")
+        && admission
+            .bind_harness
+            .as_deref()
+            .is_some_and(|harness| harness.starts_with("fed-phone:"));
+    if admission.flow_id.is_some() {
+        return Err(HandlerError::new(
+            "flow_scope_not_admitted",
+            "install target edits are not accepted on a flow-scoped route",
+        ));
+    }
+    if admission.scope.is_some()
+        || (!phone && !matches!(admission.principal, Some(subc_protocol::Principal::Direct)))
+    {
+        return Err(HandlerError::new(
+            "caller_forbidden",
+            "computer install target changes require the operator's computer or paired phone",
+        ));
+    }
+    Ok(phone)
+}
 pub(super) use update::{admit as admit_preview, PREVIEW as UPDATE_PREVIEW};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -638,6 +661,23 @@ pub(super) struct Proposal {
 }
 
 impl Proposal {
+    pub(super) fn allows_desktop_press(&self, change: &Change) -> bool {
+        // The resolver verifies the remaining closure, not the packages it removes.
+        change.remove.is_empty()
+            && self.added.iter().all(|package| package.root_certified)
+            && !self.third_party.iter().any(|pin| {
+                change.add.iter().any(|add| add.name == pin.name)
+                    || change
+                        .update
+                        .as_ref()
+                        .is_some_and(|update| update.name == pin.name)
+            })
+            && self
+                .review_detail
+                .as_ref()
+                .is_none_or(|detail| detail.checks.iter().all(|check| check.picks.is_none()))
+    }
+
     pub(super) fn used_by_digest(&self) -> Option<&str> {
         self.update_review.as_ref()?.get("used_by_digest")?.as_str()
     }
@@ -755,9 +795,13 @@ pub(super) struct ReviewCommitProbe {
 }
 
 impl ApprovedReview {
-    pub(super) fn local_write(&self, packages: Vec<CatalogPin>) -> InstallApprovalWrite {
+    pub(super) fn local_write(
+        &self,
+        packages: Vec<CatalogPin>,
+        source: InstallApprovalSource,
+    ) -> InstallApprovalWrite {
         InstallApprovalWrite {
-            source: InstallApprovalSource::ComputerPrompt,
+            source,
             packages,
             review: Some((self.request.clone(), self.proof.clone())),
             tool_request: None,
@@ -774,7 +818,7 @@ impl ApprovedReview {
         self,
         store: &RegistryStore,
         digest: &str,
-        packages: Vec<CatalogPin>,
+        local: InstallApprovalWrite,
         body: &[u8],
         now: i64,
     ) -> Result<(), HandlerError> {
@@ -789,12 +833,7 @@ impl ApprovedReview {
                 .unwrap();
         }
         let outcome = serde_json::from_slice(body).map_err(invalid_params)?;
-        Ok(store.catalog_record_local_install_approval(
-            &self.local_write(packages),
-            digest,
-            &outcome,
-            now,
-        )?)
+        Ok(store.catalog_record_local_install_approval(&local, digest, &outcome, now)?)
     }
 }
 
@@ -1104,7 +1143,7 @@ impl Work {
             .await
             .map_err(|_| catalog_sql::expired("read computer install proof"))?;
         let (selection, recent, digest, card) = self
-            .db(|store| {
+            .db_until(deadline, "read computer install selection", |store| {
                 let selection = store.catalog_install_selection()?;
                 let digest = selection
                     .digest()

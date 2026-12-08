@@ -35,8 +35,11 @@ const DERIVED: &[&str] = &[
     "placement_state",
     "user_expertise",
     "user_profile",
-    "catalog_pin",
-    "catalog_pin_set",
+    "catalog_install_pin",
+    "catalog_install_lock",
+    "catalog_use",
+    "catalog_kind_default",
+    "catalog_kind_default_statement",
     "project_pack",
     "member_name",
     "member_box",
@@ -58,6 +61,7 @@ const DERIVED: &[&str] = &[
     "retired_binding",
     "root_approval",
 ];
+const RETIRED_PIN_TABLES: &[&str] = &["catalog_pin", "catalog_pin_set"];
 
 pub(crate) fn artifacts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sharing-baselines")
@@ -214,7 +218,15 @@ fn rebuild_prefixes(source: &Path) -> String {
         file.open().rebuild().unwrap();
         let conn = file.read();
         // Check the new projections separately to keep the recorded prefix bytes.
-        let newer_tables = ["workspace_root_approval", "project_pack"];
+        let newer_tables = [
+            "workspace_root_approval",
+            "project_pack",
+            "catalog_install_pin",
+            "catalog_install_lock",
+            "catalog_use",
+            "catalog_kind_default",
+            "catalog_kind_default_statement",
+        ];
         for table in newer_tables {
             assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
         }
@@ -222,17 +234,7 @@ fn rebuild_prefixes(source: &Path) -> String {
             .iter()
             .filter(|table| !newer_tables.contains(table))
             .map(|table| {
-                let mut data = if *table == "catalog_pin" {
-                    let mut columns = table_info(&conn, table);
-                    assert_eq!(columns.pop().unwrap()[1], "role");
-                    assert!(
-                        rows(&conn, "SELECT role FROM catalog_pin WHERE role IS NOT NULL")
-                            .is_empty()
-                    );
-                    projection(&conn, table, &columns)
-                } else {
-                    rows(&conn, &format!("SELECT * FROM {table}"))
-                };
+                let mut data = rows(&conn, &format!("SELECT * FROM {table}"));
                 data.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
                 ((*table).into(), json!(data))
             })
@@ -386,7 +388,7 @@ pub(crate) fn check_store(file: &StoreFile, store: &RegistryStore, state: &str, 
     );
     assert!(rows(
         &conn,
-        "SELECT name FROM sqlite_schema WHERE name IN ('role_cache','role_take_request')"
+        "SELECT name FROM sqlite_schema WHERE name IN ('role_cache','role_take_request','catalog_pin','catalog_pin_set')"
     )
     .is_empty());
     assert_eq!(store.role_gen_high_water("connector_home").unwrap(), 13);
@@ -731,10 +733,10 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         [
             "project_id",
             "name",
-            "version",
-            "manifest_sha256",
-            "archive_sha256",
-            "publisher_fingerprint",
+            "legacy_version",
+            "legacy_manifest_sha256",
+            "legacy_archive_sha256",
+            "legacy_publisher_fingerprint",
             "set_at_ms",
             "set_by"
         ],
@@ -875,6 +877,11 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
+    expected_schema.retain(|item| {
+        !item[2]
+            .as_str()
+            .is_some_and(|table| RETIRED_PIN_TABLES.contains(&table))
+    });
     expected_schema.sort_unstable_by(|a, b| {
         (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
     });
@@ -896,7 +903,6 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     Some(
                         "identity_log_state"
                             | "pending_entry"
-                            | "catalog_pin"
                             | "agent_move"
                             | "catalog_generation"
                     )
@@ -912,6 +918,10 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     assert_eq!(after_schema, expected_schema, "{name}: migrated schema");
     for (table, (columns, data)) in before {
         let mut actual_columns = table_info(&conn, &table);
+        if RETIRED_PIN_TABLES.contains(&table.as_str()) {
+            assert!(actual_columns.is_empty(), "{name}: retired {table} table");
+            continue;
+        }
         if table == "identity_log_state" {
             let names = actual_columns.split_off(columns.len());
             assert_eq!(
@@ -928,21 +938,6 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 ),
                 vec![vec![Value::Null, Value::Null]]
             );
-        }
-        if table == "catalog_pin" {
-            let added = actual_columns.split_off(columns.len());
-            assert_eq!(
-                added,
-                vec![vec![
-                    json!(columns.len()),
-                    json!("role"),
-                    json!("TEXT"),
-                    json!(0),
-                    Value::Null,
-                    json!(0)
-                ]]
-            );
-            assert!(rows(&conn, "SELECT role FROM catalog_pin WHERE role IS NOT NULL").is_empty());
         }
         if table == "catalog_generation" {
             let added = actual_columns.split_off(columns.len());
@@ -971,7 +966,11 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 );
                 column[3] = json!(1);
             }
-            assert!(rows(&conn, "SELECT generation_id FROM catalog_generation WHERE installed_by IS NOT NULL OR card_id IS NOT NULL OR target!='agent' OR install_pins IS NOT NULL OR incarnation_digest IS NOT NULL").is_empty());
+            assert!(rows(
+                &conn,
+                "SELECT generation_id FROM catalog_generation WHERE target='agent'"
+            )
+            .is_empty());
         }
         // Archive and restore checkpoints share agent_move; its rebuild
         // appends their columns, which every captured move leaves NULL.
@@ -1014,7 +1013,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             actual_columns.truncate(columns.len());
         }
         assert_eq!(actual_columns, columns, "{name}: {table} columns");
-        if table == "cortexkit_fence" {
+        if matches!(table.as_str(), "cortexkit_fence" | "catalog_generation") {
             continue;
         }
         let mut actual = projection(&conn, &table, &columns);
@@ -1161,7 +1160,17 @@ async fn sharing_baseline_history_replies_and_prefixes() {
         for (kind, actual) in history_outputs(&dir, name, *base).await {
             let path = dir.join(format!("{name}.{kind}"));
             let mut expected = fs::read_to_string(&path).unwrap();
-            if kind == "unselected.jsonl" || (kind == "default.jsonl" && base.is_none()) {
+            if kind == "prefixes.json" {
+                // Compare every surviving projection without changing the historical sample bytes.
+                let mut prefixes: Vec<Value> = serde_json::from_str(&expected).unwrap();
+                for prefix in &mut prefixes {
+                    let tables = prefix["tables"].as_object_mut().unwrap();
+                    for table in RETIRED_PIN_TABLES {
+                        tables.remove(*table);
+                    }
+                }
+                expected = format!("{}\n", serde_json::to_string_pretty(&prefixes).unwrap());
+            } else if kind == "unselected.jsonl" || (kind == "default.jsonl" && base.is_none()) {
                 reply_exceptions::apply(&path, name, *state == "disabled", &mut expected);
             } else if kind == "default.jsonl" {
                 add_held_elsewhere(&path, &mut expected, None);

@@ -86,6 +86,40 @@ pub(super) fn applied_domains(conn: &Connection) -> rusqlite::Result<BTreeMap<St
         .collect()
 }
 
+pub(crate) type Statement = (i64, BTreeMap<String, String>);
+
+pub(crate) fn newer_statement(conn: &Connection) -> rusqlite::Result<Option<Statement>> {
+    let held = held_statement(conn)?;
+    let applied = applied_seq(conn)?;
+    Ok(held
+        .statement_seq
+        .filter(|seq| Some(*seq) > applied)
+        .map(|seq| (seq, held.domains)))
+}
+
+pub(crate) fn write_statement(
+    tx: &Transaction<'_>,
+    (seq, domains): &Statement,
+) -> rusqlite::Result<()> {
+    if Some(*seq) <= applied_seq(tx)? {
+        return Err(invalid("invalid applied kind defaults statement"));
+    }
+    tx.execute("DELETE FROM catalog_kind_default_statement", [])?;
+    tx.execute(
+        "INSERT INTO catalog_kind_default_statement(seq) VALUES (?1)",
+        [seq],
+    )?;
+    tx.execute("DELETE FROM catalog_kind_default", [])?;
+    for (domain, package) in domains {
+        validate_name(Some(package))?;
+        tx.execute(
+            "INSERT INTO catalog_kind_default(domain,package) VALUES (?1,?2)",
+            params![domain, package],
+        )?;
+    }
+    Ok(())
+}
+
 fn inputs(
     conn: &Connection,
     request: &FollowUp,
@@ -185,7 +219,7 @@ impl RegistryStore {
 pub(crate) struct Entry {
     op: String,
     request: FollowUp,
-    statement: Option<(i64, BTreeMap<String, String>)>,
+    statement: Option<Statement>,
     selection: Option<InstallSelection>,
     projects: BTreeMap<String, String>,
     uses: Changes,
@@ -277,26 +311,11 @@ impl Entry {
             }
             .apply(tx)?;
         }
-        if let Some((seq, domains)) = &self.statement {
-            if Some(*seq) != self.request.statement_seq
-                || domains != &self.request.domains
-                || Some(*seq) <= applied_seq(tx)?
-            {
+        if let Some(statement @ (seq, domains)) = &self.statement {
+            if Some(*seq) != self.request.statement_seq || domains != &self.request.domains {
                 return Err(invalid("invalid applied kind defaults statement"));
             }
-            tx.execute("DELETE FROM catalog_kind_default_statement", [])?;
-            tx.execute(
-                "INSERT INTO catalog_kind_default_statement(seq) VALUES (?1)",
-                [seq],
-            )?;
-            tx.execute("DELETE FROM catalog_kind_default", [])?;
-            for (domain, package) in domains {
-                validate_name(Some(package))?;
-                tx.execute(
-                    "INSERT INTO catalog_kind_default(domain,package) VALUES (?1,?2)",
-                    params![domain, package],
-                )?;
-            }
+            write_statement(tx, statement)?;
         }
         for (project, name) in &self.projects {
             if !self.request.projects.contains_key(project) {

@@ -803,10 +803,7 @@ async fn live_report_digest_decline_and_resume() {
     assert_eq!(report["agents"][0]["merged_into"], chosen_head);
     assert_eq!(report["agents"][1]["renamed_to"], "Robin-Workshop-2");
     assert_eq!(report["profile_differs"], true);
-    assert_eq!(
-        report["dropped_pins"],
-        json!([{"agent_id":old_head,"packages":["@example/item@1.0.0"]}])
-    );
+    assert_eq!(report["dropped_pins"], json!([]));
     let mut structured = report.clone();
     for field in ["state", "summary", "report_digest"] {
         structured.as_object_mut().unwrap().remove(field);
@@ -953,8 +950,7 @@ async fn live_report_digest_decline_and_resume() {
         store.workspace_document("Work", None).unwrap().document,
         "Fleet notes"
     );
-    assert_eq!(store.catalog_pins(&renamed).unwrap().len(), 1);
-    assert!(store.catalog_pins(&old_head).unwrap().is_empty());
+    crate::catalog_agent::tests::assert_agent_pin_tables_dropped(&store);
     assert!(store.verify().unwrap().ok);
     assert!(store.rebuild().unwrap().replay.ok);
     assert!(store.verify().unwrap().ok);
@@ -1025,8 +1021,6 @@ async fn live_report_digest_decline_and_resume() {
         status
     );
     for (name, records) in [
-        ("join-report.json", reports),
-        ("join-apply.json", applies),
         ("join-status.json", statuses),
         ("join-cancel-not-cancellable.json", cancels),
     ] {

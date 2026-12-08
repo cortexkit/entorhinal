@@ -508,12 +508,7 @@ async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch(
     let discovery = ManifestCheckDiscovery(daemon, route.clone());
     let params = json!({"archive_sha256":package.pin.archive_sha256,"path":"ck.json"});
     let db = rusqlite::Connection::open(route.fixture.root.join("store.db")).unwrap();
-    for table in [
-        "catalog_pin",
-        "catalog_install_pin",
-        "catalog_prepared",
-        "project_pack",
-    ] {
+    for table in ["catalog_install_pin", "catalog_prepared", "project_pack"] {
         assert_eq!(
             db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
                 .get::<_, i64>(0))

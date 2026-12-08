@@ -1,0 +1,322 @@
+use super::*;
+use crate::catalog_install_target::{GENERATION, SET};
+use crate::served_vectors::refusal;
+
+fn add(name: &str, key: &str) -> Value {
+    json!({"add":[{"name":name,"version":"1.0.0"}],"request_key":key})
+}
+
+#[tokio::test]
+async fn catalog_target_refuses_unavailable_consumers_and_invalid_card_facts() {
+    let mut f = Fixture::new().await;
+    for (available, ready, kind) in [
+        (false, true, catalog_consumer::SKILL),
+        (true, false, catalog_consumer::SKILL),
+        (true, true, catalog_consumer::FLOW),
+    ] {
+        f.consumers.available.store(available, Ordering::SeqCst);
+        f.consumers.ready.store(ready, Ordering::SeqCst);
+        *f.consumers.capability.lock().unwrap() = kind.into();
+        assert_eq!(
+            error_code(
+                f.op(Principal::Direct, SET, add(NAME, "consumer-unavailable"))
+                    .await
+            ),
+            "consumer_unavailable"
+        );
+    }
+    *f.consumers.capability.lock().unwrap() = catalog_consumer::SKILL.into();
+    f.consumers.has_role.store(false, Ordering::SeqCst);
+    let error = refusal(
+        f.op(Principal::Direct, SET, add(NAME, "consumer-no-route"))
+            .await,
+    );
+    assert_eq!(error["code"], "consumer_unavailable");
+    f.consumers.has_role.store(true, Ordering::SeqCst);
+
+    for (value, code, field) in [
+        (
+            json!({"ok":true,"card_section":" \t "}),
+            "consumer_contract_violation",
+            "card_section",
+        ),
+        (
+            json!({"ok":true,"card_section":"Verified package","card_facts":[]}),
+            "consumer_contract_violation",
+            "card_facts",
+        ),
+        (
+            json!({"ok":true,"card_section":"Verified package","card_facts":{"too_large":"é".repeat(400_000)}}),
+            "card_facts_too_large",
+            "card_facts",
+        ),
+    ] {
+        *f.consumers.consumer.check_reply.lock().unwrap() = value;
+        let error = refusal(
+            f.op(Principal::Direct, SET, add(NAME, "consumer-invalid"))
+                .await,
+        );
+        assert_eq!(error["code"], code);
+        assert_eq!(error["detail"]["field"], field);
+        assert_eq!(error["detail"]["module_id"], crate::WRITER_MODULE);
+    }
+    *f.consumers.consumer.check_reply.lock().unwrap() =
+        json!({"ok":false,"refusals":[{"name":NAME,"reason":"unsupported"}]});
+    let error = refusal(
+        f.op(Principal::Direct, SET, add(NAME, "consumer-refused"))
+            .await,
+    );
+    assert_eq!(error["code"], "consumer_refused");
+    assert_eq!(error["detail"]["module_id"], crate::WRITER_MODULE);
+    assert_eq!(error["detail"]["refusals"][0]["name"], NAME);
+    f.tools.handler.catalog_agent.capabilities = Arc::new(DaemonCapabilities::default());
+    let error = refusal(
+        f.op(Principal::Direct, SET, add(NAME, "consumer-missing-caps"))
+            .await,
+    );
+    assert_eq!(error["code"], "no_matching_version");
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .closure
+        .is_empty());
+}
+
+#[tokio::test]
+async fn catalog_proposal_checks_pick_bounds_and_refuses_unapproved_or_unsupported_choices() {
+    let f = Fixture::flow().await;
+    let check = card_picks_case("check_answer_with_picks")["reply"].clone();
+    let mut cases: Vec<Value> = [
+        "card_picks_too_many_sections",
+        "card_picks_too_many_options",
+    ]
+    .iter()
+    .map(|case| card_picks_case(case)["reply"].clone())
+    .collect();
+    for field in ["label", "reads"] {
+        let mut reply = check.clone();
+        reply["card_picks"]["sections"][0][field] = json!("é".repeat(101));
+        cases.push(reply);
+    }
+    let mut reply = check.clone();
+    reply["card_picks"]["sections"][0]["options"][0]["label"] = json!("é".repeat(101));
+    cases.push(reply);
+    let mut reply = check.clone();
+    reply["card_picks"]["sections"][0]["options"][0]["id"] = json!("x".repeat(262_144));
+    cases.push(reply);
+    for reply in cases {
+        *f.consumers.consumer.check_reply.lock().unwrap() = reply;
+        let error = refusal(f.install_package(FLOW_NAME).await);
+        assert_eq!(error["code"], "card_picks_too_large", "{error}");
+        assert_eq!(error["detail"]["field"], "card_picks");
+    }
+    *f.consumers.consumer.check_reply.lock().unwrap() = check;
+    assert_eq!(
+        error_code(f.install_package(FLOW_NAME).await),
+        "consent_picks_unsupported"
+    );
+    assert_eq!(f.cingulate.card_count(), 0);
+    f.consumers.cingulate_picks.store(true, Ordering::SeqCst);
+    f.cingulate.script("consent.await", Effect::Answer("deny"));
+    assert_eq!(
+        tool_result(f.install_package(FLOW_NAME).await)["state"],
+        "declined"
+    );
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .closure
+        .is_empty());
+}
+
+#[tokio::test]
+async fn catalog_target_prefetch_retries_refusals_and_requires_each_ack_without_network() {
+    let f = Fixture::new().await;
+    let consumer = fixture_consumers(&f.store()).consumer.clone();
+    *f.consumers.extra.lock().unwrap() = Some(consumer.clone());
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    assert_eq!(
+        tool_result(f.install_package(NAME).await)["state"],
+        "installed"
+    );
+    let work = f.tools.handler.install_work();
+    assert!(f.store().catalog_install_generations().unwrap().is_empty());
+    *consumer.prefetch_refusals.lock().unwrap() =
+        Some(json!([{"name":NAME,"reason":"cannot prefetch"}]));
+    let error = work
+        .reconcile(|| Ok("not-ready".into()), clock())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "consumer_refused");
+    assert_eq!(error.detail.unwrap()["module_id"], "zeta");
+    assert!(f.store().catalog_install_generations().unwrap().is_empty());
+    *consumer.prefetch_refusals.lock().unwrap() = None;
+    assert!(work
+        .reconcile(|| Ok("ready-target".into()), clock())
+        .await
+        .unwrap());
+    let prefetches = consumer
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "catalog_consumer.prefetch")
+        .count();
+    assert_eq!(prefetches, 2);
+    let reads = f.registry.calls.lock().unwrap().len();
+    let req = json!({"target":"install","generation":"ready-target"});
+    assert_eq!(
+        result(
+            f.op(
+                crate::tests::reserved(crate::WRITER_MODULE),
+                ACK_ACTIVATION,
+                req.clone()
+            )
+            .await
+        )["generation"]["state"],
+        "ready"
+    );
+    assert_eq!(
+        result(
+            f.op(crate::tests::reserved("zeta"), ACK_ACTIVATION, req)
+                .await
+        )["generation"]["state"],
+        "active"
+    );
+    let view = result(
+        f.op(crate::tests::reserved("zeta"), GENERATION, json!({}))
+            .await,
+    );
+    assert!(view["ready"].as_array().unwrap().is_empty());
+    assert_eq!(view["active"]["generation_id"], "ready-target");
+    assert_eq!(f.registry.calls.lock().unwrap().len(), reads);
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_target_prefetch_and_ack_sql_are_off_runtime_and_bounded() {
+    use crate::catalog_sql::tests::{finish, poll, responsive, started, tracked, HeldSql};
+    use std::{task::Poll, time::Duration};
+    let f = finish(Fixture::new()).await;
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    assert_eq!(
+        tool_result(finish(f.install_package(NAME)).await)["state"],
+        "installed"
+    );
+    let work = f.tools.handler.install_work();
+    let generation = "bounded-target-generation";
+    let held = HeldSql::new(f.store()).await;
+    let (prefetch, entered) = tracked(work.reconcile(|| Ok(generation.into()), clock()));
+    let mut prefetch = Box::pin(prefetch);
+    started(prefetch.as_mut(), &entered).await;
+    responsive(&f.tools.handler).await;
+    tokio::time::advance(Duration::from_millis(60_001)).await;
+    assert!(
+        matches!(poll(prefetch.as_mut()), Poll::Ready(Err(error)) if error.code == "catalog_timeout")
+    );
+    held.finish().await;
+    drop(prefetch);
+    f.tools.handler.catalog_sql.wait().await;
+    finish(work.reconcile(|| Ok(generation.into()), clock()))
+        .await
+        .unwrap();
+
+    let held = HeldSql::new(f.store()).await;
+    let req = json!({"target":"install","generation":generation});
+    let (ack, entered) = tracked(f.op(
+        crate::tests::reserved(crate::WRITER_MODULE),
+        ACK_ACTIVATION,
+        req.clone(),
+    ));
+    let mut ack = Box::pin(ack);
+    started(ack.as_mut(), &entered).await;
+    assert!(poll(ack.as_mut()).is_pending());
+    responsive(&f.tools.handler).await;
+    tokio::time::advance(Duration::from_millis(25_001)).await;
+    assert!(
+        matches!(poll(ack.as_mut()), Poll::Ready(outcome) if error_code(outcome.clone()) == "catalog_timeout")
+    );
+    held.finish().await;
+    let active = result(
+        finish(f.op(
+            crate::tests::reserved(crate::WRITER_MODULE),
+            ACK_ACTIVATION,
+            req,
+        ))
+        .await,
+    );
+    assert_eq!(active["generation"]["state"], "active");
+    assert_eq!(f.store().catalog_install_generations().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_target_blob_reads_refuse_only_tombstoned_bindings() {
+    use crate::fake_daemon::{DaemonSnapshot, FakeDaemon};
+    let mut f = Fixture::new().await;
+    f.tools.handler.participant_discovery = Arc::new(FakeDaemon::new(DaemonSnapshot::new(
+        1,
+        vec![],
+        vec![
+            json!({"module_id":crate::WRITER_MODULE,"ready":true,"roles":[],"control_ops":[],
+            "capabilities":{"provides":[catalog_consumer::SKILL],"requires":[]}}),
+        ],
+    )));
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    assert_eq!(
+        tool_result(f.install_package(NAME).await)["state"],
+        "installed"
+    );
+    let store = f.store();
+    let mut pin = store.catalog_install_selection().unwrap().closure.remove(0);
+    let digests = [pin.archive_sha256.clone(), pin.manifest_sha256.clone()];
+    let mut trust = (f.tools.handler.catalog_agent.sources)(store.clone(), "@example").unwrap();
+    let read = |digest: String| {
+        f.op(
+            crate::tests::reserved(crate::WRITER_MODULE),
+            crate::catalog_ops::READ_BLOB,
+            json!({"sha256":digest,"offset":0,"length":1}),
+        )
+    };
+    let mut status: Value =
+        serde_json::from_str(&store.catalog_statuses(URL).unwrap()[0].canonical).unwrap();
+    for (state, seq) in [("withdrawn", 2), ("tombstoned", 3)] {
+        status["state"] = json!(state);
+        status["sequence"] = json!(seq);
+        status["reason"] = json!("registry security notice");
+        let signature = signed(
+            status.clone(),
+            &vectors("statements")["keys"]["registry_status"][0],
+        );
+        let next = store.catalog_feed_seq("@example").unwrap().unwrap();
+        f.registry.serve(&format!("/v1/scopes/example/status?after={next}"), Reply::bytes(json!({
+            "schema":"ck-status-feed/v1","scope":"example","feed_seq":seq,"records":[{
+                "feed_seq":seq,"record":signature["record"],"signature":signature["signature"],
+            }],
+        }).to_string()));
+        refresh(&mut trust).await.unwrap();
+        for digest in &digests {
+            let reply = read(digest.clone()).await;
+            if state == "withdrawn" {
+                assert!(result(reply)["total"].as_u64().unwrap() > 0);
+            } else {
+                let error = refusal(reply);
+                assert_eq!(error["code"], "version_tombstoned");
+                assert_eq!(error["detail"]["name"], NAME);
+            }
+        }
+    }
+    pin.name = "@example/healthy-shared".into();
+    install_target::replace_pins(&store, vec![pin], "healthy-binding");
+    for digest in &digests {
+        assert!(
+            result(read(digest.clone()).await)["total"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
+}

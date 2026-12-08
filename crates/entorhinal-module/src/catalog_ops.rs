@@ -20,7 +20,7 @@ pub const LIST: &str = "catalog.registry_list";
 pub const DEFAULTS: &str = "catalog.defaults";
 pub const READ_BLOB: &str = "catalog.read_blob";
 pub const PUBLISHER_TRUST: &str = "catalog.publisher_trust";
-pub const WRITES: &[&str] = &[ADD, REPIN, REMOVE, PUBLISHER_TRUST];
+pub const WRITES: &[&str] = &[ADD, REPIN, REMOVE];
 pub(super) const READ_BOUND: std::time::Duration = std::time::Duration::from_secs(25);
 const CONFIRM_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
 

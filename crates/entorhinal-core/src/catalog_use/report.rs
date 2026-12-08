@@ -16,7 +16,7 @@ pub enum Membership<'a> {
 }
 
 impl Membership<'_> {
-    fn at(self, conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    pub(crate) fn at(self, conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
         Ok(match self {
             Self::Local(id) => id.into_iter().map(str::to_owned).collect(),
             Self::Shared(members) => members(conn.query_row(

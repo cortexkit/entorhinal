@@ -1,9 +1,11 @@
 //! Inventory of packages recorded in shared state, not of cached catalog blobs.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::{params, Connection};
 use serde::Serialize;
 
-use crate::{project_pack::PackIdentity, RegistryError, RegistryStore};
+use crate::{catalog_use::Membership, project_pack::PackIdentity, RegistryError, RegistryStore};
 
 #[derive(Debug, Serialize)]
 pub struct CatalogInstalled {
@@ -35,7 +37,7 @@ impl Publisher {
     }
 }
 
-// Agent generations and local project-pack verification both supply evidence
+// Install generations and local project-pack verification both supply evidence
 // for an exact package, not all versions or contents signed by the same key.
 const CERTIFIED: &str = "certified(name, version, kind, manifest_sha256, archive_sha256,
                                  publisher_fingerprint) AS (
@@ -43,7 +45,7 @@ const CERTIFIED: &str = "certified(name, version, kind, manifest_sha256, archive
             json_extract(p.value, '$.kind'), json_extract(p.value, '$.manifest_sha256'),
             json_extract(p.value, '$.archive_sha256'), json_extract(f.value, '$.fingerprint')
        FROM catalog_generation g, json_each(g.publisher_facts) f, json_each(g.closure) p
-      WHERE json_type(f.value, '$.first_party') = 'true'
+      WHERE g.target = 'install' AND json_type(f.value, '$.first_party') = 'true'
         AND json_extract(f.value, '$.name') = json_extract(p.value, '$.name')
         AND json_extract(f.value, '$.fingerprint') = json_extract(p.value, '$.publisher_fingerprint')
      UNION ALL
@@ -78,74 +80,59 @@ pub(crate) fn publisher(
 
 #[derive(Debug, Default, Serialize)]
 struct UsedBy {
-    agents: Vec<String>,
-    projects: Vec<String>,
+    agents: BTreeSet<String>,
+    projects: BTreeSet<String>,
+    computer: BTreeSet<String>,
 }
 
 impl RegistryStore {
-    pub fn catalog_installed(&self) -> Result<CatalogInstalled, RegistryError> {
-        self.read(read_installed)
+    pub fn catalog_installed(
+        &self,
+        membership: Membership<'_>,
+    ) -> Result<CatalogInstalled, RegistryError> {
+        self.read(|conn| read_installed(conn, membership))
     }
 }
 
-fn read_installed(conn: &Connection) -> rusqlite::Result<CatalogInstalled> {
-    // Project packs can only be recorded from project-role memory profiles.
-    // A generation supplies publisher evidence, never evidence of installation.
-    let mut statement = conn.prepare(&format!(
-        "WITH recorded(name, version, kind, manifest_sha256, archive_sha256,
-                       publisher_fingerprint, agent_id, project_id) AS (
-            SELECT p.name, p.version, p.kind, p.manifest_sha256, p.archive_sha256,
-                   p.publisher_fingerprint, p.agent_id, NULL
-              FROM catalog_pin p JOIN agent a ON a.agent_id = p.agent_id
-             WHERE a.terminal_reason IS NULL
-            UNION ALL
-            SELECT name, version, 'memory-profile', manifest_sha256, archive_sha256,
-                   publisher_fingerprint, NULL, project_id
-              FROM project_pack
-          ), {CERTIFIED}
-         SELECT r.name, r.version, r.kind, r.agent_id, r.project_id, c.name IS NOT NULL
-           FROM recorded r LEFT JOIN (SELECT DISTINCT * FROM certified) c
-          USING (name, version, kind, manifest_sha256, archive_sha256, publisher_fingerprint)
-          ORDER BY r.name, r.version, r.kind, r.agent_id, r.project_id",
-    ))?;
+fn read_installed(
+    conn: &Connection,
+    membership: Membership<'_>,
+) -> rusqlite::Result<CatalogInstalled> {
+    let members = membership.at(conn)?;
+    let mut uses = BTreeMap::<String, UsedBy>::new();
+    let mut statement =
+        conn.prepare("SELECT package,user_kind,user_id FROM catalog_use WHERE user_kind<>'kind'")?;
     let mut rows = statement.query([])?;
-    let mut packages: Vec<InstalledPackage> = Vec::new();
     while let Some(row) = rows.next()? {
-        let name: String = row.get(0)?;
-        let version: String = row.get(1)?;
-        let kind: String = row.get(2)?;
-        let agent: Option<String> = row.get(3)?;
-        let project: Option<String> = row.get(4)?;
-        let certified: bool = row.get(5)?;
-        let package = match packages.last_mut() {
-            Some(package)
-                if package.name == name && package.version == version && package.kind == kind =>
-            {
-                package
+        let package = uses.entry(row.get(0)?).or_default();
+        let id: String = row.get(2)?;
+        match row.get_ref(1)?.as_str()? {
+            "agent" => {
+                package.agents.insert(id);
             }
-            _ => {
-                let publisher = Publisher::new(&name, certified);
-                packages.push(InstalledPackage {
-                    name,
-                    version,
-                    kind,
-                    publisher,
-                    used_by: UsedBy::default(),
-                });
-                packages.last_mut().expect("package just appended")
+            "project" => {
+                package.projects.insert(id);
             }
-        };
-        // Separate records can disagree on the exact contents or publisher of
-        // one version. A badge must not vouch for a record with no evidence.
-        if !certified {
-            package.publisher.first_party = None;
-        }
-        if let Some(agent) = agent {
-            package.used_by.agents.push(agent);
-        }
-        if let Some(project) = project {
-            package.used_by.projects.push(project);
+            "computer" if members.contains(&id) => {
+                package.computer.insert(id);
+            }
+            _ => (),
         }
     }
+    let packages = crate::catalog_install_target::read(conn)?
+        .closure
+        .iter()
+        .map(|pin| {
+            let id = PackIdentity::from_pin(pin);
+            let kind = crate::catalog_install_target::root_kind_name(pin.kind);
+            Ok(InstalledPackage {
+                publisher: publisher(conn, &id, kind)?,
+                used_by: uses.remove(&id.name).unwrap_or_default(),
+                name: id.name,
+                version: id.version,
+                kind: kind.into(),
+            })
+        })
+        .collect::<rusqlite::Result<_>>()?;
     Ok(CatalogInstalled { packages })
 }

@@ -340,21 +340,6 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
         json!({"field":"name","value":"Mira","request_key":"hub-profile"}),
     );
     let placement = body("placement.backfill", json!({"requestKey":"hub-placement"}));
-    let pins = entorhinal_core::catalog_agent::PinWriteRequest {
-        agent_id: agent(1),
-        request_key: Some("hub-pin".into()),
-        pins: vec![entorhinal_core::catalog_agent::CatalogPin {
-            name: "@acme/a".into(),
-            version: "1.0.0".into(),
-            kind: entorhinal_catalog::Kind::Skill,
-            role: None,
-            manifest_sha256: "11".repeat(32),
-            archive_sha256: "22".repeat(32),
-            publisher_fingerprint: "33".repeat(32),
-            root: true,
-            range: Some("^1".into()),
-        }],
-    };
     assert!(
         matches!(a.handle_active_request(&req, ROUTE).await, HandlerOutcome::Error { code, .. } if code == "hub_not_ready")
     );
@@ -363,13 +348,6 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
             matches!(a.handle_active_request(wire, route).await, HandlerOutcome::Error { code, .. } if code == "hub_not_ready")
         );
     }
-    assert_eq!(
-        a.catalog_pins_write_wait(pins.clone(), CORE, Instant::now())
-            .await
-            .unwrap_err()
-            .code,
-        "hub_not_ready"
-    );
     assert_eq!(log.log_head(deadline()).await.unwrap(), 2);
     activate(&a, log.clone(), rig.a.leaf.clone());
     activate(&b, follower.clone(), rig.b.leaf.clone());
@@ -417,9 +395,6 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
             String::from_utf8_lossy(wire)
         );
     }
-    a.catalog_pins_write_wait(pins.clone(), CORE, Instant::now())
-        .await
-        .unwrap();
     let head = log.log_head(deadline()).await.unwrap();
     crate::hub_identity_log::wait_for_applied(&follower, head, deadline())
         .await
@@ -432,34 +407,18 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
         .agents
         .iter()
         .any(|row| row.agent_id == agent(1) && row.name == "Ada"));
-    assert_eq!(
-        follower.sql.test_store().catalog_pins(&agent(1)).unwrap(),
-        pins.pins
-    );
-    // Stop the follower at the previous pin digest while the source clears it.
-    // Catch-up must wait for the restarted hub cursor to apply the clear.
+    // The restarted follower must not answer catch-up from its earlier checkpoint.
     let tail = b.hub_tail_task.lock().unwrap().take().unwrap();
     tail.abort();
     assert!(tail.await.unwrap_err().is_cancelled());
-    let empty = entorhinal_core::catalog_agent::pin_digest(&[]).unwrap();
-    a.catalog_pins_write_wait(
-        entorhinal_core::catalog_agent::PinWriteRequest {
-            request_key: Some("hub-clear-pins".into()),
-            pins: vec![],
-            ..pins
-        },
-        CORE,
-        Instant::now(),
-    )
-    .await
-    .unwrap();
-    assert_ne!(
-        follower
-            .sql
-            .test_store()
-            .catalog_pin_digest(&agent(1))
-            .unwrap(),
-        empty
+    let revised_profile = body(
+        "user.set",
+        json!({"field":"name","value":"Mira again","request_key":"hub-profile-after-restart"}),
+    );
+    result(a.handle_active_request(&revised_profile, CORE).await);
+    assert_eq!(
+        result(b.handle_request(&body("user.get", json!({})), CORE))["user"]["name"],
+        "Mira"
     );
     let (entered, started) = oneshot::channel();
     let (release, held) = oneshot::channel();
@@ -474,16 +433,8 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
     release.send(()).unwrap();
     within(catch_up).await.unwrap().unwrap();
     assert_eq!(
-        follower
-            .sql
-            .test_store()
-            .catalog_pin_digest(&agent(1))
-            .unwrap(),
-        empty
-    );
-    assert_eq!(
         result(b.handle_request(&body("user.get", json!({})), CORE))["user"]["name"],
-        "Mira"
+        "Mira again"
     );
     assert!(follower
         .sql

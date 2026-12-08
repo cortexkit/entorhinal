@@ -344,8 +344,14 @@ pub(crate) fn apply_hub_local(
                 result.insert("unboundRoots".into(), json!(replaced));
             }
         }
-        if let Some(generation) = &continuation.catalog_generation {
-            generation.apply(tx, continuation.now)?;
+        if continuation.catalog_generation.is_some() {
+            // An old process can have sent its pin entry before the upgrade.
+            // The log position still lands, but must not recreate local pins or grants.
+            return Err(RegistryError::Domain {
+                code: "operation_retired".into(),
+                message: "per-agent catalog installs are retired".into(),
+                detail: Some(json!({"replacement":"catalog.install_target_set"})),
+            });
         }
         if let Some(approval) = &continuation.install_approval {
             let digest = reply["result"]["pin_digest"].as_str().ok_or_else(|| {

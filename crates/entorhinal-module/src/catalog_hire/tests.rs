@@ -130,7 +130,7 @@ async fn catalog_hire_refused_install_creates_no_alfonso() {
         "refusal must not journal any create"
     );
     assert_eq!(error_code(outcome), "pick_invalid");
-    assert!(f.store().catalog_pins(AGENT).unwrap().is_empty());
+    assert_agent_pin_tables_dropped(&f.store());
 }
 
 #[tokio::test]
@@ -146,7 +146,7 @@ async fn catalog_hire_resumes_after_agent_write_failure() {
     );
     let store = f.store();
     assert!(store.agent_row(AGENT).unwrap().is_none());
-    assert!(store.catalog_pins(AGENT).unwrap().is_empty());
+    assert_agent_pin_tables_dropped(&store);
     let selection = store.catalog_install_selection().unwrap();
     assert_eq!(selection.pins[0].name, PERSONA);
     assert_eq!(selection.pins[0].installed_by, InstalledBy::AgentRequest);
@@ -258,11 +258,7 @@ async fn catalog_install_tool_no_question_places_certified_persona_without_card(
     let selection = f.store().catalog_install_selection().unwrap();
     assert_eq!(selection.pins[0].installed_by, InstalledBy::AgentRequest);
     assert!(selection.pins[0].card_id.is_none());
-    assert!(f
-        .store()
-        .catalog_pins(&f.tools.agents[0])
-        .unwrap()
-        .is_empty());
+    assert_agent_pin_tables_dropped(&f.store());
     published_file(
         "catalog-hire-v1",
         "catalog-install-no-question.json",
@@ -405,7 +401,7 @@ async fn catalog_hire_app_approval_records_require_confirmation_for_picks() {
     assert_eq!(confirm.calls.lock().unwrap().len(), 1);
     assert_eq!(f.store().generation().unwrap(), before);
     assert!(f.store().agent_row(AGENT).unwrap().is_none());
-    assert!(f.store().catalog_pins(AGENT).unwrap().is_empty());
+    assert_agent_pin_tables_dropped(&f.store());
     assert!(f
         .store()
         .catalog_hire_install_request(

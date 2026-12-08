@@ -358,7 +358,8 @@ fn catalog_consumer_check_validates_connection_needs() {
         }
     }
 }
-pub async fn prefetch(
+#[cfg(test)]
+pub(super) async fn prefetch(
     daemon: &dyn ConsumerDiscovery,
     generation: &str,
     agent_id: Option<&str>,

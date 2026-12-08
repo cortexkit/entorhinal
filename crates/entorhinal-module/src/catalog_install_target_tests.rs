@@ -2,7 +2,7 @@ use super::*;
 use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
 use crate::catalog_install_target::{GENERATION, SET};
 use entorhinal_catalog::Kind;
-use entorhinal_core::catalog_agent::PreparedPackage;
+use entorhinal_core::catalog_agent::{PreparedPackage, PreparedPlan};
 use entorhinal_core::catalog_install_target::{
     InstallGenerationGraph, InstallPin, InstallPinRequest, InstallSelection, InstalledBy,
 };
@@ -105,6 +105,42 @@ pub(crate) fn replace(store: &RegistryStore, selection: InstallSelection, reques
             100,
         )
         .unwrap();
+}
+
+pub(crate) fn replace_pins(
+    store: &RegistryStore,
+    mut closure: Vec<entorhinal_core::catalog_agent::CatalogPin>,
+    key: &str,
+) {
+    closure.sort_by(|a, b| a.name.cmp(&b.name));
+    let pins = closure
+        .iter_mut()
+        .filter(|pin| pin.root)
+        .map(|pin| {
+            pin.range = Some(format!("={}", pin.version));
+            InstallPin {
+                name: pin.name.clone(),
+                version: pin.version.clone(),
+                kind: pin.kind,
+                role: pin.role,
+                manifest_sha256: pin.manifest_sha256.clone(),
+                archive_sha256: pin.archive_sha256.clone(),
+                publisher_fingerprint: pin.publisher_fingerprint.clone(),
+                installed_by: InstalledBy::Person,
+                card_id: None,
+                set_at_ms: 100,
+            }
+        })
+        .collect();
+    replace(
+        store,
+        InstallSelection {
+            pins,
+            closure,
+            ..Default::default()
+        },
+        key,
+    );
 }
 
 const PLUGIN: &str = "@example/plugin-test";

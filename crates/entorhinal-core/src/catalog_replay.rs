@@ -5,7 +5,8 @@ type Replay = fn(&Transaction<'_>, Value) -> rusqlite::Result<()>;
 
 pub(crate) fn for_op(op: &str) -> Option<Replay> {
     Some(match op {
-        "catalog.pin" => crate::catalog_agent::replay_pin,
+        "catalog.pin" => |_, _| Ok(()),
+        crate::catalog_cutover::OP => crate::catalog_cutover::replay,
         crate::catalog_install_target::SET_OP => crate::catalog_install_target::replay,
         crate::catalog_use::ENTRY_OP => crate::catalog_use::apply_entry,
         crate::catalog_remove::OP => crate::catalog_remove::replay,

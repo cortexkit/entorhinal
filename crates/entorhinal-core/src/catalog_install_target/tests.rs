@@ -11,7 +11,7 @@ use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 #[path = "stamp_tests.rs"]
 mod stamp_tests;
 
-fn pin(name: &str) -> InstallPin {
+pub(crate) fn pin(name: &str) -> InstallPin {
     InstallPin {
         name: name.into(),
         version: "1.0.0".into(),
@@ -26,7 +26,7 @@ fn pin(name: &str) -> InstallPin {
     }
 }
 
-fn selection(pins: Vec<InstallPin>) -> InstallSelection {
+pub(crate) fn selection(pins: Vec<InstallPin>) -> InstallSelection {
     InstallSelection {
         closure: pins.iter().map(InstallPin::exact_pin).collect(),
         pins,
@@ -48,7 +48,7 @@ fn request(store: &RegistryStore, selection: InstallSelection, key: &str) -> Ins
     }
 }
 
-fn replace(store: &RegistryStore, selection: InstallSelection, key: &str) {
+pub(crate) fn replace(store: &RegistryStore, selection: InstallSelection, key: &str) {
     store
         .with_principal("test")
         .catalog_set_install_pins(request(store, selection, key), 100)
@@ -152,7 +152,7 @@ fn catalog_install_target_status_protects_active_and_locked_packages_without_age
         let canonical = json!({"name":skill.name,"version":skill.version,"state":"revoked","published_at":published,"compromise_from":"2026-03-01T00:00:00Z","reason":"test"});
         store.catalog_transaction(|tx| {
             tx.execute("INSERT OR REPLACE INTO catalog_status VALUES(?1,?2,NULL,1,'2026-04-01T00:00:00Z',?3,0,?4,'test')", params![skill.name, skill.version, published, canonical.to_string()]).map_err(store_error)?;
-            crate::catalog_agent::apply_status_effects(tx).map_err(store_error)
+            apply_status_effects(tx).map_err(store_error)
         }).unwrap();
     };
     let revision = store.catalog_install_revision().unwrap();

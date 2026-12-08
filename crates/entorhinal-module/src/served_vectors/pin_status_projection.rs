@@ -1,6 +1,6 @@
 use super::*;
 use entorhinal_catalog::{record::MemoryRole, Kind};
-use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
+use entorhinal_core::catalog_agent::CatalogPin;
 
 async fn capture(fixture: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
     let (record, reply) = fixture
@@ -31,17 +31,7 @@ pub(super) async fn roundtrip() {
         root: true,
         range: Some("^1.0.0".into()),
     };
-    store
-        .with_principal("reserved:prefrontal")
-        .catalog_set_pins(
-            PinWriteRequest {
-                agent_id: ASSISTANT.into(),
-                pins: vec![memory.clone()],
-                request_key: Some("pin-projection".into()),
-            },
-            700,
-        )
-        .unwrap();
+    journal_legacy_pins(&store, ASSISTANT, std::slice::from_ref(&memory));
 
     let conn = Connection::open(fixture.dir.join("store.db")).unwrap();
     let mut records = Vec::new();

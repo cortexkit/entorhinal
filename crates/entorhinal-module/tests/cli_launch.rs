@@ -114,8 +114,9 @@ fn cli_help_walks_every_verb_and_subverb_without_a_daemon() {
                     );
                     assert!(stdout.contains("\n\n"), "{face} {args:?}: no description");
                     if face == "packages" && name == "remove" && path.len() == 1 {
-                        assert!(first_line.contains("<agent> <@scope/name>"));
+                        assert!(!first_line.contains("<agent>"));
                         assert!(first_line.contains("--computer <name>"));
+                        assert!(first_line.contains("--all <name>"));
                     }
                     assert!(
                         stdout.contains("--subc"),
@@ -153,6 +154,11 @@ fn cli_unknown_verbs_and_flags_point_to_face_help() {
         ("agents", &["show", "ag_1", "--to", "machine"]),
         ("roles", &["typo"]),
         ("packages", &["registry", "typo"]),
+        ("packages", &["remove", "agent_1", "@example/package"]),
+        (
+            "packages",
+            &["publisher", "trust", "fingerprint", "--agent", "agent_1"],
+        ),
     ] {
         let output = child(&scratch, face).args(args).output().unwrap();
         assert_eq!(

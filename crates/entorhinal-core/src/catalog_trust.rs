@@ -185,7 +185,7 @@ fn write_statuses(
         }
     }
     if !statuses.is_empty() {
-        crate::catalog_agent::apply_status_effects(tx)?;
+        crate::catalog_install_target::apply_status_effects(tx)?;
     }
     Ok(())
 }

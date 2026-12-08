@@ -1,4 +1,5 @@
 use super::*;
+use crate::catalog_agent::tests::install_target::replace_pins;
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::tests::vectors;
 use crate::fake_registry::{FakeRegistry, Reply};
@@ -12,47 +13,26 @@ struct Fixture {
     slot: Arc<Mutex<Option<RegistryStore>>>,
     fake: FakeRegistry,
     health: Arc<HealthGauges>,
-    agent: String,
 }
 impl Fixture {
     async fn new() -> Self {
         let (root, descriptor) = crate::tests::scratch_descriptor("catalog-poll");
         let store = RegistryStore::open(&descriptor).unwrap();
-        store
-            .apply_entry("agent.cutover", "{}", "module", None, |_| Ok(()))
-            .unwrap();
-        let reply: Value = serde_json::from_slice(
-            &store
-                .agent_mutation(
-                    "agent.create",
-                    json!({"role":"assistant","name":"Poll","tag":"catalog","request_key":"poll"}),
-                    1,
-                )
-                .unwrap(),
-        )
-        .unwrap();
-        let agent = reply["result"]["agent"]["agent_id"].as_str().unwrap();
-        store
-            .with_principal("test")
-            .catalog_set_pins(
-                entorhinal_core::catalog_agent::PinWriteRequest {
-                    agent_id: agent.into(),
-                    pins: vec![entorhinal_core::catalog_agent::CatalogPin {
-                        name: "@example/hello-skill".into(),
-                        version: "1.0.0".into(),
-                        kind: entorhinal_catalog::Kind::Skill,
-                        role: None,
-                        manifest_sha256: "11".repeat(32),
-                        archive_sha256: "22".repeat(32),
-                        publisher_fingerprint: "33".repeat(32),
-                        root: true,
-                        range: Some("^1".into()),
-                    }],
-                    request_key: None,
-                },
-                2,
-            )
-            .unwrap();
+        replace_pins(
+            &store,
+            vec![entorhinal_core::catalog_agent::CatalogPin {
+                name: "@example/hello-skill".into(),
+                version: "1.0.0".into(),
+                kind: entorhinal_catalog::Kind::Skill,
+                role: None,
+                manifest_sha256: "11".repeat(32),
+                archive_sha256: "22".repeat(32),
+                publisher_fingerprint: "33".repeat(32),
+                root: true,
+                range: Some("^1".into()),
+            }],
+            "poll-skill",
+        );
         store
             .catalog_registry_add(
                 "https://registry.example.invalid",
@@ -74,7 +54,6 @@ impl Fixture {
             slot: Arc::new(Mutex::new(Some(store))),
             fake,
             health: Arc::default(),
-            agent: agent.into(),
         };
         f.feed();
         f
@@ -208,17 +187,7 @@ async fn catalog_poll_deadline_marks_stale_and_notifies_while_http_is_pending() 
         .publish(manifest)
         .unwrap();
     let pin: entorhinal_core::catalog_agent::CatalogPin = serde_json::from_value(json!({"name":"@example/hello-flow","version":"1.0.0","kind":"flow","manifest_sha256":package["manifest_sha256"],"archive_sha256":package["archive_sha256"],"publisher_fingerprint":records["keys"]["trusted"]["fingerprint"],"root":true,"range":"^1"})).unwrap();
-    store
-        .with_principal("test")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: f.agent.clone(),
-                pins: vec![pin.clone()],
-                request_key: None,
-            },
-            600_000,
-        )
-        .unwrap();
+    replace_pins(&store, vec![pin.clone()], "poll-flow");
     store
         .catalog_sync_fast_lane(std::slice::from_ref(&pin), 600_000)
         .unwrap();
@@ -344,17 +313,7 @@ async fn catalog_poll_deadline_marks_stale_and_notifies_while_http_is_pending() 
         store.catalog_next_freshness_deadline().unwrap(),
         Some(2_400_000)
     );
-    store
-        .with_principal("test")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: f.agent.clone(),
-                pins: vec![],
-                request_key: None,
-            },
-            1_500_000,
-        )
-        .unwrap();
+    replace_pins(&store, vec![], "poll-remove-flow");
     assert_eq!(
         next_notice(watch.as_mut(), &mut receiver).await["kind"],
         "changes"
@@ -383,30 +342,24 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
         .unwrap();
     let agent = store.catalog_live_flow_pins().unwrap();
     assert!(agent.is_empty());
-    store
-        .with_principal("test")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: f.agent.clone(),
-                pins: vec![entorhinal_core::catalog_agent::CatalogPin {
-                    name: "@example/hello-flow".into(),
-                    version: "1.0.0".into(),
-                    kind: entorhinal_catalog::Kind::Flow,
-                    role: None,
-                    manifest_sha256: entorhinal_catalog::sha256_hex(bytes),
-                    archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
-                    publisher_fingerprint: record["keys"]["trusted"]["fingerprint"]
-                        .as_str()
-                        .unwrap()
-                        .into(),
-                    root: true,
-                    range: Some("^1".into()),
-                }],
-                request_key: None,
-            },
-            100,
-        )
-        .unwrap();
+    replace_pins(
+        &store,
+        vec![entorhinal_core::catalog_agent::CatalogPin {
+            name: "@example/hello-flow".into(),
+            version: "1.0.0".into(),
+            kind: entorhinal_catalog::Kind::Flow,
+            role: None,
+            manifest_sha256: entorhinal_catalog::sha256_hex(bytes),
+            archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
+            publisher_fingerprint: record["keys"]["trusted"]["fingerprint"]
+                .as_str()
+                .unwrap()
+                .into(),
+            root: true,
+            range: Some("^1".into()),
+        }],
+        "poll-flow",
+    );
     let mut completions = f.health.catalog.completions();
     let worker = f.worker();
     let sql = worker.sql.clone();
@@ -442,17 +395,7 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
         .unwrap()
         .publish(no_caps.to_string().as_bytes())
         .unwrap();
-    store
-        .with_principal("test")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: f.agent.clone(),
-                pins: vec![pin],
-                request_key: None,
-            },
-            101,
-        )
-        .unwrap();
+    replace_pins(&store, vec![pin], "poll-no-capabilities");
     assert!(
         f.worker().fast_scopes().await.unwrap().is_empty(),
         "a flow with no required capabilities stays on the hourly lane"

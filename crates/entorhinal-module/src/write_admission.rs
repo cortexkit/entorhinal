@@ -1,6 +1,6 @@
 use crate::{
-    archive_ops, catalog_agent, catalog_use, claims, hub_residence, member, move_admission,
-    move_ops, permissions, role_leases, roles, sessions,
+    archive_ops, catalog_agent, catalog_install_target, catalog_use, claims, hub_residence, member,
+    move_admission, move_ops, permissions, role_leases, roles, sessions,
 };
 
 /// Writes that have their own route admission instead of the usual operator
@@ -8,6 +8,7 @@ use crate::{
 /// resolved provider, and use reports check the package owner's module id.
 pub(super) const SELF_ADMITTED_METHODS: &[&str] = &[
     catalog_agent::ACK_ACTIVATION,
+    catalog_install_target::SET,
     sessions::REGISTER_SESSION,
     sessions::END_SESSION,
     sessions::SET_SESSION_NETWORK,

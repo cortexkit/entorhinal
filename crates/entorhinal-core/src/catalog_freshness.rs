@@ -13,8 +13,7 @@ pub const STALE_AFTER_MS: i64 = 900_000;
 
 // Poll both the requested selection and the one whose bytes are still in use.
 pub(crate) const PROTECTED: &str = "WITH protected(name,version,kind,manifest_sha256) AS (
- SELECT p.name,p.version,p.kind,p.manifest_sha256 FROM catalog_pin p JOIN agent a USING(agent_id) WHERE a.terminal_reason IS NULL
- UNION SELECT name,pin->>'version',pin->>'kind',pin->>'manifest_sha256' FROM catalog_install_lock
+ SELECT name,pin->>'version',pin->>'kind',pin->>'manifest_sha256' FROM catalog_install_lock
  UNION SELECT p.value->>'name',p.value->>'version',p.value->>'kind',p.value->>'manifest_sha256'
  FROM catalog_generation g,json_each(g.closure) p WHERE g.target='install' AND g.state IN ('active','degraded')
 )";
@@ -140,16 +139,10 @@ impl RegistryStore {
 
     pub fn catalog_live_flow_pins(&self) -> Result<Vec<CatalogPin>, RegistryError> {
         self.read(|conn| {
-            let agents = conn.prepare("SELECT DISTINCT p.agent_id FROM catalog_pin p JOIN agent a USING(agent_id) WHERE a.terminal_reason IS NULL AND p.kind='flow'")?.query_map([], |r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let mut pins = std::collections::BTreeMap::new();
-            for agent in agents {
-                for pin in crate::catalog_agent::read_pins(conn,&agent)? {
-                    if pin.kind == entorhinal_catalog::Kind::Flow { pins.insert((pin.name.clone(),pin.version.clone()),pin); }
-                }
-            }
             for pin in crate::catalog_install_target::protected_pins(conn)? {
                 if pin.kind == entorhinal_catalog::Kind::Flow {
-                    pins.insert((pin.name.clone(),pin.version.clone()),pin);
+                    pins.insert((pin.name.clone(), pin.version.clone()), pin);
                 }
             }
             Ok(pins.into_values().collect())
@@ -161,31 +154,24 @@ impl RegistryStore {
 mod tests {
     use super::*;
     use crate::{
-        catalog_agent::{
-            tests::{agent, pin},
-            PinWriteRequest,
-        },
+        catalog_install_target::tests::{pin, replace, selection},
         mutations::tests::Fixture,
     };
 
     #[test]
     fn catalog_freshness_entry_confirmation_boundary_and_exit() {
         let f = Fixture::new("catalog-freshness");
-        let id = agent(&f.store);
-        let mut flow = pin("@example/flow", "1.0.0", true);
+        let mut flow = pin("@example/flow");
         flow.kind = entorhinal_catalog::Kind::Flow;
-        let skill = pin("@example/skill", "1.0.0", true);
-        f.store
-            .with_principal("test")
-            .catalog_set_pins(
-                PinWriteRequest {
-                    agent_id: id,
-                    pins: vec![flow.clone(), skill.clone()],
-                    request_key: None,
-                },
-                100,
-            )
-            .unwrap();
+        let mut skill = pin("@example/skill");
+        skill.kind = entorhinal_catalog::Kind::Skill;
+        replace(
+            &f.store,
+            selection(vec![flow.clone(), skill.clone()]),
+            "flow-lock",
+        );
+        let flow = flow.exact_pin();
+        let skill = skill.exact_pin();
         f.store
             .catalog_sync_fast_lane(&[flow.clone(), skill.clone()], 100)
             .unwrap();
@@ -235,7 +221,7 @@ mod tests {
             None
         );
         f.store
-            .catalog_sync_fast_lane(&[flow.clone()], 3_000_000)
+            .catalog_sync_fast_lane(std::slice::from_ref(&flow), 3_000_000)
             .unwrap();
         f.store.catalog_advance_freshness(3_900_000).unwrap();
         assert_eq!(

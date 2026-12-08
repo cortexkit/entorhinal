@@ -59,13 +59,22 @@ fn seed_content_is_idempotent_and_creates_no_pins_or_authority() {
     store
         .apply_entry("agent.cutover", "{}", "module", None, |_| Ok(()))
         .unwrap();
-    let agent: Value = serde_json::from_slice(&store.agent_mutation("agent.create", json!({"role":"assistant","name":"Ada","tag":"seed","request_key":"seed-test-agent"}), 1).unwrap()).unwrap();
-    let agent = agent["result"]["agent"]["agent_id"].as_str().unwrap();
+    store
+        .agent_mutation(
+            "agent.create",
+            json!({"role":"assistant","name":"Ada","tag":"seed","request_key":"seed-test-agent"}),
+            1,
+        )
+        .unwrap();
     let generation = store.generation().unwrap();
     let seeder = test_seeder();
     let first = seeder.seed(&store, &path).unwrap();
     assert!(
-        store.catalog_pins(agent).unwrap().is_empty(),
+        store
+            .catalog_install_selection()
+            .unwrap()
+            .closure
+            .is_empty(),
         "seeding must not create a pin"
     );
     let statuses = store.catalog_statuses("").unwrap();
@@ -76,11 +85,15 @@ fn seed_content_is_idempotent_and_creates_no_pins_or_authority() {
         serde_json::to_value(statuses).unwrap()
     );
     assert!(
-        store.catalog_pins(agent).unwrap().is_empty(),
+        store
+            .catalog_install_selection()
+            .unwrap()
+            .closure
+            .is_empty(),
         "seeding must not create a pin"
     );
     assert!(store.catalog_pinned_scopes().unwrap().is_empty());
-    assert!(store.catalog_agent_generations(agent).unwrap().is_empty());
+    assert!(store.catalog_install_generations().unwrap().is_empty());
     assert!(store.publisher_grants().unwrap().is_empty());
     assert!(store.catalog_registries().unwrap().is_empty());
     assert_eq!(

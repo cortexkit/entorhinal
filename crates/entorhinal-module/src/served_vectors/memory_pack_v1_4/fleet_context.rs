@@ -227,7 +227,7 @@ async fn fleet_context_and_name_only_pack_wire() {
     assert_eq!(set["result"]["pack"], pack);
     assert_eq!(
         db.query_row(
-            "SELECT name,version FROM project_pack WHERE project_id=?1",
+            "SELECT name,legacy_version FROM project_pack WHERE project_id=?1",
             [XURL],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
         )
@@ -281,7 +281,7 @@ async fn fleet_context_and_name_only_pack_wire() {
         pack_id.publisher_fingerprint,
         XURL
     ];
-    db.execute("UPDATE project_pack SET version=?1,manifest_sha256=?2,archive_sha256=?3,publisher_fingerprint=?4 WHERE project_id=?5",params).unwrap();
+    db.execute("UPDATE project_pack SET legacy_version=?1,legacy_manifest_sha256=?2,legacy_archive_sha256=?3,legacy_publisher_fingerprint=?4 WHERE project_id=?5",params).unwrap();
     let legacy = capture_pack_context(&f, &mut context, "xurl-legacy", &root).await;
     for (active, legacy) in [(2, 4), (3, 5)] {
         assert_eq!(
@@ -290,7 +290,7 @@ async fn fleet_context_and_name_only_pack_wire() {
         );
     }
     assert_eq!(active, legacy);
-    db.execute("UPDATE project_pack SET version=NULL,manifest_sha256=NULL,archive_sha256=NULL,publisher_fingerprint=NULL WHERE project_id=?1",[XURL]).unwrap();
+    db.execute("UPDATE project_pack SET legacy_version=NULL,legacy_manifest_sha256=NULL,legacy_archive_sha256=NULL,legacy_publisher_fingerprint=NULL WHERE project_id=?1",[XURL]).unwrap();
 
     let mut new = project_pin.clone();
     new.version = "1.3.0".into();

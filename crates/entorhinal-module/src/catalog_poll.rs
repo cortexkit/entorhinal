@@ -60,6 +60,7 @@ pub(crate) struct Gauges {
     failures: AtomicU64,
     scopes: AtomicU64,
     pub(crate) kind_defaults_pending: AtomicU64,
+    pub(crate) legacy_packs: AtomicU64,
     #[cfg(test)]
     pub(crate) pack_scans: AtomicU64,
     #[cfg(test)]
@@ -91,6 +92,7 @@ impl Gauges {
             "catalogConsecutiveFailures": self.failures.load(Ordering::Relaxed),
             "catalogScopesPolled": self.scopes.load(Ordering::Relaxed),
             "catalogKindDefaultsPending": self.kind_defaults_pending.load(Ordering::Relaxed),
+            "catalogLegacyPacks": self.legacy_packs.load(Ordering::Relaxed),
         })
     }
     fn finish(&self, result: Result<(), &'static str>, now: i64) -> u64 {

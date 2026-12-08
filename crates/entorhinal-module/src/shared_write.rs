@@ -1754,7 +1754,6 @@ enum Write {
     PlacementBackfill(entorhinal_core::placement::BackfillRequest),
     ManifestAvatar(Arc<agent_ops::AvatarBatchApproval>, usize),
     Retire(Arc<agent_ops::RetirementBatchApproval>, usize),
-    CatalogInstall(String, Box<entorhinal_core::agent::consent::ConsentCommit>),
     Consent(
         entorhinal_core::agent::consent::ConsentWrite,
         Box<entorhinal_core::agent::consent::ConsentCommit>,
@@ -1776,9 +1775,7 @@ enum Write {
     MoveRoot(entorhinal_core::MoveRootToNewProjectRequest),
     Agent(String, Value),
     Member(entorhinal_core::shared_entry::MemberName),
-    Pins(entorhinal_core::catalog_agent::PinWriteRequest),
     InstallTarget(Box<InstallTargetWrite>),
-    CatalogRemove(Box<entorhinal_core::catalog_agent::CatalogRemoveRequest>),
     User(entorhinal_core::user_profile::UserSetRequest),
 }
 
@@ -1795,12 +1792,6 @@ impl Write {
                     proposal: None,
                     membership: None,
                 }))
-            }
-            super::catalog_agent::REMOVE => {
-                let req: entorhinal_core::catalog_agent::CatalogRemoveRequest =
-                    serde_json::from_value(params).map_err(invalid_params)?;
-                req.validate()?;
-                Self::CatalogRemove(Box::new(req))
             }
             "project.set_domain" => {
                 Self::Domain(serde_json::from_value(params).map_err(invalid_params)?)
@@ -1892,7 +1883,7 @@ impl Write {
             Self::Retire(approval, index) => {
                 return Ok(approval.plan.probe_entry(store, *index)?)
             }
-            Self::Consent(_, commit) | Self::CatalogInstall(_, commit) => {
+            Self::Consent(_, commit) => {
                 let row = store.consent_request(&commit.request.identity)?;
                 if let Some(row) = row {
                     if row.args_digest != commit.request.args_digest {
@@ -1921,8 +1912,6 @@ impl Write {
             Self::RefreshKey(_) => None,
             Self::MoveRoot(_) => None,
             Self::Member(_) => None,
-            Self::Pins(r) => r.request_key.as_deref(),
-            Self::CatalogRemove(_) => return Ok(None),
             Self::InstallTarget(write) => Some(write.change.request_key.as_str()),
             Self::Agent(op, params) => {
                 return store
@@ -1951,12 +1940,6 @@ impl Write {
             Self::User(req) => writer.user_set(req, now, approval),
             Self::ManifestAvatar(approval, index) => return approval.apply(store, index, now),
             Self::Retire(approval, index) => return approval.apply(store, index, now),
-            Self::CatalogInstall(id, commit) => {
-                return writer
-                    .with_consent_commit(*commit)
-                    .catalog_install(&id, now)
-                    .map_err(storage_error)
-            }
             Self::Consent(plan, commit) => {
                 return writer
                     .with_consent_commit(*commit)
@@ -1993,8 +1976,6 @@ impl Write {
                 })?;
                 r.commit(&writer, &plan, now)
             }
-            Self::Pins(r) => writer.catalog_set_pins(r, now),
-            Self::CatalogRemove(req) => writer.catalog_remove(&req, approval, now),
             Self::InstallTarget(write) => {
                 let InstallTargetWrite {
                     change,
@@ -2113,7 +2094,6 @@ fn shared_candidate(op: &str) -> bool {
             | super::project_pack::CLEAR
             | super::project_pack::SET_DEFAULT
             | super::catalog_install_target::SET
-            | super::catalog_agent::REMOVE
             | "placement.backfill"
             | "user.set"
             | "workspace.set_document"
@@ -2253,46 +2233,6 @@ impl ProjectsHandler {
         .await
     }
 
-    pub(super) async fn catalog_install_write_wait(
-        &self,
-        id: String,
-        commit: entorhinal_core::agent::consent::ConsentCommit,
-        deadline: Instant,
-    ) -> Result<Vec<u8>, HandlerError> {
-        self.write_wait_inner(
-            WireRequest {
-                method: "catalog.pin".into(),
-                params: Value::Null,
-            },
-            (0, 0),
-            Instant::now(),
-            Some(Write::CatalogInstall(id, Box::new(commit))),
-            Some(deadline),
-        )
-        .await
-    }
-    // Append approved pin changes to the shared identity log and commit their
-    // projection together. This is not a public RPC: catalog tools must first
-    // check caller identity, ownership and approval before invoking it.
-    #[allow(dead_code)]
-    pub(super) async fn catalog_pins_write_wait(
-        &self,
-        pins: entorhinal_core::catalog_agent::PinWriteRequest,
-        key: RouteKey,
-        received: Instant,
-    ) -> Result<Vec<u8>, HandlerError> {
-        self.write_wait_inner(
-            WireRequest {
-                method: "catalog.pin".into(),
-                params: serde_json::to_value(&pins).map_err(invalid_params)?,
-            },
-            key,
-            received,
-            Some(Write::Pins(pins)),
-            None,
-        )
-        .await
-    }
     pub(super) async fn consent_write_wait(
         &self,
         plan: entorhinal_core::agent::consent::ConsentWrite,
@@ -2337,26 +2277,15 @@ impl ProjectsHandler {
         // Only the served async path can confirm Direct. admit/execute remain
         // unconfirmed, including synchronous tests and non-confirmable methods.
         let admission = self.admission_for(key);
-        if request.method == super::catalog_agent::REMOVE {
-            super::catalog_agent::admit_remove(&admission)?;
-        }
-        if request.method == super::catalog_install_target::SET
-            && (!matches!(admission.principal, Some(Principal::Direct))
-                || admission.flow_id.is_some())
-        {
-            return Err(HandlerError::new(
-                "caller_forbidden",
-                "computer install target changes require a Direct operator",
-            ));
-        }
+        let target = request.method == super::catalog_install_target::SET;
+        let phone = target && super::catalog_install_target::admit_target_write(&admission)?;
         let direct = !agent_write
-            && matches!(admission.principal, Some(Principal::Direct))
+            && (phone || matches!(admission.principal, Some(Principal::Direct)))
             && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
                 || request.method == super::user_profile::SET
                 || request.method == "placement.backfill"
                 || super::project_pack::CONFIRMED.contains(&request.method.as_str())
                 || request.method == super::catalog_install_target::SET
-                || request.method == super::catalog_agent::REMOVE
                 || super::requires_folder_confirmation(&request.method, &request.params));
         if request.method == "placement.backfill" {
             authorize_write(&request.method, admission.principal.as_ref())?;
@@ -2647,6 +2576,10 @@ impl ProjectsHandler {
         let mut approval = None;
         let mut budget_start = received;
         let mut install_review = None;
+        use entorhinal_core::catalog_install_target::{
+            InstallApprovalSource, InstallApprovalWrite,
+        };
+        let mut install_source = InstallApprovalSource::ComputerPrompt;
         let _install_review_lease =
             if let (true, Some(Write::InstallTarget(write))) = (direct, prepared.as_ref()) {
                 write
@@ -2683,6 +2616,11 @@ impl ProjectsHandler {
                         (AgentPrecheck::Cached(body), None)
                     }
                     super::catalog_install_target::Precheck::Prompt(proposal, review) => {
+                        if phone {
+                            install_source = InstallApprovalSource::FedPhone;
+                        } else if proposal.allows_desktop_press(&change) {
+                            install_source = InstallApprovalSource::DesktopSkipped;
+                        }
                         install_review = review;
                         (
                             AgentPrecheck::Ready(proposal.summary.clone()),
@@ -2696,30 +2634,6 @@ impl ProjectsHandler {
                         )
                     }
                 }
-            } else if let Some(Write::CatalogRemove(req)) = prepared.as_ref() {
-                let req = req.clone();
-                let residence = self.residence();
-                let work = move |store: &RegistryStore| {
-                    super::catalog_agent::check_remove_residence(
-                        store,
-                        residence.as_ref(),
-                        &req.agent_id,
-                    )?;
-                    Ok(store.catalog_remove_precheck(&req)?)
-                };
-                let precheck = if let Some(store) = store.take() {
-                    super::catalog_sql::until(
-                        early_deadline,
-                        "preview agent package removal",
-                        move || work(&store),
-                    )
-                    .await?
-                } else {
-                    hub_sql
-                        .run(early_deadline, "preview agent package removal", work)
-                        .await?
-                };
-                (precheck, None)
             } else {
                 let check = prepared.clone();
                 let method = request.method.clone();
@@ -2808,7 +2722,10 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
-                let confirm = if ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
+                let confirm = if matches!(
+                    install_source,
+                    InstallApprovalSource::FedPhone | InstallApprovalSource::DesktopSkipped
+                ) || ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
                     || requires_folder_confirmation(&request.method, &request.params)
                 {
                     self.operator_confirmer.confirm_operation(
@@ -3022,10 +2939,10 @@ impl ProjectsHandler {
             // Keep the hub-only future out of the local write state machine.
             let install = install_digest.map(|(_, packages, _)| {
                 Box::new(match &install_review {
-                    Some((review, _)) => review.local_write(packages),
-                    None => entorhinal_core::catalog_install_target::InstallApprovalWrite {
+                    Some((review, _)) => review.local_write(packages, install_source),
+                    None => InstallApprovalWrite {
                         tool_request: None,
-                        source: entorhinal_core::catalog_install_target::InstallApprovalSource::ComputerPrompt,
+                        source: install_source,
                         packages,
                         review: None,
                     },
@@ -3089,7 +3006,7 @@ impl ProjectsHandler {
         } else {
             None
         };
-        if install_digest.is_some() || matches!(prepared, Some(Write::CatalogRemove(_))) {
+        if install_digest.is_some() {
             let mut confirmation = confirmation.expect("catalog write requires a prompt");
             if *confirmation.cancelled.borrow_and_update() {
                 return Err(agent_ops::OperatorConfirmError::Declined.into());
@@ -3105,15 +3022,21 @@ impl ProjectsHandler {
                     let body = write.run(&store, &principal, now, "", None, approval.as_deref())?;
                     if let Some((digest, packages, _)) = install_digest {
                         if let Some((review, reviewed_at)) = install_review {
-                            review.record(&store, &digest, packages, &body, reviewed_at)?;
+                            let local = review.local_write(packages, install_source);
+                            review.record(&store, &digest, local, &body, reviewed_at)?;
                         } else {
-                            let local = entorhinal_core::catalog_install_target::InstallApprovalWrite {
+                            let local = InstallApprovalWrite {
                                 tool_request: None,
-                                source: entorhinal_core::catalog_install_target::InstallApprovalSource::ComputerPrompt,
+                                source: install_source,
                                 packages,
                                 review: None,
                             };
-                            store.catalog_record_local_install_approval(&local, &digest, &serde_json::from_slice(&body).map_err(invalid_params)?, now)?;
+                            store.catalog_record_local_install_approval(
+                                &local,
+                                &digest,
+                                &serde_json::from_slice(&body).map_err(invalid_params)?,
+                                now,
+                            )?;
                         }
                     }
                     Ok(body)
@@ -3208,25 +3131,10 @@ impl ProjectsHandler {
         }
         let now = saved_time.unwrap_or_else(self.clock);
         let principal = principal.to_owned();
-        let residence = if matches!(&write, Write::CatalogRemove(_)) {
-            self.residence()
-        } else {
-            None
-        };
         let preview = Arc::new(
             move |store: &RegistryStore, _: Option<&Value>, entry_id: &str| {
-                if let Write::CatalogRemove(req) = &write {
-                    super::catalog_agent::check_remove_residence(
-                        store,
-                        residence.as_ref(),
-                        &req.agent_id,
-                    )
-                    .map_err(|error| HandlerError::new("operator_approval_stale", error.message))?;
-                }
                 let consent = match &write {
-                    Write::Consent(_, consent) | Write::CatalogInstall(_, consent) => {
-                        Some(consent.as_ref())
-                    }
+                    Write::Consent(_, consent) => Some(consent.as_ref()),
                     _ => None,
                 };
                 let label = if let Write::Folder(req, _) = &write {
@@ -3311,7 +3219,7 @@ fn hub_request(
         return Ok((Some(key.to_owned()), digest.to_owned()));
     }
     let consent = match write {
-        Write::Consent(_, commit) | Write::CatalogInstall(_, commit) => Some(commit.as_ref()),
+        Write::Consent(_, commit) => Some(commit.as_ref()),
         _ => None,
     };
     let key = if let Some(commit) = consent {

@@ -22,8 +22,6 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "project_workspace",
     "project_alias",
     "project_root_key",
-    "catalog_pin_set",
-    "catalog_pin",
     "user_profile",
     "user_expertise",
     "placement_state",
@@ -47,8 +45,21 @@ pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
         "project_pack" | "catalog_install_pin" | "catalog_install_lock"
     ) || INSTALL_SET_TABLES.contains(&table)
 }
+
+pub(crate) fn retired_snapshot_table(table: &str) -> bool {
+    matches!(table, "catalog_pin" | "catalog_pin_set")
+}
 pub const AGENT_SHARED_TABLES: &[&str] = &["agent", "agent_name_claim"];
 pub const MEMBER_SHARED_TABLES: &[&str] = &["member_name", "member_box"];
+
+fn wire_column<'a>(table: &str, column: &'a str) -> &'a str {
+    // Keep the historical snapshot field names for versioned project packs.
+    if table == "project_pack" {
+        column.strip_prefix("legacy_").unwrap_or(column)
+    } else {
+        column
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -237,15 +248,12 @@ impl SharedState {
                                     )))
                                 }
                             };
-                            Ok((name.clone(), value))
+                            Ok((wire_column(table, name).to_owned(), value))
                         })
                         .collect::<rusqlite::Result<SharedRow>>()
                         .map(|mut row| {
                             if *table == "project" && row.get("domain") == Some(&Value::Null) {
                                 row.remove("domain");
-                            }
-                            if *table == "catalog_pin" && row.get("role") == Some(&Value::Null) {
-                                row.remove("role");
                             }
                             if *table == "catalog_install_lock"
                                 && row.get("incarnation").and_then(Value::as_str)
@@ -431,7 +439,7 @@ pub(crate) fn record_local_entry(
                 op,
                 "member.set_name"
                     | "member.set_box"
-                    | "catalog.pin"
+                    | crate::catalog_cutover::OP
                     | "user.set"
                     | crate::project_pack::SET_OP
                     | crate::project_pack::defaults::ENTRY_OP
@@ -457,7 +465,6 @@ pub(crate) fn record_local_entry(
 fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::Result<()> {
     let optional = match table {
         "project" => Some("domain"),
-        "catalog_pin" => Some("role"),
         "catalog_install_lock" => Some("incarnation"),
         _ => None,
     };
@@ -577,10 +584,11 @@ impl ProjectEntry {
                     }
                 }
             }
-            if self.op == "project.shared"
-                && matches!(table.as_str(), "catalog_pin" | "catalog_pin_set")
-            {
-                return Err(invalid("pin changes require catalog.pin"));
+            if retired_snapshot_table(table) {
+                if self.op == "shared.snapshot" {
+                    continue;
+                }
+                return Err(invalid("per-agent pin tables are retired"));
             }
             if self.op == "project.shared" && table == "project_pack" {
                 return Err(invalid("pack changes require project_pack.set"));
@@ -602,6 +610,10 @@ impl ProjectEntry {
                 return Err(invalid(format!("unknown shared table {table}")));
             }
             let (names, keys) = columns(conn, table)?;
+            let names = names
+                .iter()
+                .map(|name| wire_column(table, name).to_owned())
+                .collect::<Vec<_>>();
             for row in &changes.upsert {
                 validate_row(row, &names, table)?;
                 if table == "project_pack" {
@@ -693,7 +705,6 @@ impl ProjectEntry {
                 &serde_json::to_value(agent).map_err(decode_error)?,
             )?;
         }
-        crate::catalog_agent::validate_pin_projection(tx)?;
         let install = crate::catalog_install_target::read(tx)?;
         install.digest()?;
         if before.is_some_and(|before| {
@@ -749,7 +760,7 @@ impl ProjectEntry {
                     names
                         .iter()
                         .map(|name| {
-                            match row.get(name) {
+                            match row.get(wire_column(table, name)) {
                                 Some(value) => sql_value(value),
                                 None if table == "catalog_install_lock"
                                     && name == "incarnation" =>

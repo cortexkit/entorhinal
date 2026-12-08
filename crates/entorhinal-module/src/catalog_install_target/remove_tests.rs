@@ -241,7 +241,7 @@ async fn catalog_remove_from_all_uses_sorted_rows_and_resets_to_signed_default_o
                 && removal.chars().count() <= 200
         );
         let packs: Vec<(String, Option<String>)> = conn
-            .prepare("SELECT name,version FROM project_pack ORDER BY project_id")
+            .prepare("SELECT name,legacy_version FROM project_pack ORDER BY project_id")
             .unwrap()
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()

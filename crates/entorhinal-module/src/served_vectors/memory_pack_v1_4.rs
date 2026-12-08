@@ -1,13 +1,14 @@
 use super::*;
 use super::{project_pack_defaults_tests as cortexkit, project_pack_tests as example};
 use crate::{catalog_blob::BlobStore, fake_registry::FakeRegistry};
-use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
+use entorhinal_core::catalog_agent::CatalogPin;
 use std::time::Duration;
 
 const SWE: &str = "@cortexkit/memory-swe";
 const BASE: &str = "@cortexkit/memory-base";
 const PROJECT: &str = "served-project";
 
+mod cutover;
 mod fleet_context;
 
 async fn fixture(label: &str) -> Fixture {
@@ -156,8 +157,8 @@ async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
         })
     );
     assert_eq!(
-        f.success(READER, "catalog.installed", json!({})).await["packages"][0]["publisher"],
-        certified()
+        f.success(READER, "catalog.installed", json!({})).await["packages"],
+        json!([])
     );
     published_file(
         "memory-pack-v1",
@@ -201,8 +202,8 @@ async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
     );
     assert!(reply["project_pack"].get("dependencies").is_none());
     assert_eq!(
-        f.success(READER, "catalog.installed", json!({})).await["packages"][0]["publisher"],
-        json!({"scope":"@cortexkit"})
+        f.success(READER, "catalog.installed", json!({})).await["packages"],
+        json!([])
     );
 }
 
@@ -222,6 +223,16 @@ async fn memory_pack_v1_4_backfills_local_legacy_record() {
     assert_eq!(initial["local"], true);
     assert!(initial.get("dependencies").is_none());
     assert_eq!(initial["pack"]["publisher"], json!({"scope":"@cortexkit"}));
+    // Keep this assignment legacy so the background job must backfill its
+    // local resolution rather than read the computer's active install graph.
+    f.handler.seed_project(json!({"projectId":"version-conflict","name":"Version conflict","roots":[],"workspaceId":"served-workspace"}),"direct").unwrap();
+    let mut conflicting = pack.clone();
+    conflicting["version"] = json!("9.0.0");
+    conflicting["manifest_sha256"] = json!("a".repeat(64));
+    conflicting["archive_sha256"] = json!("b".repeat(64));
+    store.with_principal("test").set_project_pack_for_test(json!({
+        "op":"project_pack.set","project_id":"version-conflict","pack":conflicting,"set_at_ms":701,"set_by":"test",
+    })).unwrap();
     let generation = store.generation().unwrap();
 
     f.handler.start_catalog_poll();
@@ -279,24 +290,22 @@ async fn memory_pack_v1_4_third_party_and_ignored_legacy_agent_pin() {
     assert_eq!(set_legacy_pack(&f, example::PACK).await, pack);
     f.handler
         .with_store(|store| {
-            store.with_principal("test").catalog_set_pins(
-                PinWriteRequest {
-                    agent_id: HEAD.into(),
-                    pins: vec![CatalogPin {
-                        name: "@example/agent-memory".into(),
-                        version: "1.0.0".into(),
-                        kind: entorhinal_catalog::Kind::MemoryProfile,
-                        role: Some(entorhinal_catalog::record::MemoryRole::Agent),
-                        manifest_sha256: "a".repeat(64),
-                        archive_sha256: "b".repeat(64),
-                        publisher_fingerprint: "c".repeat(64),
-                        root: true,
-                        range: Some("^1".into()),
-                    }],
-                    request_key: None,
-                },
-                701,
-            )
+            journal_legacy_pins(
+                store,
+                HEAD,
+                &[CatalogPin {
+                    name: "@example/agent-memory".into(),
+                    version: "1.0.0".into(),
+                    kind: entorhinal_catalog::Kind::MemoryProfile,
+                    role: Some(entorhinal_catalog::record::MemoryRole::Agent),
+                    manifest_sha256: "a".repeat(64),
+                    archive_sha256: "b".repeat(64),
+                    publisher_fingerprint: "c".repeat(64),
+                    root: true,
+                    range: Some("^1".into()),
+                }],
+            );
+            Ok(())
         })
         .unwrap();
     let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
