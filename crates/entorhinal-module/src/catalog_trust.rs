@@ -499,7 +499,9 @@ impl CatalogTrust {
 
     pub(crate) async fn verify_default_pack(
         &mut self,
-        target: &entorhinal_core::project_pack::defaults::DefaultTarget,
+        registry: &str,
+        domain: &str,
+        name: &str,
         version: &str,
     ) -> Result<record::VerifiedPackage, NetworkError> {
         use entorhinal_catalog::defaults::{accepts, PackCandidate};
@@ -514,17 +516,17 @@ impl CatalogTrust {
             .clone()
             .filter(|_| {
                 self.scope == entorhinal_core::catalog_defaults::SCOPE
-                    && self.registry.url == target.registry_url
+                    && self.registry.url == registry
             })
             .ok_or_else(no_default)?;
-        self.verify_version_with_root(&target.pack_name, version, Some(&root), |package| {
+        self.verify_version_with_root(name, version, Some(&root), |package| {
             // This callback runs only after the scoped publisher certificate and signed package verify.
             let candidate = PackCandidate {
                 manifest: &package.manifest,
                 root_certified: true,
                 newest_non_blocked: true,
             };
-            if !accepts(&target.project.domain, &target.pack_name, candidate) {
+            if !accepts(domain, name, candidate) {
                 return Err(no_default());
             }
             Ok(())

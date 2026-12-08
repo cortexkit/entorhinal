@@ -1,8 +1,10 @@
-use super::{DefaultRequest, DefaultTarget, PackIdentity};
+use super::{DefaultTarget, PackIdentity};
 use crate::{
     encode_result, invalid_params, HandlerError, ProjectsHandler, RouteAdmission, RouteKey,
 };
-use entorhinal_core::project_pack::defaults::{PackSeedAttempt, PackSeedProgress, SeedProject};
+use entorhinal_core::project_pack::defaults::{
+    DefaultRequest, PackSeedAttempt, PackSeedProgress, SeedProject,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -286,7 +288,13 @@ impl ProjectsHandler {
                     request_key: format!("pack-seed:{entry_key}"),
                     project_id,
                 };
-                self.seed_default_entry_wait(entry, target, pack, key).await
+                self.commit_project_default(
+                    entry,
+                    Some(pack),
+                    "direct".into(),
+                    Instant::now() + crate::shared_write::OPERATOR_BOUND,
+                )
+                .await
             };
             let generation = match result {
                 Ok(bytes) => {

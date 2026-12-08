@@ -5,7 +5,7 @@ use super::{
 use super::{encode_result, invalid_params, HandlerError, ProjectsHandler};
 use entorhinal_catalog::{names, record::VerifiedPackage, semver::Version};
 use entorhinal_core::{
-    project_pack::defaults::{no_default, DefaultPrecheck, DefaultRequest, DefaultTarget},
+    project_pack::defaults::{no_default, DefaultTarget},
     project_pack::{PackIdentity, Precheck, Request},
     RegistryStore,
 };
@@ -39,15 +39,11 @@ pub(super) fn decode(method: &str, params: Value) -> Result<Request, HandlerErro
 }
 
 impl ProjectsHandler {
-    pub(super) async fn precheck_pack(
-        &self,
-        request: Request,
-        resolved: Option<PackIdentity>,
-    ) -> Result<Precheck, HandlerError> {
+    pub(super) async fn precheck_pack(&self, request: Request) -> Result<Precheck, HandlerError> {
         let db = self.with_store(|s| Ok(s.clone()))?;
         catalog_sql::run(
             self.catalog_sql
-                .tracked(move || Ok(db.precheck_project_pack(request, resolved)?)),
+                .tracked(move || Ok(db.precheck_project_pack(request)?)),
         )
         .await
     }
@@ -59,6 +55,7 @@ impl ProjectsHandler {
         )
     }
 
+    #[cfg(test)]
     pub(super) async fn resolve_project_pack(
         &self,
         name: &str,
@@ -69,17 +66,29 @@ impl ProjectsHandler {
         resolver.complete(trust, package).await
     }
 
+    #[cfg(test)]
+    pub(crate) async fn fetch_project_pack_root_for_test(&self, name: &str, version: &str) {
+        self.pack_fetch()
+            .requested(name, Some(version))
+            .await
+            .unwrap();
+    }
+
     async fn fetch_preview_root(
         &self,
         name: &str,
         version: Option<&str>,
     ) -> Result<PackIdentity, HandlerError> {
-        // The preview fetches the root first. Reading parents for the optional
-        // memory count is subject to its own deadline.
-        let (_, (package, _)) = self.pack_fetch().requested(name, version).await?;
-        Ok(PackIdentity::from_verified(&package)?)
+        let db = self.with_store(|s| Ok(s.clone()))?;
+        let (name, version) = (name.to_owned(), version.map(str::to_owned));
+        catalog_sql::run(
+            self.catalog_sql
+                .tracked(move || Ok(db.locked_project_pack(&name, version.as_deref())?)),
+        )
+        .await
     }
 
+    #[cfg(test)]
     fn pack_fetch(&self) -> resolution::PackFetch<'_> {
         resolution::PackFetch {
             store: Arc::downgrade(&self.store),
@@ -89,22 +98,25 @@ impl ProjectsHandler {
         }
     }
 
-    pub(super) async fn precheck_default(
-        &self,
-        req: DefaultRequest,
-    ) -> Result<DefaultPrecheck, HandlerError> {
-        let db = self.with_store(|s| Ok(s.clone()))?;
-        catalog_sql::run(
-            self.catalog_sql
-                .tracked(move || Ok(db.precheck_project_default(&req)?)),
-        )
-        .await
-    }
-
     pub(super) async fn resolve_default(
         &self,
         target: &DefaultTarget,
     ) -> Result<PackIdentity, HandlerError> {
+        let db = self.with_store(|s| Ok(s.clone()))?;
+        let name = target.pack_name.clone();
+        match catalog_sql::run(
+            self.catalog_sql
+                .tracked(move || -> Result<_, HandlerError> {
+                    Ok(db.locked_project_pack(&name, None)?)
+                }),
+        )
+        .await
+        {
+            Ok(pack) => return Ok(pack),
+            Err(error) if error.code == "package_not_installed" => (),
+            Err(error) if error.code == "not_project_pack" => return Err(no_default().into()),
+            Err(error) => return Err(error),
+        }
         let mut trust = open_trust(
             Arc::downgrade(&self.store),
             &self.catalog_agent.sources,
@@ -116,23 +128,43 @@ impl ProjectsHandler {
         catalog_agent::refresh(&mut trust)
             .await
             .map_err(default_resolution_error)?;
-        for (_, version) in version_order(&trust, &target.pack_name)
-            .await
-            .map_err(default_resolution_error)?
-        {
-            match trust.verify_default_pack(target, &version).await {
-                Err(error) if matches!(error.code(), "version_revoked" | "version_tombstoned") => {
-                    continue
-                }
-                // Do not try an older version when the newest non-blocked pack fails a trust or manifest check.
-                Err(error) => return Err(default_resolution_error(error.into())),
-                Ok(package) => return Ok(PackIdentity::from_verified(&package)?),
-            }
-        }
-        Err(no_default().into())
+        verified_default(
+            &mut trust,
+            &target.registry_url,
+            &target.project.domain,
+            &target.pack_name,
+        )
+        .await
     }
 }
 
+pub(crate) async fn verified_default(
+    trust: &mut CatalogTrust,
+    registry: &str,
+    domain: &str,
+    name: &str,
+) -> Result<PackIdentity, HandlerError> {
+    for (_, version) in version_order(trust, name)
+        .await
+        .map_err(default_resolution_error)?
+    {
+        match trust
+            .verify_default_pack(registry, domain, name, &version)
+            .await
+        {
+            Err(error) if matches!(error.code(), "version_revoked" | "version_tombstoned") => {
+                continue
+            }
+            // Only a blocked version can be skipped. An outage, ineligible
+            // manifest, or untrusted publisher does not select an older pack.
+            Err(error) => return Err(default_resolution_error(error.into())),
+            Ok(package) => return Ok(PackIdentity::from_verified(&package)?),
+        }
+    }
+    Err(no_default().into())
+}
+
+#[cfg(test)]
 async fn fetch_requested(
     trust: &mut CatalogTrust,
     name: &str,
@@ -158,7 +190,7 @@ async fn fetch_requested(
     Err(blocked.unwrap_or_else(|| HandlerError::new("version_unknown", "no version served")))
 }
 
-fn default_resolution_error(error: HandlerError) -> HandlerError {
+pub(crate) fn default_resolution_error(error: HandlerError) -> HandlerError {
     // Failure to contact the registry is not evidence that a domain has no default.
     match error.code.as_str() {
         "registry_transport"

@@ -23,7 +23,7 @@ struct TestCapabilities;
 #[path = "catalog_app_install/tests.rs"]
 mod app_install;
 #[path = "catalog_install_target_tests.rs"]
-mod install_target;
+pub(crate) mod install_target;
 
 pub(crate) async fn target_for_fleet_test(handler: &mut crate::ProjectsHandler) -> FakeRegistry {
     let registry = FakeRegistry::start().await;
@@ -1748,6 +1748,7 @@ async fn catalog_flow_fresh_stale_context_generation_and_ack() {
             .get("pinned_status")
             .is_none()
     );
+    stage_context_active_flow(&store, agent, id);
     let fresh = store.context_session(agent, "freshness").unwrap();
     assert_eq!(
         fresh["pins"][0]["status"],
@@ -1799,6 +1800,15 @@ async fn catalog_flow_fresh_stale_context_generation_and_ack() {
             ["stale_since_ms"],
         1_900_000
     );
+}
+
+pub(crate) fn stage_context_active_flow(store: &RegistryStore, agent: &str, generation: &str) {
+    let db = rusqlite::Connection::open(store.store_folder().join("store.db")).unwrap();
+    db.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,install_pins,publisher_facts)
+        SELECT 'fleet-flow','install','active',closure,pin_digest,created_at_ms,?1,publisher_facts
+        FROM catalog_generation WHERE generation_id=?2",rusqlite::params![json!({"pins":[],"dependency_of":{},"requires":{}}).to_string(),generation]).unwrap();
+    db.execute("INSERT INTO catalog_use(package,user_kind,user_id,owner,detach,incarnation)
+        SELECT name,'agent',?1,'basal','auto','legacy' FROM catalog_pin WHERE agent_id=?1 AND kind='flow'",[agent]).unwrap();
 }
 
 #[tokio::test]

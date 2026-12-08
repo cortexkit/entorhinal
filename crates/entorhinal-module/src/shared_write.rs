@@ -4,7 +4,6 @@
 use super::*;
 use entorhinal_core::agent::{AgentPrecheck, OperatorApproval};
 use entorhinal_core::folder_approval::{FolderPlan, FolderPrecheck, FolderWrite};
-use entorhinal_core::project_pack::defaults::{DefaultPrecheck, DefaultRequest};
 use entorhinal_core::project_pack::{
     Plan as PackPlan, Precheck as PackPrecheck, Request as PackRequest,
 };
@@ -1768,15 +1767,6 @@ enum Write {
         entorhinal_core::project_pack::Request,
         Option<Box<entorhinal_core::project_pack::Plan>>,
     ),
-    DefaultPack(
-        entorhinal_core::project_pack::defaults::DefaultRequest,
-        Option<
-            Box<(
-                entorhinal_core::project_pack::defaults::DefaultTarget,
-                entorhinal_core::project_pack::PackIdentity,
-            )>,
-        >,
-    ),
     Document(entorhinal_core::SetWorkspaceDocumentRequest),
     Assign(AssignWorkspaceRequest),
     Upgrade(UpgradeImplicitRequest),
@@ -1818,10 +1808,6 @@ impl Write {
             super::project_pack::SET | super::project_pack::CLEAR => {
                 Self::Pack(super::project_pack::decode(method, params)?, None)
             }
-            super::project_pack::SET_DEFAULT => Self::DefaultPack(
-                serde_json::from_value(params).map_err(invalid_params)?,
-                None,
-            ),
             "workspace.set_document" => {
                 Self::Document(serde_json::from_value(params).map_err(invalid_params)?)
             }
@@ -1924,7 +1910,7 @@ impl Write {
                 return Ok(None);
             }
             Self::Domain(r) | Self::SeedDomain(r) => Some(r.request_key.as_str()),
-            Self::Pack(..) | Self::DefaultPack(..) => return Ok(None),
+            Self::Pack(..) => return Ok(None),
             Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
@@ -1987,11 +1973,6 @@ impl Write {
                     )
                 })?;
                 writer.write_project_pack(&plan, approval, now)
-            }
-            Self::DefaultPack(req, candidate) => {
-                let (target, pack) =
-                    *candidate.ok_or_else(entorhinal_core::project_pack::defaults::no_default)?;
-                writer.write_project_default(&req, &target, &pack, now)
             }
             Self::Document(r) => writer.set_workspace_document_at(r, now),
             Self::Folder(r, plan) => {
@@ -2196,31 +2177,6 @@ async fn hub_or_local_sql<R: Send + 'static>(
 }
 
 impl ProjectsHandler {
-    // Construct the registry future outside the ordinary writer's stack frame,
-    // including the temporary value passed to Box::pin in unoptimized builds.
-    #[inline(never)]
-    fn prepare_default_pack(
-        &self,
-        req: DefaultRequest,
-        deadline: Instant,
-    ) -> BoxFuture<'_, Result<ControlFlow<Vec<u8>, Write>, HandlerError>> {
-        Box::pin(async move {
-            let target = match self.precheck_default(req.clone()).await? {
-                DefaultPrecheck::Cached(body) => return Ok(ControlFlow::Break(body)),
-                DefaultPrecheck::Resolve(target) => target,
-            };
-            let pack = timeout_at(deadline, self.resolve_default(&target))
-                .await
-                .map_err(|_| {
-                    HandlerError::new("registry_timeout", "default pack lookup timed out")
-                })??;
-            Ok(ControlFlow::Continue(Write::DefaultPack(
-                req,
-                Some(Box::new((target, pack))),
-            )))
-        })
-    }
-
     // Keep pack resolution and preview construction out of the ordinary write poll frame.
     #[inline(never)]
     fn prepare_pack_confirmation<'a>(
@@ -2229,20 +2185,7 @@ impl ProjectsHandler {
         received: Instant,
     ) -> BoxFuture<'a, Result<PackConfirmation, HandlerError>> {
         Box::pin(async move {
-            let mut checked = self.precheck_pack(req.clone(), None).await?;
-            if matches!(checked, PackPrecheck::Resolve) {
-                let PackRequest::Set(set) = req else {
-                    unreachable!("clear does not resolve a pack")
-                };
-                let pack = timeout_at(
-                    received + OPERATOR_BOUND,
-                    self.resolve_project_pack(&set.name, set.version.as_deref()),
-                )
-                .await
-                .map_err(|_| super::catalog_sql::expired("project pack fetch"))??;
-                checked = self.precheck_pack(req.clone(), Some(pack)).await?;
-            }
-            match checked {
+            match self.precheck_pack(req.clone()).await? {
                 PackPrecheck::Done(body) => Ok(ControlFlow::Break(body)),
                 PackPrecheck::Ready(plan) => {
                     // Leave time for the prompt even if pack resolution used most of its budget.
@@ -2250,29 +2193,8 @@ impl ProjectsHandler {
                     let plan = Box::pin(self.preview_pack_confirmation(*plan, deadline)).await?;
                     Ok(ControlFlow::Continue(Box::new(plan)))
                 }
-                PackPrecheck::Resolve => unreachable!("resolved pack was supplied"),
             }
         })
-    }
-
-    pub(super) async fn seed_default_entry_wait(
-        &self,
-        req: entorhinal_core::project_pack::defaults::DefaultRequest,
-        target: entorhinal_core::project_pack::defaults::DefaultTarget,
-        pack: entorhinal_core::project_pack::PackIdentity,
-        key: RouteKey,
-    ) -> Result<Vec<u8>, HandlerError> {
-        self.write_wait_inner(
-            WireRequest {
-                method: super::project_pack::SET_DEFAULT.into(),
-                params: json!(req),
-            },
-            key,
-            Instant::now(),
-            Some(Write::DefaultPack(req, Some(Box::new((target, pack))))),
-            None,
-        )
-        .await
     }
 
     pub(super) async fn seed_domain_entry_wait(
@@ -2449,10 +2371,7 @@ impl ProjectsHandler {
         if !direct && !agent_write {
             authorize_write(&request.method, admission.principal.as_ref())?;
         }
-        let principal = if matches!(&consent, Some(Write::DefaultPack(..))) {
-            super::project_pack::admit_seed(super::project_pack::SEED, &admission)?;
-            principal_label(admission.principal.as_ref())
-        } else if matches!(&consent, Some(Write::SeedDomain(..))) {
+        let principal = if matches!(&consent, Some(Write::SeedDomain(..))) {
             super::project_pack::admit_seed(super::project_kind::SEED, &admission)?;
             principal_label(admission.principal.as_ref())
         } else if agent_write {
@@ -2460,6 +2379,16 @@ impl ProjectsHandler {
         } else {
             principal_label(admission.principal.as_ref())
         };
+        if request.method == super::project_pack::SET_DEFAULT {
+            let req = serde_json::from_value(request.params).map_err(invalid_params)?;
+            return Box::pin(self.commit_project_default(
+                req,
+                None,
+                principal,
+                received + DEADLINE,
+            ))
+            .await;
+        }
         // Session registration is machine-local, but uses the same SQLite
         // writer connection as shared writes. Wait for its synchronous mutex
         // off the runtime. Do not join the shared-log writer queue: background
@@ -2714,18 +2643,6 @@ impl ProjectsHandler {
         } else {
             None
         };
-        if let Some(Write::DefaultPack(req, None)) = prepared.as_mut() {
-            let req = req.clone();
-            drop(store.take());
-            let write = match self.prepare_default_pack(req, early_deadline).await? {
-                ControlFlow::Break(body) => return Ok(body),
-                ControlFlow::Continue(write) => write,
-            };
-            if !hub {
-                store = Some(self.with_store(|s| Ok(s.clone()))?);
-            }
-            prepared = Some(write);
-        }
         let mut confirmation = None;
         let mut approval = None;
         let mut budget_start = received;
@@ -3218,13 +3135,7 @@ impl ProjectsHandler {
             self.commits.notify_waiters();
             return self.record_mutation(Ok(body));
         }
-        if approval.is_some()
-            || creating
-            || matches!(
-                &prepared,
-                Some(Write::Folder(_, Some(_)) | Write::DefaultPack(..))
-            )
-        {
+        if approval.is_some() || creating || matches!(&prepared, Some(Write::Folder(_, Some(_)))) {
             let before = store.generation().map_err(storage_error)?;
             let body = prepared.unwrap().run(
                 &store,

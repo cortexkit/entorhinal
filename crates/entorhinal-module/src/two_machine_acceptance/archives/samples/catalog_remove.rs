@@ -157,3 +157,65 @@ async fn catalog_remove_from_all_replans_at_head_and_peer_applies_the_after_imag
         ArchiveMachine::close_all([a,b]).await;
     }).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
+    drive(async {
+        use entorhinal_catalog::record::MemoryRole;
+        const DOMAIN: &str = "@cortexkit/software";
+        const PACK: &str = "@cortexkit/memory-swe";
+        let world = World::new().await;
+        world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+        let a = world.machine(A, &[]);
+        let b = world.machine(B, &[]);
+        a.enable_catalog_log();
+        b.enable_catalog_log();
+        a.publish_node().await;
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let a_transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
+        advertise(&world,A,a_transport.kv_entry(&hub_moves::node_key(A),deadline).await.unwrap().unwrap()).await;
+        let pin = InstallPin {name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
+            manifest_sha256:"01".repeat(32),archive_sha256:"02".repeat(32),publisher_fingerprint:"03".repeat(32),
+            installed_by:InstalledBy::Person,card_id:None,set_at_ms:700};
+        let selection = InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into()};
+        a.append_catalog_fixture("pack",json!({"op":"catalog.install_target_set","selection":selection})).await;
+        let domains = json!({(DOMAIN):PACK});
+        a.append_catalog_fixture("statement",json!({"op":"project_pack.default_set","request":{"statement_seq":3,"domains":domains,"projects":{}},
+            "statement":[3,domains],"selection":null,"projects":{},"set_at_ms":700,"uses":{"delete":[],"write":[{
+                "key":{"package":PACK,"user":{"kind":"kind","id":DOMAIN},"owner":"entorhinal"},"incarnation":STAMP,"detach":"refuse"
+            }]}})).await;
+        world.peers.0.send_replace([A,B].map(|id| anchor(id, &world.keys)).to_vec());
+        a.refresh_catalog_roster().await;
+        b.publish_node().await;
+        let b_transport = LinkTransport(world.broker.clone(),b.machine.handler.health.clone(),B);
+        advertise(&world,B,b_transport.kv_entry(&hub_moves::node_key(B),deadline).await.unwrap().unwrap()).await;
+        for id in ["offline-project","cleared-project"] {
+            let result = a.call(DIRECT,"register",json!({"projectId":id,"name":id,"roots":[],"domain":DOMAIN})).await;
+            assert!(matches!(result,HandlerOutcome::Response(_)),"{}",refusal(result));
+            assert_eq!(a.machine.store().project_pack(id).unwrap()["state"],"unset");
+        }
+        b.catch_up_catalog_log().await;
+        let before = [&a,&b].map(|machine| machine.machine.store().verify().unwrap().replay);
+        let worker = b.machine.handler.kind_default_work();
+        let (entered,resume) = world.broker.log_send.hold(B);
+        let mut follow = Box::pin(worker.reconcile(deadline));
+        tokio::select! {
+            premature = &mut follow => panic!("default follow-up did not reach hub: {premature:?}"),
+            reached = entered => reached.unwrap(),
+        }
+        let clear = a.call(DIRECT,"project.clear_pack",json!({"project_id":"cleared-project","request_key":"clear-before-default"})).await;
+        assert!(matches!(clear,HandlerOutcome::Response(_)),"{}",refusal(clear));
+        resume.send(()).unwrap();
+        follow.await.unwrap();
+        a.catch_up_catalog_log().await;
+        for (machine, baseline) in [&a,&b].into_iter().zip(before) {
+            let store = machine.machine.store();
+            assert_eq!(store.project_pack("offline-project").unwrap()["pack"]["name"],PACK);
+            assert_eq!(store.project_pack("cleared-project").unwrap()["state"],"unset");
+            // This stand-in seeds local agents before creating the signed log.
+            // The follow-up must not add any discrepancies to that baseline.
+            assert_eq!(store.verify().unwrap().replay,baseline);
+        }
+        ArchiveMachine::close_all([a,b]).await;
+    }).await;
+}

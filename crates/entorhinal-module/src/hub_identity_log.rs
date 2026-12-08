@@ -839,7 +839,11 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
         let capability = match op {
             entorhinal_core::agent::SET_SUPERVISOR_OP => op,
-            entorhinal_core::catalog_remove::OP => entorhinal_core::catalog_install_target::CUTOVER,
+            entorhinal_core::catalog_remove::OP
+            | entorhinal_core::project_pack::SET_OP
+            | entorhinal_core::project_pack::defaults::ENTRY_OP => {
+                entorhinal_core::catalog_install_target::CUTOVER
+            }
             entorhinal_core::catalog_install_target::SET_OP
             | entorhinal_core::catalog_use::ENTRY_OP => {
                 entorhinal_core::catalog_install_target::INSTALL_SET
@@ -865,6 +869,15 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                     self.require_shared_op(CUTOVER, deadline).await?;
                 }
             }
+        }
+        if body["op"] == entorhinal_core::project_pack::defaults::ENTRY_OP
+            && body["selection"].is_object()
+        {
+            self.require_shared_op(
+                entorhinal_core::catalog_install_target::INSTALL_SET,
+                deadline,
+            )
+            .await?;
         }
         Ok(())
     }
@@ -1207,7 +1220,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         if !matches!(local, Some(None))
             || !matches!(
                 kind.as_str(),
-                entorhinal_core::catalog_use::ENTRY_OP | entorhinal_core::catalog_remove::OP
+                entorhinal_core::catalog_use::ENTRY_OP
+                    | entorhinal_core::catalog_remove::OP
+                    | entorhinal_core::project_pack::SET_OP
+                    | entorhinal_core::project_pack::defaults::ENTRY_OP
             )
         {
             self.check_shared_op(&kind, deadline).await?;
@@ -1287,7 +1303,10 @@ where
             if let Err(error) = self.log.check_shared_op(saved_op, deadline).await {
                 if matches!(
                     saved_op,
-                    entorhinal_core::catalog_use::ENTRY_OP | entorhinal_core::catalog_remove::OP
+                    entorhinal_core::catalog_use::ENTRY_OP
+                        | entorhinal_core::catalog_remove::OP
+                        | entorhinal_core::project_pack::SET_OP
+                        | entorhinal_core::project_pack::defaults::ENTRY_OP
                 ) && error.code == "peer_build_too_old"
                 {
                     return Ok(Replanned::Refused(error));

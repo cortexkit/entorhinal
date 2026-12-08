@@ -10,6 +10,7 @@ consumers' acknowledgements. `locked` lists packages selected for installation,
 even while the active generation still uses the old selection. Each
 `incarnation` identifies one uninterrupted stay in that selection. The fixture
 normalizes the entry ids used as incarnations, not package names or digests.
+Apply `catalog.install_generation` replies in top-level `generation` order: after applying generation N, ignore replies with a lower registry journal generation.
 
 Run the `catalog_install_target_served_vectors` test to compare the capture with
 the handler. Set `ENTO_WRITE_SERVED_VECTORS=1` for the same test to regenerate

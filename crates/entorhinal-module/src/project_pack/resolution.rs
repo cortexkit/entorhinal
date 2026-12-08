@@ -1,7 +1,6 @@
-use super::{
-    catalog_agent, catalog_sql, fetch_requested, open_trust, version_order, CatalogTrust,
-    HandlerError,
-};
+#[cfg(test)]
+use super::fetch_requested;
+use super::{catalog_agent, catalog_sql, open_trust, version_order, CatalogTrust, HandlerError};
 use crate::{hub_write::store_unavailable, move_driver::SqlOperations};
 use entorhinal_catalog::record::VerifiedPackage;
 use entorhinal_core::{
@@ -21,6 +20,7 @@ pub(super) struct PackFetch<'a> {
 }
 
 impl PackFetch<'_> {
+    #[cfg(test)]
     pub(super) async fn requested(
         &self,
         name: &str,

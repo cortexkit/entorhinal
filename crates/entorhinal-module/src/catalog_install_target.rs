@@ -28,6 +28,7 @@ use tokio::time::{timeout_at, Instant};
 pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 const BUDGET: Duration = Duration::from_secs(60);
+pub(super) mod defaults;
 mod propose_tool;
 pub(super) mod remove;
 mod replan;
@@ -1698,23 +1699,23 @@ impl ProjectsHandler {
         let result = timeout_at(deadline, self.install_work().db(move |store| {
             if let Some(ack) = &ack {
                 store.catalog_ack_install_generation(ack, &module_id, now)?;
-            }
-            let generations = store.catalog_install_generations()?;
-            if let Some(ack) = &ack {
+                let generations = store.catalog_install_generations()?;
                 let (generation, facts) = generations.iter().find(|(g, _)| &g.generation_id == ack)
                     .ok_or_else(|| HandlerError::new("invalid_transition", "generation is no longer current"))?;
                 return encode_result(json!({"generation":install_reply(generation,facts,&kinds)}));
             }
+            let snapshot = store.catalog_install_generation_snapshot()?;
+            let generations = &snapshot.generations;
             let active = generations.iter().find(|(g, _)| matches!(g.state.as_str(), "active" | "degraded"));
-            let selection = store.catalog_install_selection()?;
+            let selection = snapshot.selection;
             let selected = selection.digest().map_err(entorhinal_core::RegistryError::from)?;
             let incarnations = selection.incarnation_digest();
             let ready = generations.iter().filter(|(g, facts)| g.state == "ready" && g.pin_digest == selected && facts.incarnation_digest.as_deref() == Some(&incarnations));
             let locked: Vec<_> = selection.closure.iter().filter(|pin| kinds.contains(&pin.kind)).map(|pin| {
                 json!({"name":pin.name,"incarnation":selection.incarnation(&pin.name)})
             }).collect();
-            let mut result = json!({"active":active.map(|(g,f)| install_reply(g,f,&kinds)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds)).collect::<Vec<_>>(), "locked":locked});
-            if let Some(code) = store.catalog_install_error()? { result["pending_error"] = json!({"code":code}); }
+            let mut result = json!({"generation":snapshot.generation,"active":active.map(|(g,f)| install_reply(g,f,&kinds)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds)).collect::<Vec<_>>(), "locked":locked});
+            if let Some(code) = snapshot.error { result["pending_error"] = json!({"code":code}); }
             encode_result(result)
         })).await.map_err(|_| catalog_sql::expired(method))?;
         if acknowledging && result.is_ok() {

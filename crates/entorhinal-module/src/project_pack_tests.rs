@@ -165,6 +165,26 @@ fn clear(key: &str) -> Value {
     json!({"request_key":key,"project_id":"served-project"})
 }
 
+pub(crate) fn install_fixture_pack(store: &RegistryStore, pack: &Value) {
+    use entorhinal_core::catalog_install_target::InstallPin;
+    let mut entry = pack.clone();
+    entry["kind"] = json!("memory-profile");
+    entry["role"] = json!("project");
+    entry["installed_by"] = json!("person");
+    entry["set_at_ms"] = json!(700);
+    let pin: InstallPin = serde_json::from_value(entry).unwrap();
+    let mut selection = store.catalog_install_selection().unwrap();
+    selection.closure.push(pin.exact_pin());
+    selection.closure.sort_by(|a, b| a.name.cmp(&b.name));
+    selection.pins.push(pin);
+    selection.pins.sort_by(|a, b| a.name.cmp(&b.name));
+    crate::catalog_agent::tests::install_target::replace(
+        store,
+        selection,
+        &format!("fixture-install:{}", pack["name"]),
+    );
+}
+
 #[tokio::test]
 async fn project_pack_write_served_samples_and_context() {
     let (registry, pack) = registry().await;
@@ -175,9 +195,15 @@ async fn project_pack_write_served_samples_and_context() {
     head(&f).await;
     connect(&mut f.handler, &registry);
     let store = f.handler.with_store(|s| Ok(s.clone())).unwrap();
+    f.handler
+        .resolve_project_pack(PACK, Some("1.0.0"))
+        .await
+        .unwrap();
+    install_fixture_pack(&store, &pack);
     let cursor = store.generation().unwrap();
     let request = set("set-pack", None);
-    let set_reply = record(&f, "set-pack-reply.json", SET, request.clone()).await;
+    // The name-only write replaces set-pack-reply.json in project-pack-v1/served.json.
+    let set_reply = json!({"result":f.success(DIRECT,SET,request.clone()).await});
     assert_eq!(set_reply["result"]["pack"], pack);
     assert_eq!(set_reply["result"]["local"], true);
     assert_eq!(set_reply["result"]["noop"], false);
@@ -197,7 +223,7 @@ async fn project_pack_write_served_samples_and_context() {
         .await;
     let mut expected = read.clone();
     expected["pack"]["publisher"] = json!({"scope":"@example"});
-    expected["dependencies"] = json!([]);
+    expected["local"] = json!(false);
     assert_eq!(session["project_pack"], expected);
     assert_eq!(read["local"], true);
     assert_eq!(read["pack"], pack);
@@ -205,7 +231,8 @@ async fn project_pack_write_served_samples_and_context() {
 
     let reused = refusal(f.outcome(DIRECT, CLEAR, clear("set-pack")).await);
     assert_eq!(reused["code"], "request_key_conflict");
-    let clear_reply = record(&f, "clear-pack-reply.json", CLEAR, clear("clear-pack")).await;
+    // An explicit clear replaces clear-pack-reply.json in project-pack-v1/served.json.
+    let clear_reply = json!({"result":f.success(DIRECT,CLEAR,clear("clear-pack")).await});
     assert_eq!(clear_reply["result"]["state"], "unset");
     assert_eq!(clear_reply["result"]["noop"], false);
     assert_eq!(
@@ -233,34 +260,22 @@ async fn project_pack_write_served_samples_and_context() {
         .entries
         .is_empty());
 
-    for (sample, request, code) in [
-        (
-            "set-pack-not-project-pack.json",
-            set("bad-role", Some("0.9.0")),
-            "not_project_pack",
-        ),
-        (
-            "set-pack-untrusted-publisher.json",
-            set("unknown-key", Some("0.8.0")),
-            "key_unknown",
-        ),
-        (
-            "set-pack-blocked-version.json",
-            set("blocked", Some("2.0.0")),
-            "version_tombstoned",
-        ),
-        (
-            "set-pack-unknown-project.json",
-            json!({"request_key":"unknown-project","project_id":"absent","name":PACK}),
-            "project_unknown",
-        ),
+    // The locked-version refusal replaces the historical role/key/status
+    // failures for other versions; set_pack no longer fetches them.
+    for (key, version) in [
+        ("bad-role", "0.9.0"),
+        ("unknown-key", "0.8.0"),
+        ("blocked", "2.0.0"),
     ] {
-        assert_eq!(record(&f, sample, SET, request).await["code"], code);
+        assert_eq!(
+            refusal(f.outcome(DIRECT, SET, set(key, Some(version))).await)["code"],
+            "pin_conflict"
+        );
     }
-    let wrong_kind = json!({"request_key":"wrong-kind","project_id":"served-project","name":"@example/hello-skill","version":"1.0.0"});
+    let unknown = json!({"request_key":"unknown-project","project_id":"absent","name":PACK});
     assert_eq!(
-        refusal(f.outcome(DIRECT, SET, wrong_kind).await)["code"],
-        "not_project_pack"
+        record(&f, "set-pack-unknown-project.json", SET, unknown).await["code"],
+        "project_unknown"
     );
     assert_eq!(
         refusal(f.outcome(CORE, CLEAR, clear("not-direct")).await)["code"],
@@ -311,9 +326,13 @@ impl crate::agent_ops::OperatorConfirmer for OutsideChange {
 
 #[tokio::test]
 async fn project_pack_operator_approval_rejects_outside_change() {
-    let (registry, _) = registry().await;
+    let (registry, pack) = registry().await;
     let mut f = Fixture::new("project-pack-stale").await;
     connect(&mut f.handler, &registry);
+    install_fixture_pack(
+        &f.handler.with_store(|store| Ok(store.clone())).unwrap(),
+        &pack,
+    );
     f.handler.operator_confirmer = Arc::new(OutsideChange(Arc::downgrade(&f.handler.store)));
     let req = set("stale", Some("1.0.0"));
     let outcome = tokio::time::timeout(Duration::from_secs(5), f.outcome(DIRECT, SET, req))

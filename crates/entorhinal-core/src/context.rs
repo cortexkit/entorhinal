@@ -3,15 +3,100 @@
 //! the same implementation used by `RegistryStore::resolve`.
 use crate::{
     agent,
+    catalog_agent::CatalogPin,
+    catalog_install_target::{self, InstallGenerationFacts},
     catalog_installed::publisher,
     claim_cache::agent_where_in,
     memory::load_document,
-    project_pack::{self, Dependency, PackIdentity},
+    project_pack::{self, Dependency, PackIdentity, StoredPack},
     RegistryError, RegistryStore,
 };
-use entorhinal_catalog::sha256_hex;
+use entorhinal_catalog::{record::MemoryRole, sha256_hex, Kind};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+struct ActiveInstall {
+    closure: Vec<CatalogPin>,
+    requires: BTreeMap<String, Vec<String>>,
+}
+
+impl ActiveInstall {
+    fn read(conn: &Connection) -> rusqlite::Result<Option<Self>> {
+        let row: Option<(String, String)> = conn.query_row(
+            "SELECT closure,install_pins FROM catalog_generation WHERE target='install' AND state IN ('active','degraded') ORDER BY created_at_ms DESC,generation_id DESC LIMIT 1",
+            [], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        row.map(|(closure, facts)| {
+            let decode = crate::shared_entry::decode_error;
+            let facts: InstallGenerationFacts = serde_json::from_str(&facts).map_err(decode)?;
+            Ok(Self {
+                closure: serde_json::from_str(&closure).map_err(decode)?,
+                requires: facts.requires,
+            })
+        })
+        .transpose()
+    }
+
+    fn subclosure(&self, name: &str) -> BTreeSet<&str> {
+        let mut reached = BTreeSet::new();
+        let mut pending = self
+            .requires
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        while let Some(next) = pending.pop() {
+            if next != name && reached.insert(next) {
+                pending.extend(
+                    self.requires
+                        .get(next)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            }
+        }
+        reached
+    }
+
+    fn agent_pins(&self, conn: &Connection, agent: &str) -> rusqlite::Result<Vec<&CatalogPin>> {
+        let rows = conn.prepare("SELECT package,owner FROM catalog_use WHERE user_kind='agent' AND user_id=?1 AND owner IN ('prefrontal','basal')")?
+            .query_map([agent], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+        let mut names = BTreeSet::new();
+        for pin in &self.closure {
+            let owner = match pin.kind {
+                Kind::Persona => "prefrontal",
+                Kind::Flow => "basal",
+                _ => continue,
+            };
+            if rows.contains(&(pin.name.clone(), owner.into())) {
+                names.insert(pin.name.as_str());
+                if pin.kind == Kind::Persona {
+                    let profiles = self.subclosure(&pin.name);
+                    names.extend(
+                        self.closure
+                            .iter()
+                            .filter(|dep| {
+                                matches!(dep.role, Some(MemoryRole::Agent | MemoryRole::Base))
+                                    && profiles.contains(dep.name.as_str())
+                            })
+                            .map(|dep| dep.name.as_str()),
+                    );
+                }
+            }
+        }
+        let mut pins: Vec<_> = self
+            .closure
+            .iter()
+            .filter(|pin| names.contains(pin.name.as_str()))
+            .collect();
+        pins.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(pins)
+    }
+}
 
 struct LocalPack {
     identity: PackIdentity,
@@ -60,7 +145,13 @@ impl RegistryStore {
             Ok::<_,rusqlite::Error>(sha256_hex(ids.join("\n")))
         }).transpose()?;
         let mut reply = json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"document":document,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?});
-        let pack = add_project_pack(conn, &mut reply, project_id.map(String::as_str))?;
+        let active = ActiveInstall::read(conn)?;
+        let pack = add_project_pack(
+            conn,
+            &mut reply,
+            project_id.map(String::as_str),
+            active.as_ref(),
+        )?;
         Ok((reply, pack))
     }
     pub fn context_session(
@@ -98,10 +189,13 @@ impl RegistryStore {
         #[cfg(test)]
         checkpoint();
         let agent = agent::resolve_agent_in(conn, id, self.generation_from_connection(conn)?)?;
-        let generations = conn.prepare("SELECT generation_id,state FROM catalog_generation WHERE agent_id=?1 AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?.query_map([id],|r| Ok(json!({"generation_id":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let held_pins = conn.prepare("SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint,kind,role FROM catalog_pin WHERE agent_id=?1 AND kind IN ('memory-profile','persona','flow') ORDER BY name COLLATE BINARY")?.query_map([id], |r| {
-            Ok((project_pack::identity_at(r)?, r.get::<_,String>(5)?, r.get::<_,Option<String>>(6)?))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let generations = conn.prepare("SELECT generation_id,state FROM catalog_generation WHERE target='install' AND state IN ('active','degraded','ready') ORDER BY created_at_ms,generation_id")?.query_map([],|r| Ok(json!({"generation_id":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let active = ActiveInstall::read(conn)?;
+        let held_pins = active
+            .as_ref()
+            .map(|install| install.agent_pins(conn, id))
+            .transpose()?
+            .unwrap_or_default();
         // Each pin carries the registry status entorhinal holds for its exact
         // version, from this same read, so a reader polling this reply sees a
         // revocation as soon as entorhinal has accepted it. `blocked` is
@@ -109,15 +203,21 @@ impl RegistryStore {
         // published inside its compromise window), so readers needn't redo it.
         // No status record yet reads as null rather than a guessed state.
         let mut pins = Vec::with_capacity(held_pins.len());
-        for (identity, kind, role) in held_pins {
+        for held in held_pins {
+            let identity = PackIdentity::from_pin(held);
+            let kind = json!(held.kind);
             let mut pin = json!(identity);
-            pin["kind"] = json!(kind);
-            if let Some(role) = role {
+            pin["kind"] = kind.clone();
+            if let Some(role) = held.role {
                 pin["role"] = json!(role);
             }
             pin["status"] = package_status(conn, &identity.name, &identity.version)?;
             if kind == "memory-profile" || kind == "persona" {
-                pin["publisher"] = json!(publisher(conn, &identity, &kind)?);
+                pin["publisher"] = json!(publisher(
+                    conn,
+                    &identity,
+                    kind.as_str().expect("kind serializes as string")
+                )?);
             }
             if kind == "flow" && !pin["status"].is_null() {
                 if let Some(since) =
@@ -132,7 +232,7 @@ impl RegistryStore {
         let project_id = agent::load_row(conn, id)?
             .filter(|row| matches!(row.role.as_str(), "head" | "hiree"))
             .and_then(|row| row.project_id);
-        let pack = add_project_pack(conn, &mut reply, project_id.as_deref())?;
+        let pack = add_project_pack(conn, &mut reply, project_id.as_deref(), active.as_ref())?;
         Ok((reply, pack))
     }
 }
@@ -141,11 +241,48 @@ fn add_project_pack(
     conn: &Connection,
     reply: &mut Value,
     project_id: Option<&str>,
+    active: Option<&ActiveInstall>,
 ) -> Result<Option<LocalPack>, RegistryError> {
     let Some(project_id) = project_id else {
         return Ok(None);
     };
-    let Some(identity) = project_pack::read(conn, project_id)? else {
+    let pack = match project_pack::stored(conn, project_id)? {
+        Some((StoredPack::Legacy(identity), ..)) => {
+            let dependencies = project_pack::read_dependencies(conn, &identity)?;
+            Some((identity, dependencies, true))
+        }
+        Some((StoredPack::Name(name), ..)) => {
+            if let Some((active, pin)) = active.and_then(|active| {
+                active
+                    .closure
+                    .iter()
+                    .find(|pin| pin.name == name)
+                    .map(|pin| (active, pin))
+            }) {
+                let reached = active.subclosure(&name);
+                let mut dependencies: Vec<_> = active
+                    .closure
+                    .iter()
+                    .filter(|p| reached.contains(p.name.as_str()))
+                    .map(|p| Dependency {
+                        identity: PackIdentity::from_pin(p),
+                        kind: p.kind,
+                        role: p.role,
+                    })
+                    .collect();
+                dependencies.sort_unstable_by(|a, b| a.identity.name.cmp(&b.identity.name));
+                Some((PackIdentity::from_pin(pin), Some(dependencies), true))
+            } else {
+                catalog_install_target::read(conn)?
+                    .closure
+                    .iter()
+                    .find(|pin| pin.name == name)
+                    .map(|pin| (PackIdentity::from_pin(pin), None, false))
+            }
+        }
+        _ => None,
+    };
+    let Some((identity, dependencies, check_locality)) = pack else {
         reply["project_pack"] = json!({"project_id":project_id,"state":"unset"});
         return Ok(None);
     };
@@ -155,7 +292,9 @@ fn add_project_pack(
         "project_id":project_id,"state":"set","pack":pack,
         "status":package_status(conn, &identity.name, &identity.version)?,
     });
-    let dependencies = project_pack::read_dependencies(conn, &identity)?;
+    if !check_locality {
+        entry["local"] = json!(false);
+    }
     if let Some(dependencies) = &dependencies {
         let rows = dependencies
             .iter()
@@ -176,7 +315,7 @@ fn add_project_pack(
         entry["dependencies"] = json!(rows);
     }
     reply["project_pack"] = entry;
-    Ok(Some(LocalPack {
+    Ok(check_locality.then_some(LocalPack {
         identity,
         dependencies,
     }))

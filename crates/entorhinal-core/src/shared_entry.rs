@@ -434,6 +434,7 @@ pub(crate) fn record_local_entry(
                     | "catalog.pin"
                     | "user.set"
                     | crate::project_pack::SET_OP
+                    | crate::project_pack::defaults::ENTRY_OP
                     | crate::catalog_install_target::SET_OP
                     | crate::catalog_remove::OP
                     | crate::catalog_use::ENTRY_OP
@@ -730,8 +731,13 @@ impl ProjectEntry {
             .map(|name| format!("{name}=excluded.{name}"))
             .collect::<Vec<_>>()
             .join(",");
+        let conflict = if updates.is_empty() {
+            "DO NOTHING".into()
+        } else {
+            format!("DO UPDATE SET {updates}")
+        };
         let sql = format!(
-            "INSERT INTO {table}({}) VALUES({}) ON CONFLICT({}) DO UPDATE SET {updates}",
+            "INSERT INTO {table}({}) VALUES({}) ON CONFLICT({}) {conflict}",
             names.join(","),
             vec!["?"; names.len()].join(","),
             keys.join(",")

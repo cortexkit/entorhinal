@@ -61,6 +61,7 @@ async fn project_kind_samples() {
         f.success(READER, LIST, json!({})).await,
         json!({"kinds":[]})
     );
+    super::project_pack_tests::install_fixture_pack(&store, &pack);
     let result = f.success(DIRECT, crate::project_pack::SET, json!({
         "project_id":"served-project","name":PACK,"version":"1.0.0","request_key":"kinds-set-pack"
     })).await;

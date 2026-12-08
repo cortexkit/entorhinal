@@ -99,6 +99,7 @@ impl Probe for LiveProbe {
 struct Machine {
     handler: Arc<ProjectsHandler>,
     log: Arc<IdentityLog<Leaf, TestKeys>>,
+    vault: Arc<Vault>,
     prompt: Arc<Prompt>,
     requests: Arc<RecordingConnector>,
 }
@@ -113,7 +114,7 @@ impl Machine {
         hold: bool,
     ) -> Self {
         let leaf = if leader { &rig.a.leaf } else { &rig.b.leaf };
-        let (mut handler, log, _) = bootstrap(rig, store, leaf.clone(), fleet.clone(), None, 0);
+        let (mut handler, log, vault) = bootstrap(rig, store, leaf.clone(), fleet.clone(), None, 0);
         let requests = Arc::new(RecordingConnector::default());
         let prompt = Arc::new(Prompt {
             requests: requests.clone(),
@@ -131,6 +132,7 @@ impl Machine {
         Self {
             handler: Arc::new(handler),
             log,
+            vault,
             prompt,
             requests,
         }

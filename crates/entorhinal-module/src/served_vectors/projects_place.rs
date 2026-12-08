@@ -1189,13 +1189,19 @@ async fn catalog_defaults_matches_published_file() {
 
 #[tokio::test]
 async fn pack_request_keys_match_published_file() {
-    use super::project_pack_tests::{connect, registry, PACK};
+    use super::project_pack_tests::{connect, install_fixture_pack, registry, PACK};
     use crate::project_pack::SET;
 
     let mut f = Place::new("served-projects-place-pack-keys").await;
     f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
     let (registry, pack) = registry().await;
     connect(&mut f.fixture.handler, &registry);
+    let store = f
+        .fixture
+        .handler
+        .with_store(|store| Ok(store.clone()))
+        .unwrap();
+    install_fixture_pack(&store, &pack);
 
     let args = |key: &str, version: &str| {
         json!({

@@ -41,8 +41,9 @@ impl RegistryStore {
         .ok_or_else(|| crate::mutations::domain("project_unknown", id))
     }
 
-    /// An installed pack is recorded in project_pack or catalog_pin and has a
-    /// local manifest that matches its recorded digest. Unrecorded downloads do not count.
+    /// Recorded packs contribute kinds only when their local manifest matches
+    /// the package identity. A name-only project assignment takes that
+    /// identity from the install lock. Unrecorded downloads do not count.
     pub fn project_kinds(&self) -> Result<Vec<ProjectKind>, RegistryError> {
         let (defaults, manifests) = self.read(|conn| {
             let defaults = catalog_defaults::selected_registry(conn)?
@@ -52,6 +53,9 @@ impl RegistryStore {
             let manifests = conn
                 .prepare(
                     "SELECT name,version,manifest_sha256 FROM project_pack WHERE version IS NOT NULL
+                     UNION SELECT p.name, json_extract(l.pin,'$.version'), json_extract(l.pin,'$.manifest_sha256')
+                     FROM project_pack p JOIN catalog_install_lock l USING(name)
+                     WHERE p.version IS NULL AND json_extract(l.pin,'$.kind')='memory-profile'
                      UNION SELECT name,version,manifest_sha256 FROM catalog_pin
                      WHERE kind='memory-profile'",
                 )?

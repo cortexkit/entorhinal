@@ -131,6 +131,13 @@ async fn signed_chain(f: &mut Fixture) -> ((FakeRegistry, FakeRegistry), Value, 
     let serve = super::super::project_pack_defaults_tests::serve_cortexkit_pack;
     serve(&cortexkit, PARENT, &parent);
     serve(&cortexkit, BASE, &base);
+    f.handler
+        .fetch_project_pack_root_for_test(PACK, "1.0.0")
+        .await;
+    install_fixture_pack(
+        &f.handler.with_store(|store| Ok(store.clone())).unwrap(),
+        &pack,
+    );
     ((registry, cortexkit), pack, parent, base)
 }
 
