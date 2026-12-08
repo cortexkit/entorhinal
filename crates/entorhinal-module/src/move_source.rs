@@ -877,7 +877,9 @@ impl Source {
         else {
             return Ok(());
         };
-        for p in &plan.participants {
+        let mut participants = plan.participants.clone();
+        participants.retain_mut(crate::move_readiness::keep_live_refs);
+        for p in &participants {
             if !p.optional
                 && !target.supports(p)
                 && plan.source.exports_with_items.contains(&p.module_id)
@@ -892,6 +894,8 @@ impl Source {
 
     async fn freeze_export(&mut self, row: &mut AgentMove, plan: &mut Plan) -> Result<(), Failure> {
         let mut participants = plan.participants.clone();
+        participants.retain_mut(crate::move_readiness::keep_live_refs);
+        let prepared_participants = plan.source.prepared.then(|| participants.clone());
         let mut items = Vec::new();
         for participant in &mut participants {
             let client = self.client(&participant.module_id).await?;
@@ -967,11 +971,20 @@ impl Source {
                 return Ok(());
             }
         }
-        if plan.source.prepared && (participants != plan.participants || items != plan.source.items)
-        {
-            let mut error = Failure::new("agent_data.prepare", "plan_mismatch");
-            error.diagnostic = true;
-            return Err(error);
+        if let Some(prepared) = prepared_participants {
+            // An unsealed cut can be prepared again without the retired stream,
+            // but its remaining items must still match the earlier prepare.
+            let retired = entorhinal_catalog::sha256_hex(
+                format!("package-closure/v1:{}:{}", plan.agent_id, self.cut).as_bytes(),
+            );
+            let previous_items = plan.source.items.iter().filter(|item| {
+                item.stream != "reserved:entorhinal" || item.session_ref != retired[..32]
+            });
+            if participants != prepared || !items.iter().eq(previous_items) {
+                let mut error = Failure::new("agent_data.prepare", "plan_mismatch");
+                error.diagnostic = true;
+                return Err(error);
+            }
         }
         plan.participants = participants;
         plan.source.items = items;
@@ -1466,12 +1479,16 @@ impl Source {
         let Some(pending) = plan.source.pending.clone() else {
             return Ok(());
         };
-        let participant = plan
+        let mut participant = plan
             .participants
             .iter()
             .find(|p| p.module_id == pending.module_id)
             .ok_or_else(|| Failure::new("plan.read", "pending_participant_missing"))?
             .clone();
+        if !crate::move_readiness::keep_live_refs(&mut participant) {
+            plan.source.pending = None;
+            return self.save(row, plan, false).await;
+        }
         let client = self.client(&pending.module_id).await?;
         let request = self.request(&participant)?;
         client
@@ -1706,7 +1723,9 @@ impl Source {
         row: &mut AgentMove,
         plan: &mut Plan,
     ) -> Result<(), Failure> {
-        for participant in plan.participants.clone() {
+        let mut participants = plan.participants.clone();
+        participants.retain_mut(crate::move_readiness::keep_live_refs);
+        for participant in participants {
             if plan.source.aborted.contains(&participant.module_id) {
                 continue;
             }
@@ -1828,7 +1847,9 @@ impl Source {
         plan: &mut Plan,
         destination: ReleaseDestination<'_>,
     ) -> Result<(), Failure> {
-        for participant in plan.participants.clone() {
+        let mut participants = plan.participants.clone();
+        participants.retain_mut(crate::move_readiness::keep_live_refs);
+        for participant in participants {
             if plan.source.enforced.contains_key(&participant.module_id) {
                 continue;
             }
@@ -1909,7 +1930,6 @@ mod tests {
                 sql_operations: Arc::new(SqlOperations::default()),
                 door: door.client(),
                 discovery: Arc::new(FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![]))),
-                catalog: None,
                 health: Arc::new(HealthGauges::default()),
                 clock: || 1000,
                 wake: Arc::new(MoveWake::default()),

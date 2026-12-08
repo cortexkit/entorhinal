@@ -118,13 +118,7 @@ async fn call(
     method: &str,
     params: Value,
 ) -> Result<Value, HandlerError> {
-    execute_participant(
-        &handler.catalog_move_context(),
-        &handler.session_move_context(),
-        method,
-        params,
-    )
-    .await
+    execute_participant(&handler.session_move_context(), method, params).await
 }
 
 fn refs() -> Value {

@@ -492,6 +492,10 @@ async fn move_with_saved_delete(restart: bool) {
     a.append_catalog_fixture("install", selection(Some("initial")))
         .await;
     b.catch_up_catalog_log().await;
+    super::install_readiness::approve(&b);
+    super::install_readiness::stage(&b, "move-ready", None);
+    b.publish_node().await;
+    a.residence_caught_up().await;
     claim_ready(&a, "held_here").await;
 
     // Drop the noop reply, then attach the package. A retry must not delete it.

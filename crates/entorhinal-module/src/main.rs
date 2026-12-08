@@ -72,7 +72,6 @@ mod catalog_hire;
 mod catalog_install_target;
 mod catalog_installed;
 mod catalog_member;
-mod catalog_move;
 mod catalog_network;
 mod catalog_ops;
 mod catalog_poll;
@@ -136,6 +135,7 @@ mod memory_context;
 mod move_admission;
 mod move_driver;
 mod move_ops;
+mod move_readiness;
 mod move_receiver;
 mod move_source;
 mod project_kind;
@@ -761,7 +761,6 @@ struct ProjectsHandler {
     install_review_commit_probe: Option<Arc<catalog_install_target::ReviewCommitProbe>>,
     catalog_publish: catalog_publish::Publisher,
     catalog_seeder: catalog_seed::Seeder,
-    catalog_move_lock: Arc<tokio::sync::Mutex<()>>,
     /// Serializes this machine's state-changing session-bindings requests, so a
     /// request left running by a cancelled caller cannot interleave with its
     /// retry.
@@ -1252,7 +1251,6 @@ impl ProjectsHandler {
             install_review_commit_probe: None,
             catalog_publish: catalog_publish::Publisher::default(),
             catalog_seeder: catalog_seed::Seeder::default(),
-            catalog_move_lock: Arc::new(tokio::sync::Mutex::new(())),
             session_move_lock: Arc::new(tokio::sync::Mutex::new(())),
             catalog_poll_task: Mutex::new(None),
             catalog_poll_wake: Arc::default(),
@@ -1886,7 +1884,6 @@ impl ProjectsHandler {
                 .into_outcome();
             }
             return match session_move::execute_participant(
-                &self.catalog_move_context(),
                 &self.session_move_context(),
                 &request.method,
                 request.params,

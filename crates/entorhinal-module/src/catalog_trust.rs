@@ -21,6 +21,10 @@ use serde_json::{json, Value};
 pub const CORTEXKIT_ROOT: Option<&str> =
     Some("8af2a8e892d79d2aa52981342f0b451ff5fb54c4e3da42389c12691fcb0a9e25");
 
+pub(crate) fn uses_cortexkit_root(scope: &str, root: Option<&str>) -> bool {
+    scope == "@cortexkit" && root.is_some()
+}
+
 pub struct BuiltinRegistry {
     pub url: &'static str,
     pub scope: &'static str,
@@ -494,7 +498,7 @@ impl CatalogTrust {
     }
 
     fn has_cortexkit_root(&self) -> bool {
-        self.scope == "@cortexkit" && self.cortexkit_root.is_some()
+        uses_cortexkit_root(&self.scope, self.cortexkit_root.as_deref())
     }
 
     pub(crate) async fn verify_default_pack(

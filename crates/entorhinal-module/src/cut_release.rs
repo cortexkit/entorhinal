@@ -188,7 +188,6 @@ mod tests {
                 sql_operations: Arc::new(SqlOperations::default()),
                 door: handler.door_client.clone(),
                 discovery: handler.participant_discovery.clone(),
-                catalog: None,
                 health: handler.health.clone(),
                 clock,
                 wake: Arc::new(MoveWake::default()),

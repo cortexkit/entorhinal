@@ -378,7 +378,6 @@ pub(crate) struct Worker {
     pub(crate) sql_operations: Arc<SqlOperations>,
     pub(crate) door: DoorClient,
     pub(crate) discovery: Arc<dyn ParticipantDiscovery>,
-    pub(crate) catalog: Option<Arc<crate::catalog_move::CatalogMove>>,
     pub(crate) health: Arc<HealthGauges>,
     pub(crate) clock: fn() -> i64,
     pub(crate) wake: Arc<MoveWake>,
@@ -498,12 +497,12 @@ impl ProjectsHandler {
             sql_operations: sql.clone(),
             door: self.door_client.clone(),
             discovery: self.participant_discovery.clone(),
-            catalog: Some(Arc::new(self.catalog_move_context_with_sql(sql.clone()))),
             health: self.health.clone(),
             clock: self.clock,
             wake: self.move_wake.clone(),
         };
         let liveness = self.liveness.clone();
+        let commits = self.commits.clone();
         let mut signals = self.move_wake.subscribe();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let driver = tokio::spawn(async move {
@@ -511,7 +510,7 @@ impl ProjectsHandler {
             // so restarting the driver cannot leave an older releaser running.
             let mut releaser = tokio::task::JoinSet::new();
             releaser.spawn(crate::cut_release::run(worker.clone()));
-            releaser.spawn(advertise_nodes(worker.clone()));
+            releaser.spawn(advertise_nodes(worker.clone(), commits));
             releaser.spawn(reap_moves(worker.clone()));
             let mut owners = TaskOwners::default();
             let mut tasks = tokio::task::JoinSet::new();
@@ -617,40 +616,56 @@ impl ProjectsHandler {
     }
 }
 
-async fn advertise_nodes(worker: Worker) {
+async fn advertise_nodes(worker: Worker, commits: Arc<tokio::sync::Notify>) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut invalid_formats = InvalidFormats::new();
+    let changed = commits.notified();
+    tokio::pin!(changed);
+    changed.as_mut().enable();
     loop {
-        interval.tick().await;
-        let Some(hub) = worker.hub() else {
-            continue;
-        };
-        let Ok(participants) =
-            crate::participant_discovery::discover_participants(worker.discovery.as_ref()).await
-        else {
-            continue;
-        };
-        let Ok(described) = crate::participant_client::describe_participants(&participants).await
-        else {
-            continue;
-        };
+        tokio::select! {
+            _ = interval.tick() => {},
+            _ = &mut changed => {},
+        }
+        changed.set(commits.notified());
+        changed.as_mut().enable();
+        let _ = refresh_node(&worker, &mut invalid_formats).await;
+    }
+}
+
+pub(crate) async fn refresh_node(
+    worker: &Worker,
+    invalid_formats: &mut InvalidFormats,
+) -> Result<(), HandlerError> {
+    let Some(hub) = worker.hub() else {
+        return Ok(());
+    };
+    let declaration = async {
+        let participants =
+            crate::participant_discovery::discover_participants(worker.discovery.as_ref())
+                .await
+                .ok()?;
+        let described = crate::participant_client::describe_participants(&participants)
+            .await
+            .ok()?;
         let mut participants: Vec<_> = described
             .into_iter()
-            .map(|p| {
-                advertised_participant(p.client.module_id, p.description, &mut invalid_formats)
-            })
+            .map(|p| advertised_participant(p.client.module_id, p.description, invalid_formats))
             .collect();
         participants.sort_by(|a, b| a.module.cmp(&b.module));
-        let Ok(engram_hub_cuts) = crate::hub_switch::local_hub_cuts(
+        let engram_hub_cuts = crate::hub_switch::local_hub_cuts(
             worker.discovery.as_ref(),
             tokio::time::Instant::now() + crate::catch_up::READ_DEADLINE,
         )
         .await
-        else {
-            continue;
-        };
-        let _ = hub.advertise_node(participants, engram_hub_cuts).await;
+        .ok()?;
+        Some((participants, engram_hub_cuts))
+    }
+    .await;
+    match declaration {
+        Some((participants, cuts)) => hub.advertise_node(participants, cuts).await,
+        None => hub.refresh_node_readiness().await,
     }
 }
 
@@ -831,7 +846,6 @@ mod tests {
             sql_operations: Arc::default(),
             door: handler.door_client.clone(),
             discovery: handler.participant_discovery.clone(),
-            catalog: None,
             health: handler.health.clone(),
             clock: handler.clock,
             wake: handler.move_wake.clone(),
@@ -998,7 +1012,6 @@ mod tests {
             sql_operations: sql.clone(),
             door: handler.door_client.clone(),
             discovery: handler.participant_discovery.clone(),
-            catalog: None,
             health: handler.health.clone(),
             clock: handler.clock,
             wake: handler.move_wake.clone(),

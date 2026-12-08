@@ -313,7 +313,6 @@ impl Receiver {
                     return Ok(Duration::ZERO);
                 }
                 if row.step == Step::Claimed {
-                    self.catalog_preflight(plan).await?;
                     self.local_writers(plan, progress).await?;
                     progress.hub_decision = Some(Decision::Activate);
                     Self::step(row, progress, Step::Activating);

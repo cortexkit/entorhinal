@@ -188,7 +188,6 @@ impl ProjectsHandler {
                 .await?;
             return Err(unknown_member_refusal(&request.to, known));
         }
-        let target = hub.watched_node(&peer).await?;
         if peer == own {
             return Err(HandlerError::new(
                 "invalid_request",
@@ -235,22 +234,24 @@ impl ProjectsHandler {
             })
             .await?
             && available.iter().any(|p| p.module_id == "entorhinal");
-        // With no pins and no bindings entorhinal has nothing to send and
-        // stays out of the move, exactly as before bindings were carried.
-        if pin_digest.is_none() && !carry_bindings {
+        // Entorhinal participates in a move only to carry session bindings.
+        if !carry_bindings {
             available.retain(|p| p.module_id != "entorhinal");
         }
-        let plan = plan_move_participants(
-            &available,
-            &request.agent_id,
-            &refs,
-            pin_digest.is_some(),
-            carry_bindings,
-        )
-        .await?;
-        if let Some(target) = &target {
-            check_receiver_formats(&plan, target)?;
+        let plan =
+            plan_move_participants(&available, &request.agent_id, &refs, carry_bindings).await?;
+        let (target, readiness) = match hub.watched_node_readiness(&peer).await? {
+            Some((node, readiness)) => (Some(node), readiness),
+            None => (None, None),
+        };
+        if let Some(node) = &target {
+            check_receiver_formats(&plan, node)?;
         }
+        self.move_sql(received, move |handler| {
+            let selection = handler.with_store(RegistryStore::catalog_install_selection)?;
+            crate::move_readiness::check(&selection, readiness).map_err(Into::into)
+        })
+        .await?;
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
         if direct {
@@ -295,6 +296,15 @@ impl ProjectsHandler {
                     ));
                 }
                 self.move_open_check(received, &request.agent_id).await?;
+                let readiness = hub
+                    .watched_node_readiness(&peer)
+                    .await?
+                    .and_then(|(_, readiness)| readiness);
+                self.move_sql(received, move |handler| {
+                    let selection = handler.with_store(RegistryStore::catalog_install_selection)?;
+                    crate::move_readiness::check(&selection, readiness).map_err(Into::into)
+                })
+                .await?;
                 self.move_idle(received, &refs, &plan).await?;
                 Ok::<_, HandlerError>(version)
             };
@@ -445,16 +455,13 @@ pub(super) async fn plan_move_participants(
     available: &[Participant],
     agent_id: &str,
     refs: &[MoveRef],
-    carry_pins: bool,
     carry_bindings: bool,
 ) -> Result<Vec<PlannedParticipant>, HandlerError> {
     let mut wire_refs: Vec<_> = refs
         .iter()
+        .filter(|r| r.ref_kind != PACKAGE_CLOSURE_KIND)
         .map(|r| AgentRef::new(r.ref_kind.clone(), r.reference.clone()))
         .collect();
-    if carry_pins {
-        wire_refs.push(AgentRef::new(PACKAGE_CLOSURE_KIND, agent_id));
-    }
     if carry_bindings {
         wire_refs.push(AgentRef::new(SESSION_BINDINGS_KIND, agent_id));
     }
@@ -1436,7 +1443,8 @@ mod tests {
             &f.handler,
             TARGET,
             json!({"v":1,"box":TARGET,"engram_hub_cuts":true,"written_at":700,
-                "participants":[target]}),
+                "participants":[target],"install_pin_digest":null,
+                "install_incarnation_digest":null,"install_trust_waiting":[]}),
         )
         .await;
         (f, agent)
@@ -1489,6 +1497,26 @@ mod tests {
             assert_eq!(row.plan["participants"][0]["module_id"], "data");
             assert_eq!(row.plan["participants"][0]["refs"][0]["ref_kind"], "agent");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn install_readiness_refuses_a_legacy_node_before_checkpoint() {
+        crate::two_machine_acceptance::drive(async {
+            let f = Fixture::new(true).await;
+            let agent = f.create().await;
+            crate::hub_residence::install_observed_claim(&f.handler, &agent, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+            crate::hub_residence::install_observed_node(&f.handler, TARGET,
+                json!({"v":1,"box":TARGET,"engram_hub_cuts":true,"written_at":700,"participants":[]})).await;
+            let outcome = f.call(DIRECT, MOVE, json!({"agent_id":agent,"to":TARGET,"request_key":"legacy-node"})).await;
+            let HandlerOutcome::ErrorWithDetail { code, detail, .. } = outcome else {
+                panic!("expected a readiness refusal: {outcome:?}");
+            };
+            assert_eq!(code, "install_set_not_ready");
+            assert_eq!(detail["published"], json!({"pin_digest":null,"incarnation_digest":null}));
+            assert!(f.store().list_agent_moves().unwrap().is_empty());
+            assert!(f.prompt.summaries.lock().unwrap().is_empty());
+            assert!(f.discovery.participant.wire_calls().iter().all(|(op, _)| op == "agent_data.describe"));
+        }).await;
     }
 
     #[tokio::test]

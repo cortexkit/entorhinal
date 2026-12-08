@@ -1,6 +1,5 @@
 use super::{broker::*, *};
 use crate::{
-    catalog_move::CatalogMove,
     door_client::CutItem,
     fake_daemon::{DaemonSnapshot, FakeDaemon},
     fake_participant::FakeParticipant,
@@ -146,13 +145,13 @@ impl LogTransport for RecordingDoor {
     }
 }
 
-struct OwnParticipant(CatalogMove, SessionMove, Arc<Gates>);
+struct OwnParticipant(SessionMove, Arc<Gates>);
 
 #[async_trait]
 impl LogTransport for OwnParticipant {
     async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
-        self.2.pause(method).await;
-        let reply = execute_participant(&self.0, &self.1, method, params)
+        self.1.pause(method).await;
+        let reply = execute_participant(&self.0, method, params)
             .await
             .map_err(|error| TransportError::Refusal {
                 code: error.code,
@@ -377,7 +376,6 @@ impl ArchiveMachine {
                 routes.insert(
                     module.into(),
                     Arc::new(OwnParticipant(
-                        handler.catalog_move_context(),
                         handler.session_move_context(),
                         gates.clone(),
                     )),
@@ -579,7 +577,7 @@ impl ArchiveMachine {
     pub(super) async fn publish_node(&self) {
         let participants = std::iter::once(Participant {
             module: "entorhinal".into(),
-            ref_kinds: vec!["package-closure".into(), "session-bindings".into()],
+            ref_kinds: vec!["session-bindings".into()],
             optional: false,
             formats: formats("entorhinal"),
         })
@@ -623,7 +621,6 @@ impl ArchiveMachine {
             sql_operations: Arc::new(SqlOperations::default()),
             door: handler.door_client.clone(),
             discovery: handler.participant_discovery.clone(),
-            catalog: None,
             health: handler.health.clone(),
             clock: driver_clock,
             wake: handler.move_wake.clone(),
@@ -700,15 +697,8 @@ fn formats(module: &str) -> Option<Formats> {
         ),
         "optional" => (&[("agent", "test/v1")], &["test/v1"]),
         "entorhinal" => (
-            &[
-                ("package-closure", "package-closure/v1"),
-                ("session-bindings", "session-bindings/v2"),
-            ],
-            &[
-                "package-closure/v1",
-                "session-bindings/v1",
-                "session-bindings/v2",
-            ],
+            &[("session-bindings", "session-bindings/v2")],
+            &["session-bindings/v1", "session-bindings/v2"],
         ),
         _ => return None,
     };

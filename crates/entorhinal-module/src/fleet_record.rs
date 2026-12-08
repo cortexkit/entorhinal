@@ -92,6 +92,32 @@ impl Header {
     }
 }
 
+/// Bound the wire size of a sealed node using the maximum `epoch` and
+/// `writer_ep` values. The vault uses XChaCha20-Poly1305 (24-byte nonce,
+/// 16-byte tag) and unpadded base64url, so sealing cannot exceed this bound.
+pub(super) fn sealed_node_size(
+    key: &str,
+    writer: &str,
+    body: &Value,
+) -> Result<usize, HandlerError> {
+    let header = Header {
+        kind: "node".into(),
+        key: key.into(),
+        writer: writer.into(),
+        writer_ep: MAX_SAFE_INTEGER,
+        entry_id: "0".repeat(32),
+    };
+    let mut fields = header.aad_fields();
+    fields.insert("key_version".into(), "0".repeat(16).into());
+    fields.insert("sig".into(), "0".repeat(128).into());
+    fields.insert("epoch".into(), MAX_SAFE_INTEGER.into());
+    fields.insert("nonce".into(), "0".repeat(32).into());
+    fields.insert("ciphertext".into(), "".into());
+    let framing = canonical(&Value::Object(fields))?.len();
+    let sealed = canonical(body)?.len() + 16;
+    Ok(framing + (sealed * 4).div_ceil(3))
+}
+
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SealedBody {

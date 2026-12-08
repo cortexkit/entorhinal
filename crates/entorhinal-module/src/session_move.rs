@@ -32,7 +32,6 @@ pub(crate) mod restore_plan;
 mod stream;
 
 use crate::{
-    catalog_move::CatalogMove,
     door_client::{CutItem, CutRequest as DoorCut, DoorClient},
     HandlerError, HealthGauges, ProjectsHandler,
 };
@@ -47,7 +46,7 @@ use entorhinal_catalog::{hex, sha256_hex};
 use entorhinal_core::{
     move_record::MoveRef,
     move_store::{AgentMove, MoveKind, MoveSide},
-    session_carry::{CarriedBinding, PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
+    session_carry::{CarriedBinding, SESSION_BINDINGS_KIND},
     RegistryStore,
 };
 use serde::{Deserialize, Serialize};
@@ -132,13 +131,8 @@ impl ProjectsHandler {
     }
 }
 
-/// Answer one agent-data request for entorhinal's participant. A request
-/// naming only the package closure goes to the catalog participant exactly as
-/// before; one naming only the agent's bindings goes to [`SessionMove`]; one
-/// naming both is split, each half answered by its owner, and the replies
-/// joined in the request's ref order.
+/// Answer one agent-data request for Entorhinal's session-bindings participant.
 pub(crate) async fn execute_participant(
-    catalog: &CatalogMove,
     bindings: &SessionMove,
     method: &str,
     params: Value,
@@ -148,30 +142,12 @@ pub(crate) async fn execute_participant(
             serde_json::from_value(params)
                 .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
         return Ok(serde_json::to_value(
-            DescribeReply::new(
-                vec![PACKAGE_CLOSURE_KIND.into(), KIND.into()],
-                vec![
-                    Store::new(crate::catalog_move::FORMAT, "agent"),
-                    Store::new(FORMAT, "agent"),
-                ],
-                false,
-            )
-            .with_formats(Formats::new(
-                [
-                    (
-                        PACKAGE_CLOSURE_KIND.into(),
-                        crate::catalog_move::FORMAT.into(),
-                    ),
-                    (KIND.into(), FINISHED_FORMAT.into()),
-                ]
-                .into(),
-                vec![
-                    crate::catalog_move::FORMAT.into(),
-                    FORMAT.into(),
-                    FINISHED_FORMAT.into(),
-                ],
-            ))
-            .with_archive(true),
+            DescribeReply::new(vec![KIND.into()], vec![Store::new(FORMAT, "agent")], false)
+                .with_formats(Formats::new(
+                    [(KIND.into(), FINISHED_FORMAT.into())].into(),
+                    vec![FORMAT.into(), FINISHED_FORMAT.into()],
+                ))
+                .with_archive(true),
         )
         .expect("a describe reply always serializes"));
     }
@@ -196,7 +172,7 @@ pub(crate) async fn execute_participant(
         .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?
         .unwrap_or_default();
     let cut = params["cutId"].as_str().map(str::to_owned);
-    let mut reply = route(catalog, bindings, method, params, &refs).await?;
+    let mut reply = bindings.execute(method, params).await?;
     // An archive cut also carries the restore plan, after the per-ref items;
     // a move's reply is unchanged.
     if method == "agent_data.prepare" {
@@ -209,95 +185,6 @@ pub(crate) async fn execute_participant(
         }
     }
     Ok(reply)
-}
-
-/// Send the request to the half that owns its refs, or split it between both.
-async fn route(
-    catalog: &CatalogMove,
-    bindings: &SessionMove,
-    method: &str,
-    params: Value,
-    refs: &[Ref],
-) -> Result<Value, HandlerError> {
-    let ours = refs.iter().filter(|r| r.ref_kind == KIND).count();
-    if ours == 0 {
-        return catalog.execute(method, params).await;
-    }
-    if ours == refs.len() {
-        return bindings.execute(method, params).await;
-    }
-    let split = |kind_is_ours: bool| {
-        let mut part = params.clone();
-        part["refs"] = json!(refs
-            .iter()
-            .filter(|r| (r.ref_kind == KIND) == kind_is_ours)
-            .collect::<Vec<_>>());
-        part
-    };
-    // Abort must reach both halves even when one refuses, so neither keeps
-    // state the other has given up.
-    if method == "agent_data.abort" {
-        let closure = catalog.execute(method, split(false)).await;
-        let carried = bindings.execute(method, split(true)).await;
-        closure?;
-        carried?;
-        return Ok(json!({}));
-    }
-    let closure = catalog.execute(method, split(false)).await?;
-    let carried = bindings.execute(method, split(true)).await?;
-    Ok(join(method, refs, closure, carried))
-}
-
-/// Join the two halves' replies, keeping per-ref lists in request order.
-fn join(method: &str, refs: &[Ref], closure: Value, carried: Value) -> Value {
-    let list = |key: &str| {
-        let mut closure = closure[key]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter();
-        let mut carried = carried[key]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter();
-        refs.iter()
-            .filter_map(|r| {
-                if r.ref_kind == KIND {
-                    carried.next()
-                } else {
-                    closure.next()
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-    match method {
-        "agent_data.busy" | "agent_data.diverged" => json!({"refs":list("refs")}),
-        "agent_data.prepare" => json!({"items":list("items"),"external":[]}),
-        "agent_data.export" | "agent_data.import" => json!({"items":list("items")}),
-        "agent_data.release" => json!({"enforced":
-            closure["enforced"] == true && carried["enforced"] == true}),
-        // Status reports the half that is further behind, so a caller that
-        // resends after a lost reply reaches both halves.
-        "agent_data.status" => {
-            const ORDER: [&str; 7] = [
-                "aborted",
-                "none",
-                "prepared",
-                "imported",
-                "exported",
-                "activated",
-                "released",
-            ];
-            let rank = |v: &Value| ORDER.iter().position(|s| v["step"] == *s).unwrap_or(0);
-            if rank(&closure) <= rank(&carried) {
-                closure
-            } else {
-                carried
-            }
-        }
-        _ => json!({}),
-    }
 }
 
 impl SessionMove {
@@ -814,7 +701,7 @@ impl SessionMove {
     }
 }
 
-fn unhex(text: &str) -> Result<Vec<u8>, HandlerError> {
+pub(super) fn unhex(text: &str) -> Result<Vec<u8>, HandlerError> {
     crate::log_client::decode_hex(text).map_err(|_| invalid("invalid hexadecimal bytes"))
 }
 
@@ -896,42 +783,4 @@ pub(crate) fn staged_bindings(
         }));
     }
     Ok(rows)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn r(kind: &str, reference: &str) -> Ref {
-        serde_json::from_value(json!({"ref_kind":kind,"ref":reference})).unwrap()
-    }
-
-    #[test]
-    fn joined_replies_keep_request_ref_order() {
-        let refs = [r(PACKAGE_CLOSURE_KIND, "a"), r(KIND, "a")];
-        let joined = join(
-            "agent_data.prepare",
-            &refs,
-            json!({"items":[{"n":"closure"}],"external":[]}),
-            json!({"items":[{"n":"bindings"}],"external":[]}),
-        );
-        assert_eq!(
-            joined,
-            json!({"items":[{"n":"closure"},{"n":"bindings"}],"external":[]})
-        );
-        let status = join(
-            "agent_data.status",
-            &refs,
-            json!({"step":"activated"}),
-            json!({"step":"imported"}),
-        );
-        assert_eq!(status, json!({"step":"imported"}));
-        let release = join(
-            "agent_data.release",
-            &refs,
-            json!({"enforced":true}),
-            json!({"enforced":true}),
-        );
-        assert_eq!(release, json!({"enforced":true}));
-    }
 }

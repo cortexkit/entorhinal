@@ -256,7 +256,8 @@ impl Receiver {
                 return self.takeover_restore(row, progress, &cut).await;
             }
             Step::PickedUp => {
-                let plan = restore_plan(row)?;
+                let mut plan = restore_plan(row)?;
+                ignore_package_closure(&mut plan, progress);
                 self.settle_pending(row, &plan, progress).await?;
                 if !progress.restore.as_ref().unwrap().importing {
                     self.preconditions(row, &plan, progress).await?;
@@ -267,7 +268,6 @@ impl Receiver {
                     // Recheck local writers after the divergence calls, which
                     // can race with a host session starting or writing locally.
                     self.local_writers(&plan, progress).await?;
-                    self.catalog_preflight(&plan).await?;
                     progress.restore.as_mut().unwrap().importing = true;
                     self.save(row, progress).await?;
                 }
@@ -284,7 +284,8 @@ impl Receiver {
                 self.save(row, progress).await?;
             }
             Step::Activating => {
-                let plan = restore_plan(row)?;
+                let mut plan = restore_plan(row)?;
+                ignore_package_closure(&mut plan, progress);
                 self.activate_participants(row, &plan, progress).await?;
                 self.install_bindings(row, &plan, progress).await?;
             }
@@ -533,7 +534,8 @@ impl Receiver {
             self.save(row, progress).await?;
         }
         if row.plan["participants"].is_array() {
-            let plan = restore_plan(row)?;
+            let mut plan = restore_plan(row)?;
+            ignore_package_closure(&mut plan, progress);
             self.settle_pending(row, &plan, progress).await?;
             self.abort_participants(row, &plan, progress).await?;
         }

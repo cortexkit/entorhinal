@@ -20,7 +20,7 @@ use entorhinal_core::{
     claim_cache::AgentWhere,
     move_record::{MoveParticipant, MoveRef},
     move_store::{AgentMove, MoveKind, MoveSide, MoveStep, ProtectionTicket},
-    session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
+    session_carry::SESSION_BINDINGS_KIND,
     RegistryStore, SessionBinding,
 };
 use serde::{Deserialize, Serialize};
@@ -415,13 +415,11 @@ impl ProjectsHandler {
 
         check_live_ref_cap(&refs)?;
         let available = self.discover_move_participants().await?;
-        let mut plan =
-            plan_move_participants(&available, agent_id, &refs, digest.is_some(), true).await?;
+        let mut plan = plan_move_participants(&available, agent_id, &refs, true).await?;
         plan.retain(|p| !p.refs.is_empty());
         if !plan.iter().any(|p| {
             p.client.module_id == "entorhinal"
                 && p.refs.iter().any(|r| r.ref_kind == SESSION_BINDINGS_KIND)
-                && (digest.is_none() || p.refs.iter().any(|r| r.ref_kind == PACKAGE_CLOSURE_KIND))
         }) {
             return Err(HandlerError {
                 code: "participant_unavailable".into(),
@@ -1088,6 +1086,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use cortexkit_role_agent_data::busy::{BusyEntry as BusyRef, BusyState};
+    use entorhinal_core::session_carry::PACKAGE_CLOSURE_KIND;
     use entorhinal_core::shared_entry::MemberName;
     use std::{
         path::PathBuf,
@@ -1258,7 +1257,6 @@ mod tests {
                 sql_operations: Arc::new(SqlOperations::default()),
                 door: self.handler.door_client.clone(),
                 discovery: self.discovery.clone(),
-                catalog: None,
                 health: self.handler.health.clone(),
                 clock: self.handler.clock,
                 wake: self.handler.move_wake.clone(),
@@ -1993,6 +1991,14 @@ mod tests {
         static NOW: AtomicI64 = AtomicI64::new(700);
         let f = Fixture::new("archive-wait-clock", || NOW.load(Ordering::Relaxed)).await;
         install_observed_claim(&f.handler, &f.agent, HERE);
+        install_observed_node(
+            &f.handler,
+            AWAY,
+            json!({"v":1,"box":AWAY,"written_at":700,
+            "participants":[],"install_pin_digest":null,"install_incarnation_digest":null,
+            "install_trust_waiting":[]}),
+        )
+        .await;
         f.bind("s", "runner");
         f.set_liveness("s", "active");
         let reference = AgentRef::new("session", "s");
