@@ -20,7 +20,7 @@ test = false
 [dependencies]
 entorhinal-core = { path = "../entorhinal-core" }
 base64 = "0.22"
-cortexkit-claustrum-client = "0.19.0"
+cortexkit-claustrum-client = { workspace = true }
 cortexkit-bus-client = { workspace = true }
 cortexkit-bus-naming = { workspace = true }
 cortexkit-bus-nats = { workspace = true }
@@ -34,7 +34,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ed25519-dalek = "2.2.0"
 cortexkit-role-agent-data = "0.4.2"
-cortexkit-role-tool-provider = "=0.15.27"
+cortexkit-role-tool-provider = { workspace = true }
 cortexkit-store-types = { workspace = true }
 cortexkit-log = { workspace = true }
 tracing = { workspace = true }
@@ -59,7 +59,7 @@ windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] 
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
 cortexkit-agent-identity = "0.1.9"
-cortexkit-bus-testkit = "0.11"
+cortexkit-bus-testkit = { workspace = true }
 cortexkit-project-identity = "0.1.6"
 cortexkit-role-llm-runner = "=0.7.19"
 cortexkit-test-support = "0.1.0"
@@ -75,10 +75,6 @@ subc-transport = { workspace = true }
 # the library's in-process stand-in daemon. Test builds only: the release
 # binary's dependency graph never carries the stand-in.
 subc-client-rs = { workspace = true, features = ["test-support"] }
-# The settings declaration test checks the schema with the daemon's own
-# settings rules. The pinned SDK still carries an older copy of those rules
-# that predates the safety-level marks.
-subc-config = "0.2.0"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_SystemServices", "Win32_System_Threading"] }
