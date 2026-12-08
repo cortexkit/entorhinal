@@ -1,121 +1,131 @@
 use super::*;
+use crate::catalog_agent::tests::install_target::replace;
 use crate::catalog_installed::METHOD;
+use crate::HandlerError;
 use entorhinal_catalog::Kind;
-use entorhinal_core::catalog_agent::{
-    CatalogPin, CatalogSpec, CatalogTarget, PinWriteRequest, PreparedPackage, PreparedPlan,
+use entorhinal_core::{
+    catalog_agent::CatalogPin,
+    catalog_install_target::{InstallPin, InstallSelection},
+    catalog_use::{Membership, Request, User, UserKind, WriteContext},
 };
 
 const DIRECTORY: &str = "catalog-installed-v1";
-const MERGED: &str = "agent_0000000000000005";
 const PROJECT: &str = "served-project";
 const OTHER_PROJECT: &str = "another-project";
 const PACK: &str = "@example/memory";
 const FLOW: &str = "@cortexkit/flow";
+const LIBRARY: &str = "@example/base";
+const COMPUTER: &str = "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0";
+const REMOVED_BOX: &str = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
 
-async fn with_agents(label: &str) -> Fixture {
-    let fixture = Fixture::new(label).await;
-    let source = fixture.snapshot();
-    for (id, name) in [
-        (ASSISTANT, "Canopy"),
-        (NO_AVATAR, "Juniper"),
-        (RETIRED, "Willow"),
-        (MERGED, "Rowan"),
-    ] {
-        seed_agent(&source, id, name, None, false, false);
+struct LocalBox;
+
+#[async_trait::async_trait]
+impl crate::hub_switch::Probe for LocalBox {
+    fn activate(&self) {}
+    async fn head(&self, _: tokio::time::Instant) -> Result<u64, HandlerError> {
+        panic!("a machine-local inventory should not read a hub head")
     }
-    drop(source);
-    assert!(matches!(
-        fixture.import().await,
-        HandlerOutcome::Response(_)
-    ));
-    fixture
-}
-
-fn pin(name: &str, version: &str, kind: Kind) -> CatalogPin {
-    CatalogPin {
-        name: name.into(),
-        version: version.into(),
-        kind,
-        role: (kind == Kind::MemoryProfile)
-            .then_some(entorhinal_catalog::record::MemoryRole::Project),
-        manifest_sha256: "a".repeat(64),
-        archive_sha256: "b".repeat(64),
-        publisher_fingerprint: "c".repeat(64),
-        root: true,
-        range: Some(version.into()),
+    async fn local_box(&self, _: tokio::time::Instant) -> Result<String, HandlerError> {
+        Ok(COMPUTER.into())
     }
 }
 
-fn set_pins(fixture: &Fixture, agent_id: &str, pins: Vec<CatalogPin>) {
-    fixture
-        .handler
-        .with_store(|store| {
-            store.with_principal("fixture").catalog_set_pins(
-                PinWriteRequest {
-                    agent_id: agent_id.into(),
-                    pins,
-                    request_key: None,
-                },
-                600,
-            )
-        })
-        .unwrap();
+fn pin(name: &str, kind: Kind, role: Option<&str>, root: bool) -> CatalogPin {
+    serde_json::from_value(json!({
+        "name":name,"version":"1.0.0","kind":kind,"role":role,
+        "manifest_sha256":"a".repeat(64),"archive_sha256":"b".repeat(64),
+        "publisher_fingerprint":"c".repeat(64),"root":root,"range":root.then_some("=1.0.0")
+    }))
+    .unwrap()
 }
 
-fn set_project_pack(fixture: &Fixture, project: &str, pin: &CatalogPin) {
-    fixture
-        .handler
-        .with_store(|store| {
-            store.with_principal("fixture").set_project_pack_for_test(json!({
-                "op":"project_pack.set", "project_id":project, "set_at_ms":600, "set_by":"fixture",
-                "pack": {
-                    "name": pin.name, "version": pin.version, "manifest_sha256": pin.manifest_sha256,
-                    "archive_sha256": pin.archive_sha256, "publisher_fingerprint": pin.publisher_fingerprint
-                }
-            }))
-        })
-        .unwrap();
+fn root(pin: &CatalogPin) -> InstallPin {
+    let mut fields = json!(pin).as_object().unwrap().clone();
+    fields.remove("range");
+    fields.remove("root");
+    fields.insert("set_at_ms".into(), json!(600));
+    fields.insert("installed_by".into(), json!("person"));
+    serde_json::from_value(Value::Object(fields)).unwrap()
 }
 
 #[tokio::test]
 async fn catalog_installed_records_match_published_files() {
-    let empty = Fixture::empty(
-        "catalog-installed-empty",
-        Arc::new(Approve {
-            summaries: Default::default(),
-        }),
-    );
-    empty.settle_startup_jobs().await;
-    let (record, reply) = empty.record(METHOD, json!({})).await;
+    let mut mixed = Fixture::new("catalog-installed-mixed").await;
+    mixed.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
+    let (record, reply) = mixed.record(METHOD, json!({})).await;
     assert_eq!(reply, json!({"result":{"packages":[]}}));
     published_file(DIRECTORY, "empty.json", vec![record]);
 
-    let mixed = with_agents("catalog-installed-mixed").await;
-    let flow = pin(FLOW, "1.0.0", Kind::Flow);
-    let pack = pin(PACK, "1.0.0", Kind::MemoryProfile);
-    let flow_row = json!({"name":FLOW,"version":"1.0.0","kind":"flow",
-        "publisher":{"scope":"@cortexkit"},"used_by":{"agents":[NO_AVATAR],"projects":[]}});
-    let mut pack_row = json!({"name":PACK,"version":"1.0.0","kind":"memory-profile",
-        "publisher":{"scope":"@example"},"used_by":{"agents":[],"projects":[PROJECT]}});
-
-    set_pins(&mixed, NO_AVATAR, vec![flow.clone()]);
-    assert_eq!(
-        mixed.success(READER, METHOD, json!({})).await,
-        json!({"packages":[flow_row]})
-    );
-    set_project_pack(&mixed, PROJECT, &pack);
-    assert_eq!(
-        mixed.success(READER, METHOD, json!({})).await,
-        json!({"packages":[flow_row, pack_row]})
-    );
-
+    let source = mixed.snapshot();
+    for (id, name) in [
+        (ASSISTANT, "Canopy"),
+        (NO_AVATAR, "Juniper"),
+        (RETIRED, "Willow"),
+    ] {
+        seed_agent(&source, id, name, None, false, false);
+    }
+    drop(source);
+    assert!(matches!(mixed.import().await, HandlerOutcome::Response(_)));
     mixed.handler.seed_project(json!({"projectId":OTHER_PROJECT,"name":"Another project","roots":[],"workspaceId":"served-workspace"}), "direct").unwrap();
-    set_project_pack(&mixed, OTHER_PROJECT, &pack);
-    set_pins(&mixed, NO_AVATAR, vec![pack.clone(), flow]);
-    set_pins(&mixed, ASSISTANT, vec![pack.clone()]);
-    let retired_pin = pin("@example/retired", "1.0.0", Kind::Skill);
-    set_pins(&mixed, RETIRED, vec![retired_pin.clone()]);
-    set_pins(&mixed, MERGED, vec![pack]);
+    let flow = pin(FLOW, Kind::Flow, None, true);
+    let base = pin(LIBRARY, Kind::MemoryProfile, Some("base"), false);
+    let pack = pin(PACK, Kind::MemoryProfile, Some("project"), true);
+    let store = mixed.handler.with_store(|store| Ok(store.clone())).unwrap();
+    replace(
+        &store,
+        InstallSelection {
+            pins: vec![root(&flow), root(&pack)],
+            closure: vec![flow, base, pack],
+            ..Default::default()
+        },
+        "inventory-selection",
+    );
+    let selection = store.catalog_install_selection().unwrap();
+    let db = Connection::open(mixed.dir.join("store.db")).unwrap();
+    db.execute(
+        "INSERT INTO catalog_use VALUES(?1,'kind','@example/software','entorhinal','refuse',?2)",
+        params![PACK, selection.incarnation(PACK)],
+    )
+    .unwrap();
+    drop(db);
+    for (index, (package, kind, id, owner)) in [
+        (PACK, UserKind::Project, PROJECT, "prefrontal"),
+        (PACK, UserKind::Project, OTHER_PROJECT, "prefrontal"),
+        (FLOW, UserKind::Agent, NO_AVATAR, "basal"),
+        (FLOW, UserKind::Agent, ASSISTANT, "basal"),
+        (FLOW, UserKind::Agent, ASSISTANT, "prefrontal"),
+        (FLOW, UserKind::Agent, RETIRED, "basal"),
+        (LIBRARY, UserKind::Computer, COMPUTER, "plexus"),
+        (LIBRARY, UserKind::Computer, REMOVED_BOX, "plexus"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let local = (kind == UserKind::Computer).then_some(id);
+        store
+            .with_principal(owner)
+            .catalog_report_uses(
+                Request::Set {
+                    owner: owner.into(),
+                    package: package.into(),
+                    incarnation: selection.incarnation(package).into(),
+                    user: User {
+                        kind,
+                        id: id.into(),
+                    },
+                },
+                &format!("inventory-use-{index}"),
+                "inventory",
+                WriteContext {
+                    membership: Membership::Local(local),
+                    claim: None,
+                    incarnation: "local",
+                },
+                600,
+            )
+            .unwrap();
+    }
     mixed
         .success(
             CORE,
@@ -123,28 +133,46 @@ async fn catalog_installed_records_match_published_files() {
             json!({"agent_id":RETIRED,"request_key":"catalog-installed-retire"}),
         )
         .await;
-    mixed.success(CORE, "agent.merge", json!({"agent_id":MERGED,"into_agent_id":ASSISTANT,"request_key":"catalog-installed-merge"})).await;
-    // Verify that the terminal pins still exist, so the inventory must filter them.
-    mixed
-        .handler
-        .with_store(|store| {
-            assert_eq!(store.catalog_pins(RETIRED)?, vec![retired_pin]);
-            assert_eq!(store.catalog_pins(MERGED)?.len(), 1);
-            Ok(())
-        })
-        .unwrap();
-
-    pack_row["used_by"] =
-        json!({"agents":[ASSISTANT,NO_AVATAR],"projects":[OTHER_PROJECT,PROJECT]});
+    let rows = json!([
+        {"name":FLOW,"version":"1.0.0","kind":"flow","publisher":{"scope":"@cortexkit"},"used_by":{"agents":[ASSISTANT,NO_AVATAR],"projects":[],"computer":[]}},
+        {"name":LIBRARY,"version":"1.0.0","kind":"memory-profile","publisher":{"scope":"@example"},"used_by":{"agents":[],"projects":[],"computer":[COMPUTER]}},
+        {"name":PACK,"version":"1.0.0","kind":"memory-profile","publisher":{"scope":"@example"},"used_by":{"agents":[],"projects":[OTHER_PROJECT,PROJECT],"computer":[]}},
+    ]);
     let (record, reply) = mixed.record(METHOD, json!({})).await;
-    assert_eq!(reply, json!({"result":{"packages":[flow_row,pack_row]}}));
+    assert_eq!(reply, json!({"result":{"packages":rows}}));
     published_file(DIRECTORY, "mixed.json", vec![record]);
+    assert_eq!(
+        json!(store
+            .catalog_installed(Membership::Local(Some(COMPUTER)))
+            .unwrap()),
+        json!({"packages":rows})
+    );
+
+    for (id, expected) in [
+        ("11".repeat(32), Value::Null),
+        ("b".repeat(64), json!(true)),
+    ] {
+        let database = Connection::open(mixed.dir.join("store.db")).unwrap();
+        let mut closure = json!(selection.closure);
+        closure[0]["archive_sha256"] = json!(id);
+        database.execute("INSERT OR REPLACE INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins) VALUES ('inventory-proof','install','ready',?1,'',700,?2,'{}')", params![
+            closure.to_string(), json!([{"name":FLOW,"fingerprint":"c".repeat(64),"first_party":true}]).to_string(),
+        ]).unwrap();
+        let actual = mixed.success(READER, METHOD, json!({})).await;
+        assert_eq!(actual["packages"][0]["publisher"]["first_party"], expected);
+    }
+    let (record, reply) = mixed.record(METHOD, json!({})).await;
+    assert_eq!(
+        reply["result"]["packages"][0]["publisher"],
+        json!({"scope":"@cortexkit","first_party":true})
+    );
+    published_file(DIRECTORY, "r4.json", vec![record]);
 
     if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1") {
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../test-vectors")
             .join(DIRECTORY);
-        let sums = ["empty.json", "mixed.json"]
+        let sums = ["empty.json", "mixed.json", "r4.json"]
             .map(|name| {
                 let bytes = std::fs::read(folder.join(name)).unwrap();
                 format!("{}  {name}\n", entorhinal_catalog::sha256_hex(bytes))
@@ -152,93 +180,6 @@ async fn catalog_installed_records_match_published_files() {
             .concat();
         std::fs::write(folder.join("SHA256SUMS"), sums).unwrap();
     }
-}
-
-#[tokio::test]
-async fn catalog_installed_uses_exact_certification_and_keeps_conflicting_kinds() {
-    let fixture = with_agents("catalog-installed-publisher").await;
-    let flow = pin(FLOW, "1.0.0", Kind::Flow);
-    let store = fixture
-        .handler
-        .with_store(|store| Ok(store.clone()))
-        .unwrap();
-    let plan = "plan:certified-flow";
-    store
-        .catalog_create_plan(
-            plan,
-            ASSISTANT,
-            CatalogTarget::Agent(ASSISTANT.into()),
-            "install",
-            CatalogSpec {
-                package: FLOW.into(),
-                range: "1.0.0".into(),
-            },
-            500,
-        )
-        .unwrap();
-    store
-        .catalog_save_prepared(
-            plan,
-            ASSISTANT,
-            &PreparedPlan {
-                packages: vec![PreparedPackage {
-                    pin: flow.clone(),
-                    trust: "first_party".into(),
-                    capabilities: vec![],
-                    has_scripts: true,
-                    root_certified: true,
-                }],
-                moves: json!({}),
-                connect_ref: None,
-                checks: vec![],
-            },
-        )
-        .unwrap();
-    store
-        .catalog_plan_ready(plan, ASSISTANT, vec![flow.clone()], 550)
-        .unwrap();
-    store
-        .catalog_approve_plan(plan, ASSISTANT, "generation:certified-flow", 580)
-        .unwrap();
-    assert_eq!(
-        fixture.success(READER, METHOD, json!({})).await,
-        json!({"packages":[]})
-    );
-
-    set_pins(&fixture, ASSISTANT, vec![flow.clone()]);
-    let certified = json!({"scope":"@cortexkit","first_party":true});
-    let unknown = json!({"scope":"@cortexkit"});
-    assert_eq!(
-        fixture.success(READER, METHOD, json!({})).await["packages"][0]["publisher"],
-        certified
-    );
-
-    let same_version_pack = pin(FLOW, "1.0.0", Kind::MemoryProfile);
-    let older_version_pack = pin(FLOW, "0.9.0", Kind::MemoryProfile);
-    set_pins(&fixture, NO_AVATAR, vec![older_version_pack]);
-    set_project_pack(&fixture, PROJECT, &same_version_pack);
-    let packages = fixture.success(READER, METHOD, json!({})).await;
-    assert_eq!(
-        packages["packages"],
-        json!([
-            {"name":FLOW,"version":"0.9.0","kind":"memory-profile","publisher":unknown,
-                "used_by":{"agents":[NO_AVATAR],"projects":[]}},
-            {"name":FLOW,"version":"1.0.0","kind":"flow","publisher":certified,
-                "used_by":{"agents":[ASSISTANT],"projects":[]}},
-            {"name":FLOW,"version":"1.0.0","kind":"memory-profile","publisher":unknown,
-                "used_by":{"agents":[],"projects":[PROJECT]}},
-        ])
-    );
-
-    let mut different_archive = flow;
-    different_archive.archive_sha256 = "d".repeat(64);
-    set_pins(&fixture, NO_AVATAR, vec![different_archive]);
-    let packages = fixture.success(READER, METHOD, json!({})).await;
-    assert_eq!(packages["packages"][0]["publisher"], unknown);
-    assert_eq!(
-        packages["packages"][0]["used_by"]["agents"],
-        json!([ASSISTANT, NO_AVATAR])
-    );
 }
 
 #[tokio::test]

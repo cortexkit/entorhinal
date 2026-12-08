@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 
 use crate::{
     agent::{normalize_agent_name, AgentChangeEntry},
-    catalog_agent::{read_pins, CatalogPinSet},
     mutations::{append, domain},
     shared_entry::{
         canonical_bytes, decode_error, ProjectEntry, SharedRow, SharedState, TableChanges,
@@ -33,7 +32,6 @@ type Roots = BTreeMap<String, Vec<SharedRow>>;
 pub struct JoinImage {
     shared: SharedState,
     agents: Vec<AgentChangeEntry>,
-    pins: BTreeMap<String, CatalogPinSet>,
     roots: Roots,
     residence: BTreeMap<String, CachedResidence>,
 }
@@ -75,23 +73,10 @@ impl RegistryStore {
         self.read(|conn| {
             let shared = SharedState::capture(conn)?;
             let agents = crate::remote_apply::stored_agent_entries(conn)?;
-            let mut pins = BTreeMap::new();
             let mut roots = BTreeMap::new();
             let mut residence = BTreeMap::new();
             if with_roots {
                 residence = read_residence(conn)?;
-                for row in shared.rows("catalog_pin_set") {
-                    let id = text(row, "agent_id");
-                    pins.insert(
-                        id.into(),
-                        CatalogPinSet {
-                            op: "catalog.pin".into(),
-                            agent_id: id.into(),
-                            pin_digest: text(row, "pin_digest").into(),
-                            pins: read_pins(conn, id)?,
-                        },
-                    );
-                }
                 for table in ROOT_TABLES {
                     roots.insert((*table).into(), read_roots(conn, table)?);
                 }
@@ -99,7 +84,6 @@ impl RegistryStore {
             Ok(JoinImage {
                 shared,
                 agents,
-                pins,
                 roots,
                 residence,
             })
@@ -346,7 +330,6 @@ impl JoinPlan {
         let mut workspaces = Vec::new();
         let mut projects = Vec::new();
         let mut agents = Vec::new();
-        let mut dropped_pins = Vec::new();
         let mut writes = Vec::new();
         let mut ids = Vec::new();
         let mut claims = Vec::new();
@@ -699,30 +682,6 @@ impl JoinPlan {
             } else {
                 summary.push(format!("Carry {} agent {}", row.status, plain(&before)));
             }
-            if let Some(pin) = own
-                .pins
-                .get(&row.agent_id)
-                .filter(|p| !p.pins.is_empty() && row.status != "live")
-            {
-                let packages: Vec<_> = pin
-                    .pins
-                    .iter()
-                    .map(|p| format!("{}@{}", p.name, p.version))
-                    .collect();
-                dropped_pins.push(json!({"agent_id":row.agent_id,"packages":packages}));
-                let notice = format!(
-                    "{} packages of {} aren't carried over",
-                    packages.len(),
-                    plain(&before)
-                );
-                summary.push(match merge_target {
-                    Some(survivor) => format!(
-                        "{notice}; install them on {} if they're needed",
-                        plain(&survivor)
-                    ),
-                    None => notice,
-                });
-            }
             agents.push(item);
             let op = match row.status.as_str() {
                 "merged" => "agent.merge",
@@ -751,13 +710,6 @@ impl JoinPlan {
             let entry = carried.remove(index);
             emitted.insert(entry.agent_id.clone());
             writes.push(json!(entry));
-            if let Some(pin) = own
-                .pins
-                .get(&entry.agent_id)
-                .filter(|_| entry.row.status == "live")
-            {
-                writes.push(json!(pin));
-            }
         }
         for (table, op) in [
             ("member_name", "member.set_name"),
@@ -799,7 +751,7 @@ impl JoinPlan {
             n => question.push_str(&format!(" {n} agents stay in the old fleet.")),
         }
         summary.insert(0, question);
-        let mut report = json!({"hub_id":hub_id,"agents":agents,"projects":projects,"workspaces":workspaces,"profile_differs":profile_differs,"dropped_pins":dropped_pins,"fleet_computers":fleet_computers,"staying":staying,"residence":residence_age});
+        let mut report = json!({"hub_id":hub_id,"agents":agents,"projects":projects,"workspaces":workspaces,"profile_differs":profile_differs,"dropped_pins":[],"fleet_computers":fleet_computers,"staying":staying,"residence":residence_age});
         report["report_digest"] = entorhinal_catalog::sha256_hex(canonical_bytes(&report)).into();
         report["state"] = "review".into();
         report["summary"] = json!(summary);

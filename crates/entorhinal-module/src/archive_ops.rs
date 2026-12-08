@@ -6,8 +6,8 @@ use super::{
     encode_result,
     liveness_bus::Read,
     move_admission::{
-        busy_refusal, check_live_ref_cap, freeze_participants, move_busy, pin_digest,
-        plan_move_participants, BusyProbe,
+        busy_refusal, check_live_ref_cap, freeze_participants, move_busy, plan_move_participants,
+        BusyProbe,
     },
     move_driver::{backoff, Worker},
     participant_client::{AgentRef, ParticipantClient, PlannedParticipant},
@@ -95,7 +95,6 @@ struct Snapshot {
     generation: i64,
     last_cut: Option<String>,
     refs: Vec<MoveRef>,
-    pin_digest: Option<String>,
     participants: Vec<MoveParticipant>,
     formats: Formats,
     label: ArchiveLabel,
@@ -383,7 +382,7 @@ impl ProjectsHandler {
     ) -> Result<(Snapshot, Vec<PlannedParticipant>), HandlerError> {
         let hub = self.residence().filter(|_| self.hub_backend_selected());
         let id = agent_id.to_owned();
-        let (agent, own, location, refs, digest) = self
+        let (agent, own, location, refs) = self
             .move_sql(received, move |handler| {
                 if handler
                     .with_store(|store| store.hub_move_held(handler.hub_move_clock_ms(store)?))?
@@ -406,10 +405,8 @@ impl ProjectsHandler {
                     hub.with_context(|context| store.hub_agent_where(&id, context))
                 })?)?;
                 let own = hub.move_box().to_owned();
-                let (refs, pins) = handler.with_store(|store| {
-                    Ok((store.agent_bound_refs(&id)?, store.catalog_pins(&id)?))
-                })?;
-                Ok((agent, own, location, refs, pin_digest(&pins)?))
+                let refs = handler.with_store(|store| store.agent_bound_refs(&id))?;
+                Ok((agent, own, location, refs))
             })
             .await?;
 
@@ -469,7 +466,6 @@ impl ProjectsHandler {
                 generation: location.epoch,
                 last_cut: location.cut_id,
                 refs,
-                pin_digest: digest,
                 participants,
                 formats,
                 label,
@@ -578,9 +574,6 @@ impl ProjectsHandler {
         let mut stored_plan = json!({"agent_id":request.agent_id,"from":snapshot.own,
             "claim_version":snapshot.generation,"hub_gen":snapshot.generation,
             "participants":snapshot.participants,"formats":snapshot.formats,"label":snapshot.label});
-        if let Some(digest) = snapshot.pin_digest {
-            stored_plan["pin_digest"] = json!(digest);
-        }
         let step = match classify_busy(&busy, false)? {
             Busy::Running(entry) => {
                 let turn = turn(entry, self.move_sql(received, binding_read(entry)).await?);

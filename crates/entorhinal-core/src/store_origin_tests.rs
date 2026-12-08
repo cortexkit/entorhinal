@@ -114,9 +114,10 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "agent_name_claim",
         "member_name",
         "workspace_document",
-        "catalog_pin",
+        "catalog_install_pin",
         "project_pack",
-        "catalog_pin_set",
+        "catalog_install_lock",
+        "catalog_use",
     ];
     let before: Vec<_> = shared.iter().map(|t| snapshot(&f.store, t)).collect();
     let journal = snapshot(&f.store, "registry_journal");

@@ -840,6 +840,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         let capability = match op {
             entorhinal_core::agent::SET_SUPERVISOR_OP => op,
             entorhinal_core::catalog_remove::OP
+            | entorhinal_core::catalog_cutover::OP
             | entorhinal_core::project_pack::SET_OP
             | entorhinal_core::project_pack::defaults::ENTRY_OP => {
                 entorhinal_core::catalog_install_target::CUTOVER
@@ -870,8 +871,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 }
             }
         }
-        if body["op"] == entorhinal_core::project_pack::defaults::ENTRY_OP
-            && body["selection"].is_object()
+        if matches!(
+            body["op"].as_str(),
+            Some(entorhinal_core::project_pack::defaults::ENTRY_OP | CUTOVER)
+        ) && body["selection"].is_object()
         {
             self.require_shared_op(
                 entorhinal_core::catalog_install_target::INSTALL_SET,
@@ -1222,6 +1225,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 kind.as_str(),
                 entorhinal_core::catalog_use::ENTRY_OP
                     | entorhinal_core::catalog_remove::OP
+                    | entorhinal_core::catalog_cutover::OP
                     | entorhinal_core::project_pack::SET_OP
                     | entorhinal_core::project_pack::defaults::ENTRY_OP
             )

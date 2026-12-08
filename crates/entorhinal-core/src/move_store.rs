@@ -830,19 +830,6 @@ impl RegistryStore {
                         Some(serde_json::json!({"live_refs":checked_refs.len(),"cap":256})),
                     ));
                 }
-                let pins = crate::catalog_agent::read_pins(tx, &row.agent_id)?;
-                let digest = if pins.is_empty() {
-                    None
-                } else {
-                    Some(crate::catalog_agent::pin_digest(&pins)?)
-                };
-                if row.plan["pin_digest"].as_str() != digest.as_deref() {
-                    return Err(crate::session_refusal(
-                        "agent_busy",
-                        "catalog pins changed during the move check",
-                        None,
-                    ));
-                }
                 let open = open_moves(tx)?;
                 if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                     return Err(crate::session_refusal(

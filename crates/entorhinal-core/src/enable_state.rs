@@ -306,7 +306,15 @@ pub(crate) fn restore_hub_snapshot(
             !crate::shared_entry::optional_install_snapshot_table(name)
                 || tables.contains_key(*name)
         });
-    if tables.len() != expected.clone().count()
+    // Keep the bytes of a saved sharing-bootstrap snapshot: its digest is
+    // in the enable plan. Older snapshots can contain retired per-agent pins,
+    // which do not contribute to either projection check.
+    let restored_tables = || {
+        tables
+            .iter()
+            .filter(|(name, _)| !crate::shared_entry::retired_snapshot_table(name))
+    };
+    if restored_tables().count() != expected.clone().count()
         || !expected.into_iter().all(|name| tables.contains_key(name))
     {
         return Err(invalid_hub_snapshot());
@@ -362,7 +370,7 @@ pub(crate) fn restore_hub_snapshot(
         }
     }
     project.restore(tx, seq, false)?;
-    if hub_tables(tx)? != *tables {
+    if !hub_tables(tx)?.iter().eq(restored_tables()) {
         return Err(invalid_hub_snapshot());
     }
     Ok(())

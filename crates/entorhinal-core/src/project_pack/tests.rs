@@ -120,9 +120,27 @@ fn project_pack_resolution_migration_upgrades_v41_and_preserves_legacy_shared_im
     let old = RegistryStore::open_with_migrations(&descriptor, prior).unwrap();
     register(&old);
     let legacy = identity();
-    old.with_principal("test")
-        .set_project_pack_for_test(set(legacy.clone()))
-        .unwrap();
+    old.apply_entry(
+        SET_OP,
+        &json!({"entry":set(legacy.clone())}).to_string(),
+        "test",
+        None,
+        |tx| {
+            tx.execute(
+                "INSERT INTO project_pack VALUES(?1,?2,?3,?4,?5,?6,123,'operator')",
+                params![
+                    PROJECT,
+                    legacy["name"].as_str(),
+                    legacy["version"].as_str(),
+                    legacy["manifest_sha256"].as_str(),
+                    legacy["archive_sha256"].as_str(),
+                    legacy["publisher_fingerprint"].as_str(),
+                ],
+            )?;
+            Ok(())
+        },
+    )
+    .unwrap();
     let before = old.read(SharedState::capture).unwrap();
     let generation = old.generation().unwrap();
     drop(old);

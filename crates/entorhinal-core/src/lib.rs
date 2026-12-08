@@ -24,6 +24,7 @@ mod binding;
 pub mod catalog;
 pub mod catalog_agent;
 pub mod catalog_blob;
+pub mod catalog_cutover;
 pub mod catalog_defaults;
 pub mod catalog_freshness;
 pub mod catalog_grants;
@@ -291,7 +292,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 50] = [
+const MIGRATIONS: [Migration; 51] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -491,6 +492,10 @@ const MIGRATIONS: [Migration; 50] = [
     Migration {
         version: 50,
         statements: catalog_install_target::V50_CATALOG_CUTOVER_ROWS,
+    },
+    Migration {
+        version: 51,
+        statements: catalog_cutover::V51_RETIRE_AGENT_PINS,
     },
 ];
 
@@ -2416,7 +2421,7 @@ mod tests {
         }).unwrap();
         let prior = old.catalog_generation("agent-generation", &agent).unwrap();
         drop(old);
-        let upgraded = RegistryStore::open(&descriptor).unwrap();
+        let upgraded = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..50]).unwrap();
         assert_eq!(
             upgraded.catalog_plan("agent-plan", &agent).unwrap(),
             prior_plan
@@ -2496,7 +2501,7 @@ mod tests {
         }).unwrap();
         drop(old);
 
-        let upgraded = RegistryStore::open(&descriptor).unwrap();
+        let upgraded = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..50]).unwrap();
         let detail = upgraded.catalog_prepared(&plan.plan_id, &agent).unwrap();
         assert_eq!(detail.checks[0].card_section, "Review skill");
         assert!(detail.checks[0].card_facts.is_none());

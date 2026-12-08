@@ -51,6 +51,22 @@ mod agent_retired_chats;
 
 #[path = "served_vectors/catalog_installed.rs"]
 mod catalog_installed;
+mod catalog_retired;
+
+fn journal_legacy_pins(
+    store: &RegistryStore,
+    agent: &str,
+    pins: &[entorhinal_core::catalog_agent::CatalogPin],
+) {
+    let digest = entorhinal_core::catalog_agent::pin_digest(pins).unwrap();
+    let payload =
+        json!({"entry":{"op":"catalog.pin","agent_id":agent,"pins":pins,"pin_digest":digest}});
+    store
+        .apply_entry("catalog.pin", &payload.to_string(), "fixture", None, |_| {
+            Ok(())
+        })
+        .unwrap();
+}
 
 mod context_session_v1_4;
 
@@ -5769,16 +5785,13 @@ async fn repair_preview_is_open_and_cutover_refusal_precedes_confirmation() {
     );
 }
 
-mod catalog_agent_remove;
 #[path = "catalog_pack_vectors.rs"]
 mod packs;
 
 #[tokio::test]
-async fn catalog_generation_v1_records_match_published_files() {
-    use entorhinal_core::catalog_agent::{
-        CatalogPin, CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan,
-    };
-    use entorhinal_core::catalog_grants::{coverage, Coverage, Operation, PublisherGrant};
+async fn catalog_install_generation_status_and_blob_samples() {
+    use entorhinal_core::catalog_agent::{CatalogPin, PreparedPackage, PreparedPlan};
+    use entorhinal_core::catalog_install_target::InstallGenerationGraph;
     use entorhinal_core::catalog_trust::{CatalogStatus, TrustWrite};
     let mut f = Fixture::new("catalog-generation-vectors").await;
     let source = f.snapshot();
@@ -5844,35 +5857,6 @@ async fn catalog_generation_v1_records_match_published_files() {
         checks: vec![],
     };
     store
-        .insert_publisher_grant(
-            &PublisherGrant {
-                id: "publisher:catalog-generation-vector".into(),
-                publisher_fingerprint: pin.publisher_fingerprint.clone(),
-                operation: Operation::Install,
-                placement_agent_id: ASSISTANT.into(),
-                ceiling: vec![],
-                card_ref: None,
-                granted_at_ms: 50,
-                revoked_at_ms: None,
-            },
-            &json!("catalog-generation-v1-test"),
-        )
-        .unwrap();
-    assert_eq!(
-        coverage(
-            &prepared
-                .packages
-                .iter()
-                .map(PreparedPackage::coverage)
-                .collect::<Vec<_>>(),
-            &store.publisher_grants().unwrap(),
-            Operation::Install,
-            ASSISTANT,
-            true,
-        ),
-        Coverage::Covered
-    );
-    store
         .catalog_registry_add(
             "https://registry.example.invalid",
             &["@example".into()],
@@ -5882,36 +5866,35 @@ async fn catalog_generation_v1_records_match_published_files() {
             1,
         )
         .unwrap();
+    crate::catalog_agent::tests::install_target::replace_pins(
+        &store,
+        vec![first_party_pin.clone(), pin.clone()],
+        "generation-vector-target",
+    );
+    let selection = store.catalog_install_selection().unwrap();
+    let mut prepared = prepared;
+    for (package, locked) in prepared.packages.iter_mut().zip(&selection.closure) {
+        package.pin = locked.clone();
+    }
+    f.handler.catalog_agent.consumers = crate::catalog_agent::tests::fixture_consumers(&store);
     let generation = |id: &str| {
-        let plan = format!("plan:{id}");
         store
-            .catalog_create_plan(
-                &plan,
-                ASSISTANT,
-                CatalogTarget::Agent(ASSISTANT.into()),
-                "install",
-                CatalogSpec {
-                    package: pin.name.clone(),
-                    range: "^1.0.0".into(),
+            .catalog_ready_install_generation(
+                id,
+                (
+                    &selection.digest().unwrap(),
+                    &selection.incarnation_digest(),
+                    None,
+                ),
+                InstallGenerationGraph {
+                    dependency_of: Default::default(),
+                    requires: Default::default(),
                 },
-                100,
+                &prepared,
+                [WRITER_MODULE.into()].into(),
+                300,
             )
             .unwrap();
-        store
-            .catalog_save_prepared(&plan, ASSISTANT, &prepared)
-            .unwrap();
-        store
-            .catalog_plan_ready(
-                &plan,
-                ASSISTANT,
-                vec![first_party_pin.clone(), pin.clone()],
-                200,
-            )
-            .unwrap();
-        store
-            .catalog_approve_plan(&plan, ASSISTANT, id, 300)
-            .unwrap();
-        store.catalog_generation_ready(id, ASSISTANT).unwrap();
     };
     let status = |state: &str, seq: u64| {
         let canonical = json!({"name":pin.name,"version":pin.version,"state":state,"reason":"publisher security notice","archive_sha256":pin.archive_sha256,"published_at":"2026-01-01T00:00:00Z","compromise_from":if state == "revoked" {json!("2026-01-01T00:00:00Z")} else {Value::Null}}).to_string();
@@ -6063,13 +6046,20 @@ async fn catalog_generation_v1_records_match_published_files() {
     )
     .await;
     assert_eq!(unknown["code"], "blob_unknown");
+    let historical = include_str!("../../../test-vectors/catalog-generation-v1/records.json");
+    let blob_samples: Vec<_> = historical
+        .lines()
+        .filter(|line| line.contains("\"case\":\"blob_"))
+        .map(|line| line.trim_end_matches(','))
+        .collect();
+    assert_eq!(&records[..blob_samples.len()], blob_samples);
     generation("generation:available");
     let ready = record(
         &f,
         &mut records,
         "ready",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
+        "catalog.install_generation",
+        json!({}),
     )
     .await;
     assert_eq!(ready["result"]["ready"][0]["state"], "ready");
@@ -6091,15 +6081,15 @@ async fn catalog_generation_v1_records_match_published_files() {
         &mut records,
         "ack_success",
         "catalog.ack_activation",
-        json!({"agent_id":ASSISTANT,"generation_id":"generation:available"}),
+        json!({"target":"install","generation":"generation:available"}),
     )
     .await;
     let active = record(
         &f,
         &mut records,
         "active_available",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
+        "catalog.install_generation",
+        json!({}),
     )
     .await;
     assert!(active["result"]["active"].get("pinned_status").is_none());
@@ -6108,8 +6098,8 @@ async fn catalog_generation_v1_records_match_published_files() {
         &f,
         &mut records,
         "active_withdrawn",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
+        "catalog.install_generation",
+        json!({}),
     )
     .await;
     assert_eq!(withdrawn["result"]["active"]["state"], "active");
@@ -6123,8 +6113,8 @@ async fn catalog_generation_v1_records_match_published_files() {
         &f,
         &mut records,
         "degraded_and_ready_blocked",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
+        "catalog.install_generation",
+        json!({}),
     )
     .await;
     assert_eq!(degraded["result"]["active"]["state"], "degraded");
@@ -6137,12 +6127,14 @@ async fn catalog_generation_v1_records_match_published_files() {
         &mut records,
         "ack_blocked",
         "catalog.ack_activation",
-        json!({"agent_id":ASSISTANT,"generation_id":"generation:blocked"}),
+        json!({"target":"install","generation":"generation:blocked"}),
     )
     .await;
     assert_eq!(refused["code"], "activation_blocked");
-    assert_eq!(refused["detail"]["name"], pin.name);
-    published_file("catalog-generation-v1", "records.json", records);
+    assert_eq!(
+        degraded["result"]["active"]["pinned_status"][0]["name"],
+        pin.name
+    );
 }
 
 #[tokio::test]
@@ -6390,27 +6382,21 @@ async fn memory_context_v1_records_match_published_files() {
         HandlerOutcome::Response(_)
     ));
     let store = fixture.handler.with_store(|s| Ok(s.clone())).unwrap();
-    store
-        .with_principal("reserved:prefrontal")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: ASSISTANT.into(),
-                pins: vec![entorhinal_core::catalog_agent::CatalogPin {
-                    name: "@example/memory".into(),
-                    version: "1.0.0".into(),
-                    kind: entorhinal_catalog::Kind::MemoryProfile,
-                    role: None,
-                    manifest_sha256: "a".repeat(64),
-                    archive_sha256: "b".repeat(64),
-                    publisher_fingerprint: "c".repeat(64),
-                    root: true,
-                    range: Some("^1.0.0".into()),
-                }],
-                request_key: Some("memory-pin".into()),
-            },
-            700,
-        )
-        .unwrap();
+    journal_legacy_pins(
+        &store,
+        ASSISTANT,
+        &[entorhinal_core::catalog_agent::CatalogPin {
+            name: "@example/memory".into(),
+            version: "1.0.0".into(),
+            kind: entorhinal_catalog::Kind::MemoryProfile,
+            role: None,
+            manifest_sha256: "a".repeat(64),
+            archive_sha256: "b".repeat(64),
+            publisher_fingerprint: "c".repeat(64),
+            root: true,
+            range: Some("^1.0.0".into()),
+        }],
+    );
     let (unchanged, _) = fixture
         .record("context.session", json!({"agent_id":NO_AVATAR}))
         .await;
@@ -6469,7 +6455,7 @@ fn before_project_pack(record: String, reply: &Value) -> String {
 #[tokio::test]
 async fn memory_pack_v1_records_match_published_files() {
     use entorhinal_catalog::{archive, record::MemoryRole, sha256_hex, Kind};
-    use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
+    use entorhinal_core::catalog_agent::CatalogPin;
     let fixture = Fixture::new("served-memory-pack").await;
     let root = crate::tests::canonical_test_path(&fixture.dir).join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -6536,7 +6522,7 @@ async fn memory_pack_v1_records_match_published_files() {
         vec![record],
     );
 
-    let pins = [
+    let pins: Vec<_> = [
         ("@example/head", Kind::Persona, None),
         (
             "@example/agent-memory",
@@ -6557,17 +6543,7 @@ async fn memory_pack_v1_records_match_published_files() {
         range: (kind == Kind::Persona).then(|| "^1".into()),
     })
     .collect();
-    store
-        .with_principal("reserved:prefrontal")
-        .catalog_set_pins(
-            PinWriteRequest {
-                agent_id: HEAD.into(),
-                pins,
-                request_key: None,
-            },
-            701,
-        )
-        .unwrap();
+    journal_legacy_pins(&store, HEAD, &pins);
     let (record, reply) = fixture.record("context.session", head.clone()).await;
     assert_eq!(reply["result"]["pins"], json!([]));
     assert_eq!(reply["result"]["project_pack"]["pack"], context_pack);
@@ -6656,10 +6632,7 @@ fn memory_pack_v1_checksums_match_published_files() {
 
 #[tokio::test]
 async fn memory_context_v1_populated_records_match_published_file() {
-    use entorhinal_core::{
-        catalog_agent::{CatalogPin, CatalogSpec, CatalogTarget},
-        remote_apply::{RemoteEntry, ENVELOPE_VERSION},
-    };
+    use entorhinal_core::remote_apply::{RemoteEntry, ENVELOPE_VERSION};
     const LOCAL_AUTHOR: &str = "11111111111111111111111111111111";
     const REMOTE_AUTHOR: &str = "22222222222222222222222222222222";
 
@@ -6680,51 +6653,14 @@ async fn memory_context_v1_populated_records_match_published_file() {
     ));
     let store = fixture.handler.with_store(|s| Ok(s.clone())).unwrap();
 
-    let skill = CatalogPin {
-        name: "@example/context-skill".into(),
-        version: "1.0.0".into(),
-        kind: entorhinal_catalog::Kind::Skill,
-        role: None,
-        manifest_sha256: "a".repeat(64),
-        archive_sha256: "b".repeat(64),
-        publisher_fingerprint: "c".repeat(64),
-        root: true,
-        range: Some("^1.0.0".into()),
-    };
-    for (plan, generation) in [
-        ("plan:context-active", "generation:context-active"),
-        ("plan:context-ready", "generation:context-ready"),
-    ] {
-        store
-            .catalog_create_plan(
-                plan,
-                ASSISTANT,
-                CatalogTarget::Agent(ASSISTANT.into()),
-                "install",
-                CatalogSpec {
-                    package: skill.name.clone(),
-                    range: "^1.0.0".into(),
-                },
-                700,
-            )
-            .unwrap();
-        store
-            .catalog_plan_ready(plan, ASSISTANT, vec![skill.clone()], 700)
-            .unwrap();
-        store
-            .catalog_approve_plan(plan, ASSISTANT, generation, 700)
-            .unwrap();
-        store
-            .catalog_generation_ready(generation, ASSISTANT)
-            .unwrap();
-    }
-    store
-        .catalog_activate_generation("generation:context-active", ASSISTANT, 700)
-        .unwrap();
-    rusqlite::Connection::open(fixture.dir.join("store.db")).unwrap().execute(
-        "UPDATE catalog_generation SET target='install',agent_id=NULL,plan_id=NULL,install_pins=?1 WHERE agent_id=?2",
-        params![json!({"pins":[],"dependency_of":{}}).to_string(),ASSISTANT],
+    let db = rusqlite::Connection::open(fixture.dir.join("store.db")).unwrap();
+    db.execute(
+        "INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,activated_at_ms,install_pins) VALUES
+         ('generation:context-active','install','active','[]','',700,700,?1),
+         ('generation:context-ready','install','ready','[]','',700,NULL,?1)",
+        [json!({"pins":[],"dependency_of":{},"requires":{}}).to_string()],
     ).unwrap();
+    drop(db);
 
     store
         .apply_remote_entry(

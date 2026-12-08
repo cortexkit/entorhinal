@@ -219,3 +219,59 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         ArchiveMachine::close_all([a,b]).await;
     }).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
+    use entorhinal_catalog::record::MemoryRole;
+    use entorhinal_core::catalog_use::Membership;
+    drive(async {
+        const DOMAIN: &str = "@cortexkit/software";
+        const PACK: &str = "@cortexkit/memory-swe";
+        let world = World::new().await;
+        world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+        let a = world.machine(A, &[]);
+        let b = world.machine(B, &[]);
+        a.enable_catalog_log();
+        b.enable_catalog_log();
+        a.publish_node().await;
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
+        advertise(&world, A, transport.kv_entry(&hub_moves::node_key(A), deadline).await.unwrap().unwrap()).await;
+        let pin = InstallPin { name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
+            manifest_sha256:"a".repeat(64),archive_sha256:"b".repeat(64),publisher_fingerprint:"c".repeat(64),installed_by:InstalledBy::Person,card_id:None,set_at_ms:700 };
+        let pack = json!({"name":PACK,"version":"1.2.0","manifest_sha256":pin.manifest_sha256,"archive_sha256":pin.archive_sha256,"publisher_fingerprint":pin.publisher_fingerprint});
+        assert!(matches!(a.call(DIRECT,"register",json!({"projectId":"xurl","name":"xurl","roots":[]})).await, HandlerOutcome::Response(_)));
+        a.append_catalog_fixture("legacy-assignment", json!({"op":"project_pack.set","project_id":"xurl","pack":pack,"set_at_ms":700,"set_by":"direct"})).await;
+        world.peers.0.send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+        a.refresh_catalog_roster().await;
+        b.publish_node().await;
+        b.catch_up_catalog_log().await;
+
+        let body = json!({"op":CUTOVER,"selection":InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into()},
+            "packs":{"xurl":pack},"statement":[1,{(DOMAIN):PACK}]});
+        let error = a.try_append_catalog_fixture("cutover-before-peer-upgrade", body.clone()).await.unwrap_err();
+        assert_eq!(error.code,"peer_build_too_old");
+        assert_eq!(error.detail.unwrap()["op"], CUTOVER);
+        for machine in [&a,&b] {
+            let store = machine.machine.store();
+            assert_eq!(store.project_pack("xurl").unwrap()["pack"], pack);
+            assert_eq!(store.catalog_legacy_pack_count().unwrap(),1);
+        }
+        let before = [&a,&b].map(|machine| machine.machine.store().verify().unwrap().replay);
+        let transport = LinkTransport(world.broker.clone(), b.machine.handler.health.clone(), B);
+        advertise(&world, B, transport.kv_entry(&hub_moves::node_key(B), deadline).await.unwrap().unwrap()).await;
+        a.append_catalog_fixture("cutover-after-peer-upgrade",body).await;
+        b.catch_up_catalog_log().await;
+        for (machine, baseline) in [&a,&b].into_iter().zip(before) {
+            let store = machine.machine.store();
+            assert_eq!(store.catalog_legacy_pack_count().unwrap(),0);
+            assert_eq!(store.project_pack("xurl").unwrap()["pack"],pack);
+            assert_eq!(store.catalog_used_by(PACK, Membership::Local(None)).unwrap()["users"], json!([
+                {"user":{"kind":"kind","id":DOMAIN},"owner":"entorhinal","detach":"refuse"},
+                {"user":{"kind":"project","id":"xurl"},"owner":"entorhinal","detach":"auto"},
+            ]));
+            assert_eq!(store.verify().unwrap().replay, baseline);
+        }
+        ArchiveMachine::close_all([a,b]).await;
+    }).await;
+}

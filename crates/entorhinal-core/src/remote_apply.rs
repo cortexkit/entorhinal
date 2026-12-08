@@ -48,7 +48,8 @@ enum Decoded {
     Agent(Box<AgentChangeEntry>),
     Member(crate::shared_entry::MemberName),
     MemberBox(crate::member_box::MemberBox),
-    Pins(crate::catalog_agent::CatalogPinSet),
+    RetiredPins(Value),
+    CatalogCutover(crate::catalog_cutover::Entry),
     InstallPins(crate::catalog_install_target::InstallPinSet),
     CatalogRemove(crate::catalog_remove::Entry),
     CatalogUse(crate::catalog_use::Entry),
@@ -679,11 +680,9 @@ fn apply(
             ("change", "member.set_box") => {
                 Decoded::MemberBox(crate::member_box::decode(value, Some(&entry.author))?)
             }
-            ("change", "catalog.pin") => {
-                let pins: crate::catalog_agent::CatalogPinSet =
-                    serde_json::from_value(value).map_err(decode_error)?;
-                pins.validate(tx, true)?;
-                Decoded::Pins(pins)
+            ("change", "catalog.pin") => Decoded::RetiredPins(value),
+            ("change", crate::catalog_cutover::OP) => {
+                Decoded::CatalogCutover(serde_json::from_value(value).map_err(decode_error)?)
             }
             ("change", crate::project_pack::SET_OP) => {
                 let pack: crate::project_pack::PackEntry =
@@ -764,10 +763,24 @@ fn apply(
                 tag(tx, seq, entry, &payload)?;
                 seq
             }
-            Decoded::Pins(pins) => {
+            Decoded::RetiredPins(pins) => {
                 let payload = json!({"entry":pins});
                 let seq = append(tx, "catalog.pin", &payload, "log", None, 0, "entorhinal")?;
-                pins.restore(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
+            Decoded::CatalogCutover(cutover) => {
+                let payload = json!({"entry":cutover});
+                let seq = append(
+                    tx,
+                    crate::catalog_cutover::OP,
+                    &payload,
+                    "log",
+                    None,
+                    0,
+                    "entorhinal",
+                )?;
+                cutover.apply(tx)?;
                 tag(tx, seq, entry, &payload)?;
                 seq
             }

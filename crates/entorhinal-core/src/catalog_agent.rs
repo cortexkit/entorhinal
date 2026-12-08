@@ -403,46 +403,6 @@ pub(crate) fn read_pins(conn: &Connection, agent: &str) -> rusqlite::Result<Vec<
 pub(crate) fn current_digest(conn: &Connection, agent: &str) -> rusqlite::Result<String> {
     pin_digest(&read_pins(conn, agent)?)
 }
-pub(crate) fn validate_pin_projection(conn: &Connection) -> rusqlite::Result<()> {
-    let sets = conn
-        .prepare("SELECT agent_id,pin_digest FROM catalog_pin_set ORDER BY agent_id")?
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (agent_id, pin_digest) in sets {
-        CatalogPinSet {
-            op: PIN_OP.into(),
-            pins: read_pins(conn, &agent_id)?,
-            agent_id,
-            pin_digest,
-        }
-        .validate(conn, false)?;
-    }
-    Ok(())
-}
-pub(crate) fn replay_pin(tx: &Transaction<'_>, value: Value) -> rusqlite::Result<()> {
-    let mut value = value.get("entry").cloned().unwrap_or(value);
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| invalid("invalid catalog pin entry"))?;
-    let caller = object.remove("requesting_agent_id");
-    let authorization = object.remove("authorization");
-    let caller = caller
-        .map(serde_json::from_value::<String>)
-        .transpose()
-        .map_err(crate::shared_entry::decode_error)?;
-    let authorization = authorization
-        .map(serde_json::from_value::<crate::agent::consent::Authorization>)
-        .transpose()
-        .map_err(crate::shared_entry::decode_error)?;
-    let entry: CatalogPinSet =
-        serde_json::from_value(value).map_err(crate::shared_entry::decode_error)?;
-    if caller.is_some() != authorization.is_some()
-        || caller.is_some_and(|caller| caller != entry.agent_id)
-    {
-        return Err(invalid("invalid catalog pin authorization evidence"));
-    }
-    entry.restore(tx)
-}
 impl RegistryStore {
     pub fn catalog_pending_proposal(
         &self,
@@ -490,19 +450,18 @@ impl RegistryStore {
         self.read(|conn| {
             conn.query_row(
                 "SELECT EXISTS (
-                    SELECT 1 FROM catalog_pin WHERE archive_sha256=?1 AND manifest_sha256<>?2
-                    UNION ALL SELECT 1 FROM catalog_install_pin WHERE archive_sha256=?1 AND manifest_sha256<>?2
+                    SELECT 1 FROM catalog_install_pin WHERE archive_sha256=?1 AND manifest_sha256<>?2
                     UNION ALL SELECT 1 FROM catalog_install_lock
                         WHERE json_extract(pin,'$.archive_sha256')=?1 AND json_extract(pin,'$.manifest_sha256')<>?2
                     UNION ALL SELECT 1 FROM catalog_prepared, json_each(detail,'$.packages') AS p
                         WHERE json_extract(p.value,'$.archive_sha256')=?1 AND json_extract(p.value,'$.manifest_sha256')<>?2
-                    UNION ALL SELECT 1 FROM project_pack WHERE archive_sha256=?1 AND manifest_sha256<>?2
+                    UNION ALL SELECT 1 FROM project_pack WHERE legacy_archive_sha256=?1 AND legacy_manifest_sha256<>?2
                     UNION ALL SELECT 1 FROM project_pack AS p JOIN project_pack_resolution AS r
                         ON json_extract(r.pack_identity,'$.name')=p.name
-                        AND json_extract(r.pack_identity,'$.version')=p.version
-                        AND json_extract(r.pack_identity,'$.archive_sha256')=p.archive_sha256
-                        AND json_extract(r.pack_identity,'$.manifest_sha256')=p.manifest_sha256
-                        AND json_extract(r.pack_identity,'$.publisher_fingerprint')=p.publisher_fingerprint,
+                        AND json_extract(r.pack_identity,'$.version')=p.legacy_version
+                        AND json_extract(r.pack_identity,'$.archive_sha256')=p.legacy_archive_sha256
+                        AND json_extract(r.pack_identity,'$.manifest_sha256')=p.legacy_manifest_sha256
+                        AND json_extract(r.pack_identity,'$.publisher_fingerprint')=p.legacy_publisher_fingerprint,
                         json_each(r.dependencies) AS d
                         WHERE json_extract(d.value,'$.identity.archive_sha256')=?1
                         AND json_extract(d.value,'$.identity.manifest_sha256')<>?2
@@ -520,7 +479,10 @@ impl RegistryStore {
         self.read(|conn| {
             let statuses = conn.prepare(
                 "WITH bindings(name,version) AS (
-                    SELECT name,version FROM catalog_pin WHERE manifest_sha256=?1 OR archive_sha256=?1
+                    SELECT name,json_extract(pin,'$.version') FROM catalog_install_lock
+                    WHERE json_extract(pin,'$.manifest_sha256')=?1 OR json_extract(pin,'$.archive_sha256')=?1
+                    UNION SELECT name,legacy_version FROM project_pack
+                    WHERE legacy_manifest_sha256=?1 OR legacy_archive_sha256=?1
                     UNION SELECT json_extract(p.value,'$.name'),json_extract(p.value,'$.version')
                     FROM catalog_plan, json_each(catalog_plan.closure) p
                     WHERE json_extract(p.value,'$.manifest_sha256')=?1 OR json_extract(p.value,'$.archive_sha256')=?1
@@ -906,38 +868,6 @@ pub(crate) fn blocked_status(
 ) -> rusqlite::Result<Option<Value>> {
     Ok(pin_statuses(conn, pins)?.into_iter().find(status_blocks))
 }
-/// The trust transaction calls this after writing status rows, so degradation
-/// of active skills and flows and its blocking reason commit with the status.
-pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()> {
-    let ids = tx
-        .prepare(
-            "SELECT generation_id FROM catalog_generation WHERE target='agent' AND state IN ('active','degraded')",
-        )?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for id in ids {
-        let generation = read_generation(tx, &id)?;
-        let installable = generation
-            .closure
-            .into_iter()
-            .filter(|p| matches!(p.kind, Kind::Skill | Kind::Flow))
-            .collect::<Vec<_>>();
-        if let Some(status) = blocked_status(tx, &installable)? {
-            let code = if status["state"] == "tombstoned" {
-                "pinned_tombstoned"
-            } else {
-                "pinned_revoked"
-            };
-            let error = json!({"code":code,"name":status["name"],"version":status["version"],"reason":status["reason"]});
-            tx.execute(
-                "UPDATE catalog_generation SET state='degraded',error=?1 WHERE generation_id=?2",
-                params![error.to_string(), id],
-            )?;
-        }
-    }
-    crate::catalog_install_target::apply_status_effects(tx)
-}
-
 impl RegistryStore {
     pub fn catalog_pin_statuses(&self, pins: &[CatalogPin]) -> Result<Vec<Value>, RegistryError> {
         self.read(|conn| pin_statuses(conn, pins))
@@ -948,7 +878,7 @@ impl RegistryStore {
     pub fn catalog_pinned_scopes(&self) -> Result<Vec<String>, RegistryError> {
         self.read(|conn| {
             let names = conn
-                .prepare(&format!("{} SELECT name FROM catalog_pin UNION SELECT name FROM project_pack WHERE name IS NOT NULL UNION SELECT name FROM protected ORDER BY name", crate::catalog_freshness::PROTECTED))?
+                .prepare(&format!("{} SELECT name FROM project_pack WHERE name IS NOT NULL UNION SELECT name FROM protected ORDER BY name", crate::catalog_freshness::PROTECTED))?
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(names

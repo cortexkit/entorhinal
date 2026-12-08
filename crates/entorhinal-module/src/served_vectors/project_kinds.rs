@@ -101,6 +101,19 @@ async fn project_kind_samples() {
         json!({"project_id":"served-project","request_key":"kinds-clear-pack"}),
     )
     .await;
+    assert_eq!(
+        f.success(READER, LIST, json!({})).await,
+        json!({"kinds":[
+            research,
+            {"domain":SOFTWARE,"default_pack":{"name":PACK},"sources":["defaults","installed"]},
+            {"domain":DESIGN,"sources":["installed"]}
+        ]})
+    );
+    crate::catalog_agent::tests::install_target::replace(
+        &store,
+        Default::default(),
+        "kinds-remove-lock",
+    );
     sample(
         &f,
         "defaults-only.json",
@@ -176,9 +189,6 @@ struct SetDuringApproval {
 
 #[tokio::test]
 async fn project_kind_pin_requires_a_digest_verified_manifest() {
-    use entorhinal_catalog::Kind;
-    use entorhinal_core::catalog_agent::{CatalogPin, PinWriteRequest};
-
     let fake = FakeRegistry::start().await;
     let mut f = Fixture::new("project-kind-pin").await;
     let snapshot = f.snapshot();
@@ -197,27 +207,7 @@ async fn project_kind_pin_requires_a_digest_verified_manifest() {
         .unwrap();
     let path =
         entorhinal_core::catalog_blob::blob_root(store.store_folder()).join(&pack.manifest_sha256);
-    store
-        .with_principal("reserved:prefrontal")
-        .catalog_set_pins(
-            PinWriteRequest {
-                agent_id: HEAD.into(),
-                request_key: None,
-                pins: vec![CatalogPin {
-                    name: pack.name,
-                    version: pack.version,
-                    kind: Kind::MemoryProfile,
-                    role: None,
-                    manifest_sha256: pack.manifest_sha256,
-                    archive_sha256: pack.archive_sha256,
-                    publisher_fingerprint: pack.publisher_fingerprint,
-                    root: false,
-                    range: None,
-                }],
-            },
-            700,
-        )
-        .unwrap();
+    super::project_pack_tests::install_fixture_pack(&store, &json!(pack));
     assert_eq!(
         f.success(READER, LIST, json!({})).await,
         json!({"kinds":[{"domain":DESIGN,"sources":["installed"]}]})

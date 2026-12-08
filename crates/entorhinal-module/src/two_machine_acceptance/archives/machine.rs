@@ -299,24 +299,31 @@ impl ArchiveMachine {
     }
 
     pub(super) async fn append_catalog_fixture(&self, key: &str, body: Value) {
+        self.try_append_catalog_fixture(key, body).await.unwrap();
+    }
+
+    pub(super) async fn try_append_catalog_fixture(
+        &self,
+        key: &str,
+        body: Value,
+    ) -> Result<(), crate::HandlerError> {
         use crate::hub_identity_log::{PlannedAppend, SharedLog};
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        self.log.catch_up(deadline).await.unwrap();
+        self.log.catch_up(deadline).await?;
         self.log
             .append(
                 PlannedAppend {
                     request_key: key,
                     params_digest: key,
-                    writer_ep: self.log.writer_episode(deadline).await.unwrap(),
-                    expected: self.log.applied(deadline).await.unwrap(),
+                    writer_ep: self.log.writer_episode(deadline).await?,
+                    expected: self.log.applied(deadline).await?,
                     body,
                 },
                 |_, _| unreachable!("fixture appends do not race"),
                 deadline,
             )
-            .await
-            .unwrap();
-        self.log.catch_up(deadline).await.unwrap();
+            .await?;
+        self.log.catch_up(deadline).await
     }
 
     pub(super) fn new(

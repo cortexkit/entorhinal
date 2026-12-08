@@ -17,6 +17,8 @@ use std::{
 };
 use tokio::time::{timeout_at, Instant};
 
+mod cutover;
+
 #[derive(Clone)]
 pub(crate) struct DefaultWork {
     work: Work,
@@ -25,6 +27,7 @@ pub(crate) struct DefaultWork {
     writer: Arc<tokio::sync::Mutex<()>>,
     health: Arc<crate::HealthGauges>,
     clock: fn() -> i64,
+    cutover_cursor: Arc<Mutex<Option<String>>>,
     #[cfg(test)]
     pub(crate) before_automatic_sql: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -84,6 +87,7 @@ impl ProjectsHandler {
             writer: self.writer.clone(),
             health: self.health.clone(),
             clock: self.clock,
+            cutover_cursor: Arc::default(),
             #[cfg(test)]
             before_automatic_sql: None,
         }
@@ -234,9 +238,12 @@ impl Operation {
 
 impl DefaultWork {
     pub(crate) async fn reconcile(&self, deadline: Instant) -> Result<(), HandlerError> {
-        self.run(None, None, "entorhinal".into(), deadline)
+        let cutover = self.cutover(deadline).await;
+        let defaults = self
+            .run(None, None, "entorhinal".into(), deadline)
             .await
-            .map(|_| ())
+            .map(|_| ());
+        cutover.and(defaults)
     }
 
     async fn run(

@@ -327,7 +327,7 @@ impl ProjectsHandler {
         self.record_mutation(Ok(reply))
     }
 
-    async fn catalog_use_local_box(&self, deadline: Instant) -> Option<String> {
+    pub(super) async fn catalog_use_local_box(&self, deadline: Instant) -> Option<String> {
         let switch = self.hub_switch.as_ref()?;
         timeout_at(deadline, switch.local_box(deadline))
             .await

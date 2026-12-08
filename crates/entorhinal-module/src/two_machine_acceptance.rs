@@ -19,8 +19,6 @@ const SHARED: &[&str] = &[
     "project_root_key",
     "member_name",
     "member_box",
-    "catalog_pin_set",
-    "catalog_pin",
     "catalog_install_pin",
     "catalog_install_lock",
     "catalog_use",

@@ -52,12 +52,8 @@ impl RegistryStore {
                 .flatten();
             let manifests = conn
                 .prepare(
-                    "SELECT name,version,manifest_sha256 FROM project_pack WHERE version IS NOT NULL
-                     UNION SELECT p.name, json_extract(l.pin,'$.version'), json_extract(l.pin,'$.manifest_sha256')
-                     FROM project_pack p JOIN catalog_install_lock l USING(name)
-                     WHERE p.version IS NULL AND json_extract(l.pin,'$.kind')='memory-profile'
-                     UNION SELECT name,version,manifest_sha256 FROM catalog_pin
-                     WHERE kind='memory-profile'",
+                    "SELECT name, json_extract(pin,'$.version'), json_extract(pin,'$.manifest_sha256')
+                     FROM catalog_install_lock WHERE json_extract(pin,'$.kind')='memory-profile'",
                 )?
                 .query_map([], |row| {
                     Ok((

@@ -12,7 +12,6 @@ use super::{
 };
 use cortexkit_role_agent_data::busy::BusyState;
 use entorhinal_core::{
-    catalog_agent::CatalogPin,
     move_record::{MoveParticipant, MoveRef},
     move_store::{AgentMove, MoveSide, MoveStep},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
@@ -214,13 +213,6 @@ impl ProjectsHandler {
             })
             .await?;
         check_live_ref_cap(&refs)?;
-        let agent_id = request.agent_id.clone();
-        let pins = self
-            .move_sql(received, move |handler| {
-                handler.with_store(|s| s.catalog_pins(&agent_id))
-            })
-            .await?;
-        let pin_digest = pin_digest(&pins)?;
         let mut available = self.discover_move_participants().await?;
         // Entorhinal's own participant carries the agent's session bindings,
         // with their network history, in a stream of its own. Every enabled
@@ -334,10 +326,7 @@ impl ProjectsHandler {
         getrandom::getrandom(&mut random)
             .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
         let now = (self.clock)();
-        let mut move_plan = json!({"agent_id":agent.agent_id,"from":own,"to":peer,"claim_version":claim_version,"hub_gen":claim_version,"participants":participants});
-        if let Some(digest) = pin_digest {
-            move_plan["pin_digest"] = json!(digest);
-        }
+        let move_plan = json!({"agent_id":agent.agent_id,"from":own,"to":peer,"claim_version":claim_version,"hub_gen":claim_version,"participants":participants});
         let row = AgentMove {
             cut_id: super::log_client::encode_hex(&random),
             agent_id: request.agent_id,
@@ -439,16 +428,6 @@ pub(super) fn check_live_ref_cap(refs: &[MoveRef]) -> Result<(), HandlerError> {
         });
     }
     Ok(())
-}
-
-pub(super) fn pin_digest(pins: &[CatalogPin]) -> Result<Option<String>, HandlerError> {
-    if pins.is_empty() {
-        Ok(None)
-    } else {
-        entorhinal_core::catalog_agent::pin_digest(pins)
-            .map(Some)
-            .map_err(|e| HandlerError::new("storage_error", e.to_string()))
-    }
 }
 
 pub(super) async fn plan_move_participants(

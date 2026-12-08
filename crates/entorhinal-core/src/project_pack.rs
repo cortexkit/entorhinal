@@ -36,7 +36,7 @@ pub struct PackIdentity {
 }
 
 impl PackIdentity {
-    pub(crate) fn from_pin(pin: &crate::catalog_agent::CatalogPin) -> Self {
+    pub fn from_pin(pin: &crate::catalog_agent::CatalogPin) -> Self {
         Self {
             name: pin.name.clone(),
             version: pin.version.clone(),
@@ -230,21 +230,23 @@ impl PackEntry {
             replace_project_use(tx, &self.project_id, name)?;
         } else if let Some(Some(pack)) = &self.pack {
             tx.execute(
-                "INSERT INTO project_pack(project_id,name,version,manifest_sha256,archive_sha256,publisher_fingerprint,set_at_ms,set_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-                 ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,version=excluded.version,manifest_sha256=excluded.manifest_sha256,archive_sha256=excluded.archive_sha256,publisher_fingerprint=excluded.publisher_fingerprint,set_at_ms=excluded.set_at_ms,set_by=excluded.set_by",
+                "INSERT INTO project_pack(project_id,name,legacy_version,legacy_manifest_sha256,legacy_archive_sha256,legacy_publisher_fingerprint,set_at_ms,set_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+                 ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,legacy_version=excluded.legacy_version,legacy_manifest_sha256=excluded.legacy_manifest_sha256,legacy_archive_sha256=excluded.legacy_archive_sha256,legacy_publisher_fingerprint=excluded.legacy_publisher_fingerprint,set_at_ms=excluded.set_at_ms,set_by=excluded.set_by",
                 params![self.project_id,pack.name,pack.version,pack.manifest_sha256,pack.archive_sha256,pack.publisher_fingerprint,self.set_at_ms,self.set_by],
             )?;
+            replace_project_use(tx, &self.project_id, None)?;
         } else {
             tx.execute(
                 "DELETE FROM project_pack WHERE project_id=?1",
                 [&self.project_id],
             )?;
+            replace_project_use(tx, &self.project_id, None)?;
         }
         Ok(())
     }
 }
 
-fn replace_project_use(
+pub(crate) fn replace_project_use(
     tx: &Transaction<'_>,
     project: &str,
     name: Option<&str>,
@@ -326,8 +328,8 @@ pub(crate) fn apply_name(
     } else {
         tx.execute(
             "INSERT INTO project_pack(project_id,name,set_at_ms,set_by) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,version=NULL,manifest_sha256=NULL,
-                 archive_sha256=NULL,publisher_fingerprint=NULL,set_at_ms=excluded.set_at_ms,set_by=excluded.set_by",
+             ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,legacy_version=NULL,legacy_manifest_sha256=NULL,
+                  legacy_archive_sha256=NULL,legacy_publisher_fingerprint=NULL,set_at_ms=excluded.set_at_ms,set_by=excluded.set_by",
             params![project, name, now, setter],
         )?;
     }
@@ -356,7 +358,7 @@ pub(crate) fn stored(
     project: &str,
 ) -> rusqlite::Result<Option<(StoredPack, i64, String)>> {
     conn.query_row(
-        "SELECT name,version,manifest_sha256,archive_sha256,publisher_fingerprint,set_at_ms,set_by FROM project_pack WHERE project_id=?1",
+        "SELECT name,legacy_version,legacy_manifest_sha256,legacy_archive_sha256,legacy_publisher_fingerprint,set_at_ms,set_by FROM project_pack WHERE project_id=?1",
         [project],
         |r| {
             let version: Option<String> = r.get(1)?;
@@ -811,7 +813,7 @@ impl RegistryStore {
     pub fn project_packs(&self) -> Result<Vec<PackIdentity>, RegistryError> {
         self.read(|conn| {
             let mut rows = legacy_packs(conn)?;
-            let names = conn.prepare("SELECT DISTINCT name FROM project_pack WHERE name IS NOT NULL AND version IS NULL")?
+            let names = conn.prepare("SELECT DISTINCT name FROM project_pack WHERE name IS NOT NULL AND legacy_version IS NULL")?
                 .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
             rows.extend(crate::catalog_install_target::read(conn)?.closure.iter()
                 .filter(|pin| names.contains(&pin.name)).map(PackIdentity::from_pin));
@@ -858,7 +860,7 @@ impl RegistryStore {
 }
 
 fn legacy_packs(conn: &Connection) -> rusqlite::Result<Vec<PackIdentity>> {
-    conn.prepare("SELECT DISTINCT name,version,manifest_sha256,archive_sha256,publisher_fingerprint FROM project_pack WHERE version IS NOT NULL ORDER BY name,version")?
+    conn.prepare("SELECT DISTINCT name,legacy_version,legacy_manifest_sha256,legacy_archive_sha256,legacy_publisher_fingerprint FROM project_pack WHERE legacy_version IS NOT NULL ORDER BY name,legacy_version")?
         .query_map([], identity_at)?.collect()
 }
 

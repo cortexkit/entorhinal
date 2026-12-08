@@ -67,7 +67,6 @@ mod catalog_blob;
 mod catalog_builtin;
 mod catalog_card_status;
 mod catalog_consumer;
-mod catalog_grants;
 mod catalog_hire;
 mod catalog_install_target;
 mod catalog_installed;
@@ -76,6 +75,7 @@ mod catalog_network;
 mod catalog_ops;
 mod catalog_poll;
 mod catalog_publish;
+mod catalog_retired;
 mod catalog_seed;
 mod catalog_sql;
 mod catalog_trust;
@@ -894,9 +894,6 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_ops::ADD,
     catalog_ops::REPIN,
     catalog_ops::REMOVE,
-    catalog_ops::PUBLISHER_TRUST,
-    catalog_app_install::APP_INSTALL,
-    catalog_app_install::TRUST_PUBLISHER,
     catalog_hire::METHOD,
     catalog_publish::PUBLISH,
     catalog_publish::PUBLISH_RELEASE,
@@ -904,7 +901,6 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
     catalog_install_target::remove::REMOVE,
-    catalog_agent::REMOVE,
     "remove_root",
     "move_root_to_new_project",
     "attach_derived_parent",
@@ -1027,10 +1023,6 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
         || hub_move::WRITES.contains(&method)
         || hub_join::WRITES.contains(&method)
         || catalog_ops::WRITES.contains(&method)
-        || matches!(
-            method,
-            catalog_app_install::APP_INSTALL | catalog_app_install::TRUST_PUBLISHER
-        )
         || matches!(
             method,
             catalog_publish::PUBLISH
@@ -1348,17 +1340,9 @@ impl ProjectsHandler {
             ));
         }
         refuse_flow_write(method, admission.flow_id.as_deref())?;
-        // A production phone may install from its Catalog: Callosum opens the
-        // route as `fed-phone:<fingerprint>`, and the daemon confirms the
-        // press with that phone's own check. Every other Callosum route takes
-        // the ordinary write rule, which refuses it.
-        let phone_install = method == catalog_app_install::APP_INSTALL
-            && matches!(admission.principal.as_ref(), Some(Principal::Reserved { module_id }) if module_id == "callosum")
-            && admission
-                .bind_harness
-                .as_deref()
-                .is_some_and(|harness| harness.starts_with("fed-phone:"));
-        if !phone_install {
+        if method == catalog_install_target::SET {
+            catalog_install_target::admit_target_write(&admission)?;
+        } else {
             authorize_write(method, admission.principal.as_ref())?;
         }
         if self
@@ -1375,12 +1359,6 @@ impl ProjectsHandler {
             } else {
                 HandlerError::new("hub_not_ready", "joining another hub")
             });
-        }
-        if matches!(
-            method,
-            catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION
-        ) {
-            self.admit_catalog_activation(key)?;
         }
         if method == member::SET_NAME {
             member::admit(admission.principal.as_ref())?;
@@ -1836,6 +1814,9 @@ impl ProjectsHandler {
             Ok(request) => request,
             Err(_) => return self.handle_request_unmeasured(body, key),
         };
+        if let Some(error) = catalog_retired::refusal(&request.method, &request.params) {
+            return error.into_outcome();
+        }
         if let Err(error) = self
             .admission_for(key)
             .admit_peer_hub_move(Some(&request.method))
@@ -1924,6 +1905,12 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_installed::METHOD {
+            return match self.catalog_installed(request.params, received).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == catalog_install_target::GENERATION
             || (request.method == catalog_agent::ACK_ACTIVATION
                 && request.params["target"] == "install")
@@ -1940,15 +1927,6 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
-        if request.method == catalog_agent::ACK_ACTIVATION {
-            return match self
-                .catalog_activation_wait(request.method, request.params, key, received)
-                .await
-            {
-                Ok(body) => HandlerOutcome::Response(body),
-                Err(error) => error.into_outcome(),
-            };
-        }
         if request.method == catalog_ops::READ_BLOB {
             return match self.catalog_read_blob(request.params, key, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -1957,15 +1935,6 @@ impl ProjectsHandler {
         }
         if request.method == project_kind::PREVIEW_SEED {
             return match self.preview_kind_seed(request.params, key, received).await {
-                Ok(body) => HandlerOutcome::Response(body),
-                Err(error) => error.into_outcome(),
-            };
-        }
-        if request.method == catalog_agent::REMOVE_PREVIEW {
-            return match self
-                .catalog_agent_remove_preview(request.params, key, received)
-                .await
-            {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };
@@ -2031,19 +2000,10 @@ impl ProjectsHandler {
                 .await
         } else if request.method == catalog_seed::SEED {
             self.catalog_seed(request.params, key, received).await
-        } else if request.method == catalog_agent::REMOVE {
-            self.catalog_agent_remove(request, key, received).await
-        } else if request.method == catalog_ops::PUBLISHER_TRUST {
-            self.catalog_publisher_trust(request.params, key, received)
-                .await
-        } else if request.method == catalog_app_install::APP_INSTALL {
-            Box::pin(self.catalog_app_install(request.params, key, received)).await
         } else if request.method == catalog_hire::METHOD {
             Box::pin(self.catalog_hire_prepare(request.params, key, received)).await
         } else if request.method == "agent.create" && request.params.get("install").is_some() {
             Box::pin(self.create_with_catalog_hire(request, key, received)).await
-        } else if request.method == catalog_app_install::TRUST_PUBLISHER {
-            Box::pin(self.catalog_trust_publisher(request.params, key, received)).await
         } else if catalog_ops::WRITES.contains(&request.method.as_str()) {
             self.catalog_registry_write(&request.method, request.params, key, received)
                 .await
@@ -2190,6 +2150,9 @@ impl ProjectsHandler {
         key: RouteKey,
         providers: Option<&sessions::ResolvedProviders>,
     ) -> Result<Vec<u8>, HandlerError> {
+        if let Some(error) = catalog_retired::refusal(&request.method, &request.params) {
+            return Err(error);
+        }
         let (admission, session_role) = self.admit_with(&request.method, key, providers)?;
         let principal = principal_label(admission.principal.as_ref());
         // Notify after the commit, not from a poll timer. Comparing the store's
@@ -2232,19 +2195,19 @@ impl ProjectsHandler {
             "preview_attach_root" => self.preview_attach_root(request.params),
             catalog_ops::LIST => self.catalog_registry_list(request.params),
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
-            catalog_installed::METHOD => self.catalog_installed(request.params),
+            catalog_installed::METHOD => Err(HandlerError::new(
+                "served_path_required", "catalog inventory requires the asynchronous served path",
+            )),
             catalog_card_status::METHOD => {
                 self.catalog_card_status(request.params, admission.principal.as_ref())
             }
-            catalog_agent::AGENT_GENERATION | catalog_agent::ACK_ACTIVATION => {
-                self.catalog_activation(&request.method, request.params, key)
-            }
+            catalog_agent::ACK_ACTIVATION => Err(HandlerError::new(
+                "invalid_request", "computer activation requires target: install",
+            )),
             catalog_ops::ADD
             | catalog_ops::REPIN
             | catalog_ops::REMOVE
-            | catalog_ops::PUBLISHER_TRUST
-            | catalog_app_install::APP_INSTALL
-            | catalog_app_install::TRUST_PUBLISHER
+            | catalog_install_target::SET
             | catalog_hire::METHOD
             | catalog_publish::PUBLISH
             | catalog_publish::PREVIEW_RELEASE
@@ -2946,7 +2909,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where", &["phone"]),
     ("agent.where_many", &["phone"]),
     ("agent.where_watch", &["phone"]),
-    (catalog_app_install::APP_INSTALL, &["phone"]),
+    (catalog_install_target::SET, &["phone"]),
     ("catalog.installed", &["phone"]),
     ("enumerate", &["phone"]),
     ("project.get_domain", &["phone"]),
@@ -3010,12 +2973,9 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::REMOVE, ManagementOperationKind::Mutate, "Remove a registry, mappings and held state (Direct only, operator confirmation)."),
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
                 management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
-                management_operation(catalog_installed::METHOD, ManagementOperationKind::Query, "List recorded catalog packages used by live agents or project memory packs without contacting the registry."),
+                 management_operation(catalog_installed::METHOD, ManagementOperationKind::Query, "List the computer install lock and each package's fleet users without contacting the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
-                management_operation(catalog_agent::AGENT_GENERATION, ManagementOperationKind::Query, "Core-only local read of active and newer ready package generations with closure and pin digests."),
-                management_operation(catalog_agent::REMOVE_PREVIEW, ManagementOperationKind::Query, "Preview the exact package drops from an agent and bind them to a digest. Direct only."),
-                management_operation(catalog_agent::REMOVE, ManagementOperationKind::Mutate, "Remove a pinned package and its unused dependencies after Direct operator confirmation."),
                 management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
                 management_operation(catalog_use::USED_BY, ManagementOperationKind::Query, "List a catalog package's fleet users (Direct or reserved module routes)."),
                 management_operation(catalog_use::SET, ManagementOperationKind::Mutate, "Record a use of an installed package (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
@@ -3026,11 +2986,8 @@ fn manifest() -> ModuleManifest {
                      management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
                      management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
-                management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of an agent generation (core only) or a computer generation (catalog consumers)."),
-                management_operation(catalog_ops::PUBLISHER_TRUST, ManagementOperationKind::Mutate, "Trust a publisher for installs at one agent within its authenticated pinned capability ceiling (Direct only, operator confirmation)."),
-                management_operation(catalog_app_install::APP_INSTALL, ManagementOperationKind::Mutate, "Install a package for an agent after publisher trust and operator or trusted app confirmation (Direct only)."),
+                 management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of a computer install generation (catalog consumers)."),
                 management_operation(catalog_hire::METHOD, ManagementOperationKind::Mutate, "Prepare a persona install review for an Alfonso being hired (reserved:prefrontal only)."),
-                management_operation(catalog_app_install::TRUST_PUBLISHER, ManagementOperationKind::Mutate, "Confirm publisher trust for a refused app install using its verified plan (Direct only, operator presence)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check the package folders in a local release, returning a sorted package list and its digest (Direct only)."),
                 management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm publication of a previewed release with one presence prompt, then sign and upload its packages and report each outcome (Direct only)."),
@@ -3326,13 +3283,13 @@ fn manifest() -> ModuleManifest {
         requires: Vec::new(),
         must_never_reach: Vec::new(),
     }))
-    // The daemon may confirm folder approvals, routine edits, and app installs
+    // The daemon may confirm folder approvals, routine edits, and target installs
     // without prompting on a route from a trusted Alfonso Desktop build.
     .confirm_operations(Some(
         CONFIRMED_FOLDER_WRITES
             .iter()
             .copied()
-            .chain(["set_workspace_root", catalog_app_install::APP_INSTALL])
+            .chain(["set_workspace_root", catalog_install_target::SET])
             .chain(ROUTINE_CONFIRM_OPERATIONS.iter().copied())
             .map(str::to_owned)
             .collect(),
@@ -4088,9 +4045,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_app_install_admission_table_limits_callosum_to_phones() {
-        use catalog_app_install::{APP_INSTALL, TRUST_PUBLISHER};
-
+    async fn catalog_install_target_admission_table_limits_callosum_to_phones() {
         let handler = ProjectsHandler::new().unwrap();
         for (principal, harness, flow, refusal) in [
             (Principal::Direct, "local", false, None),
@@ -4105,13 +4060,13 @@ mod tests {
                 reserved("callosum"),
                 "local",
                 false,
-                Some("write_not_permitted"),
+                Some("caller_forbidden"),
             ),
             (
                 reserved("callosum"),
                 "fed-phone",
                 false,
-                Some("write_not_permitted"),
+                Some("caller_forbidden"),
             ),
             (
                 reserved("callosum"),
@@ -4129,7 +4084,7 @@ mod tests {
                 reserved("prefrontal"),
                 "fed-phone:012345",
                 false,
-                Some("write_not_permitted"),
+                Some("caller_forbidden"),
             ),
         ] {
             let handle = RouteHandle::detached(7, 3);
@@ -4146,20 +4101,12 @@ mod tests {
             }
             handler.on_bind(&request).await;
             let key = route_key(&handle);
-            let result = handler.admit(APP_INSTALL, key);
+            let result = handler.admit(catalog_install_target::SET, key);
             assert_eq!(
                 result.as_ref().err().map(|error| error.code.as_str()),
                 refusal,
                 "{principal:?} {harness} flow={flow}"
             );
-            if refusal.is_none() {
-                let trust = handler.admit(TRUST_PUBLISHER, key);
-                if matches!(principal, Principal::Direct) {
-                    assert!(trust.is_ok());
-                } else {
-                    assert_eq!(trust.unwrap_err().code, "write_not_permitted");
-                }
-            }
         }
     }
 
@@ -4265,8 +4212,6 @@ mod tests {
                         | "unapprove_project"
                         | "set_workspace_root"
                         | workspace_approval::UNAPPROVE
-                        | catalog_app_install::APP_INSTALL
-                        | catalog_app_install::TRUST_PUBLISHER
                 )
                 || *method == "move_root_to_new_project"
                 || *method == "identity_log.enable"
@@ -4330,6 +4275,7 @@ mod tests {
             SELF_ADMITTED_METHODS,
             [
                 "catalog.ack_activation",
+                "catalog.install_target_set",
                 "agent.register_session",
                 "agent.end_session",
                 "agent.set_session_network",
@@ -5905,8 +5851,7 @@ mod tests {
         let phone = declared["phone_operations"].as_array().unwrap();
         assert_eq!(phone.len(), PHONE_OPERATIONS.len());
         assert!(phone.iter().any(|entry| {
-            entry["name"] == catalog_app_install::APP_INSTALL
-                && entry["audience"] == json!(["phone"])
+            entry["name"] == catalog_install_target::SET && entry["audience"] == json!(["phone"])
         }));
         assert!(!phone
             .iter()
@@ -5983,7 +5928,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_confirms_exactly_folder_operations_routine_edits_and_app_install() {
+    fn manifest_confirms_exactly_folder_operations_routine_edits_and_target_install() {
         let value = serde_json::to_value(manifest()).unwrap();
         let decoded: ModuleManifest = serde_json::from_value(value).unwrap();
         let mut operations = decoded.confirm_operations.unwrap();
@@ -6002,7 +5947,7 @@ mod tests {
                 "approve_root",
                 "approve_workspace_root",
                 "attach_root",
-                "catalog.app_install",
+                "catalog.install_target_set",
                 "register",
                 "set_workspace_root",
                 "user.set",
@@ -6068,7 +6013,7 @@ mod tests {
             (hub_join::STATUS, "query"),
             (hub_join::HISTORY, "query"),
             (retired_chats::METHOD, "query"),
-            ("catalog.agent_generation", "query"),
+            ("catalog.install_generation", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),
         ] {

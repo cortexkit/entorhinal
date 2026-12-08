@@ -310,7 +310,7 @@ async fn catalog_defaults_records_a_first_default_without_prompt() {
     );
     assert_eq!(
         db.query_row(
-            "SELECT name,version FROM project_pack WHERE project_id='served-project'",
+            "SELECT name,legacy_version FROM project_pack WHERE project_id='served-project'",
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         )

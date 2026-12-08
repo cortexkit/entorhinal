@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::catalog_defaults;
-mod apply;
+pub(crate) mod apply;
 pub(crate) use apply::{replay, Entry};
 pub use apply::{DefaultInputs, FollowUp, ENTRY_OP};
 

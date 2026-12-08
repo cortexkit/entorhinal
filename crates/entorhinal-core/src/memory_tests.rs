@@ -464,17 +464,6 @@ fn memory_context_session_includes_only_active_install_pins_and_live_install_gen
         range: Some("*".into()),
     })
     .collect();
-    f.store
-        .with_principal("reserved:prefrontal-core")
-        .catalog_set_pins(
-            crate::catalog_agent::PinWriteRequest {
-                agent_id: id.into(),
-                pins: pins.clone(),
-                request_key: Some("pins".into()),
-            },
-            700,
-        )
-        .unwrap();
     f.store.apply_entry("fixture","{}","test",None,|tx| {
         let graph = json!({"pins":[],"requires":{"@example/persona":["@example/memory"]},"dependency_of":{}}).to_string();
         for state in ["active","ready","superseded"] {

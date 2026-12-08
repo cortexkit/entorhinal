@@ -308,7 +308,7 @@ async fn catalog_install_target_ability_tool_checks_target_picks_instead_of_agen
     let app = f.op(Principal::Direct, crate::catalog_app_install::APP_INSTALL, json!({
         "agent_id":f.tools.agents[0],"package":ABILITY,"version":"1.0.0","request_key":"app-ability"
     })).await;
-    assert_eq!(error_code(app), "kind_not_allowed");
+    assert_eq!(error_code(app), "operation_retired");
     let agent = f.install_package(ABILITY).await;
     assert_eq!(error_code(agent), "consent_picks_unsupported");
     assert!(confirm.0.lock().unwrap().is_empty());

@@ -3,9 +3,8 @@
 use super::*;
 use crate::catalog_trust::tests::{signed, vectors};
 use crate::HandlerError;
-use entorhinal_core::catalog_agent::{
-    CatalogPin, CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan,
-};
+use entorhinal_core::catalog_agent::{CatalogPin, PreparedPackage, PreparedPlan};
+use entorhinal_core::catalog_install_target::InstallGenerationGraph;
 
 async fn record(
     f: &Fixture,
@@ -60,7 +59,7 @@ async fn catalog_packs_v1_records_match_published_files() {
     use crate::catalog_network::{Limits, RegistryClient};
     use crate::fake_registry::{FakeRegistry, Reply};
     const NAME: &str = "@example/hello-flow";
-    const GENERATION: &str = "generation:automation-pack";
+    const GENERATION: &str = "fleet-flow";
     let f = Fixture::new("catalog-pack-vectors").await;
     let source = f.snapshot();
     seed_agent(
@@ -134,78 +133,61 @@ async fn catalog_packs_v1_records_match_published_files() {
         root: true,
         range: Some("^1.0.0".into()),
     };
+    crate::catalog_agent::tests::install_target::replace_pins(
+        &store,
+        vec![pin],
+        "flow-status-selection",
+    );
+    let selection = store.catalog_install_selection().unwrap();
+    let order = (
+        &selection.digest().unwrap()[..],
+        &selection.incarnation_digest()[..],
+        None,
+    );
     store
-        .with_principal("samples")
-        .catalog_set_pins(
-            entorhinal_core::catalog_agent::PinWriteRequest {
-                agent_id: ASSISTANT.into(),
-                pins: vec![pin.clone()],
-                request_key: None,
+        .catalog_ready_install_generation(
+            GENERATION,
+            order,
+            InstallGenerationGraph {
+                dependency_of: Default::default(),
+                requires: Default::default(),
             },
-            100,
-        )
-        .unwrap();
-    store
-        .catalog_sync_fast_lane(std::slice::from_ref(&pin), 100)
-        .unwrap();
-    store
-        .catalog_create_plan(
-            "plan:automation-pack",
-            ASSISTANT,
-            CatalogTarget::Agent(ASSISTANT.into()),
-            "install",
-            CatalogSpec {
-                package: NAME.into(),
-                range: "^1.0.0".into(),
-            },
-            100,
-        )
-        .unwrap();
-    store
-        .catalog_save_prepared(
-            "plan:automation-pack",
-            ASSISTANT,
             &PreparedPlan {
-                packages: vec![PreparedPackage {
-                    pin: pin.clone(),
-                    trust: "first_contact".into(),
-                    capabilities: verified.manifest.requires.capabilities.clone(),
-                    has_scripts: true,
-                    root_certified: false,
-                }],
+                packages: selection
+                    .closure
+                    .iter()
+                    .map(|pin| PreparedPackage {
+                        pin: pin.clone(),
+                        trust: "first_contact".into(),
+                        capabilities: verified.manifest.requires.capabilities.clone(),
+                        has_scripts: true,
+                        root_certified: false,
+                    })
+                    .collect(),
                 moves: json!({}),
                 connect_ref: None,
                 checks: vec![],
             },
+            ["basal".into()].into(),
+            300,
         )
         .unwrap();
+    assert_eq!(
+        store
+            .catalog_ack_install_generation(GENERATION, "basal", 700)
+            .unwrap()
+            .state,
+        "active"
+    );
+    let db = Connection::open(store.store_folder().join("store.db")).unwrap();
+    db.execute("INSERT INTO catalog_use(package,user_kind,user_id,owner,detach,incarnation) VALUES(?1,'agent',?2,'basal','auto',?3)", params![NAME,ASSISTANT,selection.incarnation(NAME)]).unwrap();
     store
-        .catalog_plan_ready("plan:automation-pack", ASSISTANT, vec![pin.clone()], 200)
+        .catalog_sync_fast_lane(&selection.closure, 100)
         .unwrap();
-    store
-        .catalog_approve_plan("plan:automation-pack", ASSISTANT, GENERATION, 300)
-        .unwrap();
-    store
-        .catalog_generation_ready(GENERATION, ASSISTANT)
-        .unwrap();
-    f.success(
-        CORE,
-        "catalog.ack_activation",
-        json!({"agent_id":ASSISTANT,"generation_id":GENERATION}),
-    )
-    .await;
-    let mut generations = Vec::new();
-    let fresh = record(
-        &f,
-        &mut generations,
-        "fresh-flow-generation",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
-        CORE,
-    )
-    .await;
-    assert!(fresh["result"]["active"].get("pinned_status").is_none());
-    crate::catalog_agent::tests::stage_context_active_flow(&store, ASSISTANT, GENERATION);
+    assert!(store.catalog_install_generations().unwrap()[0]
+        .0
+        .pinned_status
+        .is_empty());
     let mut context = Vec::new();
     let fresh_context = record(
         &f,
@@ -242,18 +224,10 @@ async fn catalog_packs_v1_records_match_published_files() {
         .observe_catalog(store.catalog_served_statuses().unwrap());
     let changed = tokio::select! { biased; _ = &mut watch => panic!("watch ended"), bytes = receiver.recv() => bytes.unwrap() };
     watch_record(&mut watches, "stale-pin-changes", json!({}), changed);
-    let stale = record(
-        &f,
-        &mut generations,
-        "stale-available-flow-generation",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
-        CORE,
-    )
-    .await;
-    assert_eq!(stale["result"]["active"]["state"], "active");
     assert_eq!(
-        stale["result"]["active"]["pinned_status"][0]["stale_since_ms"],
+        store.catalog_install_generations().unwrap()[0]
+            .0
+            .pinned_status[0]["stale_since_ms"],
         900_100
     );
     let stale_context = record(
@@ -325,31 +299,9 @@ async fn catalog_packs_v1_records_match_published_files() {
     watch_record(&mut watches, "revoked-pin-changes", json!({}), revocation);
     sink.cancel.send_replace(true);
     assert!(matches!(watch.await, HandlerOutcome::Streamed));
-    let revoked = record(
-        &f,
-        &mut generations,
-        "revoked-flow-generation",
-        "catalog.agent_generation",
-        json!({"agent_id":ASSISTANT}),
-        CORE,
-    )
-    .await;
-    assert_eq!(revoked["result"]["active"]["state"], "degraded");
-    assert_eq!(
-        revoked["result"]["active"]["error"]["code"],
-        "pinned_revoked"
-    );
-    let blocked = record(
-        &f,
-        &mut generations,
-        "revoked-flow-activation-blocked",
-        "catalog.ack_activation",
-        json!({"agent_id":ASSISTANT,"generation_id":GENERATION}),
-        CORE,
-    )
-    .await;
-    assert_eq!(blocked["code"], "activation_blocked");
-    published_file("catalog-packs-v1", "generations.json", generations);
+    let (active, _) = store.catalog_install_generations().unwrap().remove(0);
+    assert_eq!(active.state, "degraded");
+    assert_eq!(active.error.unwrap()["code"], "pinned_revoked");
     // The fresh/stale legacy flow context is replaced by the fleet flow samples.
     published_file("context-v1", "flow-status.json", context);
     published_file("catalog-packs-v1", "status-watch.json", watches);

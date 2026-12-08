@@ -51,7 +51,7 @@ pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()>
 
 mod approval;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) use approval::migrate_legacy_approvals;
 pub use approval::{InstallApprovalSource, InstallApprovalWrite};
 
@@ -371,7 +371,7 @@ pub fn requires_cutover(pin: &InstallPin) -> bool {
         || pin.installed_by == InstalledBy::Default
 }
 
-fn root_kind_name(kind: Kind) -> &'static str {
+pub(crate) fn root_kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Role => "role",
         Kind::Plugin => "plugin",
