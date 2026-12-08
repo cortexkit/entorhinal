@@ -686,6 +686,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "subc-client-rs",
+ "subc-config 0.2.0",
  "subc-control",
  "subc-os",
  "subc-protocol",
@@ -704,7 +705,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1358,7 +1359,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1707,7 +1708,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1983,7 +1984,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2022,7 +2023,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "subc-config",
+ "subc-config 0.1.18",
  "subc-control",
  "subc-os",
  "subc-protocol",
@@ -2046,6 +2047,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "subc-config"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1caf6a65a18b49209f71dc7505e8faf07797a13b6d274762d8b2745c6303ba4e"
+dependencies = [
+ "regex",
+ "ryu",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "subc-control"
 version = "0.47.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2053,7 +2067,7 @@ checksum = "6f9877c74685bf89e363bcbe161678a880f07d2c40adb0a2dbb2f41ad5928c80"
 dependencies = [
  "serde",
  "serde_json",
- "subc-config",
+ "subc-config 0.1.18",
  "subc-protocol",
 ]
 
@@ -2080,7 +2094,7 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
- "subc-config",
+ "subc-config 0.1.18",
 ]
 
 [[package]]
@@ -2170,7 +2184,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

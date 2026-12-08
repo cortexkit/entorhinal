@@ -1726,7 +1726,7 @@ impl ModuleHandler for ProjectsHandler {
 
     fn config_declaration(&self) -> Option<subc_client_rs::config::ConfigDeclareRequest> {
         Some(subc_client_rs::config::ConfigDeclareRequest::new(
-            entorhinal_settings_schema(),
+            entorhinal_declared_settings_schema(),
             entorhinal_user_file(),
             Vec::new(),
         ))
@@ -3309,7 +3309,41 @@ fn manifest() -> ModuleManifest {
     .build()
 }
 
-/// The settings schema entorhinal declares to the daemon.
+/// The settings schema entorhinal declares to the daemon: the value rules
+/// plus the safety-level marks.
+fn entorhinal_declared_settings_schema() -> Value {
+    let mut schema = entorhinal_settings_schema();
+    schema["properties"]["agent_requests"]["x-ck-safety"] = agent_requests_safety_marks();
+    schema
+}
+
+/// What each safety level writes as the user's own `agent_requests` value.
+/// The daemon checks these marks when entorhinal declares. They don't change
+/// which values are valid. The settings rules in the pinned SDK predate the
+/// marks and refuse a schema that carries them, so entorhinal's own value
+/// review uses `entorhinal_settings_schema` without them.
+fn agent_requests_safety_marks() -> Value {
+    json!({
+        "open": {
+            "value": "no_question",
+            "line": "Agents' project and package requests go ahead without asking",
+        },
+        "balanced": {
+            "value": "ask_allow_always",
+            "line": "Agents' project and package requests ask you, with Always allow",
+        },
+        "careful": {
+            "value": "ask_allow_always",
+            "line": "Agents' project and package requests ask you, with Always allow",
+        },
+        "locked": {
+            "value": "ask_with_check",
+            "line": "Agents' project and package requests ask you with the computer's check",
+        },
+    })
+}
+
+/// The value rules of entorhinal's settings, without the safety-level marks.
 fn entorhinal_settings_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5889,7 +5923,16 @@ mod tests {
         assert_eq!(property["x-ck-bound"], "lower_only");
         assert_eq!(property["x-ck-ordering"], values);
         assert_eq!(property["x-ck-apply"], "live");
-        assert!(property.get("x-ck-safety").is_none());
+        assert_eq!(
+            ["open", "balanced", "careful", "locked"]
+                .map(|level| property["x-ck-safety"][level]["value"].clone()),
+            [
+                json!("no_question"),
+                json!("ask_allow_always"),
+                json!("ask_allow_always"),
+                json!("ask_with_check"),
+            ],
+        );
         assert_eq!(
             declaration.schema["$schema"],
             "https://json-schema.org/draft/2020-12/schema",
@@ -5897,7 +5940,7 @@ mod tests {
         // The daemon parses the declaration with the same schema rules, so a
         // schema this refuses (a missing `$schema` root, for one) is refused
         // there as `schema_invalid` and the module stays unadopted.
-        subc_client_rs::config::Schema::new(declaration.schema.clone())
+        subc_config::Schema::new(declaration.schema.clone())
             .expect("the daemon's schema rules accept the declaration");
         // The daemon refuses any user file outside the user config
         // directory with `path_invalid`. Separators differ on Windows, so
