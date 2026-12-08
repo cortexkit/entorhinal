@@ -236,6 +236,12 @@ impl Fixture {
     fn no_sign(&self) {
         assert_eq!(self.vault.attempts.load(Ordering::SeqCst), 0);
     }
+    fn edit_manifest(&self, edit: impl FnOnce(&mut Value)) {
+        let path = self.package.join("ck.json");
+        let mut manifest = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        edit(&mut manifest);
+        std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    }
     async fn registry(&mut self, responses: Vec<Response>) -> Registry {
         self.registry_with_lookup(responses, Lookup::Existing).await
     }
@@ -667,15 +673,34 @@ async fn publish_relative_and_noncanonical_paths_refused() {
 async fn publish_complete_summary_never_truncated() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Success]).await;
-    let mut manifest: Value =
-        serde_json::from_slice(&std::fs::read(f.package.join("ck.json")).unwrap()).unwrap();
-    manifest["version"] = json!(format!("1.0.0-{}", "a".repeat(180)));
-    std::fs::write(
-        f.package.join("ck.json"),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(f.call().await.unwrap_err().code, "invalid_params");
+    // The full confirmation exceeds 200 characters even with a legal name and version.
+    f.edit_manifest(|manifest| {
+        manifest["name"] = json!(format!(
+            "@example/{}",
+            "a".repeat(catalog::names::PACKAGE_NAME_MAX)
+        ));
+        manifest["version"] = json!(format!("1.0.0-{}", "a".repeat(58)));
+    });
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "invalid_params");
+    assert_eq!(
+        error.message,
+        "complete confirmation summary exceeds 200 characters"
+    );
+    f.no_sign();
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn publish_refuses_65_byte_version_before_prompt_or_signing() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let _registry = f.registry(vec![Response::Success]).await;
+    f.edit_manifest(|manifest| {
+        manifest["version"] = json!(format!("1.0.0-{}", "a".repeat(59)));
+    });
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "manifest_invalid");
+    assert_eq!(error.detail.unwrap()["field"], "version");
     f.no_sign();
     assert!(f.prompt.calls.lock().unwrap().is_empty());
 }
