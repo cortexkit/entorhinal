@@ -129,9 +129,6 @@ impl Default for CatalogAgent {
 }
 #[cfg(test)]
 mod install_tool;
-#[cfg(test)]
-#[cfg(test)]
-pub(crate) use install_tool::plan_id as install_plan_id;
 pub(super) fn failure(error: &HandlerError) -> Value {
     json!({"code":error.code,"message":error.message,"detail":error.detail})
 }

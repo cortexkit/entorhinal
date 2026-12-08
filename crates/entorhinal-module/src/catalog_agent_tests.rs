@@ -86,11 +86,16 @@ fn script_free_package(registry: &FakeRegistry) -> Value {
     script_free_version(registry, "1.0.0")["status"].clone()
 }
 fn script_free_version(registry: &FakeRegistry, version: &str) -> Value {
+    serve_script_free_skill(registry, NAME, version)
+}
+
+pub(crate) fn serve_script_free_skill(registry: &FakeRegistry, name: &str, version: &str) -> Value {
     use base64::Engine;
     let records = vectors("record");
     let package = &records["packages"]["skill"];
     let mut manifest: Value =
         serde_json::from_str(package["manifest_text"].as_str().unwrap()).unwrap();
+    manifest["name"] = json!(name);
     manifest["version"] = json!(version);
     manifest["body"]["scripts"] = json!([]);
     manifest["files"]
@@ -129,22 +134,25 @@ fn script_free_version(registry: &FakeRegistry, version: &str) -> Value {
         .unwrap()["record"]
         .clone();
     record["archive_sha256"] = json!(entorhinal_catalog::sha256_hex(&archive));
+    record["name"] = json!(name);
     record["version"] = json!(version);
     record["archive_bytes"] = json!(archive.len());
     record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(manifest_text.as_bytes()));
     let record_doc = signed(record.clone(), &records["keys"]["trusted"]);
     let mut status = vectors("status")["records"][0]["record"].clone();
+    status["name"] = json!(name);
     status["version"] = json!(version);
     status["archive_sha256"] = record["archive_sha256"].clone();
     let doc = signed(status, &vectors("statements")["keys"]["registry_status"][0]);
     let entry =
         json!({"version":version,"record":record,"signature":record_doc["signature"],"status":doc});
+    let path = format!("/v1/packages/{}", &name[1..]);
     registry.serve(
-        "/v1/packages/example/hello-skill",
-        Reply::bytes(json!({"name":NAME,"versions":[entry]}).to_string()),
+        &path,
+        Reply::bytes(json!({"name":name,"versions":[entry]}).to_string()),
     );
     registry.serve(
-        &format!("/v1/packages/example/hello-skill/{version}/ck.json"),
+        &format!("{path}/{version}/ck.json"),
         Reply::bytes(manifest_text),
     );
     registry.serve(

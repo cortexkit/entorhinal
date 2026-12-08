@@ -895,16 +895,15 @@ async fn hub_catalog_agent_install_preserves_local_generation() {
 }
 
 #[tokio::test]
-async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
-    use crate::catalog_agent::{
-        install_plan_id,
-        tests::{fixture_consumers, removal_fixture_pin},
-    };
+async fn hub_catalog_agent_proposals_require_each_card_and_keep_approval_on_writer() {
+    use crate::catalog_agent::tests::{serve_script_free_skill, target_for_fleet_test};
     use crate::fake_cingulate::{Effect, FakeCingulate};
     use crate::tool_provider::tests::tool_result;
-    use entorhinal_core::catalog_agent::{
-        CatalogPin, CatalogSpec, CatalogTarget, PreparedPackage, PreparedPlan,
-    };
+    use entorhinal_core::catalog_grants::{Operation, PublisherGrant};
+    use entorhinal_core::catalog_install_target::{InstalledBy, CUTOVER, INSTALL_SET};
+
+    const FIRST: &str = "@example/hello-skill";
+    const SECOND: &str = "@example/second-skill";
 
     let Some(mut rig) = IdentityRig::new_with_members(&[A, B]).await else {
         return;
@@ -912,14 +911,34 @@ async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
     let agent = catalog_agent_fixture(&rig).await;
     let store = rig.a.log.sql.test_store();
     let peer = rig.b.log.sql.test_store();
+    rig.advertise_shared_ops(A, Some(&[CUTOVER, INSTALL_SET]), "31".repeat(16))
+        .await;
+    rig.advertise_shared_ops(B, Some(&[CUTOVER, INSTALL_SET]), "32".repeat(16))
+        .await;
     let cingulate = FakeCingulate::new();
     cingulate.set_now(700);
-    cingulate.script("consent.await", Effect::Answer("approve_always_publisher"));
     let handler = &mut rig.a.handler;
+    let registry = target_for_fleet_test(handler).await;
+    let second = serve_script_free_skill(&registry, SECOND, "1.0.0");
+    let fingerprint = second["status"]["record"]["publisher_key"]
+        .as_str()
+        .unwrap();
+    let grant = PublisherGrant {
+        id: "legacy-grant".into(),
+        publisher_fingerprint: fingerprint.into(),
+        operation: Operation::Install,
+        placement_agent_id: agent.clone(),
+        ceiling: vec!["cap/example.read@1".into()],
+        card_ref: None,
+        granted_at_ms: 100,
+        revoked_at_ms: None,
+    };
+    store
+        .insert_publisher_grant(&grant, &json!("fixture"))
+        .unwrap();
     crate::agent_requests::apply_for_test(handler, json!({"agent_requests":"ask_allow_always"}))
         .await;
     handler.consent_connector = Arc::new(cingulate.clone());
-    handler.catalog_agent.consumers = fixture_consumers(&store);
     let stamp = serde_json::from_value(json!({
         "owner":{"kind":"reserved","module_id":"prefrontal"},
         "ref":format!("head:{agent}"),"scope_epoch":1,"kind":"head",
@@ -937,77 +956,59 @@ async fn hub_catalog_agent_install_remembers_always_publisher_on_writer_only() {
         ),
     );
 
-    let first = removal_fixture_pin(&store, "@example/first-skill", "1.0.0", true, &[]);
-    let second = removal_fixture_pin(&store, "@example/second-skill", "1.0.0", true, &[]);
-    let prepare = |id: &str, package: &CatalogPin, pins: Vec<CatalogPin>| {
-        store
-            .catalog_create_plan(
-                id,
-                &agent,
-                CatalogTarget::Agent(agent.clone()),
-                "install",
-                CatalogSpec {
-                    package: package.name.clone(),
-                    range: format!("={}", package.version),
-                },
-                100,
-            )
-            .unwrap();
-        store
-            .catalog_save_prepared(
-                id,
-                &agent,
-                &PreparedPlan {
-                    packages: pins
-                        .iter()
-                        .map(|pin| PreparedPackage {
-                            pin: pin.clone(),
-                            trust: "first_contact".into(),
-                            capabilities: vec!["cap/example.read@1".into()],
-                            has_scripts: false,
-                            root_certified: false,
-                        })
-                        .collect(),
-                    moves: json!({}),
-                    connect_ref: None,
-                    checks: vec![],
-                },
-            )
-            .unwrap();
-        store.catalog_plan_ready(id, &agent, pins, 200).unwrap();
-    };
-
-    for (pin, pins, authorization) in [
-        (&first, vec![first.clone()], "agent_request"),
-        (&second, vec![first.clone(), second.clone()], "grant"),
-    ] {
-        let id = install_plan_id(&agent, &pin.name, Some(&pin.version));
-        prepare(&id, pin, pins.clone());
-        let body = json!({"name":"catalog_install","arguments":{"package":pin.name,"version":pin.version}}).to_string();
+    for (index, package) in [FIRST, SECOND].into_iter().enumerate() {
+        cingulate.script("consent.await", Effect::AnswerWithPresence);
+        let body =
+            json!({"name":"catalog_install","arguments":{"package":package,"version":"1.0.0"}})
+                .to_string();
         let reply = tool_result(handler.handle_served_request(body.as_bytes(), ROUTE).await);
-        let generation = store
-            .catalog_generation(reply["generation"].as_str().unwrap(), &agent)
+        assert_eq!(reply["state"], "installed");
+        assert_eq!(reply["package"], package);
+        let selection = store.catalog_install_selection().unwrap();
+        assert_eq!(selection.pins.len(), index + 1);
+        let root = selection
+            .pins
+            .iter()
+            .find(|pin| pin.name == package)
             .unwrap();
-        assert_eq!(generation.installed_by.as_deref(), Some(authorization));
-        let grants = store.publisher_grants().unwrap();
+        assert_eq!(root.publisher_fingerprint, fingerprint);
+        assert_eq!(root.installed_by, InstalledBy::AgentRequest);
         assert_eq!(
-            grants.len(),
-            1,
-            "approve_always_publisher must persist on the writer"
+            root.card_id.as_deref(),
+            Some(format!("el_{}", index + 1).as_str())
         );
-        assert_eq!(grants[0].publisher_fingerprint, first.publisher_fingerprint);
-        assert_eq!(grants[0].ceiling, ["cap/example.read@1"]);
         assert_eq!(
             cingulate.card_count(),
-            1,
-            "the second install must reuse the first card's grant"
+            index + 1,
+            "a legacy publisher grant must not suppress a presence card"
         );
+        let card = cingulate
+            .calls()
+            .into_iter()
+            .rfind(|call| call.method == "consent.request")
+            .unwrap();
+        assert_eq!(card.params["require_presence"], true);
+        let options: Vec<_> = card.params["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|option| option["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(options, ["approve_once", "deny"]);
+        assert_eq!(json!(store.publisher_grants().unwrap()), json!([&grant]));
         within(async {
-            while peer.catalog_pins(&agent).unwrap() != pins {
+            while peer.catalog_install_selection().unwrap() != selection {
                 sleep(Duration::from_millis(10)).await;
             }
         })
         .await;
+        for pin in &selection.closure {
+            assert!(store.catalog_install_has_local_approval(pin).unwrap());
+            assert!(!peer.catalog_install_has_local_approval(pin).unwrap());
+        }
+        for computer in [&store, &peer] {
+            assert!(computer.catalog_pins(&agent).unwrap().is_empty());
+        }
         assert!(peer.publisher_grants().unwrap().is_empty());
     }
 }
