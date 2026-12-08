@@ -3512,9 +3512,32 @@ async fn catalog_status_news_views_and_prepare_named_refusal() {
 async fn catalog_install_tool_preparation_sql_is_off_runtime_and_bounded() {
     use crate::catalog_sql::tests::{finish, poll, responsive, started, tracked, HeldSql};
     let f = finish(Fixture::new()).await;
+    let path = "/v1/registry/keys";
+    let response = f.registry.replies.lock().unwrap()[path].clone();
+    let fetching_keys = Arc::new(tokio::sync::Notify::new());
+    let release_keys = Arc::new(tokio::sync::Notify::new());
+    f.registry.serve(
+        path,
+        Reply {
+            entered: Some(fetching_keys.clone()),
+            release: Some(release_keys.clone()),
+            ..response.clone()
+        },
+    );
     let held = HeldSql::new(f.store()).await;
-    let (request, entered) = tracked(f.install_package(NAME));
+    let mut request = Box::pin(f.install_package(NAME));
+    // The initial reads use separate SQLite connections and do not wait for the
+    // held writer. Track the write that runs after the key reply instead.
+    finish(async {
+        tokio::select! {
+            _ = fetching_keys.notified() => {},
+            outcome = &mut request => panic!("install returned before fetching registry keys: {outcome:?}"),
+        }
+    })
+    .await;
+    let (request, entered) = tracked(request);
     let mut request = Box::pin(request);
+    release_keys.notify_one();
     started(request.as_mut(), &entered).await;
     assert!(poll(request.as_mut()).is_pending());
     responsive(&f.tools.handler).await;
@@ -3525,6 +3548,7 @@ async fn catalog_install_tool_preparation_sql_is_off_runtime_and_bounded() {
         matches!(answer, std::task::Poll::Ready(outcome) if tool_result(outcome.clone()) == json!({"state":"preparing","package":NAME}))
     );
     drop(request);
+    f.registry.serve(path, response);
     tokio::time::resume();
     f.cingulate
         .script("consent.await", Effect::AnswerWithPresence);
