@@ -274,6 +274,7 @@ impl ProjectsHandler {
                 target_label: target_label.into(),
                 target_scope: plan.target.clone(),
                 approves_folder: plan.approves_folder(),
+                applies_to_every_computer: false,
                 policy: plan.card_policy,
             };
             let slot = std::sync::Arc::downgrade(&self.store);

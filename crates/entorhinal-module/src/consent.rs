@@ -95,6 +95,7 @@ pub(super) struct CardContext {
     pub target_label: String,
     pub target_scope: Value,
     pub approves_folder: bool,
+    pub applies_to_every_computer: bool,
     pub policy: CardPolicy,
 }
 
@@ -178,6 +179,9 @@ pub(super) fn render_card(
         "scope":{"action":row.identity.tool, "target":context.target_scope},
         "dedup_key":key, "requester_ref":key, "binding":Binding::for_request(row),
     });
+    if context.applies_to_every_computer {
+        card["applies_to"] = json!("every_computer");
+    }
     if context.policy.requires_presence() {
         card["require_presence"] = json!(true);
     }
@@ -221,6 +225,7 @@ pub(super) fn render_card(
 }
 
 pub(super) const CARD_PICKS_CAPABILITY: &str = "consent-card-picks/v1";
+pub(super) const CARD_APPLIES_TO_CAPABILITY: &str = "card-applies-to/v1";
 
 fn add_catalog_picks(card: &mut Value, checks: &[entorhinal_core::catalog_agent::ConsumerCheck]) {
     let Some(picks) = checks.iter().find_map(|check| check.picks.as_ref()) else {

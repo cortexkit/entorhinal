@@ -263,29 +263,40 @@ impl ProjectsHandler {
             (InstallApprovalSource::NoQuestion, None)
         } else {
             manual_lease = None;
-            if detail.picks().is_some() && row.elicitation_id.is_none() {
-                let catalog = timeout_at(deadline, self.catalog_agent.consumers.catalog_list())
-                    .await
-                    .map_err(|_| crate::catalog_sql::expired("Cingulate capability check"))?
-                    .map_err(|_| {
-                        HandlerError::new(
-                            "consent_unavailable",
-                            "cannot check Cingulate capabilities",
-                        )
-                    })?;
-                if !catalog.modules.iter().any(|entry| {
-                    entry.module_id == "cingulate"
-                        && entry.capabilities.as_ref().is_some_and(|caps| {
-                            caps.provides
-                                .iter()
-                                .any(|name| name == crate::consent::CARD_PICKS_CAPABILITY)
-                        })
-                }) {
+            let mut applies_to_every_computer = false;
+            if row.elicitation_id.is_none() {
+                let needs_picks = detail.picks().is_some();
+                let capabilities =
+                    match timeout_at(deadline, self.catalog_agent.consumers.catalog_list()).await {
+                        Ok(Ok(catalog)) => catalog
+                            .modules
+                            .into_iter()
+                            .find(|entry| entry.module_id == "cingulate")
+                            .and_then(|entry| entry.capabilities),
+                        Err(_) if needs_picks => {
+                            return Err(crate::catalog_sql::expired("Cingulate capability check"));
+                        }
+                        Ok(Err(_)) if needs_picks => {
+                            return Err(HandlerError::new(
+                                "consent_unavailable",
+                                "cannot check Cingulate capabilities",
+                            ));
+                        }
+                        // The fleet label is optional; a missing advertisement is not a refusal.
+                        _ => None,
+                    };
+                let provides = |capability| {
+                    capabilities
+                        .as_ref()
+                        .is_some_and(|caps| caps.provides.iter().any(|name| name == capability))
+                };
+                if needs_picks && !provides(crate::consent::CARD_PICKS_CAPABILITY) {
                     return Err(HandlerError::new(
                         "consent_picks_unsupported",
                         "Cingulate does not support install-card picks",
                     ));
                 }
+                applies_to_every_computer = provides(crate::consent::CARD_APPLIES_TO_CAPABILITY);
             }
             let publisher = detail
                 .packages
@@ -303,6 +314,7 @@ impl ProjectsHandler {
                 target_label: format!("{name}@{}", publisher.pin.version),
                 target_scope,
                 approves_folder: false,
+                applies_to_every_computer,
                 policy: write.card_policy,
             };
             card = self

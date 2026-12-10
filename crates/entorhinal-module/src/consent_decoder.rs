@@ -77,9 +77,11 @@ struct Request {
     card_picks: Option<Value>,
     picks_digest: Option<String>,
     require_presence: Option<bool>,
+    applies_to: Option<String>,
 }
 
 pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
+    validate_applies_to(body.get("applies_to"))?;
     // Cingulate decoder lib.rs:119-145: a present requester_ref, including null, is strictly
     // printable ASCII. at_console permits null but not a blank string.
     if let Some(reference) = body.get("requester_ref") {
@@ -187,6 +189,7 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
         request.session_ref,
         request.parent_session_ref,
         request.binding,
+        request.applies_to,
     );
     for option in request.options {
         let _ = option.detail;
@@ -202,6 +205,18 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     let mut result = body;
     result.as_object_mut().unwrap().remove("requestedSchema");
     Ok(result)
+}
+
+// Cingulate 0.41.0 accepts any token of this shape, not just "every_computer".
+fn validate_applies_to(value: Option<&Value>) -> Result<Option<&str>, &'static str> {
+    let Some(value) = value else { return Ok(None) };
+    let token = value.as_str().filter(|token| {
+        (1..=64).contains(&token.len())
+            && token
+                .bytes()
+                .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    });
+    token.map(Some).ok_or("elicitation_invalid_request")
 }
 
 // Requester contract 0.34.0: the digest is opaque and presence is independent

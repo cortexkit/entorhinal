@@ -28,4 +28,19 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- cat
 (cd test-vectors/catalog-card-picks-v1 && shasum -a 256 README.md records.json > SHA256SUMS)
 ```
 
+## Fleet install proposal
+
+`applies-to.json` captures the `consent.request` bytes from an agent's install
+proposal when Cingulate advertises `card-applies-to/v1`, with the random
+`connect_ref` replaced by 32 zeros for reproducibility. The same test also files
+the proposal against a Cingulate that does not advertise the capability and
+checks that only `applies_to` differs after replacing `connect_ref`.
+
+Regenerate the added sample and the checksums from the repository root:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_install_tool_card_applies_to_requires_cingulate_capability
+(cd test-vectors/catalog-card-picks-v1 && shasum -a 256 README.md records.json applies-to.json > SHA256SUMS)
+```
+
 `SHA256SUMS` pins the generated records and this README.

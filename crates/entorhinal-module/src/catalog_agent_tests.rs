@@ -220,6 +220,7 @@ pub(crate) struct FakeConsumers {
     extra_capability: Mutex<String>,
     has_role: AtomicBool,
     cingulate_picks: AtomicBool,
+    cingulate_applies_to: AtomicBool,
 }
 pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
     Arc::new(FakeConsumers {
@@ -237,6 +238,7 @@ pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
         extra_capability: Mutex::new(catalog_consumer::SKILL.into()),
         has_role: AtomicBool::new(true),
         cingulate_picks: AtomicBool::new(false),
+        cingulate_applies_to: AtomicBool::new(false),
     })
 }
 
@@ -273,8 +275,15 @@ impl ConsumerDiscovery for FakeConsumers {
         if self.extra.lock().unwrap().is_some() {
             modules.push(json!({"module_id":"zeta","ready":true,"roles":roles,"control_ops":[],"capabilities":{"provides":[*self.extra_capability.lock().unwrap()],"requires":[]}}));
         }
+        let mut cingulate_capabilities = Vec::new();
         if self.cingulate_picks.load(Ordering::SeqCst) {
-            modules.push(json!({"module_id":"cingulate","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":[crate::consent::CARD_PICKS_CAPABILITY],"requires":[]}}));
+            cingulate_capabilities.push(crate::consent::CARD_PICKS_CAPABILITY);
+        }
+        if self.cingulate_applies_to.load(Ordering::SeqCst) {
+            cingulate_capabilities.push("card-applies-to/v1");
+        }
+        if !cingulate_capabilities.is_empty() {
+            modules.push(json!({"module_id":"cingulate","ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":cingulate_capabilities,"requires":[]}}));
         }
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
     }
@@ -616,6 +625,51 @@ async fn catalog_install_tool_card_writes_target_and_consumers_ack_active() {
         active
     );
     assert!(f.store().verify().unwrap().ok);
+}
+
+#[tokio::test]
+async fn catalog_install_tool_card_applies_to_requires_cingulate_capability() {
+    async fn capture(advertises_applies_to: bool) -> Value {
+        let mut f = Fixture::new().await;
+        use_proof_fixture_agent(&mut f);
+        f.consumers.cingulate_picks.store(true, Ordering::SeqCst);
+        f.consumers
+            .cingulate_applies_to
+            .store(advertises_applies_to, Ordering::SeqCst);
+        f.cingulate
+            .script("consent.await", Effect::AnswerWithPresence);
+        let installed = tool_result(f.install_package(NAME).await);
+        assert_eq!(installed["state"], "installed");
+        assert_eq!(f.cingulate.card_count(), 1);
+        // The fake creates a card only after the Cingulate decoder accepts the request.
+        let mut card = agent_requests_install_card(&f);
+        // The freshly minted connection reference changes on every proposal.
+        *card
+            .pointer_mut("/scope/target/target/prepared/connect_ref")
+            .unwrap() = json!("0".repeat(32));
+        card
+    }
+
+    let legacy = capture(false).await;
+    assert!(legacy.get("applies_to").is_none());
+    let card = capture(true).await;
+    let mut unmarked = card.clone();
+    assert_eq!(
+        unmarked.as_object_mut().unwrap().remove("applies_to"),
+        Some(json!("every_computer"))
+    );
+    assert_eq!(unmarked, legacy);
+
+    let request = crate::consent_client::request_bytes("consent.request", &card).unwrap();
+    let record = json!({
+        "case":"every_computer",
+        "request_bytes":String::from_utf8(request).unwrap(),
+    });
+    crate::served_vectors::published_file(
+        "catalog-card-picks-v1",
+        "applies-to.json",
+        vec![format!("  {record}")],
+    );
 }
 
 /// A catalog install card can stay pending for minutes. The install must hold
