@@ -190,7 +190,8 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         let b_transport = LinkTransport(world.broker.clone(),b.machine.handler.health.clone(),B);
         advertise(&world,B,b_transport.kv_entry(&hub_moves::node_key(B),deadline).await.unwrap().unwrap()).await;
         for id in ["offline-project","cleared-project"] {
-            let result = a.call(DIRECT,"register",json!({"projectId":id,"name":id,"roots":[],"domain":DOMAIN})).await;
+            let root = a.machine.repo(id, &[]);
+            let result = a.call(DIRECT,"register",json!({"projectId":id,"name":id,"roots":[root],"domain":DOMAIN})).await;
             assert!(matches!(result,HandlerOutcome::Response(_)),"{}",refusal(result));
             assert_eq!(a.machine.store().project_pack(id).unwrap()["state"],"unset");
         }
@@ -240,7 +241,8 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
         let pin = InstallPin { name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
             manifest_sha256:"a".repeat(64),archive_sha256:"b".repeat(64),publisher_fingerprint:"c".repeat(64),installed_by:InstalledBy::Person,card_id:None,set_at_ms:700 };
         let pack = json!({"name":PACK,"version":"1.2.0","manifest_sha256":pin.manifest_sha256,"archive_sha256":pin.archive_sha256,"publisher_fingerprint":pin.publisher_fingerprint});
-        assert!(matches!(a.call(DIRECT,"register",json!({"projectId":"xurl","name":"xurl","roots":[]})).await, HandlerOutcome::Response(_)));
+        let root = a.machine.repo("xurl", &[]);
+        assert!(matches!(a.call(DIRECT,"register",json!({"projectId":"xurl","name":"xurl","roots":[root]})).await, HandlerOutcome::Response(_)));
         a.append_catalog_fixture("legacy-assignment", json!({"op":"project_pack.set","project_id":"xurl","pack":pack,"set_at_ms":700,"set_by":"direct"})).await;
         world.peers.0.send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
         a.refresh_catalog_roster().await;

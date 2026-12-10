@@ -55,15 +55,14 @@ impl Fixture {
         let handler = ProjectsHandler::with_runtime("0123456789abcdef".into(), || 700)
             .with_operator_confirmer(prompt.clone());
         let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
-        store
-            .register(entorhinal_core::RegisterRequest {
-                project_id: Some("P".into()),
-                name: "Project".into(),
-                workspace_id: Some("W".into()),
-                ..Default::default()
-            })
-            .unwrap();
         *handler.store.lock().unwrap() = Some(store);
+        // Tests attach their checkouts after choosing which prompt handles them.
+        crate::served_vectors::seed_project_without_local_checkout(
+            &handler,
+            "P",
+            "Project",
+            Some("W"),
+        );
         for (key, principal) in [(DIRECT, Principal::Direct), (CORE, reserved(WRITER_MODULE))] {
             handler
                 .route_admissions()

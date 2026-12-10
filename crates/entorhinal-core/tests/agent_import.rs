@@ -150,11 +150,19 @@ impl Fixture {
     }
 
     fn register(&self, project: &str, workspace: Option<&str>, aliases: Vec<String>) {
+        let roots = if aliases.is_empty() {
+            vec![]
+        } else {
+            let root = self.root.join("checkouts").join(project);
+            fs::create_dir_all(&root).unwrap();
+            vec![RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap()]
+        };
         self.store()
             .register(RegisterRequest {
                 project_id: Some(project.into()),
                 name: project.into(),
                 workspace_id: workspace.map(str::to_owned),
+                roots,
                 ..Default::default()
             })
             .unwrap();

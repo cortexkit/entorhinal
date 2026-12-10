@@ -235,6 +235,17 @@ fn rebuild_prefixes(source: &Path) -> String {
             .filter(|table| !newer_tables.contains(table))
             .map(|table| {
                 let mut data = rows(&conn, &format!("SELECT * FROM {table}"));
+                if *table == "project" {
+                    // The marker is the last column added to these historical
+                    // rows. Pin its value without changing the saved prefixes.
+                    for row in &mut data {
+                        assert_eq!(
+                            row.pop(),
+                            Some(json!(0)),
+                            "prefix {before}: historical project marked rootless"
+                        );
+                    }
+                }
                 data.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
                 ((*table).into(), json!(data))
             })
@@ -602,6 +613,12 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     "class = 'register_project'"
                 ));
         }
+        if item[0] == "table" && item[1] == "project" {
+            let fields = item[3].as_str().unwrap().strip_suffix(')').unwrap();
+            let declarations = fields.trim_end();
+            let trailing = &fields[declarations.len()..];
+            item[3] = json!(format!("{declarations}, rootless INTEGER NOT NULL DEFAULT 0 CHECK(rootless IN (0,1)){trailing})"));
+        }
     }
     let mut before = BTreeMap::new();
     for item in &expected_schema {
@@ -958,6 +975,28 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                     "SELECT installed_hub_id, hub_move_hold_until_ms FROM identity_log_state"
                 ),
                 vec![vec![Value::Null, Value::Null]]
+            );
+        }
+        if table == "project" {
+            assert_eq!(
+                actual_columns.split_off(columns.len()),
+                vec![vec![
+                    json!(columns.len()),
+                    json!("rootless"),
+                    json!("INTEGER"),
+                    json!(1),
+                    json!("0"),
+                    json!(0)
+                ]],
+                "{name}: rootless project marker column"
+            );
+            assert!(
+                rows(
+                    &conn,
+                    "SELECT project_id FROM project WHERE rootless IS NOT 0"
+                )
+                .is_empty(),
+                "{name}: migration must not classify historical projects as rootless"
             );
         }
         if table == "catalog_generation" {

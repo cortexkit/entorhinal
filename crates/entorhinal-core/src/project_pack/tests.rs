@@ -118,7 +118,12 @@ fn project_pack_resolution_migration_upgrades_v41_and_preserves_legacy_shared_im
         crate::catalog_install_target::V41_CATALOG_INSTALL_TARGET
     );
     let old = RegistryStore::open_with_migrations(&descriptor, prior).unwrap();
-    register(&old);
+    crate::mutations::tests::seed_project_without_local_checkout(
+        &old,
+        PROJECT,
+        "Pack project",
+        None,
+    );
     let legacy = identity();
     old.apply_entry(
         SET_OP,

@@ -4,7 +4,6 @@ use crate::{
     mutations::tests::Fixture,
     remote_apply::{RemoteEntry, ENVELOPE_VERSION},
     shared_entry::{canonical_bytes, SharedState},
-    RegisterRequest,
 };
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use rusqlite::params;
@@ -92,12 +91,7 @@ fn catalog_cutover_migrates_v50_and_replays_legacy_entries_and_snapshots() {
         },
     };
     let old = RegistryStore::open_with_migrations(&descriptor, &crate::MIGRATIONS[..50]).unwrap();
-    old.register(RegisterRequest {
-        project_id: Some(XURL.into()),
-        name: "xurl".into(),
-        ..Default::default()
-    })
-    .unwrap();
+    crate::mutations::tests::seed_project_without_local_checkout(&old, XURL, "xurl", None);
     let project_only = json!(old.read(SharedState::capture).unwrap().snapshot(vec![]));
     let pack = identity(NAME, "1.2.0");
     old.apply_entry(
