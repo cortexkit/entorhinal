@@ -2296,6 +2296,32 @@ async fn project_resolve_v1_records_roundtrip_through_project_identity() {
     }
 }
 
+fn seed_project_without_local_checkout(
+    handler: &ProjectsHandler,
+    project_id: &str,
+    name: &str,
+    workspace: Option<&str>,
+) {
+    // Older projects can be present without local roots, but did not record
+    // that they can never acquire a folder. Seed the historical journal shape.
+    let request = json!({"projectId":project_id,"name":name,"workspaceId":workspace,"roots":[]});
+    handler
+        .with_store(|store| {
+            store.with_principal("reserved:prefrontal").apply_entry("register", &request.to_string(), "module", None, |tx| {
+                let now: i64 = tx.query_row("SELECT created_at FROM registry_journal ORDER BY seq DESC LIMIT 1", [], |row| row.get(0))?;
+                tx.execute("INSERT INTO project (project_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)", rusqlite::params![project_id, name, now])?;
+                if let Some(workspace) = workspace {
+                    tx.execute("INSERT OR IGNORE INTO workspace (workspace_id,name,created_at,updated_at) VALUES(?1,?1,?2,?2)", rusqlite::params![workspace, now])?;
+                    tx.execute("INSERT INTO project_workspace (project_id,workspace_id) VALUES(?1,?2)", [project_id, workspace])?;
+                    tx.execute("INSERT INTO workspace_member (workspace_id,ref_kind,device_fingerprint,project_id) VALUES(?1,'local','',?2)", [workspace, project_id])?;
+                }
+                Ok(())
+            })?;
+            Ok(())
+        })
+        .unwrap();
+}
+
 async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
     let fixture = SessionFixture::new("served-project-resolve-v1").await;
     fixture
@@ -2487,18 +2513,12 @@ async fn project_resolve_v1_records() -> [(&'static str, Vec<String>); 4] {
         ("pj-dashboard-editor", "Editor"),
         ("pj-dashboard-terminal", "Terminal"),
     ] {
-        enumeration
-            .handler
-            .seed_project(
-                json!({
-                    "projectId":project_id,
-                    "name":name,
-                    "roots":[],
-                    "workspaceId":"ws-dashboard"
-                }),
-                "reserved:prefrontal",
-            )
-            .unwrap();
+        seed_project_without_local_checkout(
+            &enumeration.handler,
+            project_id,
+            name,
+            Some("ws-dashboard"),
+        );
     }
     enumeration
         .handler

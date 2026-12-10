@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{params_from_iter, types::ValueRef, Connection, Transaction};
+use rusqlite::{params_from_iter, types::ValueRef, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -252,8 +252,13 @@ impl SharedState {
                         })
                         .collect::<rusqlite::Result<SharedRow>>()
                         .map(|mut row| {
-                            if *table == "project" && row.get("domain") == Some(&Value::Null) {
-                                row.remove("domain");
+                            if *table == "project" {
+                                if row.get("domain") == Some(&Value::Null) {
+                                    row.remove("domain");
+                                }
+                                if row.get("rootless").and_then(Value::as_i64) == Some(0) {
+                                    row.remove("rootless");
+                                }
                             }
                             if *table == "catalog_install_lock"
                                 && row.get("incarnation").and_then(Value::as_str)
@@ -468,12 +473,12 @@ pub(crate) fn record_local_entry(
 }
 
 fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::Result<()> {
-    let optional = match table {
-        "project" => Some("domain"),
-        "catalog_install_lock" => Some("incarnation"),
-        _ => None,
+    let missing = |name: &str| {
+        matches!(
+            (table, name),
+            ("project", "domain" | "rootless") | ("catalog_install_lock", "incarnation")
+        ) && !row.contains_key(name)
     };
-    let missing = |name: &str| Some(name) == optional && !row.contains_key(name);
     let omitted = expected.iter().filter(|name| missing(name)).count();
     if row.len() + omitted != expected.len()
         || expected
@@ -491,6 +496,9 @@ fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::
             return Err(invalid("invalid project domain type"));
         }
         crate::memory::validate_domain(value.as_str()).map_err(|e| invalid(e.to_string()))?;
+    }
+    if table == "project" && row.get("rootless").is_some_and(|v| v.as_i64() != Some(1)) {
+        return Err(invalid("shared project rootless marker must be 1"));
     }
     if table == "workspace_document" && row.contains_key("charter") {
         let doc: crate::WorkspaceDocument =
@@ -660,6 +668,23 @@ impl ProjectEntry {
                 .collect::<Vec<_>>();
             for row in &changes.upsert {
                 validate_row(row, &names, table)?;
+                if table == "project"
+                    && self.op == "project.shared"
+                    && names.iter().any(|name| name == "rootless")
+                {
+                    let existing = conn
+                        .query_row(
+                            "SELECT rootless FROM project WHERE project_id=?1",
+                            [sql_value(&row["project_id"])?],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .optional()?;
+                    if existing.is_some_and(|rootless| rootless != row.contains_key("rootless")) {
+                        return Err(invalid(
+                            "shared project cannot change whether it is rootless",
+                        ));
+                    }
+                }
                 if table == "project_pack" {
                     crate::project_pack::validate_snapshot_row(row, None)?;
                 }
@@ -742,6 +767,13 @@ impl ProjectEntry {
         for table in PROJECT_SHARED_TABLES.iter().skip(2) {
             self.upsert_table(tx, table)?;
         }
+        if self.tables.contains_key("project_root_key") && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM project_root_key k JOIN project p USING(project_id) WHERE p.rootless=1)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Err(invalid("rootless projects cannot have shared root keys"));
+        }
         for agent in &self.agents {
             crate::agent::replay_agent_entry(
                 tx,
@@ -812,6 +844,9 @@ impl ProjectEntry {
                                     Ok(rusqlite::types::Value::Text(
                                         crate::catalog_install_target::LEGACY_INCARNATION.into(),
                                     ))
+                                }
+                                None if table == "project" && name == "rootless" => {
+                                    Ok(rusqlite::types::Value::Integer(0))
                                 }
                                 // Older project and pin rows omit nullable fields.
                                 None => sql_value(&Value::Null),
@@ -1086,7 +1121,7 @@ mod tests {
     fn comparison_records_full_upserts_keys_only_deletes_and_canonical_bytes() {
         let f = Fixture::new("shared-comparison");
         f.store.db.with_conn_fenced(|tx| {
-            tx.execute_batch("INSERT INTO project VALUES('P','old',0,NULL,10,10,NULL); INSERT INTO workspace VALUES('W','old',10,10); INSERT INTO project_alias VALUES('old-alias','P',10);")?;
+            tx.execute_batch("INSERT INTO project (project_id,name,implicit,seed_identity,created_at,updated_at,domain) VALUES('P','old',0,NULL,10,10,NULL); INSERT INTO workspace VALUES('W','old',10,10); INSERT INTO project_alias VALUES('old-alias','P',10);")?;
             let before = SharedState::capture(tx)?;
             tx.execute_batch("UPDATE project SET name='new',updated_at=20; UPDATE workspace SET name='new',updated_at=20; INSERT INTO project_workspace VALUES('P','W'); DELETE FROM project_alias; INSERT INTO project_alias VALUES('explicit','P',20); INSERT INTO project_alias VALUES('pj-implicit1-local','P',20); INSERT INTO workspace_root VALUES('W','/private',20); INSERT INTO project_root_key VALUES('P','remote','owner/repo',20);")?;
             let after = SharedState::capture(tx)?;

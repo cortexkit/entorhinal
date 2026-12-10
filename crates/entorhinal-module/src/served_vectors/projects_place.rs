@@ -37,6 +37,7 @@ type HeldPrompt = (oneshot::Sender<()>, oneshot::Receiver<Decision>);
 struct Prompt {
     count: AtomicUsize,
     next: Mutex<Option<HeldPrompt>>,
+    summary: Mutex<String>,
 }
 
 impl Prompt {
@@ -55,8 +56,9 @@ impl Prompt {
 
 #[async_trait::async_trait]
 impl OperatorConfirmer for Prompt {
-    async fn confirm_operator(&self, _: &str, _: RouteKey) -> Decision {
+    async fn confirm_operator(&self, summary: &str, _: RouteKey) -> Decision {
         self.count.fetch_add(1, Ordering::Relaxed);
+        summary.clone_into(&mut self.summary.lock().unwrap());
         let next = self.next.lock().unwrap().take();
         if let Some((entered, decision)) = next {
             entered.send(()).unwrap();
@@ -494,7 +496,7 @@ async fn create_workspace_matches_published_file() {
     assert_eq!(created["result"]["projects"][0]["workspaceId"], GARDEN);
 
     // Use an unplaced project so the second assignment is not a no-op.
-    f.seed(SECOND, "Seed Inventory", None, &[]);
+    super::seed_project_without_local_checkout(&f.fixture.handler, SECOND, "Seed Inventory", None);
     let joined = f
         .record(
             "assign-existing-id-ignores-name",
@@ -949,6 +951,316 @@ async fn project_writes_match_published_file() {
 }
 
 #[tokio::test]
+async fn rootless_projects_match_published_file() {
+    let mut f = Place::new("rootless-projects").await;
+    f.store()
+        .with_principal("direct")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: WORKSPACE.into(),
+                name: "Studio".into(),
+            },
+            700,
+        )
+        .unwrap();
+    let root = f.folder("personal-checkout", true);
+    f.seed(PROJECT, "Personal", Some(WORKSPACE), &[&root]);
+
+    let personal = json!({"name":"Personal","roots":[],"workspaceId":WORKSPACE});
+    let confirmed = f
+        .during_prompt("register", personal.clone(), async { Some(Ok(())) })
+        .await;
+    let created = f.record_outcome(
+        "register-in-existing-workspace-alongside-same-name-rooted-project",
+        DIRECT,
+        "register",
+        personal.clone(),
+        None,
+        confirmed,
+    );
+    let id = created["result"]["projectId"].as_str().unwrap();
+    assert_ne!(id, PROJECT);
+    assert_eq!(created["result"]["roots"], json!([]));
+    assert_eq!(created["result"]["rootless"], true);
+    assert_eq!(created["result"]["folderApprovals"], json!([]));
+    let repeated = f
+        .record("repeat-registration", DIRECT, "register", personal, None)
+        .await;
+    assert_eq!(repeated["result"]["projectId"], id);
+    assert_eq!(repeated["result"]["noop"], true);
+    assert_eq!(
+        repeated["result"]["generation"],
+        created["result"]["generation"]
+    );
+
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    let conflict = f
+        .record(
+            "same-name-different-workspace",
+            DIRECT,
+            "register",
+            json!({"name":"Personal","roots":[],"workspaceId":OTHER_WORKSPACE}),
+            Some("workspace_conflict"),
+        )
+        .await;
+    let message = conflict["message"].as_str().unwrap();
+    assert!(
+        message.contains("Personal") && message.contains(id) && message.contains(WORKSPACE),
+        "{conflict}"
+    );
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts);
+
+    let garden = f
+        .record(
+            "register-before-creating-named-workspace",
+            DIRECT,
+            "register",
+            json!({"name":"Garden Notes","roots":[]}),
+            None,
+        )
+        .await;
+    let garden_id = garden["result"]["projectId"].as_str().unwrap();
+    f.record(
+        "create-named-workspace-with-rootless-project",
+        DIRECT,
+        "assign_workspace",
+        json!({"projectId":garden_id,"workspaceId":"wk-garden","workspaceName":"Garden"}),
+        None,
+    )
+    .await;
+
+    let list = f
+        .record("enumerate", DIRECT, "enumerate", json!({}), None)
+        .await;
+    for (project_id, workspace_id) in [(id, WORKSPACE), (garden_id, "wk-garden")] {
+        let project = list["result"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["projectId"] == project_id)
+            .unwrap();
+        assert_eq!(project["workspaceId"], workspace_id);
+        assert_eq!(project["rootless"], true);
+        assert_eq!(project["roots"], json!([]));
+        assert_eq!(project["rootRecords"], json!([]));
+    }
+    let rooted = list["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["projectId"] == PROJECT)
+        .unwrap();
+    assert!(rooted.get("rootless").is_none());
+    assert!(list["result"]["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["workspaceId"] == "wk-garden" && w["name"] == "Garden" && w["root"].is_null()));
+
+    f.cutover().await;
+    f.fixture.handler.agent_avatar_draw = || {
+        Ok(entorhinal_core::agent::StoredAgentAvatar {
+            avatar_type: "creature.classic".into(),
+            version: Some(2),
+            genome: "ab".repeat(1024),
+        })
+    };
+    let head = f.record(
+        "create-project-head",
+        DIRECT,
+        "agent.create",
+        json!({"project_id":id,"role":"head","name":"Robin","tag":"Personal assistant","request_key":"personal-head"}),
+        None,
+    ).await;
+    let actual_id = head["result"]["agent"]["agent_id"].as_str().unwrap();
+    let fleet = f
+        .fixture
+        .success(DIRECT, "agent.fleet_identity", json!({}))
+        .await;
+    let agent = fleet["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agentId"] == actual_id)
+        .unwrap();
+    assert_eq!(agent["project"]["id"], id);
+    assert_eq!(agent["workspace"]["id"], WORKSPACE);
+    let record = f.records.last_mut().unwrap();
+    *record = record.replace(&json!(actual_id).to_string(), &json!(HEAD).to_string());
+
+    let unrelated = f.folder("unrelated", false);
+    let lookup = f
+        .fixture
+        .success(DIRECT, "resolve", json!({"canonicalRoot":unrelated}))
+        .await;
+    assert_eq!(lookup["via"], "implicit");
+    let context = f
+        .fixture
+        .success(DIRECT, "context.project", json!({"folder":unrelated}))
+        .await;
+    assert!(context["project_id"].is_null());
+    let store = f.store();
+    assert!(store.verify().unwrap().ok);
+    let before = serde_json::to_value(store.enumerate(None).unwrap()).unwrap();
+    assert!(store.rebuild().unwrap().replay.ok);
+    assert_eq!(
+        serde_json::to_value(store.enumerate(None).unwrap()).unwrap(),
+        before
+    );
+
+    let root = f.folder("new-personal-root", true);
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    for (method, params) in [
+        ("add_root", json!({"projectId":id,"root":root})),
+        ("attach_root", json!({"projectId":id,"path":root})),
+        (
+            "register",
+            json!({"projectId":id,"name":"Personal","roots":[root]}),
+        ),
+    ] {
+        let response = f
+            .record(
+                &format!("{method}-refuses-rootless-project"),
+                DIRECT,
+                method,
+                params,
+                Some("project_rootless"),
+            )
+            .await;
+        assert!(response["message"].as_str().unwrap().contains(id));
+    }
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts);
+
+    f.fixture
+        .success(
+            DIRECT,
+            "assign_workspace",
+            json!({"projectId":garden_id,"workspaceId":WORKSPACE}),
+        )
+        .await;
+    f.fixture
+        .success(DIRECT, "remove", json!({"projectId":garden_id}))
+        .await;
+    let after_remove = f.fixture.success(DIRECT, "enumerate", json!({})).await;
+    assert!(after_remove["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["projectId"] != garden_id));
+    f.seed(garden_id, "Existing rooted project", None, &[&root]);
+    let collision = f
+        .record(
+            "derived-id-occupied-by-another-project",
+            DIRECT,
+            "register",
+            json!({"name":"Garden Notes","roots":[]}),
+            Some("project_id_occupied"),
+        )
+        .await;
+    let message = collision["message"].as_str().unwrap();
+    assert!(message.contains(garden_id) && message.contains("Existing rooted project"));
+    assert!(store.verify().unwrap().ok);
+
+    f.publish("rootless-projects.json");
+}
+
+#[tokio::test]
+async fn rootless_default_pack_matches_published_file() {
+    use super::project_pack_defaults_tests as defaults;
+    const DOMAIN: &str = "@cortexkit/domain-software";
+    let mut f = Place::new("rootless-default-pack").await;
+    let fake = crate::fake_registry::FakeRegistry::start().await;
+    let store = defaults::trust_fixture(&mut f.fixture, &fake);
+    let vectors = defaults::defaults_vectors();
+    let template = &vectors["cases"]["not_in_pack_default_for"]["pack"]["ck_json"];
+    let pack = defaults::serve_cortexkit_pack(&fake, "@cortexkit/memory-swe", template);
+
+    let params = json!({"name":"Personal","roots":[],"domain":DOMAIN});
+    let confirmed = f
+        .during_prompt("register", params.clone(), async {
+            let summary = f.prompt.summary.lock().unwrap();
+            assert!(
+                summary.contains("Personal") && summary.contains(DOMAIN),
+                "{summary}"
+            );
+            Some(Ok(()))
+        })
+        .await;
+    let registration = f.record_outcome(
+        "register-with-kind",
+        DIRECT,
+        "register",
+        params,
+        None,
+        confirmed,
+    );
+    assert_eq!(registration["result"]["folderApprovals"], json!([]));
+    let id = registration["result"]["projectId"].as_str().unwrap();
+    let domain = f
+        .fixture
+        .success(DIRECT, "project.get_domain", json!({"project_id": id}))
+        .await;
+    assert_eq!(domain["domain"], DOMAIN);
+
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    let method = "project.set_default_pack";
+    let params = json!({"request_key":"personal-default-pack","project_id":id});
+    f.record(
+        "no-held-default",
+        DIRECT,
+        method,
+        params.clone(),
+        Some("no_default_pack"),
+    )
+    .await;
+    defaults::vector_reply(&fake, "two_domains");
+    defaults::poll(&f.fixture, &store).await.unwrap();
+    let written = f
+        .record("set-signed-default", DIRECT, method, params, None)
+        .await;
+    assert_eq!(written["result"]["pack"], pack);
+    let read = f
+        .record(
+            "get-pack-by-id",
+            DIRECT,
+            "project.get_pack",
+            json!({"project_id":id}),
+            None,
+        )
+        .await;
+    assert_eq!(read["result"]["pack"], pack);
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts);
+    f.publish("rootless-default-pack.json");
+}
+
+#[tokio::test]
+async fn rootless_fleet_matches_published_file() {
+    let params = json!({"name":"Personal","roots":[],"workspaceId":"wk-personal"});
+    let (gate, repeat) = Box::pin(crate::two_machine_acceptance::rootless_fleet_outcomes(
+        params.clone(),
+    ))
+    .await;
+    let mut f = Place::new("rootless-fleet-vectors").await;
+    f.record_outcome(
+        "peer-does-not-advertise-rootless",
+        DIRECT,
+        "register",
+        params.clone(),
+        Some("peer_build_too_old"),
+        gate,
+    );
+    f.record_outcome(
+        "same-derived-id-received-from-shared-log",
+        DIRECT,
+        "register",
+        params,
+        Some("project_id_occupied"),
+        repeat,
+    );
+    f.publish("rootless-sharing.json");
+}
+
+#[tokio::test]
 async fn folder_writes_match_published_file() {
     let mut f = Place::new("folder-writes").await;
     let original = f.folder("z-atlas", true);
@@ -1045,6 +1357,7 @@ async fn record_project_folders(f: &mut Place, case: &str, expected_roots: &[&st
         .iter()
         .find(|project| project["projectId"] == PROJECT)
         .unwrap();
+    assert!(project.get("rootless").is_none());
     assert_eq!(project["roots"], json!(expected_roots));
     let roots = project["rootRecords"].as_array().unwrap();
     assert!(roots

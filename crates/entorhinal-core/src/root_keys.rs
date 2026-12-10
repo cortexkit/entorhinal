@@ -246,6 +246,9 @@ pub(crate) fn attach_match(
     conn: &Connection,
     req: &AttachRootRequest,
 ) -> Result<AttachRootPreview, RegistryError> {
+    if let Some(project_id) = &req.project_id {
+        crate::rootless::require_folders(conn, project_id)?;
+    }
     // Check before touching the checkout, even when the supplied path is absent.
     if !crate::log_schema::log_enabled(conn)? {
         return Err(domain(

@@ -194,7 +194,12 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
         published_file(DIR, "move-refusals.json", [missing, waiting, ready, stale].into_iter().map(|reply| {
             format!("  {}", json!({"op":MOVE,"request":request(),"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":reply}))
         }).collect());
-        published_file(DIR, "node-records.json", [waiting_node, ready_node, active, fresh].into_iter().map(|record| format!("  {record}")).collect());
+        published_file(DIR, "node-records.json", [waiting_node, ready_node, active, fresh].into_iter().map(|mut record| {
+            // These install-readiness samples predate rootless projects. Keep
+            // their capability list stable without changing the live advertisement.
+            record["shared_ops"].as_array_mut().unwrap().retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP);
+            format!("  {record}")
+        }).collect());
         ArchiveMachine::close_all([a, b]).await;
     }).await;
 }

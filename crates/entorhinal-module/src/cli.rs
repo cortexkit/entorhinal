@@ -312,6 +312,17 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
             "--yes" if face == Face::Projects && verb.as_deref() == Some("attach") => {
                 args.push(argument.clone());
             }
+            "--no-folder" if face == Face::Projects && verb.as_deref() == Some("register") => {
+                args.push(argument.clone());
+            }
+            "--workspace" if face == Face::Projects && verb.as_deref() == Some("register") => {
+                let Some(value) = rest.next().filter(|v| !v.starts_with('-') && !v.is_empty())
+                else {
+                    return Invocation::Refuse("--workspace needs a workspace id".into());
+                };
+                args.push(argument.clone());
+                args.push(value.clone());
+            }
             "--without-agents"
                 if face == Face::Projects
                     && verb.as_deref() == Some("log")
@@ -751,14 +762,38 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
             "resolve".to_string(),
             json!({ "canonicalRoot": query(&need(0, "a directory")?)? }),
         ),
-        (Face::Projects, "register") => (
-            "register".to_string(),
-            json!({
-                "name": need(0, "a name")?,
-                "roots": [mutation(&need(1, "a directory")?)?],
-                "actor": actor,
-            }),
-        ),
+        (Face::Projects, "register") => {
+            let args = &command.args;
+            let params = if args
+                .iter()
+                .any(|arg| arg == "--no-folder" || arg == "--workspace")
+            {
+                let (name, workspace) = match args.as_slice() {
+                    [name, flag] if flag == "--no-folder" => (name, None),
+                    [name, flag, option, workspace]
+                        if flag == "--no-folder" && option == "--workspace" =>
+                    {
+                        (name, Some(workspace))
+                    }
+                    _ => return Err(
+                        "register needs <name> --no-folder [--workspace <id>] without a directory"
+                            .into(),
+                    ),
+                };
+                let mut params = json!({"name": name, "roots": [], "actor": actor});
+                if let Some(workspace) = workspace {
+                    params["workspaceId"] = json!(workspace);
+                }
+                params
+            } else {
+                json!({
+                    "name": need(0, "a name")?,
+                    "roots": [mutation(&need(1, "a directory")?)?],
+                    "actor": actor,
+                })
+            };
+            ("register".into(), params)
+        }
         (Face::Projects, "attach") => {
             let mut path = None;
             let mut project = None;
@@ -3109,6 +3144,46 @@ mod tests {
                 _ => panic!("{argv:?} must report usage, not run"),
             }
         }
+    }
+
+    #[test]
+    fn rootless_register_cli_sends_no_path() {
+        for (args, workspace) in [
+            (vec!["register", "Personal", "--no-folder"], None),
+            (
+                vec![
+                    "register",
+                    "Personal",
+                    "--no-folder",
+                    "--workspace",
+                    "wk-personal",
+                ],
+                Some("wk-personal"),
+            ),
+        ] {
+            let Invocation::Command(command) = parse_as(Face::Projects, &args) else {
+                panic!("expected a project command for {args:?}");
+            };
+            let (method, params) = build_at(&command, "unused").unwrap();
+            assert_eq!(method, "register");
+            assert_eq!(params["name"], "Personal");
+            assert_eq!(params["roots"], json!([]));
+            assert_eq!(params.get("workspaceId").and_then(Value::as_str), workspace);
+        }
+        let Invocation::Command(command) = parse_as(
+            Face::Projects,
+            &["register", "Personal", "folder", "--no-folder"],
+        ) else {
+            panic!("expected a project command");
+        };
+        assert!(build_at(&command, "unused")
+            .unwrap_err()
+            .contains("--no-folder"));
+
+        let Invocation::Report(help) = parse_as(Face::Projects, &["register", "--help"]) else {
+            panic!("expected registration help");
+        };
+        assert!(help.contains("<name> <dir>") && help.contains("--no-folder [--workspace"));
     }
 
     /// An unrecognised flag REFUSES rather than being swallowed as an argument.

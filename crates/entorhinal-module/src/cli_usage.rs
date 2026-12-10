@@ -210,7 +210,9 @@ pub(super) fn catalog_usage(include_publish: bool) -> String {
 pub(super) const PROJECTS: &[Verb] = &[
     verb("list", "[workspace]", "        ", "projects, optionally scoped to one workspace"),
     verb("resolve", "<dir>", "           ", "which project owns a directory"),
-    verb("register", "<name> <dir>", "   ", "register a project and approve its checkout after confirmation"),
+    verb("register", "<name> <dir>", "   ", "register a project and approve its checkout after confirmation").alternatives(&[
+        form("<name> --no-folder [--workspace <id>]", "\n                           ", "register a project without a folder, after confirmation"),
+    ]),
     verb("domain", "<project-id> <@scope/name> | --clear", "\n                           ", "set or clear memory domain after operator confirmation"),
     group("kind", "inspect or change project kinds", &[
         verb("show", "<project-id>", "\n                           ", "show a project's recorded kind"),
