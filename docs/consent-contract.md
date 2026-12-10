@@ -97,7 +97,14 @@ Tests: `request_keys_are_ascii_namespaced_and_conflicts_survive_terminal_state`,
 A card is sent to Cingulate (the module that shows consent cards on the phone)
 on a route opened under the requesting agent's own scope stamp. The card names
 the requesting agent, the action and the target, defaults to `deny`, denies on
-expiry, and expires after 10 minutes. Its options are closed:
+expiry, and expires after 10 minutes.
+
+An install proposal applies to every computer. Its `catalog_install` card sends
+`applies_to: "every_computer"` only if the serving Cingulate advertises
+`card-applies-to/v1` in `catalog.list`. Project and workspace registration cards
+omit `applies_to`: they approve on this computer's grants.
+
+The card's options are closed:
 
 | Option | Offered for | Effect |
 |---|---|---|

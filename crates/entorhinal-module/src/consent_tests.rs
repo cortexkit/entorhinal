@@ -118,6 +118,7 @@ fn context() -> CardContext {
         target_label: "Project P".into(),
         target_scope: json!({"project_id":"P", "workspace_id":"W"}),
         approves_folder: false,
+        applies_to_every_computer: false,
         policy: Default::default(),
     }
 }
@@ -422,6 +423,41 @@ fn decoder_port_matches_frozen_v2_inputs_and_rejects_closed_shape_and_bad_refere
         let mut mutant = params.clone();
         mutant["expires_in_ms"] = json!(0);
         assert_eq!(decoder::decode(mutant), Err("elicitation_invalid_request"));
+    }
+}
+
+#[test]
+fn decoder_port_validates_optional_applies_to_tokens() {
+    let envelope: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/cingulate-v2/cerebellum-request.json"
+    ))
+    .unwrap();
+    let mut params = envelope["params"].clone();
+    assert!(decoder::decode(params.clone())
+        .unwrap()
+        .get("applies_to")
+        .is_none());
+    for token in ["_".into(), "every_computer".into(), "a0".repeat(32)] {
+        params["applies_to"] = json!(token);
+        let decoded = decoder::decode(params.clone()).unwrap();
+        assert_eq!(decoded["applies_to"], token);
+    }
+    for bad in [
+        Value::Null,
+        json!(1),
+        json!(""),
+        json!("Every_computer"),
+        json!("every-computer"),
+        json!("é"),
+        json!("a".repeat(65)),
+    ] {
+        params["applies_to"] = bad;
+        assert_eq!(
+            decoder::decode(params.clone()),
+            Err("elicitation_invalid_request"),
+            "accepted invalid applies_to: {:?}",
+            params["applies_to"]
+        );
     }
 }
 
