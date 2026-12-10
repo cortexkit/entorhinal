@@ -1649,6 +1649,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn catalog_state_stopped_participant_is_absent_and_legacy_entry_is_present() {
+        use crate::fake_daemon::WireDaemon;
+        use crate::{log_client::SubcConnector, participant_discovery::SubcParticipantDiscovery};
+
+        let scratch = cortexkit_test_support::ScratchDir::new("move-receiver-catalog-state");
+        let connection_file = scratch.path().join("subc.json");
+        let connector = Arc::new(SubcConnector::from_args([
+            "--subc".into(),
+            connection_file.clone().into_os_string(),
+        ]));
+        let daemon = FakeDaemon::new(DaemonSnapshot::new(
+            1,
+            vec![],
+            vec![
+                json!({"module_id":"stopped","state":"stopped","ready":false,"roles":[],"control_ops":[]}),
+                json!({"module_id":"legacy","ready":true,"roles":[provider_role()],"control_ops":[]}),
+            ],
+        ));
+        let _wire = WireDaemon::start(daemon, &connection_file).await;
+        let discovery = SubcParticipantDiscovery::new(connector);
+        let supervisor = discovery.supervisor_list().await.unwrap();
+        let catalog = discovery.catalog_list().await.unwrap();
+        let plan = plan(json!([
+            {"module_id":"legacy","optional":true,"refs":[],"external":[]},
+            {"module_id":"stopped","optional":true,"refs":[],"external":[]}
+        ]));
+        let absent = absent_participants(&plan, &supervisor, &catalog);
+        assert_eq!(
+            absent
+                .iter()
+                .map(|p| p.module_id.as_str())
+                .collect::<Vec<_>>(),
+            ["stopped"]
+        );
+    }
+
+    #[tokio::test]
     async fn receiver_optional_absence_and_restart_keep_the_recorded_skip() {
         let plan = plan(json!([
             {"module_id":"optional","optional":true,"refs":[],"external":[]},

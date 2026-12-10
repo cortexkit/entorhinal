@@ -38,6 +38,7 @@ pub fn parse_kind(capability: &str) -> Option<Kind> {
 #[async_trait]
 pub(crate) trait ConsumerDiscovery: Send + Sync {
     async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError>;
+    /// Running registrations only.
     async fn catalog_list(&self) -> Result<CatalogList, TransportError>;
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError>;
 }
@@ -56,15 +57,7 @@ impl ConsumerDiscovery for SubcConsumers {
             })
     }
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.0
-            .consumer()
-            .await?
-            .catalog_list()
-            .await
-            .map_err(|error| {
-                warn_call_error("subc", "control", "catalog.list", &error);
-                service_call_error(error)
-            })
+        self.0.running_catalog().await
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
         self.0
@@ -326,6 +319,34 @@ fn check_needs(reply: &Value, module: &str) -> Result<Vec<String>, HandlerError>
                 .ok_or_else(malformed)
         })
         .collect()
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn catalog_state_stopped_consumer_is_unavailable() {
+    use crate::fake_daemon::{DaemonSnapshot, FakeDaemon, WireDaemon};
+
+    let scratch = cortexkit_test_support::ScratchDir::new("catalog-consumer-state");
+    let connection_file = scratch.path().join("subc.json");
+    let connector = Arc::new(SubcConnector::from_args([
+        "--subc".into(),
+        connection_file.clone().into_os_string(),
+    ]));
+    let configured = json!({
+        "module_id":"consumer","state":"stopped","enabled":true,"live":false,"health":"ok"
+    });
+    let entry = json!({
+        "module_id":"consumer","state":"stopped","ready":false,"roles":[],"control_ops":[]
+    });
+    let daemon = FakeDaemon::new(DaemonSnapshot::new(1, vec![configured], vec![entry]));
+    let _wire = WireDaemon::start(daemon, &connection_file).await;
+
+    let error = discover(&SubcConsumers(connector), &[])
+        .await
+        .err()
+        .expect("a stopped catalog entry must not account for an enabled consumer");
+    assert_eq!(error.code, "consumer_unavailable");
+    assert_eq!(error.detail.unwrap()["module_id"], "consumer");
 }
 
 #[cfg(test)]
