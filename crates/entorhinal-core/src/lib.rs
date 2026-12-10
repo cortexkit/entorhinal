@@ -2538,7 +2538,9 @@ mod tests {
         let detail = upgraded.catalog_prepared(&plan.plan_id, &agent).unwrap();
         assert_eq!(detail.checks[0].card_section, "Review skill");
         assert!(detail.checks[0].card_facts.is_none());
-        // Read the historical proof columns without adding current status facts.
+        // Read the stored proof columns straight from the table: the live
+        // generation reader would add each pin's current status, which this
+        // pre-cutover row never recorded.
         let (closure, card_id, installed_by) = upgraded
             .read(|conn| {
                 conn.query_row(
