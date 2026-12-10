@@ -26,18 +26,22 @@ prefrontal commit.
 | File | What it pins |
 | --- | --- |
 | `names.json` | The pure name-to-Basal-id function: valid names (short form, exactly 46 bytes, hashed form, two names sharing a 29-byte prefix, prefixes ending on a hyphen or on the separator, ASCII case folding, a 39-byte scope and a 64-byte package name at their limits), refused names with the part that failed (including boundary hyphens in `@a-/b` and `@a/-b` and the 40-byte scope and 65-byte name), the registry's binding check (`id_bound`, `name_not_canonical`), scope claims (`scope_reserved` for `cortexkit`, `ck`, `catalog`, `registry`), and first-publish `kind_prefix` checks. |
-| `persona-v2.json` | Amendment 1: complete `ck.json` texts pin persona v2 body shape, capability tags, needs and deliveries, uniqueness, and declared dependencies. |
+| `persona-v2.json` | Complete `ck.json` texts pin persona v2 body shape, capability tags, needs and deliveries, uniqueness, declared dependencies, and persona options. |
 | `role.json` | Amendment 1: complete `ck.json` texts pin the `@cortexkit` publisher restriction, the role's single worker contract, tool tags, listed prompt, and empty package dependencies. |
-| `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth and action count shapes, listed files, and skill and flow dependencies. |
-| `card-proof.json` | Amendment 2: unsigned method-result samples pin flow `card_facts` pass-through, the 4 KiB limit, and the five `catalog.card_status` answer shapes. |
+| `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth shapes including the `api_key`-required `key_provider` (1-64 bytes of `a-z 0-9 _ - .`), action counts, listed files, and skill and flow dependencies. |
+| `ability-package.json` | Amendment 3: complete `ck.json` texts pin valid ability packages, publish refusals, and the `ability` member of a browse entry. |
+| `card-proof.json` | Amendment 2: unsigned method-result samples pin flow `card_facts` pass-through, the 16 KiB limit, and the five `catalog.card_status` answer shapes. |
+| `card-picks.json` | The automation pack's install-card pick lists, approval and decline answers, refusals, approved status, and Basal's binding request. |
 | `record.json` | JCS (RFC 8785) cases, three real packages (a skill with a script, a script flow and a module flow) as members, `ck.json` text and ustar archive bytes, their `ck-record/v1` records with canonical JCS text, SHA-256, the exact signing input and the Ed25519 signature, then verification cases with expected outcomes. Standalone body cases pin flow script/module exclusivity, memory-profile roles and `default_for`, and persona v2 roots and package references. |
 | `archive.json` | The strict ustar reader: one valid skill archive with its SHA-256 and members, then one case per refusal (bad header checksum, wrong magic or version, base-256 size, missing terminator, non-zero bytes after the terminator, pax and GNU headers, links, directory entries, `..` and other bad paths, a path over 255 bytes, duplicates and case collisions, a truncated member, a missing `ck.json`, more than 1,000 members), each with its expected `archive_invalid` rule and offset; valid script-flow and module-flow archive cases; and the pure path rules (`path_invalid`, `path_too_long`, `path_not_ustar`). |
 | `status.json` | Signed `ck-status/v1` records for one skill version (published, withdrawn, withdrawal reversed, tombstoned, plus a conflicting second record) and one flow version (published, revoked by key compromise, tombstoned), the client's apply cases (sequence order, `feed_rollback` for a lower sequence or the same sequence with other bytes, terminal states, signature and domain, a publisher-signed record, unknown registry key), the status feed (`feed_seq`, `?after=` replies including `feed_after_unavailable`, and the client's poll outcomes including `feed_rollback` and the full-feed fallback), the compromise-from time rule and the per-kind effect table. |
 | `statements.json` | The signed statements: `ck-registry-key/v1` (the registry status key chain), `ck-key-rotation/v1` (both signatures), `ck-key-cert/v1` (signed by the TEST-ONLY root, with key-window cases) and `ck-status-request/v1` (withdraw and unwithdraw with `after_sequence`), each with valid and negative cases. |
 | `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals, including memory-profile roles and agent slot occupancy. |
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
+| `unknown-member.json` | Generated here, not imported: `ck.json` manifests refused for unknown members, each naming its dotted path: a flow manifest carrying the record's `flow_version` at top level, an unknown flow body member, an unknown member in a `files` element, and the two inputs that still yield `json` (truncated bytes, and valid JSON whose top level is not an object). |
 | `defaults/defaults.json` | CLOUD's byte-for-byte signed registry defaults vectors, with the key chain, HTTP replies and client refusals. |
 | `defaults/existing-project-keeps-record.json` | Prefrontal's client-only case: a later eligible default does not change a pack the project has already recorded. |
+| `defaults/display-text.json` | Generated here, not imported: one accepted list where one kind carries both display fields and another carries neither, plus refusals for each bad display field. |
 | `refusals/refusals.json` | CLOUD's byte-for-byte publish-refusal vectors: six 422 `manifest_invalid` replies with the full request and reply. |
 | `refusals/refusals.test.ts` | Pins the six refusal field spellings and their 422 `manifest_invalid` replies. |
 | `generate.ts` | The generator and reference implementations. |
@@ -89,6 +93,15 @@ an RFC 3339 timestamp in whole seconds, in UTC with `Z`. The `defaults` object
 maps canonical `@scope/domain` names to canonical `@scope/pack` names. A
 missing kind has no default. An empty object clears the list.
 
+The statement may also carry `titles` and `summaries`. Each maps a domain
+listed in `defaults` to display text for that kind. A title holds 1 to 40
+UTF-8 bytes. A summary holds 1 to 160 UTF-8 bytes. Both are plain text on one
+line: no control characters (C0, DEL or C1), no U+2028 or U+2029, no
+bidirectional formatting characters (U+061C, U+200E, U+200F, U+202A to
+U+202E, U+2066 to U+2069), and no leading or trailing whitespace. Every key
+in them must name a domain in `defaults`. Omit an empty map instead of
+sending one. Readers show them only and never match a kind with them.
+
 Verify the lowercase 128-digit hex Ed25519 signature over
 `ASCII("ck-catalog-defaults/v1") || 0x00 || JCS(statement)`. The same signature
 does not verify with the `ck-status/v1` prefix. Verify the
@@ -136,6 +149,28 @@ The registry checks the kind prefix only on a name's first publish. The
 Consumer checks, not in these vectors: `persona_layer_lowers_mandatory`,
 `persona_chain_too_deep`, `persona_reference_kind`, and
 `persona_delegate_mismatch` require a resolved package graph.
+
+## Amendment 5 persona options
+
+`persona-v2.json` accepts the minimal root with no `options`, an empty
+`options` array, a `reply_style` option that selects `say` or `notify`, and an
+option with no `message_tool` whose longer value title is exactly 40 UTF-8
+bytes. Refusals pin the code `manifest_invalid` and the field for each case:
+
+| Cases | Field |
+| --- | --- |
+| Unknown option or value member (`hint`) | `body.options[].hint` or `body.options[].values[].hint` |
+| Non-object option, duplicate option ID, nine options | `body.options` |
+| Non-object value, duplicate value ID, one or nine values | `body.options[].values` |
+| Missing default, or default not among the values | `body.options[].default` |
+| Invalid tool, mixed tool presence in one option, or tool choice in two options | `body.options[].values[].message_tool` |
+| Invalid option or value ID | `body.options[].id` or `body.options[].values[].id` |
+| Empty title, surrounding whitespace, 41-byte ASCII title, or tab in an option title | `body.options[].title` |
+| 41-byte multibyte title or bidi control in a value title | `body.options[].values[].title` |
+
+Layer redeclarations and tool conflicts across layers are consumer checks
+(`persona_layer_option_changed` and `persona_message_tool_conflict`), not
+publish checks in these manifest vectors.
 
 ## Persona v1 inheritance
 
@@ -186,6 +221,42 @@ so every reply is a 422 `manifest_invalid` naming the defective field:
 `refusals/refusals.test.ts` pins these six spellings against the recorded
 replies.
 
+## Unknown manifest members
+
+A `ck.json` manifest with an unknown member is refused `manifest_invalid`
+naming the member's dotted path: the bare member name at top level,
+`requires.<name>` inside requires, `body.<name>` inside the body,
+`body.scripts[].<name>` inside a skill's script entry, and `files[].<name>`
+inside a files element. Byte counts must be written as plain non-negative
+integers no larger than 2^53 - 1; violations are refused at `files[].bytes`.
+Input that is not valid JSON text or whose top level is not an object is
+refused at `json`. The motivating case is a flow manifest carrying
+`"flow_version": 1` at top level: that version belongs to the signed record
+the approval binds, not to the manifest.
+
+`unknown-member.json` is generated here, not imported. Each case carries the
+manifest bytes under test and the expected `code` with its `detail.field`:
+
+- `flow_top_level_flow_version`: the script flow's manifest plus
+  `flow_version`, refused at `flow_version`.
+- `flow_unknown_body_member`: the script flow's body plus a persona/role
+  `prompt` member, refused at `body.prompt`.
+- `flow_unknown_files_member`: the script flow's first files element plus a
+  tar `mode`, refused at `files[].mode`.
+- `manifest_truncated_json`: cut manifest bytes that are not JSON, refused at
+  `json`.
+- `manifest_top_level_array`: valid JSON whose top level is an array, refused
+  at `json`.
+- `skill_unknown_script_member`: the skill's first script entry plus a
+  `timeout`, refused at `body.scripts[].timeout`.
+- `skill_file_bytes_fractional`, `skill_file_bytes_exponent`, and
+  `skill_file_bytes_negative_zero`: the skill's first byte count written as
+  `1.0`, `1e0`, and `-0`, respectively, refused at `files[].bytes`.
+- `skill_file_bytes_above_safe_integer`: the first byte count written as
+  `9007199254740992`, refused at `files[].bytes`.
+- `skill_summary_unpaired_surrogate`: the skill's summary set to `"\ud800"`,
+  refused at `json`.
+
 ## Publish history and card proof
 
 The `kind_prefix` fixtures in `names.json` check single publishes, not a
@@ -202,10 +273,36 @@ refuses `name_kind_mismatch` on `name`. After a skill is first published as
 the action counts match the manifest, are Plexus install checks, not registry
 manifest checks.
 
+`ability-package.json` uses the same manifest and outcome format as
+`plugin.json`: `expect.field` is the publish refusal's `detail.field`. A
+`previous_publish` names the accepted case to publish first for the tag-version
+check. The `ability_all_platforms` case's `browse_entry_ability` is only the
+browse entry's `ability` member, with the action counts and platforms copied from
+that manifest. The listed files are synthetic placeholders; Cerebellum checks
+their content at install, and Entorhinal covers the unsupported-platform refusal.
+
 In `card-proof.json`, the oversized reply shows what the flow consumer sends,
 and `expect` shows Entorhinal's refusal. Entorhinal files no card for that
 reply. The status examples show stored facts under `facts.prefrontal` when
 Entorhinal knows the card; an unknown card returns only `state`.
+
+## Install-card picks
+
+In `card-picks.json`, `expect` shows the outcome for the accompanying `request` or consumer `reply`. The Approve refusals (`pick_invalid` and `card_changed`) answer the call without settling the card. Entorhinal files no card for either size refusal.
+
+- `check_answer_with_picks`: the example consumer reply carries calendar and room pickers.
+- `served_card`: Entorhinal serves the stored picks and the lowercase SHA-256 of their JCS bytes.
+- `approve_answer`: the app echoes the digest and answers every section, selecting two calendars and one room.
+- `approve_answer_empty_optional_section`: the sibling `served_card` makes the room picker optional (`min: 0`); the app echoes that card's digest and sends `digest: []` for the room selection.
+- `decline_answer`: decline is accepted without selections or a digest.
+- `card_changed`: a stale approval digest is refused; the sibling `served_card` shows the re-read with one selected calendar removed and a new digest.
+- `pick_invalid_unknown_id`: approval names a calendar that was not offered.
+- `pick_invalid_duplicate_id`: approval repeats one offered calendar ID.
+- `pick_invalid_too_many_picks`: approval selects two rooms where only one is allowed.
+- `pick_invalid_missing_required_section`: approval omits the required room selection.
+- `card_picks_too_many_sections`: the consumer reply contains 17 sections.
+- `card_picks_too_many_options`: the consumer reply contains 501 options across two sections, each within the 500-option limit.
+- `card_status_approved`: the approved status returns `selections.prefrontal` beside the existing facts.
 
 ## How they were generated
 
@@ -262,17 +359,21 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 | File | sha256 |
 | --- | --- |
 | names.json | `28114b9ad491cb17626cefab98d6ded35ec090979493c5aa50cf429e8a8fa48f` |
-| persona-v2.json | `6751daee985143c1fdb719587ac3bc2dd3a599485cb72dc30fd36e20a7284e11` |
-| role.json | `22c88a18d175f36157aaefe6e46c42649c538936d41d7aa6c9c8a43c6b9c669e` |
-| plugin.json | `386c5c2970111dea297dba2c9f0e4de3753c033b1360203c301ce3d0077b0113` |
-| card-proof.json | `98ee8ad71ae90611d6d90879b53f4ed8623065fbca4ef1f668a8ccd8c969bd08` |
-| record.json | `42ba4cffaec95c070f0bf14f4992571d08378fa0f3f9dfdfaa0a4ba022d1ef9b` |
+| persona-v2.json | `1a027f4521fefc23fb9477b5899208dadddf0411973dc82da8087c67e446ed16` |
+| role.json | `16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae` |
+| plugin.json | `6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1` |
+| ability-package.json | `298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95` |
+| card-proof.json | `9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1` |
+| card-picks.json | `73d6c552213fa486f7ba0a1555e5235fd59918f5b8f203c754c52a79075fb884` |
+| record.json | `8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9` |
 | archive.json | `c5f094673fb42bd3b2793bd15459a4cc19f624ab154378ef6e17aa927c45be40` |
 | status.json | `6e07ced5fe7178ccd76cca415644f8bf36ef44e532f0155a70345de939d6644b` |
 | statements.json | `378800f2f608175e8d4d96cf8c1f82d2451ac3887d63e6d211b33f921ce2d4b6` |
 | resolver.json | `7249687e29060f7374e91b8ee3e9fc5e8bac2bf4d9091ab4dcf2c051a2a9a3eb` |
 | starter-bundle.json | `0a7360f1440f6b0c1d60d971aabc5f7255e1cfa7a4bdc17702d67f61a175a0b2` |
+| unknown-member.json | `1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
+| defaults/display-text.json | `a7b376d9b3eb37b6cdf2ef74736fd9976f79dd2a538d18f360a874eabad514fd` |
 | defaults/defaults.json | `21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96` |
 | refusals/refusals.json | `7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a` |
 <!-- sha256:end -->
