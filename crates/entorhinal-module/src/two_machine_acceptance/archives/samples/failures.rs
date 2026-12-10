@@ -9,7 +9,7 @@ use cortexkit_role_agent_data::busy::{BusyEntry, BusyState};
 
 const UNKNOWN: &str = "00000000000000000000000000000000";
 
-enum Prompt {
+pub(super) enum Prompt {
     Refuse(OperatorConfirmError),
     Rename(RegistryStore),
 }

@@ -17,6 +17,7 @@ mod failures;
 mod install_readiness;
 mod legacy_archive;
 mod move_record_gone;
+mod move_samples;
 mod project_unplace;
 mod race;
 mod readiness_discovery;

@@ -1,0 +1,259 @@
+[
+  {
+    "case": "where-before",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "move-accepted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-accepted\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "move-replay",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-accepted\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "move-in-progress",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"move_in_progress\",\"detail\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"},\"message\":\"agent has an open move\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"another-move\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "status-preparing",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-accepted\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-preparing",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-accepted\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "where-preparing",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"step\":\"preparing\"},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "status-preparing-held",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":1,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":{\"code\":\"unavailable\",\"message\":\"Runner is still indexing the session\",\"module_id\":\"runner\",\"move_error\":false,\"op\":\"agent_data.export\"},\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-accepted\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":60700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "where-held",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"hold\":{\"code\":\"unavailable\",\"message\":\"Runner is still indexing the session\",\"module_id\":\"runner\",\"move_error\":false,\"op\":\"agent_data.export\"},\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"step\":\"preparing\"},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "status-exported",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-accepted\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"exported\",\"updated_at_ms\":120700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "status-sealed",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"sealed\",\"updated_at_ms\":180700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "status-published",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":4,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"updated_at_ms\":240700,\"waiting_ms\":0,\"waiting_since_ms\":240700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-published",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":4,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"updated_at_ms\":240700,\"waiting_ms\":0,\"waiting_since_ms\":240700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "where-published",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":null,\"epoch\":1,\"holder\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_box\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_name\":\"Computer A\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"waiting_ms\":0,\"waiting_since_ms\":240700},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "where-handed",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"message\":\"waiting for the target machine to pick up the move\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"status\":\"waiting_for_target\",\"step\":\"published\",\"waiting_ms\":0,\"waiting_since_ms\":240700},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_elsewhere\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "status-releasing",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":9,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"releasing\",\"updated_at_ms\":660700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "abort-after-boundary",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"invalid_state\",\"detail\":{\"cut_id\":\"00000000000000000000000000000001\",\"side\":\"source\",\"step\":\"releasing\"},\"message\":\"move cannot be aborted at this step\"}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\",\"request_key\":\"abort-after-boundary\"}}"
+  },
+  {
+    "case": "where-releasing",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moving\":{\"cut_id\":\"00000000000000000000000000000001\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"side\":\"source\",\"step\":\"releasing\"},\"read_at_ms\":700,\"stale\":false,\"status\":\"held_elsewhere\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "status-released-unenforced",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":10,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"released\",\"updated_at_ms\":660700,\"warnings\":[{\"code\":\"release_not_enforced\",\"message\":\"The old machine cannot block writes for runner; anything typed there becomes a fork\",\"module_id\":\"runner\"}]}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-released-unenforced",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":10,\"request_key\":\"move-accepted\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"released\",\"updated_at_ms\":660700,\"warnings\":[{\"code\":\"release_not_enforced\",\"message\":\"The old machine cannot block writes for runner; anything typed there becomes a fork\",\"module_id\":\"runner\"}]}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "where-released",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveWarnings\":[{\"code\":\"release_not_enforced\",\"cut_id\":\"00000000000000000000000000000001\",\"message\":\"The old machine cannot block writes for runner; anything typed there becomes a fork\",\"module_id\":\"runner\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_elsewhere\"}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "where-watch-during-move",
+    "computer": "A",
+    "frames": [
+      {
+        "checkpoint": "before-move",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":0},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "preparing",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":1},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "preparing-held",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":2},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "exported",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":3},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "sealed",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":4},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "published",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":5},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "handed",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":6},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "releasing",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":7},\"kind\":\"resync\"}"
+      },
+      {
+        "checkpoint": "released",
+        "reply_bytes": "{\"cursor\":{\"incarnation\":\"0123456789abcdef\",\"seq\":8},\"kind\":\"resync\"}"
+      }
+    ],
+    "outcome": "streamed",
+    "principal": {
+      "kind": "direct"
+    },
+    "request_bytes": "{\"method\":\"agent.where_watch\",\"params\":{\"agentIds\":[\"agent_0000000000000042\"]}}"
+  }
+]

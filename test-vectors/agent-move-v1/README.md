@@ -1,0 +1,77 @@
+# Served agent move v1
+
+Each case names the answering computer (`A` or `B`) and bound principal.
+`request_bytes` is the UTF-8 request passed to Entorhinal. `reply_bytes` is
+the UTF-8 response envelope returned by the handler. For `outcome: "error"`,
+the recorder encodes the handler's refusal as an error body with `code`,
+`message`, and `detail` when present. For `outcome: "streamed"`, `frames`
+contains only the notices emitted by the handler, each tagged with the test
+checkpoint at which it was observed. The recorder closes the subscription
+after the last checkpoint.
+
+The recorder runs the production handlers and move drivers against two SQLite
+stores and a live in-memory hub using signed records. The daemon, session door,
+and non-Entorhinal participants are stand-ins. Fixture clocks, member identities
+and agent data are fixed. Random cut IDs are replaced consistently within each
+file. The watch's process-local incarnation and sequence numbers are replaced
+with a fixed incarnation and consecutive sequence numbers; the notices are not
+re-encoded. The recorder lets the watch finish debouncing at each checkpoint:
+a real subscriber can see fewer notices when changes coalesce.
+
+In this run `agent.where_watch` sends nine `resync` notices: one on subscribe,
+then one each at `preparing`, `preparing-held`, `exported`, `sealed`,
+`published`, `handed`, `releasing`, and `released`. A notice has a cursor, not
+an agent row, a move step, or a hold message. Those fields come from the
+separate `agent.where` and `agent.move_status` replies.
+
+## Cases
+
+- `admission.json`: `unknown-member` (`unknown_member` with `to` and `known`),
+  `target-is-this-computer` (`invalid_request`), `not-holder` (`not_holder`),
+  `liveness-unknown`, `session-active`, `participant-run-active` (with `run_id`),
+  `participant-custom-busy` (with the module's reason), `participant-unavailable`,
+  `operator-declined`, `operator-presence-unavailable`, `busy-after-confirmation`,
+  `move-cap`, and `hub-not-ready`.
+- `progress.json`: `move-accepted`, `move-replay` (same request and cut), and
+  `move-in-progress` (a different key before the source freezes anything).
+  `status-preparing`, `status-preparing-held`, `status-exported`, `status-sealed`,
+  `status-published`, `status-releasing`, and `status-released-unenforced` cover
+  every source step, including an export retry and a `release_not_enforced`
+  warning. `moves-preparing`, `moves-published`, and `moves-released-unenforced`
+  show the matching list entries. `where-before`, `where-preparing`, `where-held`
+  (with `moving.hold.message`), `where-published`, `where-handed`,
+  `where-releasing`, and `where-released` show the source's whereabouts rows.
+  `where-watch-during-move` records the watch notices. `abort-after-boundary`
+  returns `invalid_state` once the source is releasing.
+- `outcomes.json`: `move-with-optional-participant` ends with
+  `status-released-with-losses`, `moves-released-with-losses`,
+  `status-done-with-losses`, and `moves-done-with-losses`; the optional
+  participant is absent on B. `move-for-activation-failure` produces
+  `status-held-as-fork` and `moves-held-as-fork` on the receiver. `move-for-abort`
+  records `abort-accepted`, `status-abort-stuck`, `moves-abort-stuck`,
+  and three retries as `kind: "direct"`, the desktop's principal for requests
+  that prompt locally: `abort-retry-declined` returns `operator_declined`;
+  `abort-retry-refused-again` is accepted but the runner
+  refuses cleanup again (`status-abort-stuck-again`); `abort-retry-after-repair`
+  is accepted and cleanup finishes (`status-aborted`). `abort-already-aborted`
+  returns the finished status without another abort. `move-for-contract-violation`
+  records `abort-before-contract-violation`, `status-contract-violation`, and
+  `moves-contract-violation`. The `held_as_fork`, `abort_stuck`, and
+  `contract_violation` statuses are holds, not terminal move steps.
+
+`agent.move` never answers `operator_approval_stale`. If a post-confirmation
+check finds a change, it returns that check's refusal (for example `not_holder`,
+`move_in_progress`, or `agent_busy`). In `busy-after-confirmation`, the runner
+becomes busy during the confirmation prompt, and the reply is `agent_busy`.
+
+## Re-record and check
+
+From the repository root:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- served_agent_move_v1_records_match_published_files
+cargo test --workspace --all-targets --locked -- served_agent_move_v1_records_match_published_files
+```
+
+The second command regenerates the captures in memory and compares the files
+and `SHA256SUMS` without rewriting them.

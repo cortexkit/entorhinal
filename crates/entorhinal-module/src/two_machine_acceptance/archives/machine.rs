@@ -180,15 +180,14 @@ impl LogTransport for PeerParticipant {
             let Request::Release(request) = Request::decode(method, &params).unwrap() else {
                 unreachable!()
             };
-            let ReleaseTarget::Archive { archive } = request.target else {
-                panic!("archive sent a holder release")
-            };
-            self.4.lock().unwrap().push((self.0.into(), params.clone()));
-            // The shared move fake only knows holder tombstones. Project the
-            // validated archive target into its tombstone slot for the test.
-            let params = params.as_object_mut().unwrap();
-            params.remove("archive");
-            params.insert("holder".into(), json!(archive));
+            if let ReleaseTarget::Archive { archive } = request.target {
+                self.4.lock().unwrap().push((self.0.into(), params.clone()));
+                // The fake uses holder tombstones. Give archives a tombstone
+                // keyed by the archive ID instead of the receiving computer.
+                let params = params.as_object_mut().unwrap();
+                params.remove("archive");
+                params.insert("holder".into(), json!(archive));
+            }
         }
         let bytes = self.1.call(method, params).await?;
         if let ("agent_data.describe", Some(formats)) = (method, &self.2) {

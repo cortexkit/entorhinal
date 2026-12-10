@@ -1,0 +1,132 @@
+[
+  {
+    "case": "unknown-member",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"unknown_member\",\"detail\":{\"known\":[\"Computer B\"],\"to\":\"Unknown computer\"},\"message\":\"no computer is named \\\"Unknown computer\\\" here; known computers: Computer B (names from ck projects log name)\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"unknown-member\",\"to\":\"Unknown computer\"}}"
+  },
+  {
+    "case": "target-is-this-computer",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"invalid_request\",\"message\":\"target is this machine\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"target-is-this-computer\",\"to\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+  },
+  {
+    "case": "not-holder",
+    "computer": "B",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"not_holder\",\"message\":\"residence is held elsewhere\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"not-holder\",\"to\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+  },
+  {
+    "case": "liveness-unknown",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"agent.session_liveness\",\"reason\":null,\"reason_code\":\"liveness_unknown\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"liveness-unknown\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "session-active",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"agent.session_liveness\",\"reason\":null,\"reason_code\":\"session_active\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"session-active\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "participant-run-active",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"detail\":{\"run_id\":\"synthetic-run\"},\"participant\":\"runner\",\"reason\":\"session has pending run_active\",\"reason_code\":\"run_active\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"participant-run-active\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "participant-custom-busy",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"runner\",\"reason\":null,\"reason_code\":\"delegated_work_open\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"participant-custom-busy\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "participant-unavailable",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"participant_unavailable\",\"detail\":{\"error\":\"Refused(Refusal { code: \\\"unavailable\\\", detail: None, message: Some(\\\"Runner is not ready\\\") })\",\"module_id\":\"runner\",\"op\":\"agent_data.describe\"},\"message\":\"participant cannot cover move refs\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"participant-unavailable\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "operator-declined",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"the operator declined this write at the prompt\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"operator-declined\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "operator-presence-unavailable",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"operator_presence_unavailable\",\"message\":\"The confirmation prompt got no answer or couldn't be shown.\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"operator-presence-unavailable\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "busy-after-confirmation",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"runner\",\"reason\":null,\"reason_code\":\"delegated_work_open\",\"ref\":\"agent_0000000000000042\",\"ref_kind\":\"agent\"}]},\"message\":\"agent is not idle\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"busy-after-confirmation\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "move-cap",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"move_cap\",\"message\":\"four moves are already open\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-cap\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "hub-not-ready",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"hub_not_ready\",\"message\":\"hub move watch is not installed\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"hub-not-ready\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  }
+]

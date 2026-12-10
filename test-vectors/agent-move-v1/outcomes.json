@@ -1,0 +1,222 @@
+[
+  {
+    "case": "move-with-optional-participant",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-with-optional-participant\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "status-released-with-losses",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"losses\":[{\"count\":1,\"participant\":\"optional\",\"reason\":\"optional_participant_absent\",\"session_ref\":\"00000000000000000000000000000011\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_name\":\"Computer A\"}],\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":10,\"request_key\":\"move-with-optional-participant\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"released\",\"updated_at_ms\":1260700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-released-with-losses",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"losses\":[{\"count\":1,\"participant\":\"optional\",\"reason\":\"optional_participant_absent\",\"session_ref\":\"00000000000000000000000000000011\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_name\":\"Computer A\"}],\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":10,\"request_key\":\"move-with-optional-participant\",\"seal_sent\":true,\"side\":\"source\",\"step\":\"released\",\"updated_at_ms\":1260700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "status-done-with-losses",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":1140700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":840700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"losses\":[{\"count\":1,\"participant\":\"optional\",\"reason\":\"optional_participant_absent\",\"session_ref\":\"00000000000000000000000000000011\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_name\":\"Computer A\"}],\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":9,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"skipped_participants\":[\"optional\"],\"step\":\"done\",\"updated_at_ms\":1200700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-done-with-losses",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":1140700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":840700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"losses\":[{\"count\":1,\"participant\":\"optional\",\"reason\":\"optional_participant_absent\",\"session_ref\":\"00000000000000000000000000000011\",\"source\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_name\":\"Computer A\"}],\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":9,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"skipped_participants\":[\"optional\"],\"step\":\"done\",\"updated_at_ms\":1200700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "move-for-activation-failure",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000002\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-activation-failure\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "status-held-as-fork",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":1,\"created_at_ms\":1440700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"diagnostic\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"diagnostics\":[{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"}],\"hold\":{\"code\":\"participant_failed\",\"detail\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"move_error\":true,\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"message\":\"held as a fork, awaiting the operator\",\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":8,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"status\":\"held_as_fork\",\"step\":\"activating\",\"updated_at_ms\":1740700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000002\"}}"
+  },
+  {
+    "case": "moves-held-as-fork",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":1,\"created_at_ms\":1440700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"diagnostic\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"diagnostics\":[{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"}],\"hold\":{\"code\":\"participant_failed\",\"detail\":{\"code\":\"participant_failed\",\"detail\":null,\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"message\":\"Runner could not activate the import\",\"module_id\":\"runner\",\"move_error\":true,\"note\":\"Activation cannot safely finish; operator fork resolution is required\",\"op\":\"agent_data.activate\"},\"message\":\"held as a fork, awaiting the operator\",\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":8,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"status\":\"held_as_fork\",\"step\":\"activating\",\"updated_at_ms\":1740700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "move-for-abort",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000003\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-abort\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "abort-accepted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"exported\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\",\"request_key\":\"abort-accepted\"}}"
+  },
+  {
+    "case": "status-abort-stuck",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"diagnostic\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"hold\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"message\":\"abort stuck, agent frozen on this machine until runner is repaired\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"abort_stuck\",\"step\":\"exported\",\"updated_at_ms\":1920700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\"}}"
+  },
+  {
+    "case": "moves-abort-stuck",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"diagnostic\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"hold\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"message\":\"abort stuck, agent frozen on this machine until runner is repaired\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"abort_stuck\",\"step\":\"exported\",\"updated_at_ms\":1920700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "abort-retry-declined",
+    "computer": "A",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"operator_declined\",\"message\":\"the operator declined this write at the prompt\"}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\",\"request_key\":\"abort-retry-declined\"}}"
+  },
+  {
+    "case": "abort-retry-refused-again",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\",\"retry_pending\":true},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"diagnostic\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"hold\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"message\":\"abort stuck, agent frozen on this machine until runner is repaired\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"abort_stuck\",\"step\":\"exported\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\",\"request_key\":\"abort-retry-refused-again\"}}"
+  },
+  {
+    "case": "status-abort-stuck-again",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner still cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"diagnostic\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner still cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"hold\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner still cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"message\":\"abort stuck, agent frozen on this machine until runner is repaired\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"abort_stuck\",\"step\":\"exported\",\"updated_at_ms\":1980700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\"}}"
+  },
+  {
+    "case": "abort-retry-after-repair",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\",\"retry_pending\":true},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner still cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"diagnostic\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner still cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"hold\":{\"code\":\"digest_mismatch\",\"contract_violation\":false,\"detail\":null,\"message\":\"Runner still cannot verify its frozen data\",\"module_id\":\"runner\",\"move_error\":true,\"op\":\"agent_data.abort\",\"state\":\"stuck\",\"step\":\"exported\"},\"message\":\"abort stuck, agent frozen on this machine until runner is repaired\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"abort_stuck\",\"step\":\"exported\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\",\"request_key\":\"abort-retry-after-repair\"}}"
+  },
+  {
+    "case": "status-aborted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2040700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\"}}"
+  },
+  {
+    "case": "abort-already-aborted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2040700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000003\",\"request_key\":\"abort-already-aborted\"}}"
+  },
+  {
+    "case": "move-for-contract-violation",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000004\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-contract-violation\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "abort-before-contract-violation",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000004\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-for-contract-violation\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"exported\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000004\",\"request_key\":\"abort-before-contract-violation\"}}"
+  },
+  {
+    "case": "status-contract-violation",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000004\",\"detail\":{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"},\"diagnostic\":{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"},\"diagnostics\":[{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"}],\"hold\":{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"},\"message\":\"participant contract violation; operator repair is required\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-contract-violation\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"contract_violation\",\"step\":\"exported\",\"updated_at_ms\":2160700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000004\"}}"
+  },
+  {
+    "case": "moves-contract-violation",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000004\",\"detail\":{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"},\"diagnostic\":{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"},\"diagnostics\":[{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"}],\"hold\":{\"code\":\"unlisted_refusal\",\"contract_violation\":true,\"detail\":null,\"message\":\"Runner returned an unknown refusal\",\"module_id\":\"runner\",\"op\":\"agent_data.abort\"},\"message\":\"participant contract violation; operator repair is required\",\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-contract-violation\",\"seal_sent\":false,\"side\":\"source\",\"status\":\"contract_violation\",\"step\":\"exported\",\"updated_at_ms\":2160700},{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000003\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2040700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]
