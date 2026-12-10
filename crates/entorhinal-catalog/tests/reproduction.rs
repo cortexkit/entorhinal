@@ -246,6 +246,84 @@ fn reproduce_unknown_manifest_members() {
         );
     }
 }
+
+#[test]
+fn reproduce_github_skills() {
+    use c::github_skills::{hash_folder, GithubSkillRef};
+
+    let bytes = fs::read(dir().join("github-skills.json")).unwrap();
+    assert_eq!(
+        c::sha256_hex(&bytes),
+        "fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e"
+    );
+    let vectors = jcs::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    assert_eq!(vectors["schema"], "ck-catalog-v1/github-skills");
+
+    fn check<T: std::fmt::Debug>(case: &Value, result: Result<T, c::Refusal>) -> Option<T> {
+        let name = s(&case["name"]);
+        let expected = &case["expect"];
+        if expected["ok"] == true {
+            return Some(result.unwrap_or_else(|e| panic!("{name}: {e:?}")));
+        }
+        let refusal = result.expect_err(name);
+        assert_eq!(refusal.code.as_str(), s(&expected["code"]), "{name}");
+        assert_eq!(
+            refusal.field.as_deref(),
+            expected["detail"]["field"].as_str(),
+            "{name}"
+        );
+        None
+    }
+
+    let references = a(&vectors["references"]);
+    assert_eq!(references.len(), 15);
+    for case in references {
+        let input = &case["reference"];
+        if let Some(reference) = check(case, GithubSkillRef::parse(input)) {
+            assert_eq!(reference.skill, s(&input["skill"]));
+            assert_eq!(reference.commit, s(&input["commit"]));
+            assert_eq!(reference.content_sha256, s(&input["content_sha256"]));
+        }
+    }
+
+    let bodies = a(&vectors["bodies"]);
+    assert_eq!(bodies.len(), 13);
+    for case in bodies {
+        let _ = check(
+            case,
+            record::parse_manifest(s(&case["manifest_text"]).as_bytes()),
+        );
+    }
+
+    let folders = a(&vectors["content_hashes"]);
+    assert_eq!(folders.len(), 6);
+    for case in folders {
+        let files = a(&case["files"])
+            .iter()
+            .map(|file| {
+                (
+                    s(&file["path"]),
+                    s(&file["mode"]),
+                    base64(s(&file["bytes_base64"])),
+                )
+            })
+            .collect::<Vec<_>>();
+        let entries = files
+            .iter()
+            .map(|(p, m, b)| (*p, *m, b.as_slice()))
+            .collect::<Vec<_>>();
+        if let Some(content) = check(case, hash_folder(&entries)) {
+            let name = s(&case["name"]);
+            assert_eq!(content.listing, s(&case["expect"]["listing"]), "{name}");
+            assert_eq!(
+                content.content_sha256,
+                s(&case["expect"]["content_sha256"]),
+                "{name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn manifest_shape_refusals_name_the_member() {
     let vector = load("record.json");
@@ -298,7 +376,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "bfa97c8c382c771de43e52eec09366e1f7b833e26aeae25571d7f8059d7dc89b"
+        "885226d6fdc13fe8a58dab90a0b843ec3115548a8567d55f76ba1a7ef8fbb4c3"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
@@ -321,6 +399,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-unknown-member"));
     assert!(text.contains("fe9a6b1f529b8d2a538bee9fce1fb967d9f1f986"));
     assert!(text.contains("ck-catalog-v1-version-length"));
+    assert!(text.contains("677f5a6eb0474e6fe6011db1798817e30e6b05d7"));
+    assert!(text.contains("ck-catalog-v1-github-skills"));
 }
 #[test]
 fn reproduce_generator() {

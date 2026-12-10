@@ -1,5 +1,6 @@
 //! CK catalog v1 §4.3 verification: record shape, signature, publisher trust,
 //! byte digests/length, strict archive, manifest/flow identity, then file coverage.
+use crate::github_skills::{self, GithubSkillRef};
 use crate::statements::ScopeKey;
 use crate::{
     archive, is_hex, jcs, key_fingerprint, names, positive, sha256_hex, shape, verify_signature,
@@ -601,8 +602,13 @@ fn validate_persona(
             let name = entry
                 .get(key)
                 .and_then(Value::as_str)
-                .filter(|name| check(name))
                 .ok_or_else(|| manifest_invalid(format!("{field}[].{key}")))?;
+            let github = array == "skills" && name.starts_with(github_skills::PREFIX);
+            if github {
+                GithubSkillRef::parse_members(entry)?;
+            } else if !check(name) {
+                return Err(manifest_invalid(format!("{field}[].{key}")));
+            }
             let mandatory = match entry.get("need").and_then(Value::as_str) {
                 Some("mandatory") => true,
                 Some("recommended" | "optional") => false,
@@ -619,10 +625,11 @@ fn validate_persona(
             if !valid_delivery {
                 return Err(manifest_invalid(format!("{field}[].delivery")));
             }
-            if let Some(extra) = entry
-                .keys()
-                .find(|k| ![key, "need", "delivery"].contains(&k.as_str()))
-            {
+            if let Some(extra) = entry.keys().find(|k| {
+                let key_name = k.as_str();
+                !([key, "need", "delivery"].contains(&key_name)
+                    || github && matches!(key_name, "commit" | "content_sha256"))
+            }) {
                 return Err(manifest_invalid(format!("{field}[].{extra}")));
             }
             if !seen.insert(name) {
@@ -866,16 +873,31 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
         (None, None) => {}
         _ => return Err(manifest_invalid("body.capability")),
     }
-    for (key, field, item) in [
-        ("skills", "body.skills", "body.skills[]"),
-        ("flows", "body.flows", "body.flows[]"),
-    ] {
-        let value = body.get(key).ok_or_else(|| manifest_invalid(field))?;
-        validate_unique_strings(value, field, item, |name| {
-            m.requires.packages.contains_key(name)
-        })?;
+    let skills = body
+        .get("skills")
+        .and_then(Value::as_array)
+        .ok_or_else(|| manifest_invalid("body.skills"))?;
+    let mut seen = BTreeSet::new();
+    for skill in skills {
+        let name = if skill.is_object() {
+            GithubSkillRef::parse(skill)?.skill
+        } else {
+            skill
+                .as_str()
+                .filter(|name| m.requires.packages.contains_key(*name))
+                .ok_or_else(|| manifest_invalid("body.skills[]"))?
+                .to_owned()
+        };
+        if !seen.insert(name) {
+            return Err(manifest_invalid("body.skills"));
+        }
     }
-    Ok(())
+    let flows = body
+        .get("flows")
+        .ok_or_else(|| manifest_invalid("body.flows"))?;
+    validate_unique_strings(flows, "body.flows", "body.flows[]", |name| {
+        m.requires.packages.contains_key(name)
+    })
 }
 
 fn validate_ability(m: &Manifest) -> Result<(), Refusal> {

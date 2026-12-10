@@ -1,0 +1,486 @@
+{
+  "schema": "ck-catalog-v1/github-skills",
+  "references": [
+    {
+      "name": "valid_reference",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "repo_punctuation",
+      "reference": {
+        "skill": "github:example-org/notes.v2_tools-pack#note-sort",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "3a092ab9f86a203ac85e50e33db67a417be48fe500eace6ed4e25a7f45645eed"
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "malformed_owner",
+      "reference": {
+        "skill": "github:example--org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "uppercase_repo",
+      "reference": {
+        "skill": "github:example-org/Demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "dot_repo",
+      "reference": {
+        "skill": "github:example-org/.#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "dot_dot_repo",
+      "reference": {
+        "skill": "github:example-org/..#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "invalid_skill_folder",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check-",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "missing_commit",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "short_commit",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "non_hex_commit",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef0123456g",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "uppercase_commit",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789ABCDEF0123456789ABCDEF01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "missing_content_sha256",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].content_sha256"
+        }
+      }
+    },
+    {
+      "name": "malformed_content_sha256",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc9"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].content_sha256"
+        }
+      }
+    },
+    {
+      "name": "uppercase_content_sha256",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58EF8D800CAC51D599E65CA651789B5EEC4802772F97B3082F080CED4E23DC91"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].content_sha256"
+        }
+      }
+    },
+    {
+      "name": "unknown_reference_member",
+      "reference": {
+        "skill": "github:example-org/demo-skills#folder-check",
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91",
+        "hint": "unused"
+      },
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].hint"
+        }
+      }
+    }
+  ],
+  "bodies": [
+    {
+      "name": "persona_github_and_catalog",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@example-org/skill-local-notes\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"skill\": \"@example-org/skill-local-notes\",\n        \"need\": \"optional\",\n        \"delivery\": \"search\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "plugin_github_and_catalog",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/plugin-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"plugin\",\n  \"summary\": \"Test-vector plugin\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/plugin\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@example-org/skill-local-notes\": \"^1\"\n    }\n  },\n  \"files\": [],\n  \"body\": {\n    \"skills\": [\n      \"@example-org/skill-local-notes\",\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\"\n      }\n    ],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_bad_name",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"GitHub:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "plugin_bad_name",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/plugin-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"plugin\",\n  \"summary\": \"Test-vector plugin\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/plugin\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [],\n  \"body\": {\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/Demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\"\n      }\n    ],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].skill"
+        }
+      }
+    },
+    {
+      "name": "persona_missing_commit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "persona_missing_hash",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].content_sha256"
+        }
+      }
+    },
+    {
+      "name": "plugin_missing_commit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/plugin-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"plugin\",\n  \"summary\": \"Test-vector plugin\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/plugin\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [],\n  \"body\": {\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\"\n      }\n    ],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "plugin_missing_hash",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/plugin-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"plugin\",\n  \"summary\": \"Test-vector plugin\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/plugin\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [],\n  \"body\": {\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\"\n      }\n    ],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].content_sha256"
+        }
+      }
+    },
+    {
+      "name": "plugin_unknown_member",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/plugin-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"plugin\",\n  \"summary\": \"Test-vector plugin\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/plugin\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [],\n  \"body\": {\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"hint\": \"unused\"\n      }\n    ],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].hint"
+        }
+      }
+    },
+    {
+      "name": "persona_catalog_commit",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@example-org/skill-local-notes\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@example-org/skill-local-notes\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].commit"
+        }
+      }
+    },
+    {
+      "name": "persona_catalog_hash",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@example-org/skill-local-notes\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@example-org/skill-local-notes\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills[].content_sha256"
+        }
+      }
+    },
+    {
+      "name": "persona_duplicate_skill",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"need\": \"mandatory\"\n      },\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"ffffffffffffffffffffffffffffffffffffffff\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills"
+        }
+      }
+    },
+    {
+      "name": "plugin_duplicate_skill",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example-org/plugin-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"plugin\",\n  \"summary\": \"Test-vector plugin\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/plugin\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [],\n  \"body\": {\n    \"skills\": [\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"0123456789abcdef0123456789abcdef01234567\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\"\n      },\n      {\n        \"skill\": \"github:example-org/demo-skills#folder-check\",\n        \"commit\": \"ffffffffffffffffffffffffffffffffffffffff\",\n        \"content_sha256\": \"58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91\"\n      }\n    ],\n    \"flows\": []\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "detail": {
+          "field": "body.skills"
+        }
+      }
+    }
+  ],
+  "content_hashes": [
+    {
+      "name": "single_file",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "mode": "100644",
+          "bytes_base64": "LS0tCm5hbWU6IG5vdGUtc29ydApkZXNjcmlwdGlvbjogU3ludGhldGljIHRlc3Qgc2tpbGwuCi0tLQo="
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "listing": "100644 9faf4e9a459214f416c9d94b5dbd058592d558c3addf3c8841e02fc70421f829 SKILL.md\n",
+        "content_sha256": "3a092ab9f86a203ac85e50e33db67a417be48fe500eace6ed4e25a7f45645eed"
+      }
+    },
+    {
+      "name": "nested_executable_utf8",
+      "files": [
+        {
+          "path": "scripts/example.sh",
+          "mode": "100755",
+          "bytes_base64": "IyEvYmluL3NoCnByaW50ZiAnJXNcbicgc2FtcGxlCg=="
+        },
+        {
+          "path": "references/📝.txt",
+          "mode": "100644",
+          "bytes_base64": "VVRGLTggcGF0aC4K"
+        },
+        {
+          "path": "references/Ｆ.txt",
+          "mode": "100644",
+          "bytes_base64": "/wCK"
+        },
+        {
+          "path": "SKILL.md",
+          "mode": "100644",
+          "bytes_base64": "LS0tCm5hbWU6IGZvbGRlci1jaGVjawpkZXNjcmlwdGlvbjogU3ludGhldGljIHRlc3Qgc2tpbGwuCi0tLQo="
+        },
+        {
+          "path": "references/nested/notes.md",
+          "mode": "100644",
+          "bytes_base64": "TmVzdGVkIHJlZmVyZW5jZS4K"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "listing": "100644 8c2c2ee37fc5b84f03f8940df246227170ca477c49ce40a3a1238437c5646921 SKILL.md\n100644 2a48be841ed851f223302fbec16bcb3dbed3ae2e30c61342fbb92cda677da05c references/nested/notes.md\n100644 8008a9b3396f86af1d82b7e0b42327cc7eb5ae29734cf16f980f9c5578a7ab0b references/Ｆ.txt\n100644 eeac6e81a01516e2cbf4246dfe28efbef76a54c0acddfb2e011325d4f437cf14 references/📝.txt\n100755 d037a0765dd455708fe98ee4cd02e0e7671e2e627af0290ac5fc6b13dec6b10c scripts/example.sh\n",
+        "content_sha256": "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91"
+      }
+    },
+    {
+      "name": "symlink_entry",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "mode": "100644",
+          "bytes_base64": "LS0tCm5hbWU6IG5vdGUtc29ydApkZXNjcmlwdGlvbjogU3ludGhldGljIHRlc3Qgc2tpbGwuCi0tLQo="
+        },
+        {
+          "path": "references/link",
+          "mode": "120000",
+          "bytes_base64": "bm90ZXMubWQ="
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "skill_source_unsupported"
+      }
+    },
+    {
+      "name": "submodule_entry",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "mode": "100644",
+          "bytes_base64": "LS0tCm5hbWU6IG5vdGUtc29ydApkZXNjcmlwdGlvbjogU3ludGhldGljIHRlc3Qgc2tpbGwuCi0tLQo="
+        },
+        {
+          "path": "references/vendor",
+          "mode": "160000",
+          "bytes_base64": ""
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "skill_source_unsupported"
+      }
+    },
+    {
+      "name": "control_byte_in_path",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "mode": "100644",
+          "bytes_base64": "LS0tCm5hbWU6IG5vdGUtc29ydApkZXNjcmlwdGlvbjogU3ludGhldGljIHRlc3Qgc2tpbGwuCi0tLQo="
+        },
+        {
+          "path": "references/bad\nname.md",
+          "mode": "100644",
+          "bytes_base64": "bm90ZXMK"
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "skill_source_unsupported"
+      }
+    },
+    {
+      "name": "delete_byte_in_path",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "mode": "100644",
+          "bytes_base64": "LS0tCm5hbWU6IG5vdGUtc29ydApkZXNjcmlwdGlvbjogU3ludGhldGljIHRlc3Qgc2tpbGwuCi0tLQo="
+        },
+        {
+          "path": "references/bad\u007fname.md",
+          "mode": "100644",
+          "bytes_base64": "bm90ZXMK"
+        }
+      ],
+      "expect": {
+        "ok": false,
+        "code": "skill_source_unsupported"
+      }
+    }
+  ]
+}

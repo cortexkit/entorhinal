@@ -1,11 +1,13 @@
 //! Deterministic, non-backtracking closure resolution with accumulated ranges.
 use crate::{
-    record::MemoryRole,
+    github_skills::{self, GithubSkillRef},
+    record::{Manifest, MemoryRole},
     semver::{Range, Version},
     status::State,
-    Kind,
+    Kind, Refusal,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 const CAPABILITY_NAME_MAX: usize = 64;
 
@@ -255,6 +257,70 @@ pub struct Resolution {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moves: Option<BTreeMap<String, Move>>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubSkillPin {
+    pub commit: String,
+    pub content_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedGithubSkill {
+    pub pin: GithubSkillPin,
+    pub declared_by: BTreeSet<String>,
+}
+
+/// Collect GitHub skill leaves from the verified manifests of the resolved catalog closure.
+/// Only skills declared in the closure are returned, keyed by their full `github:` name.
+/// An existing pin keeps both its commit and hash. Otherwise the declaring package whose
+/// canonical name sorts first supplies both, regardless of the order of the input manifests.
+pub fn resolve_github_skills<'a>(
+    manifests: impl IntoIterator<Item = &'a Manifest>,
+    existing_pins: &BTreeMap<String, GithubSkillPin>,
+) -> Result<BTreeMap<String, ResolvedGithubSkill>, Refusal> {
+    let mut manifests: Vec<_> = manifests.into_iter().collect();
+    manifests.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    let mut leaves = BTreeMap::new();
+    for manifest in manifests {
+        for item in manifest.body["skills"].as_array().into_iter().flatten() {
+            let reference = match manifest.kind {
+                Kind::Persona => {
+                    let Some(skill) = item.as_object().filter(|skill| {
+                        skill
+                            .get("skill")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.starts_with(github_skills::PREFIX))
+                    }) else {
+                        continue;
+                    };
+                    GithubSkillRef::parse_members(skill)?
+                }
+                Kind::Plugin if item.is_object() => GithubSkillRef::parse(item)?,
+                _ => continue,
+            };
+            let GithubSkillRef {
+                skill,
+                commit,
+                content_sha256,
+            } = reference;
+            let existing = existing_pins.get(&skill);
+            let leaf = leaves.entry(skill).or_insert_with(|| ResolvedGithubSkill {
+                pin: existing.cloned().unwrap_or(GithubSkillPin {
+                    commit,
+                    content_sha256,
+                }),
+                declared_by: BTreeSet::new(),
+            });
+            leaf.declared_by.insert(manifest.name.clone());
+        }
+    }
+    Ok(leaves)
+}
+
+#[cfg(test)]
+#[path = "resolver_github_skills_tests.rs"]
+mod github_skills_tests;
+
 pub fn resolve(
     registry: &BTreeMap<String, Vec<RegistryVersion>>,
     root: &Root,

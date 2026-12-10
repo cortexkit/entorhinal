@@ -17,5 +17,7 @@ unknown-member.json and record.json come from Git commit fe9a6b1f529b8d2a538bee9
   record.json SHA-256: 8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9
 role.json comes from Git commit fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35 (tag ck-catalog-v1-unknown-member).
   role.json SHA-256: 16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae
+github-skills.json comes from Git commit 677f5a6eb0474e6fe6011db1798817e30e6b05d7 (tag ck-catalog-v1-github-skills).
+  github-skills.json SHA-256: fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e
 The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.
 To regenerate a vector, use generate.ts from the Git commit that supplied that vector.

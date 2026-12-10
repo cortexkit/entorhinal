@@ -4,6 +4,7 @@
 pub mod archive;
 pub mod bundle;
 pub mod defaults;
+pub mod github_skills;
 pub mod jcs;
 pub mod names;
 pub mod publish;
@@ -39,6 +40,7 @@ pub enum RefusalCode {
     PathTooLong,
     PathNotUstar,
     ManifestInvalid,
+    SkillSourceUnsupported,
     RoleContractUnknown,
     RoleCapabilityRefused,
     CapabilityNameMismatch,
@@ -76,6 +78,7 @@ impl RefusalCode {
             Self::PathTooLong => "path_too_long",
             Self::PathNotUstar => "path_not_ustar",
             Self::ManifestInvalid => "manifest_invalid",
+            Self::SkillSourceUnsupported => "skill_source_unsupported",
             Self::RoleContractUnknown => "role_contract_unknown",
             Self::RoleCapabilityRefused => "role_capability_refused",
             Self::CapabilityNameMismatch => "capability_name_mismatch",
