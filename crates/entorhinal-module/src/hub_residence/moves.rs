@@ -716,6 +716,7 @@ impl Residence {
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
             entorhinal_core::catalog_install_target::INSTALL_SET.into(),
             entorhinal_core::catalog_install_target::SET_OP.into(),
+            entorhinal_core::PROJECT_ROOTLESS_OP.into(),
             entorhinal_core::UNPLACE_PROJECT_OP.into(),
         ]);
         let candidate = json!(Node {

@@ -24,6 +24,7 @@ return `result.domain: null` and `result.state: "unset"`, respectively.
 | Workspace folder and approval | `enumerate` | `$.result.workspaces[*].root`, `.approval.state`, `.approval.journalSeq`; a workspace without a folder has `root: null` and no `approval` |
 | Project ID, name, and workspace | `enumerate` | `$.result.projects[*].projectId`, `.name`, `.workspaceId`; join to workspace ID, or list separately when `workspaceId` is absent |
 | Project folders and approval | `enumerate` | `$.result.projects[*].roots[*]`; `$.result.projects[*].rootRecords[*].root`, `.approval.state`, `.approval.journalSeq` |
+| Project without any folder | `enumerate` | `$.result.projects[*].rootless` is `true` only for a project registered without folders, not for one missing a local checkout |
 | Search by name and folder | `enumerate` | Filter the returned `.name` and `.roots[*]` locally; the unfiltered call sends `{}` |
 | Project domain | `context.project` | `$.result.domain`, with `$.result.project_id` identifying the project; the request uses `folder` |
 | Project memory pack | `project.get_pack` | `$.result.state`, `.pack`, `.local`, `.status`; the request uses `project_id` |
@@ -55,6 +56,7 @@ still require a presence prompt before it can commit. The list reads and
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct only; prompts | In a workspace and unplaced, including a plain folder that stays unapproved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, non-Direct, and prompt outcomes below |
+| New personal project | `register` with `roots: []` | Direct only; `ck` prompts, trusted Alfonso Desktop does not | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json) |
 | Add a folder to the selected project | `add_root` | Direct only; prompts after preflight | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
 | Remove a folder from the selected project | `remove_root` | Direct or reserved executive; no prompt | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
 | Create a workspace | `register`, then `assign_workspace` | Direct; `register` prompts, assignment without live agent name claims does not | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
@@ -130,7 +132,30 @@ with empty `roots` and `rootRecords` arrays.
 for confirmation; the recorder checks that the presence prompt was not called.
 A successful removal retires the folder's binding, deletes its approval, and
 revokes worker container registrations attached to that binding. It does not
-release a shared repository key.
+release a shared repository key or mark the project rootless.
+
+## Rootless projects
+
+Use `register {name, roots: [], workspaceId}` for an existing workspace. For
+a newly named workspace, omit `workspaceId` and then call `assign_workspace`
+with the returned project ID, the new workspace ID, and `workspaceName`.
+`register` and `enumerate` show `rootless: true`. `agent.create` uses the
+project ID and its placement, not a local path. Rootless projects cannot
+acquire folders: `add_root`, `attach_root`, and `register` with a folder
+against that ID refuse `project_rootless`.
+
+With sharing off, repeating the same registration can reuse the project.
+A different workspace conflicts; an unrelated project occupying the derived
+ID also conflicts. A rooted project with the same name but a different ID
+can coexist. The sharing sample records refusal both when a member has not
+advertised `project.rootless` and when a second machine already has the
+project with the derived ID. Use the existing project rather than retrying
+registration in that case.
+
+`register` can also receive a `domain` and confirms the kind in the same
+prompt. The default-pack samples call `project.set_default_pack` by project
+ID before and after the registry supplies a signed supported default. The
+pack read also uses the project ID; no folder is needed.
 
 ## Reproduce and verify
 
@@ -140,7 +165,9 @@ portable, it substitutes
 `/fixture/...` paths, fixed filesystem IDs, and fixed registration epochs for
 the corresponding scratch values without reserializing the served reply.
 The placeholder epochs are numbered per reply; do not compare them across
-records to determine whether a binding changed.
+records to determine whether a binding changed. The `agent.create` record
+in `rootless-projects.json` substitutes a fixed ID for the allocated agent ID
+and draws a fixed test avatar.
 Each recorder test uses a separate scratch store; `list.json` and
 `field-notes.json` come from the same test. `SHA256SUMS` lists the digests
 of the JSON files relative to this directory.

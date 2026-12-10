@@ -9,7 +9,7 @@ use entorhinal_core::UNPLACE_PROJECT_OP;
 
 const METHOD: &str = "assign_workspace";
 
-async fn advertise(world: &World, machine: &ArchiveMachine, ops: &[&str]) {
+pub(super) async fn advertise(world: &World, machine: &ArchiveMachine, ops: &[&str]) {
     let computer = machine.box_id;
     let key = hub_moves::node_key(computer);
     let transport = LinkTransport(

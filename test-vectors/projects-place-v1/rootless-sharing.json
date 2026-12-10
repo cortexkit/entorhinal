@@ -1,0 +1,4 @@
+[
+  {"case":"peer-does-not-advertise-rootless","request":{"method":"register","params":{"name":"Personal","roots":[],"workspaceId":"wk-personal"}},"principal":{"kind":"direct"},"reply":{"code":"peer_build_too_old","detail":{"computers":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"op":"project.rootless"},"message":"some computers have not advertised support for this shared operation"}},
+  {"case":"same-derived-id-received-from-shared-log","request":{"method":"register","params":{"name":"Personal","roots":[],"workspaceId":"wk-personal"}},"principal":{"kind":"direct"},"reply":{"code":"project_id_occupied","detail":null,"message":"project \"Personal\" (pj-c75aac5ccd74adfb) already has this ID; use the existing project or choose a different name"}}
+]

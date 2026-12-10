@@ -64,6 +64,8 @@ pub mod remote_apply;
 pub mod retired_chats;
 pub mod role_cache;
 mod root_keys;
+mod rootless;
+pub use rootless::PROJECT_ROOTLESS_OP;
 pub mod session_carry;
 pub mod session_lifecycle;
 pub mod session_network;
@@ -294,7 +296,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 52] = [
+const MIGRATIONS: [Migration; 53] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -502,6 +504,10 @@ const MIGRATIONS: [Migration; 52] = [
     Migration {
         version: 52,
         statements: catalog_trust::V52_PUBLISHER_REVOCATIONS,
+    },
+    Migration {
+        version: 53,
+        statements: rootless::V53_ROOTLESS_PROJECTS,
     },
 ];
 
@@ -1195,10 +1201,12 @@ impl RegistryStore {
         } else {
             None
         };
+        let rootless = rootless::is_rootless(conn, &project_id)?;
         Ok(ProjectView {
             project_id,
             name,
             roots,
+            rootless,
             implicit,
             ref_kind,
             device_fingerprint,
@@ -1860,6 +1868,8 @@ pub struct ProjectView {
     pub project_id: String,
     pub name: String,
     pub roots: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rootless: bool,
     pub implicit: bool,
     pub ref_kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]

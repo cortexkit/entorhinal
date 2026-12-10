@@ -13,7 +13,8 @@ The admission rules are in [module-surface.md](module-surface.md).
   still resolves, to an id derived from its path (`pj-implicit1-…`). It is
   marked `NOT REGISTERED` and authorizes nothing.
 - **Root.** A registered folder of a project. A project can have several.
-  Root paths are local to each machine.
+  Root paths are local to each machine. A rootless project has no folders
+  on any machine, and cannot acquire one later.
 - **Binding.** Which checkout a root currently is. On binding, entorhinal
   writes a random token to `cortexkit-root-incarnation` in the checkout's git
   common directory and records it with a fresh registration epoch. A root's
@@ -55,6 +56,37 @@ agents on this computer in the same transaction. A folder that cannot be bound
 `left unapproved` and why.
 An agent's registration tool also approves a bindable checkout when the person
 answers this call's consent card. A standing grant does not approve the folder.
+
+For a project with no folder, such as a personal assistant's project, use:
+
+```sh
+ck projects register Personal --no-folder --workspace wk-personal
+```
+
+`--workspace` takes a workspace ID, not a display name. You can omit it and
+place the project later with `ck workspaces assign <project-id> <workspace-id>`.
+A project must be placed before it can have a head agent. Registration still
+asks for confirmation from `ck`, but there is no checkout to bind or approve.
+The agent tool `projects_register` still requires a folder.
+
+A rootless project is marked `rootless: true` in JSON listings. An empty list
+of local folders alone does not mean a project is rootless. Adding or attaching
+a folder to a rootless project refuses `project_rootless`; create a separate
+project for the folder. If identity sharing is on, every member computer must
+advertise rootless support before registration can write. Update the computers
+listed by `peer_build_too_old` and try again.
+
+With sharing off, repeating the same rootless registration keeps the project ID
+and does not move the project. If you request another workspace, the registry
+names the existing placement in `workspace_conflict`; use `ck workspaces assign`
+to move it. With sharing on, a fresh registration using the same derived ID
+refuses with `project_id_occupied` and names the existing project. Reuse that
+project or choose a different name. A rooted project with the same display name
+does not block a rootless registration with a different ID.
+
+`ck projects list` includes rootless projects, but no directory resolves to
+one. Read their domain and memory pack by ID (`ck projects kind show` and
+`ck projects pack show`).
 
 Verify:
 

@@ -295,7 +295,7 @@ prints “nothing to seed” and does not prompt.
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
 | `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct and app callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
-| `register` | mutate | Register project roots under a workspace and approve those that can be bound. |
+| `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write after confirmation, or clear it with `root: null` without a prompt. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
@@ -319,6 +319,35 @@ prints “nothing to seed” and does not prompt.
 | `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one local transaction, with one prompt from `ck` and none from trusted Alfonso Desktop. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
+
+To register a rootless project, send `{name, roots: [], workspaceId?}` without
+`derivedRootParents`. Pass an existing `workspaceId` to place it immediately,
+or omit it and call `assign_workspace` with `workspaceId` and `workspaceName`
+to put the first project in a newly named workspace. The Direct confirmation
+rules still apply, including the trusted Alfonso Desktop bypass. `register`
+and `enumerate` include `rootless: true` for a rootless project and omit
+it otherwise. Registration returns empty `roots` and `folderApprovals`;
+`enumerate` shows empty `roots` and `rootRecords`. A rooted project with no
+local checkout does not get the marker, and historical projects are not
+reclassified. `resolve` and the folder-based `context.project` cannot find
+rootless projects, but reads by project ID can.
+
+Rootless registration creates no shared root keys. The rootless marker is
+permanent: `register` with folders against such a project, `add_root`, and
+`attach_root` refuse `project_rootless`. A rooted project never becomes
+rootless by losing its last checkout. A shared write carrying the marker
+requires every member to advertise `project.rootless` in `shared_ops`; until
+then it refuses `peer_build_too_old` with `detail: {op, computers}`.
+
+When `register` does not supply or find a project ID, it still derives the ID
+from the exact name and roots. With sharing off, repeating the same rootless
+registration reuses the project, unless the derived ID is occupied by a renamed or rooted
+project. Supplying a different placement returns `workspace_conflict` rather
+than moving the project. With sharing on, a fresh registration with an
+occupied derived ID refuses `project_id_occupied` and names the existing
+project. A rooted project of the same name can coexist under a different
+ID. Registering with an explicit project ID still uses the normal upsert
+rules. The separate `projects_register` agent tool still requires `dir`.
 
 `project.pack_change_preview` returns `project_id`, `current_pack` and
 `target_pack`. Both pack fields use the same identity as `project.get_pack`,

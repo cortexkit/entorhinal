@@ -854,7 +854,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         Box::pin(self.require_shared_op(capability, deadline))
     }
 
-    async fn check_target_cutover(
+    async fn check_shared_fields(
         &self,
         body: &Value,
         deadline: Instant,
@@ -862,6 +862,14 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         use entorhinal_core::catalog_install_target::{
             requires_cutover, InstallPin, CUTOVER, SET_OP,
         };
+        if body
+            .pointer("/tables/project/upsert")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row.get("rootless").is_some()))
+        {
+            self.require_shared_op(entorhinal_core::PROJECT_ROOTLESS_OP, deadline)
+                .await?;
+        }
         if body["op"] == SET_OP {
             if let Some(pins) = body.pointer("/selection/pins") {
                 let pins: Vec<InstallPin> =
@@ -1235,7 +1243,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         {
             self.check_shared_op(&kind, deadline).await?;
         }
-        self.check_target_cutover(&plan.body, deadline).await?;
+        self.check_shared_fields(&plan.body, deadline).await?;
         let planner = Planner {
             log: self,
             replan,
@@ -1340,7 +1348,7 @@ where
                         return Ok(match result? {
                             Replanned::WithLocal(body, local) if op(&body)? == saved_op => {
                                 if let Err(error) =
-                                    self.log.check_target_cutover(&body, deadline).await
+                                    self.log.check_shared_fields(&body, deadline).await
                                 {
                                     if error.code == "peer_build_too_old" {
                                         return Ok(Replanned::Refused(error));
@@ -1362,7 +1370,8 @@ where
                 }
                 ReplanKind::Sql(replan) => replan.clone(),
             };
-            self.log
+            let outcome = self
+                .log
                 .sql
                 .run(deadline, "replan_hub_write", move |store| {
                     let applied =
@@ -1384,7 +1393,17 @@ where
                     }
                     Ok(outcome)
                 })
-                .await
+                .await?;
+            if let Replanned::Body(body) | Replanned::WithLocal(body, _) = &outcome {
+                if let Err(error) = self.log.check_shared_fields(body, deadline).await {
+                    return if error.code == "peer_build_too_old" {
+                        Ok(Replanned::Refused(error))
+                    } else {
+                        Err(error)
+                    };
+                }
+            }
+            Ok(outcome)
         })
     }
 }

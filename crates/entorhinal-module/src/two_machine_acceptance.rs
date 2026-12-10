@@ -570,4 +570,4 @@ mod moves {
 }
 
 mod archives;
-pub(crate) use archives::unplace_project_fleet_outcome;
+pub(crate) use archives::{rootless_fleet_outcomes, unplace_project_fleet_outcome};

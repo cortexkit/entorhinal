@@ -718,7 +718,7 @@ impl super::JournalWriter<'_> {
     ) -> Result<Action, RegistryError> {
         let key = req.request_key.clone();
         let actor = req.actor.clone().unwrap_or_else(|| "module".into());
-        let payload =
+        let mut payload =
             serde_json::to_value(req).map_err(|e| domain("encode_failed", e.to_string()))?;
         let mut owners = BTreeSet::new();
         for root in &req.roots {
@@ -770,15 +770,31 @@ impl super::JournalWriter<'_> {
                 |r| r.get::<_, String>(0),
             )
             .optional()?;
-        if req.project_id.is_none()
-            && owners.is_empty()
-            && existing.is_some()
-            && super::log_schema::log_enabled(tx)?
+        let no_folders = req.roots.is_empty() && req.derived_root_parents.is_empty();
+        let existing_rootless =
+            existing.is_some() && crate::rootless::is_rootless(tx, &project_id)?;
+        if existing_rootless && !no_folders {
+            return Err(crate::rootless::refusal(&project_id));
+        }
+        if let Some(name) = existing
+            .as_ref()
+            .filter(|_| req.project_id.is_none() && owners.is_empty())
         {
-            return Err(domain(
-                "project_id_occupied",
-                format!("{project_id}; use attach_root or an explicit project_id"),
-            ));
+            let shared = super::log_schema::log_enabled(tx)?;
+            // A local retry can reuse a rootless project, but must not silently
+            // select or rename a different project that now occupies the ID.
+            if no_folders && (shared || name != &req.name || !existing_rootless) {
+                return Err(domain(
+                    "project_id_occupied",
+                    format!("project {name:?} ({project_id}) already has this ID; use the existing project or choose a different name"),
+                ));
+            }
+            if shared {
+                return Err(domain(
+                    "project_id_occupied",
+                    format!("{project_id}; use attach_root or an explicit project_id"),
+                ));
+            }
         }
         if req.project_id.is_some()
             && existing.is_none()
@@ -888,9 +904,13 @@ impl super::JournalWriter<'_> {
                 .optional()?
             {
                 if old != *w {
+                    let project = match existing.as_ref().filter(|_| existing_rootless) {
+                        Some(name) => format!("project {name:?} ({project_id})"),
+                        None => format!("project {project_id}"),
+                    };
                     return Err(domain(
                         "workspace_conflict",
-                        format!("project {project_id} belongs to workspace {old}"),
+                        format!("{project} belongs to workspace {old}"),
                     ));
                 }
             }
@@ -991,6 +1011,15 @@ impl super::JournalWriter<'_> {
         });
         changed |= alias_new;
         let mut response = json!({"projectId":project_id,"name":req.name,"roots":req.roots,"derivedRootParents":req.derived_root_parents,"warnings":aliases});
+        let creates_rootless = existing.is_none() && no_folders;
+        if creates_rootless || existing_rootless {
+            response["rootless"] = json!(true);
+        }
+        if creates_rootless {
+            // The marker is part of the journaled request, not the public input.
+            // Older requests with no folders must replay without setting it.
+            payload["rootless"] = json!(true);
+        }
         if !changed {
             return Ok(Action {
                 changed: false,
@@ -1010,7 +1039,7 @@ impl super::JournalWriter<'_> {
             self.principal,
         )?;
         if existing.is_none() {
-            tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at) VALUES(?1,?2,0,NULL,?3,?3)",params![&project_id,&req.name,now])?;
+            tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at,rootless) VALUES(?1,?2,0,NULL,?3,?3,?4)",params![&project_id,&req.name,now,creates_rootless])?;
         } else {
             tx.execute(
                 "UPDATE project SET name=?1,updated_at=?2 WHERE project_id=?3",
@@ -1285,6 +1314,7 @@ impl super::JournalWriter<'_> {
         let payload =
             serde_json::to_value(&req).map_err(|e| domain("encode_failed", e.to_string()))?;
         self.mutation("upgrade_implicit", key.clone().as_deref(), move |tx| {
+            crate::rootless::require_folders(tx, &id)?;
             if let Some(target) = tx.query_row("SELECT project_id FROM project_alias WHERE old_id=?1", [&req.implicit_id], |r| r.get::<_, String>(0)).optional()? {
                 if target != id { return Err(domain("alias_conflict", target)); }
             }
@@ -1370,6 +1400,9 @@ impl super::JournalWriter<'_> {
             if let Some(s) = &req.successor_project_id {
                 if s == &id || tx.query_row("SELECT 1 FROM project WHERE project_id=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_none() {
                     return Err(domain("not_found", s));
+                }
+                if !crate::rootless::is_rootless(tx, &id)? {
+                    crate::rootless::require_folders(tx, s)?;
                 }
             }
             // Removing the source also merges its aliases when a successor is
@@ -2093,6 +2126,7 @@ fn replay(
         }
         "workspace_root.backfill" => super::log_schema::replay_workspace_root_backfill(tx, v)?,
         "register" => {
+            let rootless = v["rootless"] == true;
             let r: RegisterRequest = serde_json::from_value(v)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             // Older journal rows record the request, not the resolved id. Infer
@@ -2145,7 +2179,7 @@ fn replay(
             // was put in a workspace at registration. Live agents carried by the
             // placement are restored by the `agent.set_namespace` rows that
             // follow this one, so a bound project is not refused here.
-            tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at) VALUES(?1,?2,0,NULL,?3,?3) ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at",params![id,r.name,now])?;
+            tx.execute("INSERT INTO project(project_id,name,implicit,seed_identity,created_at,updated_at,rootless) VALUES(?1,?2,0,NULL,?3,?3,?4) ON CONFLICT(project_id) DO UPDATE SET name=excluded.name,updated_at=excluded.updated_at",params![id,r.name,now,rootless])?;
             if let Some(value) = &r.domain {
                 tx.execute(
                     "UPDATE project SET domain=?1 WHERE project_id=?2",

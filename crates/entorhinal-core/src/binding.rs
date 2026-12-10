@@ -1761,6 +1761,7 @@ impl super::JournalWriter<'_> {
         {
             return Err(domain("not_found", project.clone()));
         }
+        crate::rootless::require_folders(tx, project)?;
         if let Some(owner) = tx
             .query_row(
                 "SELECT project_id FROM project_root WHERE canonical_root = ?1",

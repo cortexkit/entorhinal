@@ -396,6 +396,14 @@ impl JoinPlan {
             }
             let matched = !matches.is_empty();
             let new = matches.first().copied().unwrap_or(old);
+            if b.rows("project").iter().any(|target| {
+                target["project_id"] == new && target.get("rootless") != row.get("rootless")
+            }) {
+                return Err(domain(
+                    "project_id_occupied",
+                    format!("project {old} conflicts with fleet project {new}: only one of them is rootless"),
+                ));
+            }
             let placement_changed = matched && placement(a, old) != placement(b, new);
             let name = text(row, "name");
             if !matched {

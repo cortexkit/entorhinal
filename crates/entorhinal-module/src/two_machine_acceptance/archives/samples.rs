@@ -23,6 +23,8 @@ mod race;
 mod readiness_discovery;
 mod review;
 pub(crate) use project_unplace::unplace_project_fleet_outcome;
+mod project_rootless;
+pub(crate) use project_rootless::rootless_fleet_outcomes;
 
 fn archive_request(key: &str) -> Value {
     json!({"agent_id":AGENT,"request_key":key,"protection":{"ticket":TICKET}})
