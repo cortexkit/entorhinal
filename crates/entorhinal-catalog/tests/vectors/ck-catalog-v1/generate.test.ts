@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyRecord } from "./generate"
+import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, FLOW_PACKAGE, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyManifest, verifyRecord } from "./generate"
 import type { RegistryVersion } from "./generate"
 
 const committed = (name: string) => readFileSync(join(VECTOR_DIR, name), "utf8")
@@ -63,6 +63,147 @@ describe("ck-catalog-v1 test vectors", () => {
     const staleSum = (file: string) => (file === "README.md" ? committed(file).replace(/(\| names\.json \| `)[0-9a-f]/, "$1x") : committed(file))
     expect(staleSum("README.md")).not.toBe(committed("README.md"))
     expect(driftedFiles(staleSum)).toEqual(["README.md"])
+  })
+})
+
+describe("ck-catalog-v1 card proof shapes", () => {
+  test("pins the forwarded facts, the byte-limit cases, and each card status shape", () => {
+    const { cases } = JSON.parse(committed("card-proof.json")) as {
+      cases: { name: string; method: string; reply: Record<string, unknown>; expect?: unknown }[]
+    }
+    const check = cases.filter(({ method }) => method === "catalog_consumer.check")
+    expect(check.map(({ name }) => name)).toEqual(["card_facts_pass_through", "card_facts_at_16_kib", "card_facts_over_16_kib"])
+    const [accepted, atLimit, oversized] = check
+    expect(accepted.expect).toEqual({ ok: true })
+    expect(accepted.reply).toEqual({
+      ok: true,
+      card_section: expect.any(String),
+      card_facts: {
+        basal_id: "cortexkit--flow-board-tidy", version: 3, code_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        audience: { kind: "agent", id: "test-agent" }, agent_id: "test-agent",
+      },
+    })
+    expect(Buffer.byteLength(JSON.stringify(atLimit.reply.card_facts))).toBe(16_384)
+    expect(atLimit.expect).toEqual({ ok: true })
+    expect(Buffer.byteLength(JSON.stringify(oversized.reply.card_facts))).toBe(16_385)
+    expect(oversized.expect).toEqual({ ok: false, code: "card_facts_too_large", field: "card_facts" })
+
+    const status = cases.filter(({ method }) => method === "catalog.card_status").map(({ reply }) => reply)
+    const stored = { subject: { name: "@cortexkit/flow-board-tidy", version: "1.0.0" }, facts: { prefrontal: accepted.reply.card_facts } }
+    expect(status).toEqual([
+      { state: "approved", ...stored, answered_at_ms: expect.any(Number) },
+      { state: "declined", ...stored, answered_at_ms: expect.any(Number) },
+      { state: "pending", ...stored },
+      { state: "expired", ...stored },
+      { state: "unknown" },
+    ])
+  })
+})
+
+describe("ck-catalog-v1 install-card picks", () => {
+  type Picks = { sections: { key: string; min: number; max: number; options: { id: string; label: string }[] }[] }
+  const vector = JSON.parse(committed("card-picks.json")) as {
+    schema: string
+    cases: { name: string; method?: string; reply?: { card_picks?: Picks }; request?: unknown; expect?: unknown }[]
+  }
+  const cases = Object.fromEntries(vector.cases.map((entry) => [entry.name, entry]))
+  const card_picks = cases.check_answer_with_picks.reply!.card_picks!
+  const picks_digest = sha256Hex(jcs(card_picks))
+  const selections = { calendar: ["cal-personal", "also-bound"], digest: ["room-updates"] }
+  const approve = { choice: "approve", selections, picks_digest }
+
+  test("pins the check, served digest, answers, and approved status", () => {
+    const proof = JSON.parse(committed("card-proof.json")) as {
+      cases: { name: string; reply: Record<string, unknown> }[]
+    }
+    const proofCheck = proof.cases.find(({ name }) => name === "card_facts_pass_through")!.reply
+    const proofStatus = proof.cases.find(({ name }) => name === "card_status_approved")!.reply
+    expect(vector.schema).toBe("ck-catalog-v1/card-picks")
+    expect(Object.keys(cases)).toHaveLength(13)
+    expect(cases.check_answer_with_picks).toEqual({
+      name: "check_answer_with_picks", method: "catalog_consumer.check", expect: { ok: true },
+      reply: { ...proofCheck, card_picks: { sections: [
+        {
+          kind: "ability", key: "calendar", label: "Calendars this pack may read", provider_module: "cerebellum",
+          min: 1, max: 3,
+          options: [
+            { id: "also-bound", label: "Work calendar" },
+            { id: "cal-personal", label: "Personal (iCloud)" },
+            { id: "cal-shared", label: "Shared calendar" },
+          ],
+        },
+        {
+          kind: "destination", key: "digest", label: "Room for the daily digest", min: 1, max: 1,
+          options: [{ id: "room-planning", label: "Planning" }, { id: "room-updates", label: "Updates" }],
+        },
+      ] } },
+    })
+    expect(picks_digest).toMatch(/^[a-f0-9]{64}$/)
+    expect(cases.served_card.reply).toEqual({ card_picks, picks_digest })
+    expect(cases.approve_answer).toEqual({ name: "approve_answer", request: approve, expect: { ok: true } })
+    expect(cases.decline_answer).toEqual({ name: "decline_answer", request: { choice: "decline" }, expect: { ok: true } })
+    expect(cases.card_status_approved).toEqual({
+      name: "card_status_approved", method: "catalog.card_status", reply: { ...proofStatus, picks_digest, selections: { prefrontal: selections } },
+    })
+  })
+
+  test("accepts an explicit empty selection for an optional section", () => {
+    const [calendar, room] = card_picks.sections
+    const optionalPicks = { sections: [calendar, { ...room, min: 0 }] }
+    const optionalDigest = sha256Hex(jcs(optionalPicks))
+    expect(cases.approve_answer_empty_optional_section).toEqual({
+      name: "approve_answer_empty_optional_section",
+      request: { choice: "approve", selections: { ...selections, digest: [] }, picks_digest: optionalDigest },
+      expect: { ok: true },
+      served_card: { card_picks: optionalPicks, picks_digest: optionalDigest },
+    })
+  })
+
+  test("refuses the old digest and shows the re-read with one selected option removed", () => {
+    const [calendar, room] = card_picks.sections
+    const reRaised = { sections: [{ ...calendar, options: [calendar.options[0], calendar.options[2]], max: 2 }, room] }
+    const newDigest = sha256Hex(jcs(reRaised))
+    expect(newDigest).not.toBe(picks_digest)
+    expect(cases.card_changed).toEqual({
+      name: "card_changed", request: approve, expect: { code: "card_changed", detail: {} },
+      served_card: { card_picks: reRaised, picks_digest: newDigest },
+    })
+  })
+
+  test("refuses each invalid selection in the named section", () => {
+    const invalid = [
+      ["pick_invalid_unknown_id", "calendar", { ...selections, calendar: ["cal-unknown"] }],
+      ["pick_invalid_duplicate_id", "calendar", { ...selections, calendar: ["also-bound", "also-bound"] }],
+      ["pick_invalid_too_many_picks", "digest", { ...selections, digest: ["room-planning", "room-updates"] }],
+      ["pick_invalid_missing_required_section", "digest", { calendar: selections.calendar }],
+    ] as const
+    for (const [name, section, badSelections] of invalid) {
+      expect(cases[name]).toEqual({
+        name, request: { ...approve, selections: badSelections }, expect: { code: "pick_invalid", detail: { section } },
+      })
+    }
+  })
+
+  test("isolates the section-count and option-count refusals", () => {
+    for (const [name, count, totalOptions] of [
+      ["card_picks_too_many_sections", 17, 20], ["card_picks_too_many_options", 2, 501],
+    ] as const) {
+      const { method, reply, expect: refusal } = cases[name]
+      const picks = reply!.card_picks!
+      expect(method).toBe("catalog_consumer.check")
+      expect(refusal).toEqual({ code: "card_picks_too_large", detail: { field: "card_picks" } })
+      expect(picks.sections).toHaveLength(count)
+      expect(new Set(picks.sections.map(({ key }) => key)).size).toBe(count)
+      expect(picks.sections.reduce((total, { options }) => total + options.length, 0)).toBe(totalOptions)
+      expect(Buffer.byteLength(JSON.stringify(picks))).toBeLessThanOrEqual(256 * 1024)
+      for (const { min, max, options } of picks.sections) {
+        expect(options.length).toBeGreaterThanOrEqual(1)
+        expect(options.length).toBeLessThanOrEqual(500)
+        expect(min).toBeLessThanOrEqual(max)
+        expect(max).toBeLessThanOrEqual(options.length)
+        expect(new Set(options.map(({ id }) => id)).size).toBe(options.length)
+      }
+    }
   })
 })
 
@@ -132,19 +273,88 @@ describe("ck-catalog-v1 flow body variants", () => {
   })
 })
 
+describe("ck-catalog-v1 persona options", () => {
+  const { cases } = JSON.parse(committed("persona-v2.json")) as {
+    cases: { name: string; manifest_text: string; expect: unknown }[]
+  }
+  const byName = new Map(cases.map((entry) => [entry.name, entry]))
+  const optionCase = (name: string) => byName.get(`persona_v2_option_${name}`)!
+
+  test("accepts omitted and empty options, and options with or without reply tools", () => {
+    const root = byName.get("persona_v2_minimal_root")!
+    const withTools = optionCase("with_message_tool")
+    const withoutTools = optionCase("without_message_tool")
+    const empty = optionCase("empty_array")
+    for (const entry of [root, withTools, withoutTools, empty]) {
+      expect(entry.expect).toEqual({ ok: true })
+      expect(verifyManifest(entry.manifest_text)).toEqual({ ok: true })
+    }
+    expect(JSON.parse(root.manifest_text).body).not.toHaveProperty("options")
+    expect(JSON.parse(empty.manifest_text).body.options).toEqual([])
+    expect(JSON.parse(withTools.manifest_text).body.options).toEqual([{
+      id: "reply_style", title: "Replies", default: "while_working",
+      values: [
+        { id: "while_working", title: "Answers while working", message_tool: "say" },
+        { id: "end_of_turn", title: "Answers at the end of the turn", message_tool: "notify" },
+      ],
+    }])
+    const { options } = JSON.parse(withoutTools.manifest_text).body
+    expect(options).toHaveLength(1)
+    for (const value of options[0].values) expect(value).not.toHaveProperty("message_tool")
+    expect(Buffer.byteLength(options[0].values[1].title, "utf8")).toBe(40)
+  })
+
+  test("names the exact field for each option refusal", () => {
+    for (const [name, field] of [
+      ["not_object", "body.options"],
+      ["value_not_object", "body.options[].values"],
+      ["unknown_member", "body.options[].hint"],
+      ["value_unknown_member", "body.options[].values[].hint"],
+      ["duplicate_id", "body.options"],
+      ["value_duplicate_id", "body.options[].values"],
+      ["missing_default", "body.options[].default"],
+      ["unlisted_default", "body.options[].default"],
+      ["invalid_message_tool", "body.options[].values[].message_tool"],
+      ["mixed_message_tool", "body.options[].values[].message_tool"],
+      ["second_message_tool", "body.options[].values[].message_tool"],
+      ["too_many_options", "body.options"],
+      ["too_few_values", "body.options[].values"],
+      ["too_many_values", "body.options[].values"],
+      ["invalid_id", "body.options[].id"],
+      ["value_invalid_id", "body.options[].values[].id"],
+      ["empty_title", "body.options[].title"],
+      ["title_with_outer_whitespace", "body.options[].title"],
+      ["long_title", "body.options[].title"],
+      ["value_long_utf8_title", "body.options[].values[].title"],
+      ["control_in_title", "body.options[].title"],
+      ["value_bidi_in_title", "body.options[].values[].title"],
+    ] as const) {
+      const entry = optionCase(name)
+      const refusal = { ok: false, code: "manifest_invalid", field }
+      expect(entry.expect).toEqual(refusal)
+      expect(verifyManifest(entry.manifest_text)).toEqual(refusal)
+    }
+    const title = JSON.parse(optionCase("value_long_utf8_title").manifest_text).body.options[0].values[1].title
+    expect(title.length).toBeLessThan(40)
+    expect(Buffer.byteLength(title, "utf8")).toBe(41)
+  })
+})
+
 describe("ck-catalog-v1 persona inheritance", () => {
   const root = { package: "@x/head", range: "^1" }
   const persona: RegistryVersion = { version: "1.0.0", kind: "persona", status: "available", requires: { capabilities: [], packages: {} } }
+  const rootBody = { prompt: "PROMPT.md", capabilities: [], flows: [], skills: [] }
 
-  test("built-in inheritance resolves without adding a package to the closure", () => {
-    const head = { ...persona, body: { extends: "builtin:alfonso" } }
+  test("a v2 root persona resolves without adding a package to the closure", () => {
+    const head = { ...persona, body: rootBody }
     expect(resolve({ [root.package]: [head] }, root, [])).toEqual({ ok: true, picks: { [root.package]: "1.0.0" } })
   })
 
-  test("resolver refuses built-ins outside the supported extends value", () => {
+  test("resolver refuses built-in package references, including builtin:alfonso", () => {
     const invalid: [RegistryVersion, string][] = [
-      [{ ...persona, body: { extends: "builtin:mason" } }, "body.extends"],
-      [{ ...persona, body: { extends: "builtin:alfonso" }, requires: { capabilities: [], packages: { "builtin:alfonso": "^1" } } }, "body.extends"],
+      [{ ...persona, body: { ...rootBody, extends: "builtin:alfonso" } }, "body.extends"],
+      [{ ...persona, body: { ...rootBody, extends: "builtin:mason" } }, "body.extends"],
+      [{ ...persona, body: { ...rootBody, extends: "builtin:alfonso" }, requires: { capabilities: [], packages: { "builtin:alfonso": "^1" } } }, "body.extends"],
       [{ ...persona, requires: { capabilities: [], packages: { "builtin:alfonso": "^1" } } }, "requires.packages"],
       [{ ...persona, refs: [{ field: "extends", package: "builtin:alfonso" }] }, "body.extends"],
     ]
@@ -157,9 +367,20 @@ describe("ck-catalog-v1 persona inheritance", () => {
 
   test("package inheritance from the body still requires a declared dependency", () => {
     const base = "@x/base"
-    const head = { ...persona, body: { extends: base } }
+    const head = { ...persona, body: { ...rootBody, extends: base } }
     expect(resolve({ [root.package]: [head], [base]: [persona] }, root, [])).toEqual({
       ok: false, refusal: { code: "body_ref_missing", package: root.package, field: "body.extends", ref: base },
+    })
+  })
+
+  test("record body cases distinguish a v2 root from the removed built-in base", () => {
+    const vector = JSON.parse(committed("record.json")) as {
+      persona_body_cases: { name: string; body: Record<string, unknown>; expect: unknown }[]
+    }
+    const cases = new Map(vector.persona_body_cases.map((entry) => [entry.name, entry]))
+    expect(cases.get("persona_root")).toMatchObject({ body: rootBody, expect: { ok: true } })
+    expect(cases.get("persona_extends_builtin_alfonso")).toMatchObject({
+      body: { ...rootBody, extends: "builtin:alfonso" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" },
     })
   })
 })
@@ -189,6 +410,11 @@ describe("ck-catalog-v1 starter bundle vector", () => {
     expect(personaManifestCase.name).toBe("persona_body_memory_scope")
     expect(JSON.parse(personaManifestCase.manifest_text).body.memory_scope).toBe("project")
     expect(personaManifestCase.expect).toEqual({ ok: false, code: "manifest_invalid" })
+    const starterPersona = readArchive(Buffer.from(vector.valid.packages[0].archive_base64, "base64"))
+    if (!starterPersona.ok) throw new Error("starter persona archive was refused")
+    const starterBody = JSON.parse(starterPersona.members.get("ck.json")!.toString("utf8")).body
+    expect(starterBody).toMatchObject({ prompt: "PERSONA.md", capabilities: [], skills: [], flows: [] })
+    expect(JSON.parse(personaManifestCase.manifest_text).body).toEqual({ ...starterBody, memory_scope: "project" })
     const recordRows = new Map(vector.valid.bundle_json.records.map((row) => [row.record, row]))
     for (const pkg of vector.valid.packages) {
       expect(sha256Hex(Buffer.from(pkg.archive_base64, "base64"))).toBe(pkg.archive_sha256)
@@ -261,5 +487,275 @@ describe("ck-catalog-v1 prerelease ranges", () => {
       ok: false,
       refusal: { code: "range_invalid", package: "@x/a", range, requested_by: "@x/head@1.0.0" },
     })
+  })
+})
+
+describe("ck-catalog-v1 plugin auth key_provider", () => {
+  test("pins the api_key acceptance and the key_provider refusals", () => {
+    const vector = JSON.parse(committed("plugin.json")) as {
+      schema: string
+      cases: { name: string; manifest_text: string; expect: unknown }[]
+    }
+    expect(vector.schema).toBe("ck-catalog-v1/plugin")
+    const cases = new Map(vector.cases.map((entry) => [entry.name, entry]))
+    const authOf = (name: string) =>
+      (JSON.parse(cases.get(name)!.manifest_text) as { body: { connector: { auth: unknown } } }).body.connector.auth
+    expect(authOf("plugin_api_key")).toEqual({ method: "api_key", key_provider: "linear" })
+    expect(cases.get("plugin_api_key")!.expect).toEqual({ ok: true })
+    expect(authOf("plugin_api_key_missing_key_provider")).toEqual({ method: "api_key" })
+    expect(cases.get("plugin_api_key_missing_key_provider")!.expect).toEqual({
+      ok: false, code: "manifest_invalid", field: "body.connector.auth.key_provider",
+    })
+    expect(authOf("plugin_auth_key_provider_with_oauth")).toEqual({
+      method: "oauth", oauth_profile: "linear-issues", key_provider: "linear",
+    })
+    expect(cases.get("plugin_auth_key_provider_with_oauth")!.expect).toEqual({
+      ok: false, code: "manifest_invalid", field: "body.connector.auth.key_provider",
+    })
+  })
+
+  test("pins the key_provider id format: 1-64 bytes of a-z 0-9 _ - .", () => {
+    const vector = JSON.parse(committed("plugin.json")) as {
+      cases: { name: string; manifest_text: string; expect: unknown }[]
+    }
+    const cases = new Map(vector.cases.map((entry) => [entry.name, entry]))
+    const providerOf = (name: string) =>
+      (JSON.parse(cases.get(name)!.manifest_text) as { body: { connector: { auth: { key_provider: string } } } })
+        .body.connector.auth.key_provider
+    expect(providerOf("plugin_api_key_provider_at_64_bytes")).toHaveLength(64)
+    expect(cases.get("plugin_api_key_provider_at_64_bytes")!.expect).toEqual({ ok: true })
+    const refused = { ok: false, code: "manifest_invalid", field: "body.connector.auth.key_provider" }
+    for (const [name, provider] of [
+      ["plugin_api_key_empty_key_provider", ""],
+      ["plugin_api_key_provider_over_64_bytes", "a".repeat(65)],
+      ["plugin_api_key_provider_uppercase", "Linear"],
+      ["plugin_api_key_provider_slash", "linear/issues"],
+    ] as const) {
+      expect(providerOf(name)).toBe(provider)
+      expect(cases.get(name)!.expect).toEqual(refused)
+    }
+  })
+
+  test("leaves the neighboring auth cases unchanged", () => {
+    const vector = JSON.parse(committed("plugin.json")) as {
+      cases: { name: string; expect: unknown }[]
+    }
+    const cases = new Map(vector.cases.map((entry) => [entry.name, entry.expect]))
+    expect(cases.get("plugin_auth_secret_member")).toEqual({
+      ok: false, code: "manifest_invalid", field: "body.connector.auth.api_key",
+    })
+    expect(cases.get("plugin_auth_invalid_oauth_profile")).toEqual({
+      ok: false, code: "manifest_invalid", field: "body.connector.auth.oauth_profile",
+    })
+    expect(cases.get("plugin_none_at_title_and_guide_limits")).toEqual({ ok: true })
+  })
+})
+
+describe("ck-catalog-v1 unknown manifest members", () => {
+  test("pins the unknown-member refusal cases and their dotted-path fields", () => {
+    const vector = JSON.parse(committed("unknown-member.json")) as {
+      schema: string
+      cases: { name: string; manifest_text: string; expect: { code?: string; detail?: { field: string }; ok?: boolean } }[]
+    }
+    expect(vector.schema).toBe("ck-catalog-v1/unknown-member")
+    expect(vector.cases.map((entry) => [entry.name, entry.expect.detail?.field ?? "(accepted)"])).toEqual([
+      ["flow_top_level_flow_version", "flow_version"],
+      ["flow_unknown_body_member", "body.prompt"],
+      ["flow_unknown_files_member", "files[].mode"],
+      ["manifest_truncated_json", "json"],
+      ["manifest_top_level_array", "json"],
+      ["skill_unknown_script_member", "body.scripts[].timeout"],
+      ["skill_file_bytes_fractional", "files[].bytes"],
+      ["skill_file_bytes_exponent", "files[].bytes"],
+      ["skill_file_bytes_negative_zero", "files[].bytes"],
+      ["skill_file_bytes_above_safe_integer", "files[].bytes"],
+      ["skill_summary_unpaired_surrogate", "json"],
+      ["skill_version_at_64_bytes", "(accepted)"],
+      ["skill_version_over_64_bytes", "version"],
+    ])
+    for (const entry of vector.cases) {
+      if (entry.expect.ok) {
+        expect(verifyManifest(entry.manifest_text)).toEqual({ ok: true })
+      } else {
+        expect(entry.expect.code).toBe("manifest_invalid")
+        expect(verifyManifest(entry.manifest_text)).toEqual({ ok: false, code: "manifest_invalid", field: entry.expect.detail!.field })
+      }
+    }
+  })
+
+  test("the top-level case is otherwise the valid script-flow manifest", () => {
+    const vector = JSON.parse(committed("unknown-member.json")) as {
+      cases: { name: string; manifest_text: string }[]
+    }
+    const top = vector.cases.find((entry) => entry.name === "flow_top_level_flow_version")!
+    const { flow_version, ...rest } = JSON.parse(top.manifest_text) as Record<string, unknown>
+    expect(flow_version).toBe(1)
+    expect(rest).toEqual(JSON.parse(FLOW_PACKAGE.manifestText))
+  })
+
+  test("each skill refusal changes exactly one member of the recorded manifest", () => {
+    const vector = JSON.parse(committed("unknown-member.json")) as {
+      cases: { name: string; manifest_text: string }[]
+    }
+    const record = JSON.parse(committed("record.json")) as { packages: { skill: { manifest_text: string } } }
+    const base = record.packages.skill.manifest_text
+    expect(verifyManifest(base)).toEqual({ ok: true })
+    const edits = [
+      ["skill_unknown_script_member", '"runs_with": "bash"', '"runs_with": "bash",\n        "timeout": 1'],
+      ["skill_file_bytes_fractional", '"bytes": 92', '"bytes": 1.0'],
+      ["skill_file_bytes_exponent", '"bytes": 92', '"bytes": 1e0'],
+      ["skill_file_bytes_negative_zero", '"bytes": 92', '"bytes": -0'],
+      ["skill_file_bytes_above_safe_integer", '"bytes": 92', '"bytes": 9007199254740992'],
+      ["skill_summary_unpaired_surrogate", '"summary": "Test-vector skill that says hello"', '"summary": "\\ud800"'],
+      ["skill_version_over_64_bytes", '"version": "1.0.0"', `"version": "1.0.0-${"a".repeat(59)}"`],
+    ]
+    for (const [name, before, after] of edits) {
+      const expected = base.replace(before, after)
+      expect(expected).not.toBe(base)
+      expect(vector.cases.find((entry) => entry.name === name)?.manifest_text).toBe(expected)
+    }
+    const accepted = vector.cases.find((entry) => entry.name === "skill_version_at_64_bytes")!
+    expect(accepted.manifest_text).toBe(base.replace('"version": "1.0.0"', `"version": "1.0.0-${"a".repeat(58)}"`))
+    expect(Buffer.byteLength(JSON.parse(accepted.manifest_text).version, "utf8")).toBe(64)
+  })
+
+  test("accepts byte counts of zero and 2^53 - 1", () => {
+    for (const token of ["0", "9007199254740991"]) {
+      expect(verifyManifest(SKILL_PACKAGE.manifestText.replace('"bytes": 92', `"bytes": ${token}`))).toEqual({ ok: true })
+    }
+  })
+})
+
+describe("ck-catalog-v1 ability packages", () => {
+  type Case = {
+    name: string
+    manifest_text: string
+    expect: { ok: boolean }
+    previous_publish?: string
+    browse_entry_ability?: unknown
+  }
+  const readVector = () => JSON.parse(committed("ability-package.json")) as { schema: string; cases: Case[] }
+  const manifestOf = (entry: Case) => JSON.parse(entry.manifest_text) as {
+    name: string
+    kind: string
+    version: string
+    body: {
+      ability: { actions: { reads: number; acts: number }; platforms: string[] }
+      capability: { tag: string }
+    }
+  }
+
+  test("pins accepted manifests, derived tags, and the ability browse member", () => {
+    const vector = readVector()
+    expect(vector.schema).toBe("ck-catalog-v1/ability-package")
+    const accepted = vector.cases.filter(({ expect }) => expect.ok)
+    expect(accepted.map(({ name }) => name)).toEqual(["ability_minimal", "ability_all_platforms", "ability_third_party"])
+    const [minimal, allPlatforms, thirdParty] = accepted
+    expect(manifestOf(minimal)).toMatchObject({
+      name: "@cortexkit/ability-calendar-read", kind: "ability",
+      body: { ability: { platforms: ["macos"] }, capability: { tag: "ability:cortexkit.calendar_read/v1" } },
+    })
+    expect(manifestOf(thirdParty)).toMatchObject({
+      name: "@example-lab/ability-calendar-read", kind: "ability",
+      body: { capability: { tag: "ability:example_lab.calendar_read/v1" } },
+    })
+    const { actions, platforms } = manifestOf(allPlatforms).body.ability
+    expect({ actions, platforms }).toEqual({ actions: { reads: 2, acts: 1 }, platforms: ["macos", "linux", "windows"] })
+    expect(allPlatforms.browse_entry_ability).toEqual({ reads: 2, acts: 1, platforms: ["macos", "linux", "windows"] })
+  })
+
+  test("pins the prior publish for a lowered tag version", () => {
+    const cases = new Map(readVector().cases.map((entry) => [entry.name, entry]))
+    const declined = cases.get("ability_capability_version_lowered")!
+    expect(declined.previous_publish).toBe("ability_all_platforms")
+    const prior = cases.get(declined.previous_publish!)!
+    expect(prior.expect).toEqual({ ok: true })
+    const before = manifestOf(prior)
+    const after = manifestOf(declined)
+    expect(after.name).toBe(before.name)
+    expect([before.version, after.version]).toEqual(["1.0.0", "1.1.0"])
+    expect([before.body.capability.tag, after.body.capability.tag]).toEqual([
+      "ability:cortexkit.calendar_demo/v2", "ability:cortexkit.calendar_demo/v1",
+    ])
+  })
+
+  test("pins the publish refusal codes and their detail.field paths", () => {
+    const refused = Object.fromEntries(readVector().cases.filter(({ expect }) => !expect.ok).map((entry) => [entry.name, entry.expect]))
+    const invalid = (field: string) => ({ ok: false, code: "manifest_invalid", field })
+    expect(refused).toEqual({
+      ability_wrong_prefix: { ok: false, code: "name_kind_mismatch", field: "name" },
+      ability_missing_ability: invalid("body.ability"),
+      ability_missing_capability: invalid("body.capability"),
+      ability_capability_wrong_name: { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" },
+      ability_capability_version_lowered: { ok: false, code: "capability_version_lowered", field: "body.capability.tag" },
+      ability_module_wrong_extension: invalid("body.ability.module"),
+      ability_manifest_wrong_basename: invalid("body.ability.manifest"),
+      ability_module_not_in_files: invalid("body.ability.module"),
+      ability_manifest_not_in_files: invalid("body.ability.manifest"),
+      ability_guide_not_in_files: invalid("body.capability.guide"),
+      ability_guide_over_16_kib: invalid("body.capability.guide"),
+      ability_platforms_empty: invalid("body.ability.platforms"),
+      ability_platforms_duplicate: invalid("body.ability.platforms"),
+      ability_platforms_unknown: invalid("body.ability.platforms"),
+      ability_actions_negative_reads: invalid("body.ability.actions.reads"),
+      ability_actions_fractional_reads: invalid("body.ability.actions.reads"),
+      ability_actions_negative_acts: invalid("body.ability.actions.acts"),
+      ability_actions_fractional_acts: invalid("body.ability.actions.acts"),
+    })
+  })
+})
+
+describe("ck-catalog-v1 package version limit", () => {
+  test("a 64-byte version verifies, a 65-byte version is refused, in manifest and record", () => {
+    const atLimit = `1.0.0-${"a".repeat(58)}`
+    const overLimit = `1.0.0-${"a".repeat(59)}`
+    expect(Buffer.byteLength(atLimit, "utf8")).toBe(64)
+    expect(Buffer.byteLength(overLimit, "utf8")).toBe(65)
+
+    const unknown = JSON.parse(committed("unknown-member.json")) as {
+      cases: { name: string; manifest_text: string; expect: unknown }[]
+    }
+    const manifestCases = new Map(unknown.cases.map((entry) => [entry.name, entry]))
+    expect(manifestCases.get("skill_version_at_64_bytes")!.expect).toEqual({ ok: true })
+    expect(manifestCases.get("skill_version_over_64_bytes")!.expect).toEqual({
+      code: "manifest_invalid", detail: { field: "version" },
+    })
+    expect(verifyManifest(manifestCases.get("skill_version_at_64_bytes")!.manifest_text)).toEqual({ ok: true })
+    expect(verifyManifest(manifestCases.get("skill_version_over_64_bytes")!.manifest_text)).toEqual({
+      ok: false, code: "manifest_invalid", field: "version",
+    })
+
+    const record = JSON.parse(committed("record.json")) as {
+      packages: Record<string, { manifest_text: string; archive_base64: string }>
+      cases: { name: string; package: string; served_text: string; signature: string; expect: unknown }[]
+    }
+    const recordCases = new Map(record.cases.map((entry) => [entry.name, entry]))
+    const servedVersion = (name: string) => (JSON.parse(recordCases.get(name)!.served_text) as { version: string }).version
+    expect(servedVersion("version_at_64_bytes")).toBe(atLimit)
+    expect(servedVersion("version_over_64_bytes")).toBe(overLimit)
+    expect(recordCases.get("version_at_64_bytes")).toMatchObject({ package: "skill_long_version", expect: { ok: true } })
+    expect(recordCases.get("version_over_64_bytes")).toMatchObject({
+      package: "skill", expect: { ok: false, code: "record_invalid", field: "version" },
+    })
+    const trusted = [TEST_KEY_1.fingerprint]
+    const longPkg = record.packages.skill_long_version
+    expect(verifyRecord(
+      recordCases.get("version_at_64_bytes")!.served_text,
+      recordCases.get("version_at_64_bytes")!.signature,
+      {
+        label: "skill_long_version",
+        manifestText: longPkg.manifest_text,
+        manifest: JSON.parse(longPkg.manifest_text),
+        members: [],
+        archive: Buffer.from(longPkg.archive_base64, "base64"),
+      },
+      trusted,
+    )).toEqual({ ok: true })
+    expect(verifyRecord(
+      recordCases.get("version_over_64_bytes")!.served_text,
+      recordCases.get("version_over_64_bytes")!.signature,
+      SKILL_PACKAGE,
+      trusted,
+    )).toEqual({ ok: false, code: "record_invalid", field: "version" })
   })
 })

@@ -406,6 +406,225 @@
         "code": "manifest_invalid",
         "field": "body.capabilities[].capability"
       }
+    },
+    {
+      "name": "persona_v2_option_with_message_tool",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_option_without_message_tool",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"answer_length\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_option_empty_array",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": []\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "persona_v2_option_not_object",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      null\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options"
+      }
+    },
+    {
+      "name": "persona_v2_option_value_not_object",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          \"end_of_turn\"\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values"
+      }
+    },
+    {
+      "name": "persona_v2_option_unknown_member",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\",\n        \"hint\": \"How to reply\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].hint"
+      }
+    },
+    {
+      "name": "persona_v2_option_value_unknown_member",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\",\n            \"hint\": \"Reply at the end\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].hint"
+      }
+    },
+    {
+      "name": "persona_v2_option_duplicate_id",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"answer_length\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"answer_length\",\n        \"title\": \"Length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options"
+      }
+    },
+    {
+      "name": "persona_v2_option_value_duplicate_id",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values"
+      }
+    },
+    {
+      "name": "persona_v2_option_missing_default",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].default"
+      }
+    },
+    {
+      "name": "persona_v2_option_unlisted_default",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"never\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].default"
+      }
+    },
+    {
+      "name": "persona_v2_option_invalid_message_tool",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"reply\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].message_tool"
+      }
+    },
+    {
+      "name": "persona_v2_option_mixed_message_tool",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].message_tool"
+      }
+    },
+    {
+      "name": "persona_v2_option_second_message_tool",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      },\n      {\n        \"id\": \"follow_up_style\",\n        \"title\": \"Follow-up replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].message_tool"
+      }
+    },
+    {
+      "name": "persona_v2_option_too_many_options",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"length_0\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_1\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_2\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_3\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_4\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_5\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_6\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_7\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      },\n      {\n        \"id\": \"length_8\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes\"\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options"
+      }
+    },
+    {
+      "name": "persona_v2_option_too_few_values",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values"
+      }
+    },
+    {
+      "name": "persona_v2_option_too_many_values",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_0\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_1\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_2\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_3\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_4\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_5\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          },\n          {\n            \"id\": \"choice_6\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values"
+      }
+    },
+    {
+      "name": "persona_v2_option_invalid_id",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply-style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].id"
+      }
+    },
+    {
+      "name": "persona_v2_option_value_invalid_id",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end-of-turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].id"
+      }
+    },
+    {
+      "name": "persona_v2_option_empty_title",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].title"
+      }
+    },
+    {
+      "name": "persona_v2_option_title_with_outer_whitespace",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \" Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].title"
+      }
+    },
+    {
+      "name": "persona_v2_option_long_title",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].title"
+      }
+    },
+    {
+      "name": "persona_v2_option_value_long_utf8_title",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"answer_length\",\n        \"title\": \"Answer length\",\n        \"default\": \"brief\",\n        \"values\": [\n          {\n            \"id\": \"brief\",\n            \"title\": \"Brief\"\n          },\n          {\n            \"id\": \"detailed\",\n            \"title\": \"Réponses détaillées pour les demandes!\"\n          }\n        ]\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].title"
+      }
+    },
+    {
+      "name": "persona_v2_option_control_in_title",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Reply\\tstyle\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Answers at the end of the turn\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].title"
+      }
+    },
+    {
+      "name": "persona_v2_option_value_bidi_in_title",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@cortexkit/persona-base\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [],\n    \"options\": [\n      {\n        \"id\": \"reply_style\",\n        \"title\": \"Replies\",\n        \"values\": [\n          {\n            \"id\": \"while_working\",\n            \"title\": \"Answers while working\",\n            \"message_tool\": \"say\"\n          },\n          {\n            \"id\": \"end_of_turn\",\n            \"title\": \"Reply ‮ timing\",\n            \"message_tool\": \"notify\"\n          }\n        ],\n        \"default\": \"while_working\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": false,
+        "code": "manifest_invalid",
+        "field": "body.options[].values[].title"
+      }
     }
   ]
 }

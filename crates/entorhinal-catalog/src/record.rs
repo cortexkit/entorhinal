@@ -515,6 +515,7 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
             "skills",
             "flows",
             "memory_profile",
+            "options",
         ],
         Kind::Role => &["prompt", "implements", "capabilities"],
         Kind::Plugin => &["connector", "capability", "skills", "flows"],
@@ -661,7 +662,101 @@ fn validate_persona(
             return Err(manifest_invalid("body.activation[]"));
         }
     }
+    if let Some(options) = body.get("options") {
+        validate_persona_options(options)?;
+    }
     Ok(())
+}
+
+fn validate_persona_options(options: &Value) -> Result<(), Refusal> {
+    const OPTIONS: &str = "body.options";
+    const VALUES: &str = "body.options[].values";
+    const TOOL: &str = "body.options[].values[].message_tool";
+    let options = options
+        .as_array()
+        .filter(|options| options.len() <= 8)
+        .ok_or_else(|| manifest_invalid(OPTIONS))?;
+    let mut option_ids = BTreeSet::new();
+    let mut has_tool_option = false;
+    let valid_title = |title: &Value| {
+        title
+            .as_str()
+            .is_some_and(|text| crate::defaults::is_display_text(text, 40))
+    };
+    for option in options {
+        if !option.is_object() {
+            return Err(manifest_invalid(OPTIONS));
+        }
+        let option = closed_object(
+            option,
+            "body.options[]",
+            &["id", "title", "values", "default"],
+            &[],
+        )?;
+        let id = persona_option_id(&option["id"])
+            .ok_or_else(|| manifest_invalid("body.options[].id"))?;
+        if !option_ids.insert(id) {
+            return Err(manifest_invalid(OPTIONS));
+        }
+        if !valid_title(&option["title"]) {
+            return Err(manifest_invalid("body.options[].title"));
+        }
+        let values = option["values"]
+            .as_array()
+            .filter(|values| (2..=8).contains(&values.len()))
+            .ok_or_else(|| manifest_invalid(VALUES))?;
+        let mut value_ids = BTreeSet::new();
+        let mut tool_count = 0;
+        for value in values {
+            if !value.is_object() {
+                return Err(manifest_invalid(VALUES));
+            }
+            let value = closed_object(
+                value,
+                "body.options[].values[]",
+                &["id", "title"],
+                &["message_tool"],
+            )?;
+            let id = persona_option_id(&value["id"])
+                .ok_or_else(|| manifest_invalid("body.options[].values[].id"))?;
+            if !value_ids.insert(id) {
+                return Err(manifest_invalid(VALUES));
+            }
+            if !valid_title(&value["title"]) {
+                return Err(manifest_invalid("body.options[].values[].title"));
+            }
+            if let Some(tool) = value.get("message_tool") {
+                if !matches!(tool.as_str(), Some("say" | "notify")) {
+                    return Err(manifest_invalid(TOOL));
+                }
+                tool_count += 1;
+            }
+        }
+        if !option["default"]
+            .as_str()
+            .is_some_and(|id| value_ids.contains(id))
+        {
+            return Err(manifest_invalid("body.options[].default"));
+        }
+        if tool_count > 0 {
+            if tool_count != values.len() || has_tool_option {
+                return Err(manifest_invalid(TOOL));
+            }
+            has_tool_option = true;
+        }
+    }
+    Ok(())
+}
+
+fn persona_option_id(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| {
+        id.len() <= 32
+            && matches!(id.as_bytes().first(), Some(b'a'..=b'z'))
+            && id
+                .bytes()
+                .skip(1)
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    })
 }
 
 fn validate_role(body: &Map<String, Value>) -> Result<(), Refusal> {

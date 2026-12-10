@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "b34fd239034c1b20ce3faf39855bd595bedc6f77978d98b40f251854db26022d"
+        "99bb3467e91f7329c2d9fce94fcc28db775840000801744f651b72b5b57c91de"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -192,9 +192,9 @@ fn reproduce_readme() {
             let path = dir().join(cols[1]);
             // SOURCE.txt names the tags for files updated after this README.
             let expected = match cols[1] {
-                // Card proof revision that raises the card facts limit.
-                "card-proof.json" => {
-                    "9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1"
+                "unknown-member.json" => continue,
+                "card-picks.json" => {
+                    "2d6fcc25e50b1c157dee25f2e1d8ea089a5b15a304fc0835add4bf319cbc13be"
                 }
                 // Plugin revision that adds connector.auth.key_provider.
                 "plugin.json" => "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1",
@@ -213,7 +213,7 @@ fn reproduce_readme() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 14);
+    assert_eq!(checked, 17);
 }
 #[test]
 fn reproduce_card_picks_pin() {
@@ -298,14 +298,13 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "1c3b9cfc1856756f111a98e2efe2256f010451b8cf625f89439b693f56582435"
+        "bfa97c8c382c771de43e52eec09366e1f7b833e26aeae25571d7f8059d7dc89b"
     );
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("5e88294e11375382cb9fce0a6992df72fe271c69"));
     assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
     assert!(text.contains("ck-catalog-v1-publish-refusals"));
-    assert!(text.contains("6a4a7d322ed58c1f8f0afbc96c0c597c9d93b268"));
-    assert!(text.contains("ck-catalog-v1-persona-v2"));
+    assert!(text.contains("1f5974faaabb3a10c9bc03483a856c53f7d4a146"));
+    assert!(text.contains("ck-catalog-v1-persona-options"));
     assert!(text.contains("06cdaff97893207e28a6ad196e74020b70524a8a"));
     assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
@@ -327,14 +326,14 @@ fn reproduce_source() {
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "67d2e34d047a44c8a1d6d018143bcd79aaf875e663cf5872c899ff44e230322c"
+        "a478c2698982b3589ca729bd9c4e2a120c4defa0672c8263d592054357da4afb"
     );
 }
 #[test]
 fn reproduce_generator_test() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.test.ts")).unwrap()),
-        "e51ac975f72dcb7431f000fd0621ce21b64acb78ea95b96a46ca489bf3e48415"
+        "578270af80f24ef26779c923c54ef1fbbfb88ca7f2e3ac1ac0ff1de8f161dc64"
     );
 }
 #[test]
@@ -1077,7 +1076,7 @@ fn reproduce_manifest_cases(file: &str, count: usize, kind: c::Kind, registry_on
 
 #[test]
 fn reproduce_persona_v2() {
-    reproduce_manifest_cases("persona-v2.json", 46, c::Kind::Persona, None);
+    reproduce_manifest_cases("persona-v2.json", 71, c::Kind::Persona, None);
 }
 
 fn role_archive(manifest: &[u8]) -> Vec<u8> {

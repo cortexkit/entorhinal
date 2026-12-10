@@ -83,6 +83,10 @@ export function jcs(value: unknown): string {
 // instead, because two parsers that keep different duplicates would verify
 // one set of bytes and act on another.
 export function parseStrictJson(text: string): unknown {
+  return parseJson(text)
+}
+
+function parseJson(text: string, fileByteTokens?: Map<number, string>): unknown {
   let at = 0
   const fail = (why: string): never => {
     throw new Error(`strict JSON: ${why} at offset ${at}`)
@@ -90,7 +94,7 @@ export function parseStrictJson(text: string): unknown {
   const ws = () => {
     while (at < text.length && " \t\n\r".includes(text[at])) at++
   }
-  const value = (): unknown => {
+  const value = (path: (string | number)[] = []): unknown => {
     ws()
     const c = text[at]
     if (c === "{") {
@@ -110,7 +114,7 @@ export function parseStrictJson(text: string): unknown {
         if (text[at] !== ":") fail("expected colon")
         at++
         // Treat even __proto__ as an ordinary JSON member, not an inherited setter.
-        Object.defineProperty(out, key, { value: value(), enumerable: true, writable: true, configurable: true })
+        Object.defineProperty(out, key, { value: value(fileByteTokens ? [...path, key] : path), enumerable: true, writable: true, configurable: true })
         ws()
         if (text[at] === ",") {
           at++
@@ -132,7 +136,7 @@ export function parseStrictJson(text: string): unknown {
         return out
       }
       for (;;) {
-        out.push(value())
+        out.push(value(fileByteTokens ? [...path, out.length] : path))
         ws()
         if (text[at] === ",") {
           at++
@@ -149,9 +153,14 @@ export function parseStrictJson(text: string): unknown {
     const literal = /^(?:true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(text.slice(at))
     if (!literal) fail("unexpected token")
     const token = literal![0]
-    // Signed documents require integer tokens without fractions, exponents or negative zero.
-    // Check before JSON.parse discards the original number spelling.
-    if (token === "-0" || /^-?\d.*[.eE]/.test(token)) throw new Error(`strict JSON: non-canonical number token ${token} at offset ${at}`)
+    const fileIndex = path[1]
+    if (fileByteTokens && path.length === 3 && path[0] === "files" && typeof fileIndex === "number" && path[2] === "bytes") {
+      // Manifests report bad byte counts at the member, not as JSON syntax errors.
+      fileByteTokens.set(fileIndex, token)
+    } else if (token === "-0" || /^-?\d.*[.eE]/.test(token)) {
+      // Signed documents require integer tokens without fractions, exponents or negative zero.
+      fail(`non-canonical number token ${token}`)
+    }
     at += token.length
     return JSON.parse(token)
   }
@@ -159,7 +168,10 @@ export function parseStrictJson(text: string): unknown {
     const match = /^"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/.exec(text.slice(at))
     if (!match) fail("bad string")
     at += match![0].length
-    return JSON.parse(match![0]) as string
+    const decoded = JSON.parse(match![0]) as string
+    // In Unicode mode a pair matches as one code point outside the surrogate range.
+    if (/[\uD800-\uDFFF]/u.test(decoded)) fail("unpaired surrogate")
+    return decoded
   }
   const out = value()
   ws()
@@ -223,6 +235,7 @@ export const DOMAIN_KEY_ROTATION = "ck-key-rotation/v1"
 export const DOMAIN_KEY_CERT = "ck-key-cert/v1"
 export const DOMAIN_STATUS_REQUEST = "ck-status-request/v1"
 export const DOMAIN_STARTER_BUNDLE = "ck-starter-bundle/v1"
+export const DOMAIN_DEFAULTS = "ck-catalog-defaults/v1"
 
 export function signingInput(domain: string, canonical: string): Buffer {
   return Buffer.concat([Buffer.from(domain, "ascii"), Buffer.from([0]), Buffer.from(canonical, "utf8")])
@@ -250,6 +263,8 @@ const NAME_PART = /^[a-z0-9]+(-[a-z0-9]+)*$/
 // claimed by GitHub org proof always fits); a package name at most 64 bytes.
 export const SCOPE_MAX = 39
 export const PACKAGE_NAME_MAX = 64
+// A package version is at most 64 bytes; a longer version is refused.
+export const PACKAGE_VERSION_MAX = 64
 // Scopes no claim can obtain. CortexKit holds @cortexkit under its compiled
 // root; the others are kept so no publisher can pose as the registry itself.
 export const RESERVED_SCOPES = ["cortexkit", "ck", "catalog", "registry"]
@@ -308,7 +323,7 @@ export function claimScope(input: string): ClaimResult {
   return { ok: true }
 }
 
-const KIND_PREFIXES = { persona: "persona-", role: "role-", skill: "skill-", flow: "flow-", "memory-profile": "memory-" } as const
+const KIND_PREFIXES = { persona: "persona-", role: "role-", skill: "skill-", flow: "flow-", "memory-profile": "memory-", plugin: "plugin-" } as const
 type PrefixedKind = keyof typeof KIND_PREFIXES
 
 function kindPrefixVectors() {
@@ -326,11 +341,14 @@ function kindPrefixVectors() {
     { name: "flow_wrong_prefix", publish: "@cortexkit/skill-board-tidy", kind: "flow", first_publish: true, expect: mismatch },
     { name: "memory_profile_prefix", publish: "@cortexkit/memory-swe", kind: "memory-profile", first_publish: true, expect: ok },
     { name: "memory_profile_wrong_prefix", publish: "@cortexkit/skill-swe", kind: "memory-profile", first_publish: true, expect: mismatch },
+    { name: "plugin_prefix", publish: "@cortexkit/plugin-linear-issues", kind: "plugin", first_publish: true, expect: ok },
+    { name: "plugin_wrong_prefix", publish: "@cortexkit/skill-linear-issues", kind: "plugin", first_publish: true, expect: mismatch },
     { name: "bare_kind_without_suffix", publish: "@cortexkit/persona", kind: "persona", first_publish: true, expect: mismatch },
     { name: "unprefixed_skill_first_publish", publish: "@cortexkit/mutation-proof", kind: "skill", first_publish: true, expect: mismatch },
     { name: "legacy_skill_later_publish", publish: "@cortexkit/mutation-proof", kind: "skill", first_publish: false, expect: ok },
   ]
   for (const kind of Object.keys(KIND_PREFIXES) as PrefixedKind[]) {
+    if (kind === "plugin") continue
     cases.push({ name: `plugin_prefix_reserved_for_${kind.replace("-", "_")}`, publish: "@cortexkit/plugin-notion", kind, first_publish: true, expect: mismatch })
   }
   for (const c of cases) {
@@ -505,7 +523,7 @@ function namesVectors() {
       short_form: "<scope>--<name>",
       basal_id_max_bytes: BASAL_ID_MAX,
       hashed_form: "first 29 bytes of the short form, '_', first 16 lowercase hex chars of SHA-256(UTF-8 of canonical '@scope/name')",
-      kind_prefix_publish: "The registry checks the kind prefix only on a name's first publish. Names published before the rule keep their names; plugin- is reserved.",
+      kind_prefix_publish: "The registry checks the kind prefix only on a name's first publish. Names published before the rule keep their names; plugin- is reserved for plugin packages.",
     },
     valid: validOut,
     refused: refusedOut,
@@ -849,26 +867,27 @@ function memoryProfileBodyVectors() {
   return cases
 }
 
+const rootPersonaBody = (prompt: string) => ({ prompt, capabilities: [], flows: [], skills: [] })
+
 function personaBodyVectors() {
-  const cases: { name: string; body: PersonaRefFields; packages?: PackageRanges; expect: VerifyResult }[] = [
+  const prompt = "PROMPT.md"
+  const cases: { name: string; body: Record<string, unknown>; packages?: PackageRanges; expect: VerifyResult }[] = [
     { name: "persona_extends_package", body: { extends: "@example/base" }, packages: { "@example/base": "^1" }, expect: { ok: true } },
-    { name: "persona_extends_package_not_in_requires", body: { extends: "@example/base" }, expect: { ok: false, code: "body_ref_missing", field: "body.extends" } },
-    { name: "persona_extends_builtin_alfonso", body: { extends: "builtin:alfonso" }, expect: { ok: true } },
-    { name: "persona_extends_builtin_in_requires", body: { extends: "builtin:alfonso" }, packages: { "builtin:alfonso": "^1" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" } },
-    { name: "persona_extends_builtin_unknown_role", body: { extends: "builtin:mason" }, expect: { ok: false, code: "manifest_invalid", field: "body.extends" } },
-    { name: "persona_builtin_memory_profile", body: { memory_profile: "builtin:alfonso" }, expect: { ok: false, code: "manifest_invalid", field: "body.memory_profile" } },
-    { name: "persona_builtin_skills", body: { skills: ["builtin:alfonso"] }, expect: { ok: false, code: "manifest_invalid", field: "body.skills" } },
-    { name: "persona_builtin_flows", body: { flows: ["builtin:alfonso"] }, expect: { ok: false, code: "manifest_invalid", field: "body.flows" } },
-    { name: "persona_builtin_delegates_to", body: { delegates_to: { "cap/code.read@1": "builtin:alfonso" } }, expect: { ok: false, code: "manifest_invalid", field: "body.delegates_to" } },
+    { name: "persona_extends_package_not_in_requires", body: { extends: "@example/base" }, expect: manifestInvalid("body.extends") },
+    { name: "persona_extends_builtin_alfonso", body: { extends: "builtin:alfonso" }, expect: manifestInvalid("body.extends") },
+    { name: "persona_root", body: {}, expect: { ok: true } },
+    { name: "persona_extends_builtin_in_requires", body: { extends: "builtin:alfonso" }, packages: { "builtin:alfonso": "^1" }, expect: manifestInvalid("body.extends") },
+    { name: "persona_extends_builtin_unknown_role", body: { extends: "builtin:mason" }, expect: manifestInvalid("body.extends") },
+    { name: "persona_builtin_memory_profile", body: { memory_profile: "builtin:alfonso" }, expect: manifestInvalid("body.memory_profile") },
+    { name: "persona_builtin_skills", body: { skills: [{ skill: "builtin:alfonso", need: "mandatory" }] }, expect: manifestInvalid("body.skills[].skill") },
+    { name: "persona_builtin_flows", body: { flows: [{ flow: "builtin:alfonso", need: "mandatory" }] }, expect: manifestInvalid("body.flows[].flow") },
+    { name: "persona_builtin_delegates_to", body: { delegates_to: { "prefrontal/worker.swe@1": "builtin:alfonso" } }, expect: manifestInvalid("body.delegates_to") },
   ]
   return cases.map(({ name, body, packages = {}, expect }) => {
-    const checked = validatePersonaRefs(body, packages)
-    const got: VerifyResult = !checked.ok ? checked
-      : checked.ref && !Object.hasOwn(packages, checked.ref.package)
-        ? { ok: false, code: "body_ref_missing", field: `body.${checked.ref.field}` }
-        : { ok: true }
-    expectSame(name, got, expect)
-    return { name, body, requires: { capabilities: [], packages }, expect }
+    const candidate = { ...rootPersonaBody(prompt), ...body }
+    const field = amendedManifestField("persona", candidate, packages, [{ path: prompt }])
+    expectSame(name, field === undefined ? { ok: true } : manifestInvalid(field), expect)
+    return { name, body: candidate, requires: { capabilities: [], packages }, expect }
   })
 }
 
@@ -891,6 +910,53 @@ function closedObjectField(object: Record<string, unknown>, required: string[], 
   return required.find((key) => !Object.hasOwn(object, key)) ?? Object.keys(object).find((key) => !required.includes(key) && !optional.includes(key))
 }
 
+const isOptionId = (value: unknown): value is string => typeof value === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(value)
+const isOptionTitle = (value: unknown): value is string => typeof value === "string" && value.length > 0 &&
+  Buffer.byteLength(value, "utf8") <= 40 && value === value.trim() &&
+  !/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/.test(value)
+
+function personaOptionsField(options: unknown): string | undefined {
+  const field = "body.options"
+  const optionField = `${field}[]`
+  const valuesField = `${optionField}.values`
+  const valueField = `${valuesField}[]`
+  const toolField = `${valueField}.message_tool`
+  if (!Array.isArray(options) || options.length > 8) return field
+  const optionIds = new Set<string>()
+  let hasMessageToolOption = false
+  for (const option of options) {
+    if (!isObject(option)) return field
+    const badOptionKey = closedObjectField(option, ["id", "title", "values", "default"])
+    if (badOptionKey !== undefined) return `${optionField}.${badOptionKey}`
+    const { id, title, values, default: defaultId } = option
+    if (!isOptionId(id)) return `${optionField}.id`
+    if (optionIds.has(id)) return field
+    optionIds.add(id)
+    if (!isOptionTitle(title)) return `${optionField}.title`
+    if (!Array.isArray(values) || values.length < 2 || values.length > 8) return valuesField
+    const valueIds = new Set<string>()
+    let messageToolCount = 0
+    for (const value of values) {
+      if (!isObject(value)) return valuesField
+      const badValueKey = closedObjectField(value, ["id", "title"], ["message_tool"])
+      if (badValueKey !== undefined) return `${valueField}.${badValueKey}`
+      if (!isOptionId(value.id)) return `${valueField}.id`
+      if (valueIds.has(value.id)) return valuesField
+      valueIds.add(value.id)
+      if (!isOptionTitle(value.title)) return `${valueField}.title`
+      if (Object.hasOwn(value, "message_tool")) {
+        if (value.message_tool !== "say" && value.message_tool !== "notify") return toolField
+        messageToolCount++
+      }
+    }
+    if (!isOptionId(defaultId) || !valueIds.has(defaultId)) return `${optionField}.default`
+    if (messageToolCount > 0) {
+      if (messageToolCount !== values.length || hasMessageToolOption) return toolField
+      hasMessageToolOption = true
+    }
+  }
+}
+
 function amendedManifestField(
   kind: "persona" | "role",
   body: Record<string, unknown>,
@@ -899,7 +965,7 @@ function amendedManifestField(
 ): string | undefined {
   const closed = kind === "role"
     ? closedObjectField(body, ["prompt", "implements", "capabilities"])
-    : closedObjectField(body, ["prompt", "capabilities", "flows", "skills"], ["extends", "memory_profile", "implements", "delegates_to", "routing", "activation"])
+    : closedObjectField(body, ["prompt", "capabilities", "flows", "skills"], ["extends", "memory_profile", "implements", "delegates_to", "routing", "activation", "options"])
   if (closed) return `body.${closed}`
   if (typeof body.prompt !== "string" || !checkPath(body.prompt).ok || !files.some((file) => file.path === body.prompt)) return "body.prompt"
   if (kind === "role") {
@@ -950,6 +1016,7 @@ function amendedManifestField(
       seen.add(target)
     }
   }
+  if (Object.hasOwn(body, "options")) return personaOptionsField(body.options)
 }
 
 function amendedManifestCase(
@@ -958,10 +1025,11 @@ function amendedManifestCase(
   body: Record<string, unknown>,
   expect: VerifyResult,
   packages: PackageRanges = {},
+  packageName = kind === "persona" ? (Object.hasOwn(body, "extends") ? "@cortexkit/persona-engineer" : "@cortexkit/persona-base") : "@cortexkit/role-mason",
 ) {
   const pkg = makePackage(name, {
     schema: "ck-package/v1",
-    name: kind === "persona" ? (Object.hasOwn(body, "extends") ? "@cortexkit/persona-engineer" : "@cortexkit/persona-base") : "@cortexkit/role-mason",
+    name: packageName,
     version: "1.0.0",
     kind,
     summary: `Test-vector ${kind} prompt`,
@@ -970,16 +1038,19 @@ function amendedManifestCase(
     requires: { capabilities: [], packages },
     body,
   }, [{ path: "PROMPT.md", content: `# Test-vector ${kind} prompt\n` }])
-  const manifest = parseStrictJson(pkg.manifestText) as { body: Record<string, unknown>; requires: { packages: PackageRanges }; files: { path: string }[] }
+  const manifest = parseStrictJson(pkg.manifestText) as { name: string; body: Record<string, unknown>; requires: { packages: PackageRanges }; files: { path: string }[] }
   const field = amendedManifestField(kind, manifest.body, manifest.requires.packages, manifest.files)
-  expectSame(name, field === undefined ? { ok: true } : { ok: false, code: "manifest_invalid", field }, expect)
+  const result = kind === "role" && !manifest.name.startsWith("@cortexkit/")
+    ? { ok: false, code: "role_publisher", field: "kind" }
+    : field === undefined ? { ok: true } : manifestInvalid(field)
+  expectSame(name, result, expect)
   return { name, manifest_text: pkg.manifestText, expect }
 }
 
-const manifestInvalid = (field: string): VerifyResult => ({ ok: false, code: "manifest_invalid", field })
+const manifestInvalid = (field: string) => ({ ok: false, code: "manifest_invalid", field }) as const
 
 function personaV2Vectors() {
-  const root = { prompt: "PROMPT.md", capabilities: [], flows: [], skills: [] }
+  const root = rootPersonaBody("PROMPT.md")
   const base = "@cortexkit/persona-base"
   const memory = "@cortexkit/memory-swe"
   const worker = "@cortexkit/role-mason"
@@ -1054,8 +1125,57 @@ function personaV2Vectors() {
     refuse("persona_v2_tag_zero_version", withTag("code.edit/v0"), "body.capabilities[].capability"),
     refuse("persona_v2_tag_over_length_limit", withTag(`${"a".repeat(126)}/v1`), "body.capabilities[].capability"),
     refuse("persona_v2_tag_is_flow_capability_token", withTag("cap/code.edit@1"), "body.capabilities[].capability"),
+    ...personaOptionCases(),
   ]
   return { schema: "ck-catalog-v1/persona-v2", cases }
+}
+
+function personaOptionCases() {
+  const root = rootPersonaBody("PROMPT.md")
+  const whileWorking = { id: "while_working", title: "Answers while working", message_tool: "say" }
+  const endOfTurn = { id: "end_of_turn", title: "Answers at the end of the turn", message_tool: "notify" }
+  const replyStyle = { id: "reply_style", title: "Replies", values: [whileWorking, endOfTurn], default: "while_working" }
+  const maxTitle = "Réponses détaillées pour les demandes"
+  const answerLength = {
+    id: "answer_length", title: "Answer length", default: "brief",
+    values: [{ id: "brief", title: "Brief" }, { id: "detailed", title: maxTitle }],
+  }
+  const refuse = (name: string, field: string, ...options: unknown[]) =>
+    amendedManifestCase("persona", `persona_v2_option_${name}`, { ...root, options }, manifestInvalid(field))
+  const { default: _default, ...withoutDefault } = replyStyle
+  const withValues = (...values: unknown[]) => ({ ...replyStyle, values })
+  const valuesField = "body.options[].values"
+  const toolField = `${valuesField}[].message_tool`
+  return [
+    amendedManifestCase("persona", "persona_v2_option_with_message_tool", { ...root, options: [replyStyle] }, { ok: true }),
+    amendedManifestCase("persona", "persona_v2_option_without_message_tool", { ...root, options: [answerLength] }, { ok: true }),
+    amendedManifestCase("persona", "persona_v2_option_empty_array", { ...root, options: [] }, { ok: true }),
+    refuse("not_object", "body.options", null),
+    refuse("value_not_object", valuesField, withValues(whileWorking, endOfTurn.id)),
+    refuse("unknown_member", "body.options[].hint", { ...replyStyle, hint: "How to reply" }),
+    refuse("value_unknown_member", `${valuesField}[].hint`, withValues(whileWorking, { ...endOfTurn, hint: "Reply at the end" })),
+    refuse("duplicate_id", "body.options", answerLength, { ...answerLength, title: "Length" }),
+    refuse("value_duplicate_id", valuesField, withValues(whileWorking, { ...endOfTurn, id: whileWorking.id })),
+    refuse("missing_default", "body.options[].default", withoutDefault),
+    refuse("unlisted_default", "body.options[].default", { ...replyStyle, default: "never" }),
+    refuse("invalid_message_tool", toolField, withValues(whileWorking, { ...endOfTurn, message_tool: "reply" })),
+    refuse("mixed_message_tool", toolField, withValues(whileWorking, { id: endOfTurn.id, title: endOfTurn.title })),
+    refuse("second_message_tool", toolField, replyStyle, { ...replyStyle, id: "follow_up_style", title: "Follow-up replies" }),
+    refuse("too_many_options", "body.options", ...Array.from({ length: 9 }, (_, i) => ({ ...answerLength, id: `length_${i}` }))),
+    refuse("too_few_values", valuesField, withValues(whileWorking)),
+    refuse("too_many_values", valuesField, withValues(whileWorking, endOfTurn,
+      ...Array.from({ length: 7 }, (_, i) => ({ ...endOfTurn, id: `choice_${i}` })))),
+    refuse("invalid_id", "body.options[].id", { ...replyStyle, id: "reply-style" }),
+    refuse("value_invalid_id", `${valuesField}[].id`, withValues(whileWorking, { ...endOfTurn, id: "end-of-turn" })),
+    refuse("empty_title", "body.options[].title", { ...replyStyle, title: "" }),
+    refuse("title_with_outer_whitespace", "body.options[].title", { ...replyStyle, title: " Replies" }),
+    refuse("long_title", "body.options[].title", { ...replyStyle, title: "x".repeat(41) }),
+    refuse("value_long_utf8_title", `${valuesField}[].title`, {
+      ...answerLength, values: [answerLength.values[0], { ...answerLength.values[1], title: `${maxTitle}!` }],
+    }),
+    refuse("control_in_title", "body.options[].title", { ...replyStyle, title: "Reply\tstyle" }),
+    refuse("value_bidi_in_title", `${valuesField}[].title`, withValues(whileWorking, { ...endOfTurn, title: "Reply \u202e timing" })),
+  ]
 }
 
 function roleVectors() {
@@ -1065,11 +1185,42 @@ function roleVectors() {
   const body = { prompt, implements: contract, capabilities }
   const accept = (name: string, candidate: Record<string, unknown>) => amendedManifestCase("role", name, candidate, { ok: true })
   const refuse = (name: string, candidate: Record<string, unknown>, field: string, packages?: PackageRanges) => amendedManifestCase("role", name, candidate, manifestInvalid(field), packages)
+  const reader = "prefrontal/reader@1"
+  const panelist = "prefrontal/panelist@1"
+  const read = "code.read/v1"
+  const edit = "code.edit/v1"
+  const shell = "shell.exec/v1"
+  const workerTags = [read, edit]
+  const contracts = [
+    { id: contract, required_tags: [read, edit], refused_tags: [] },
+    { id: reader, required_tags: [read], refused_tags: [edit, shell] },
+    { id: panelist, required_tags: [read], refused_tags: [edit, shell] },
+  ]
+
+  // The earlier cases check manifest shape. Publish cases must pass that check
+  // before exercising the contract and tag rules.
+  const publishCase = (name: string, contractId: string, tags: string[], expect: VerifyResult) => {
+    const vector = accept(name, { prompt, implements: contractId, capabilities: tags })
+    const rules = contracts.find(({ id }) => id === contractId)
+    let result: VerifyResult = { ok: true }
+    if (!rules) {
+      result = { ok: false, code: "role_contract_unknown", field: "body.implements" }
+    } else if (rules.required_tags.some((tag) => !tags.includes(tag)) || rules.refused_tags.some((tag) => tags.includes(tag))) {
+      result = { ok: false, code: "role_capability_refused", field: "body.capabilities[]" }
+    }
+    expectSame(name, result, expect)
+    return { ...vector, expect }
+  }
+  const published = { ok: true } as const
+  const unknownContract = { ok: false, code: "role_contract_unknown", field: "body.implements" } as const
+  const refusedTag = { ok: false, code: "role_capability_refused", field: "body.capabilities[]" } as const
   return {
     schema: "ck-catalog-v1/role",
+    contracts,
     cases: [
       accept("role_valid", body),
       accept("role_empty_capabilities", { ...body, capabilities: [] }),
+      amendedManifestCase("role", "role_third_party_publisher", body, { ok: false, code: "role_publisher", field: "kind" }, {}, "@example/role-mason"),
       refuse("role_missing_prompt", { implements: contract, capabilities }, "body.prompt"),
       refuse("role_missing_implements", { prompt, capabilities }, "body.implements"),
       refuse("role_missing_capabilities", { prompt, implements: contract }, "body.capabilities"),
@@ -1081,6 +1232,646 @@ function roleVectors() {
       refuse("role_capability_with_need", { ...body, capabilities: [{ capability: "code.edit/v1", need: "mandatory" }] }, "body.capabilities[]"),
       refuse("role_invalid_capability_tag", { ...body, capabilities: ["web-search/v1"] }, "body.capabilities[]"),
       refuse("role_unknown_field", { ...body, extends: "@cortexkit/role-base" }, "body.extends"),
+      publishCase("role_publish_known_contract", contract, workerTags, published),
+      publishCase("role_publish_unknown_contract", "prefrontal/worker.swe@2", workerTags, unknownContract),
+      publishCase("role_publish_worker_with_code_read", contract, workerTags, published),
+      publishCase("role_publish_worker_missing_code_read", contract, [edit], refusedTag),
+      publishCase("role_publish_worker_with_code_edit", contract, workerTags, published),
+      publishCase("role_publish_worker_missing_code_edit", contract, [read], refusedTag),
+      publishCase("role_publish_reader_with_code_read", reader, [read], published),
+      publishCase("role_publish_reader_missing_code_read", reader, [], refusedTag),
+      publishCase("role_publish_reader_without_code_edit", reader, [read], published),
+      publishCase("role_publish_reader_with_code_edit", reader, [read, edit], refusedTag),
+      publishCase("role_publish_reader_without_shell_exec", reader, [read], published),
+      publishCase("role_publish_reader_with_shell_exec", reader, [read, shell], refusedTag),
+      publishCase("role_publish_panelist_with_code_read", panelist, [read], published),
+      publishCase("role_publish_panelist_missing_code_read", panelist, [], refusedTag),
+      publishCase("role_publish_panelist_without_code_edit", panelist, [read], published),
+      publishCase("role_publish_panelist_with_code_edit", panelist, [read, edit], refusedTag),
+      publishCase("role_publish_panelist_without_shell_exec", panelist, [read], published),
+      publishCase("role_publish_panelist_with_shell_exec", panelist, [read, shell], refusedTag),
+    ],
+  }
+}
+
+type ListedFiles = { path: string; bytes: number }[]
+
+function listedFile(files: ListedFiles, path: unknown) {
+  return typeof path === "string" && checkPath(path).ok ? files.find((file) => file.path === path) : undefined
+}
+
+function verifyPublishedCapability(
+  kind: "plugin" | "ability",
+  name: string,
+  capability: unknown,
+  files: ListedFiles,
+): { ok: true; tagVersion: string } | Extract<VerifyResult, { ok: false }> {
+  if (!isObject(capability)) return manifestInvalid("body.capability")
+  const field = closedObjectField(capability, ["tag", "title", "summary", "guide"])
+  if (field) return manifestInvalid(`body.capability.${field}`)
+
+  const [scope, slug] = name.slice(1).split("/")
+  const stem = `${kind}:${scope.replaceAll("-", "_")}.${slug.slice(`${kind}-`.length).replaceAll("-", "_")}/v`
+  const { tag, title, summary, guide } = capability
+  const tagVersion = typeof tag === "string" && tag.startsWith(stem) ? tag.slice(stem.length) : ""
+  if (!/^[1-9][0-9]*$/.test(tagVersion)) {
+    return { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" }
+  }
+  if (typeof title !== "string" || Buffer.byteLength(title) > 40) return manifestInvalid("body.capability.title")
+  if (typeof summary !== "string" || /[\r\n]/.test(summary)) return manifestInvalid("body.capability.summary")
+  const guideFile = listedFile(files, guide)
+  if (!guideFile || guideFile.bytes > 16_384) return manifestInvalid("body.capability.guide")
+  return { ok: true, tagVersion }
+}
+
+function verifyPluginBody(
+  name: string,
+  body: Record<string, unknown>,
+  packages: PackageRanges,
+  files: ListedFiles,
+): VerifyResult {
+  const closed = closedObjectField(body, ["skills", "flows"], ["connector", "capability"])
+  if (closed) return manifestInvalid(`body.${closed}`)
+  const hasConnector = Object.hasOwn(body, "connector")
+  const hasCapability = Object.hasOwn(body, "capability")
+  if (hasConnector !== hasCapability) return manifestInvalid("body.capability")
+
+  if (hasConnector) {
+    const [scope] = name.slice(1).split("/")
+    const { connector, capability } = body
+    if (scope !== "cortexkit") return { ok: false, code: "plugin_connector_publisher", field: "body.connector" }
+    if (!isObject(connector)) return manifestInvalid("body.connector")
+    const connectorField = closedObjectField(connector, ["manifest", "auth", "actions"])
+    if (connectorField) return manifestInvalid(`body.connector.${connectorField}`)
+    if (!listedFile(files, connector.manifest)) return manifestInvalid("body.connector.manifest")
+
+    const { auth, actions } = connector
+    if (!isObject(auth)) return manifestInvalid("body.connector.auth")
+    const authField = closedObjectField(auth, ["method"], ["oauth_profile", "key_provider"])
+    if (authField) return manifestInvalid(`body.connector.auth.${authField}`)
+    if (auth.method !== "oauth" && auth.method !== "api_key" && auth.method !== "none") return manifestInvalid("body.connector.auth.method")
+    if (Object.hasOwn(auth, "oauth_profile") && typeof auth.oauth_profile !== "string") return manifestInvalid("body.connector.auth.oauth_profile")
+    // The vault provider id the key is stored under: required for api_key,
+    // refused with any other method. It names where the key lives, never a secret,
+    // so it is a short id: 1-64 bytes of lowercase letters, digits, "_", "-" and ".".
+    if (auth.method === "api_key") {
+      if (typeof auth.key_provider !== "string" || !/^[a-z0-9_.-]{1,64}$/.test(auth.key_provider)) {
+        return manifestInvalid("body.connector.auth.key_provider")
+      }
+    } else if (Object.hasOwn(auth, "key_provider")) {
+      return manifestInvalid("body.connector.auth.key_provider")
+    }
+
+    if (!isObject(actions)) return manifestInvalid("body.connector.actions")
+    const actionsField = closedObjectField(actions, ["reads", "writes"])
+    if (actionsField) return manifestInvalid(`body.connector.actions.${actionsField}`)
+    for (const key of ["reads", "writes"]) {
+      const count = actions[key]
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return manifestInvalid(`body.connector.actions.${key}`)
+    }
+
+    const result = verifyPublishedCapability("plugin", name, capability, files)
+    if (!result.ok) return result
+  }
+
+  for (const field of ["skills", "flows"]) {
+    const refs = body[field]
+    if (!Array.isArray(refs)) return manifestInvalid(`body.${field}`)
+    if (!refs.every((ref) => isCanonicalName(ref) && Object.hasOwn(packages, ref))) return manifestInvalid(`body.${field}[]`)
+    if (new Set(refs).size !== refs.length) return manifestInvalid(`body.${field}`)
+  }
+  return { ok: true }
+}
+
+function pluginVectors() {
+  const linear = "@cortexkit/plugin-linear-issues"
+  const thirdParty = "@example/plugin-linear-issues"
+  const skill = "@example/skill-issue-triage"
+  const flow = "@example/flow-issue-review"
+  const requires = { [skill]: "^1", [flow]: "^2" }
+  const empty = { skills: [], flows: [] }
+  const references = { skills: [skill], flows: [flow] }
+  const capability = { tag: "plugin:cortexkit.linear_issues/v1", title: "Linear issues", summary: "Review issues.", guide: "GUIDE.md" }
+  const auth = { method: "oauth", oauth_profile: "linear-issues" }
+  const connector = { manifest: "connector.json", auth, actions: { reads: 2, writes: 1 } }
+  const connected = { ...empty, connector, capability }
+  const withConnector = (overrides: Record<string, unknown>) => ({ ...connected, connector: { ...connector, ...overrides } })
+  const withCapability = (overrides: Record<string, unknown>) => ({ ...connected, capability: { ...capability, ...overrides } })
+  const sample = (name: string, body: Record<string, unknown>, expect: VerifyResult, options: {
+    packageName?: string; packages?: PackageRanges; guideBytes?: number
+  } = {}) => {
+    const content = []
+    // These are manifest checks; the registry does not parse either file.
+    if (Object.hasOwn(body, "connector")) content.push({ path: "connector.json", content: "{}\n" })
+    if (Object.hasOwn(body, "capability")) {
+      const guide = "# Linear issues\n"
+      content.push({ path: "GUIDE.md", content: options.guideBytes === undefined ? guide : guide.padEnd(options.guideBytes) })
+    }
+    const pkg = makePackage(name, {
+      schema: "ck-package/v1",
+      name: options.packageName ?? linear,
+      version: "1.0.0",
+      kind: "plugin",
+      summary: "Test-vector plugin",
+      license: "MIT",
+      source: "https://example.invalid/plugin",
+      requires: { capabilities: [], packages: options.packages ?? {} },
+      body,
+    }, content)
+    // Validate decoded body members so a fractional action count names its field.
+    const manifest = JSON.parse(pkg.manifestText) as { name: string; body: Record<string, unknown>; requires: { packages: PackageRanges }; files: { path: string; bytes: number }[] }
+    expectSame(name, verifyPluginBody(manifest.name, manifest.body, manifest.requires.packages, manifest.files), expect)
+    return { name, manifest_text: pkg.manifestText, expect }
+  }
+  const ok = { ok: true } as const
+  const refusesTag = { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" } as const
+  const refuse = (name: string, body: Record<string, unknown>, field: string, options?: Parameters<typeof sample>[3]) => sample(name, body, manifestInvalid(field), options)
+
+  return {
+    schema: "ck-catalog-v1/plugin",
+    cases: [
+      sample("plugin_connector_and_derived_capability", connected, ok),
+      sample("plugin_api_key", withConnector({ auth: { method: "api_key", key_provider: "linear" } }), ok),
+      sample("plugin_none_at_title_and_guide_limits", {
+        ...withCapability({ title: `${"a".repeat(38)}é` }),
+        connector: { ...connector, auth: { method: "none" }, actions: { reads: 1, writes: 0 } },
+      }, ok, { guideBytes: 16_384 }),
+      sample("plugin_skills_and_flows_only", references, ok, { packages: requires }),
+      sample("plugin_third_party_without_connector", references, ok, { packageName: thirdParty, packages: requires }),
+      refuse("plugin_capability_without_connector", { ...empty, capability }, "body.capability"),
+      refuse("plugin_connector_without_capability", { ...empty, connector }, "body.capability"),
+      sample("plugin_capability_wrong_name", withCapability({ tag: "plugin:cortexkit.other/v1" }), refusesTag),
+      sample("plugin_capability_zero_version", withCapability({ tag: "plugin:cortexkit.linear_issues/v0" }), refusesTag),
+      sample("plugin_third_party_connector", withCapability({ tag: "plugin:example.linear_issues/v1" }), {
+        ok: false, code: "plugin_connector_publisher", field: "body.connector",
+      }, { packageName: thirdParty }),
+      refuse("plugin_connector_manifest_not_in_files", withConnector({ manifest: "other.json" }), "body.connector.manifest"),
+      refuse("plugin_auth_invalid_method", withConnector({ auth: { method: "password" } }), "body.connector.auth.method"),
+      refuse("plugin_auth_secret_member", withConnector({ auth: { method: "api_key", api_key: "fake-demo-secret" } }), "body.connector.auth.api_key"),
+      refuse("plugin_auth_invalid_oauth_profile", withConnector({ auth: { ...auth, oauth_profile: 123 } }), "body.connector.auth.oauth_profile"),
+      refuse("plugin_api_key_missing_key_provider", withConnector({ auth: { method: "api_key" } }), "body.connector.auth.key_provider"),
+      refuse("plugin_auth_key_provider_with_oauth", withConnector({ auth: { ...auth, key_provider: "linear" } }), "body.connector.auth.key_provider"),
+      sample("plugin_api_key_provider_at_64_bytes", withConnector({ auth: { method: "api_key", key_provider: `linear_v2.k-${"a".repeat(52)}` } }), ok),
+      refuse("plugin_api_key_empty_key_provider", withConnector({ auth: { method: "api_key", key_provider: "" } }), "body.connector.auth.key_provider"),
+      refuse("plugin_api_key_provider_over_64_bytes", withConnector({ auth: { method: "api_key", key_provider: "a".repeat(65) } }), "body.connector.auth.key_provider"),
+      refuse("plugin_api_key_provider_uppercase", withConnector({ auth: { method: "api_key", key_provider: "Linear" } }), "body.connector.auth.key_provider"),
+      refuse("plugin_api_key_provider_slash", withConnector({ auth: { method: "api_key", key_provider: "linear/issues" } }), "body.connector.auth.key_provider"),
+      refuse("plugin_connector_missing_actions", { ...connected, connector: { manifest: connector.manifest, auth } }, "body.connector.actions"),
+      refuse("plugin_connector_actions_missing_writes", withConnector({ actions: { reads: 2 } }), "body.connector.actions.writes"),
+      refuse("plugin_connector_actions_negative_reads", withConnector({ actions: { reads: -1, writes: 1 } }), "body.connector.actions.reads"),
+      refuse("plugin_connector_actions_fractional_writes", withConnector({ actions: { reads: 2, writes: 0.5 } }), "body.connector.actions.writes"),
+      refuse("plugin_capability_title_over_40_bytes", withCapability({ title: `${"a".repeat(39)}é` }), "body.capability.title"),
+      refuse("plugin_capability_multiline_summary", withCapability({ summary: "Review issues.\nTriage backlog." }), "body.capability.summary"),
+      refuse("plugin_guide_not_in_files", withCapability({ guide: "OTHER.md" }), "body.capability.guide"),
+      refuse("plugin_guide_over_16_kib", connected, "body.capability.guide", { guideBytes: 16_385 }),
+      refuse("plugin_missing_skills", { flows: [] }, "body.skills"),
+      refuse("plugin_missing_flows", { skills: [] }, "body.flows"),
+      refuse("plugin_skills_not_array", { ...empty, skills: skill }, "body.skills"),
+      refuse("plugin_flows_not_array", { ...empty, flows: flow }, "body.flows"),
+      refuse("plugin_unlisted_skill", { ...empty, skills: [skill] }, "body.skills[]"),
+      refuse("plugin_unlisted_flow", { ...empty, flows: [flow] }, "body.flows[]"),
+      refuse("plugin_duplicate_skill", { ...empty, skills: [skill, skill] }, "body.skills", { packages: requires }),
+      refuse("plugin_duplicate_flow", { ...empty, flows: [flow, flow] }, "body.flows", { packages: requires }),
+    ],
+  }
+}
+
+// ───────────────────────────── manifest unknown members ─────────────────────────────
+
+// The closed ck.json envelope. Any member not listed here is refused at its
+// own dotted path, so a publisher that merges record fields (notably
+// flow_version) into the manifest learns which member does not belong.
+const MANIFEST_FIELDS = ["schema", "name", "version", "kind", "summary", "license", "source", "requires", "files", "body"]
+const MANIFEST_REQUIRES_FIELDS = ["capabilities", "packages"]
+const MANIFEST_FILES_FIELDS = ["path", "sha256", "bytes"]
+const MANIFEST_SKILL_SCRIPT_FIELDS = ["path", "runs_with"]
+// Allowed body members by package kind, matching the per-kind validators
+// above. Memory-profile bodies stay open: Mnemonic Cortex owns the other keys.
+const MANIFEST_BODY_FIELDS: Record<string, string[]> = {
+  skill: ["entry", "audience", "scripts"],
+  flow: ["manifest", "script", "module"],
+  persona: ["prompt", "capabilities", "flows", "skills", "extends", "memory_profile", "implements", "delegates_to", "routing", "activation", "options"],
+  role: ["prompt", "implements", "capabilities"],
+  plugin: ["skills", "flows", "connector", "capability"],
+}
+
+// Check closed members, persona options, and file byte count spellings in ck.json.
+// Invalid JSON or a top level that is not an object is refused at "json";
+// unknown members and bad byte counts are refused at their dotted paths.
+export function verifyManifest(manifestText: string): VerifyResult {
+  let parsed: unknown
+  const fileByteTokens = new Map<number, string>()
+  try {
+    parsed = parseJson(manifestText, fileByteTokens)
+  } catch {
+    return { ok: false, code: "manifest_invalid", field: "json" }
+  }
+  if (!isObject(parsed)) return { ok: false, code: "manifest_invalid", field: "json" }
+  for (const key of Object.keys(parsed)) {
+    if (!MANIFEST_FIELDS.includes(key)) return { ok: false, code: "manifest_invalid", field: key }
+  }
+  // Package versions longer than 64 bytes are refused at "version".
+  if (typeof parsed.version === "string" && Buffer.byteLength(parsed.version, "utf8") > PACKAGE_VERSION_MAX) {
+    return { ok: false, code: "manifest_invalid", field: "version" }
+  }
+  if (isObject(parsed.requires)) {
+    for (const key of Object.keys(parsed.requires)) {
+      if (!MANIFEST_REQUIRES_FIELDS.includes(key)) return { ok: false, code: "manifest_invalid", field: `requires.${key}` }
+    }
+  }
+  if (isObject(parsed.body) && typeof parsed.kind === "string") {
+    const allowed = MANIFEST_BODY_FIELDS[parsed.kind]
+    if (allowed) {
+      for (const key of Object.keys(parsed.body)) {
+        if (!allowed.includes(key)) return { ok: false, code: "manifest_invalid", field: `body.${key}` }
+      }
+    }
+    if (parsed.kind === "skill" && Array.isArray(parsed.body.scripts)) {
+      for (const script of parsed.body.scripts) {
+        if (!isObject(script)) continue
+        for (const key of Object.keys(script)) {
+          if (!MANIFEST_SKILL_SCRIPT_FIELDS.includes(key)) return { ok: false, code: "manifest_invalid", field: `body.scripts[].${key}` }
+        }
+      }
+    }
+    if (parsed.kind === "persona" && Object.hasOwn(parsed.body, "options")) {
+      const field = personaOptionsField(parsed.body.options)
+      if (field !== undefined) return manifestInvalid(field)
+    }
+  }
+  if (Array.isArray(parsed.files)) {
+    for (const [index, entry] of parsed.files.entries()) {
+      if (!isObject(entry)) continue
+      for (const key of Object.keys(entry)) {
+        if (!MANIFEST_FILES_FIELDS.includes(key)) return { ok: false, code: "manifest_invalid", field: `files[].${key}` }
+      }
+      if (Object.hasOwn(entry, "bytes")) {
+        const token = fileByteTokens.get(index)
+        if (token === undefined || !/^(?:0|[1-9]\d*)$/.test(token) || !Number.isSafeInteger(Number(token))) {
+          return { ok: false, code: "manifest_invalid", field: "files[].bytes" }
+        }
+      }
+    }
+  }
+  return { ok: true }
+}
+
+type AbilityManifest = { name: string; body: Record<string, unknown>; files: ListedFiles }
+
+function verifyAbilityPublish({ name, body, files }: AbilityManifest, previous?: AbilityManifest): VerifyResult {
+  const mapped = mapName(name)
+  if (!mapped.ok || mapped.canonical !== name) throw new Error(`expected a canonical ability package name: ${name}`)
+  if (!previous && !mapped.name.startsWith("ability-")) return { ok: false, code: "name_kind_mismatch", field: "name" }
+
+  const bodyField = closedObjectField(body, ["ability", "capability"])
+  if (bodyField) return manifestInvalid(`body.${bodyField}`)
+  const { ability, capability } = body
+  if (!isObject(ability)) return manifestInvalid("body.ability")
+  const abilityField = closedObjectField(ability, ["module", "manifest", "actions", "platforms"])
+  if (abilityField) return manifestInvalid(`body.ability.${abilityField}`)
+  const { module, manifest, actions, platforms } = ability
+  if (typeof module !== "string" || !module.endsWith(".wasm") || !listedFile(files, module)) {
+    return manifestInvalid("body.ability.module")
+  }
+  if (typeof manifest !== "string" || manifest.split("/").at(-1) !== "ability.json" || !listedFile(files, manifest)) {
+    return manifestInvalid("body.ability.manifest")
+  }
+  if (!isObject(actions)) return manifestInvalid("body.ability.actions")
+  const actionsField = closedObjectField(actions, ["reads", "acts"])
+  if (actionsField) return manifestInvalid(`body.ability.actions.${actionsField}`)
+  for (const key of ["reads", "acts"]) {
+    const count = actions[key]
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return manifestInvalid(`body.ability.actions.${key}`)
+  }
+  if (!Array.isArray(platforms) || platforms.length === 0 || new Set(platforms).size !== platforms.length ||
+      !platforms.every((platform) => platform === "macos" || platform === "linux" || platform === "windows")) {
+    return manifestInvalid("body.ability.platforms")
+  }
+
+  const result = verifyPublishedCapability("ability", name, capability, files)
+  if (!result.ok) return result
+  if (previous) {
+    if (previous.name !== name) throw new Error(`publish history is for a different ability package: ${previous.name}`)
+    const prior = verifyPublishedCapability("ability", previous.name, previous.body.capability, previous.files)
+    if (!prior.ok) throw new Error(`invalid prior capability for ${name}`)
+    if (BigInt(result.tagVersion) < BigInt(prior.tagVersion)) {
+      return { ok: false, code: "capability_version_lowered", field: "body.capability.tag" }
+    }
+  }
+  return { ok: true }
+}
+
+function unknownMemberVectors() {
+  const flowManifest = JSON.parse(FLOW_PACKAGE.manifestText) as Record<string, unknown>
+  const manifestText = (manifest: Record<string, unknown>) => `${JSON.stringify(manifest, null, 2)}\n`
+  const flowBody = flowManifest.body as Record<string, unknown>
+  const flowFiles = flowManifest.files as Record<string, unknown>[]
+  const skillText = SKILL_PACKAGE.manifestText
+  type MemberCase = { name: string; note: string; manifest_text: string; expect: { code: "manifest_invalid"; detail: { field: string } } | { ok: true } }
+  // "1.0.0-" is 6 bytes, so 58 a's fill the 64-byte version limit exactly.
+  const versionAtLimit = `1.0.0-${"a".repeat(58)}`
+  const versionOverLimit = `1.0.0-${"a".repeat(59)}`
+  if (Buffer.byteLength(versionAtLimit, "utf8") !== 64 || Buffer.byteLength(versionOverLimit, "utf8") !== 65) {
+    throw new Error("version limit fixtures")
+  }
+  const skillFileBytes = (name: string, token: string, note: string): MemberCase => ({
+    name,
+    note,
+    manifest_text: skillText.replace(/"bytes": \d+/, `"bytes": ${token}`),
+    expect: { code: "manifest_invalid", detail: { field: "files[].bytes" } },
+  })
+  const cases: MemberCase[] = [
+    {
+      name: "flow_top_level_flow_version",
+      note: "flow_version belongs to the signed record, whose version the approval binds; the manifest carries the flow entry instead",
+      manifest_text: manifestText({ ...flowManifest, flow_version: 1 }),
+      expect: { code: "manifest_invalid", detail: { field: "flow_version" } },
+    },
+    {
+      name: "flow_unknown_body_member",
+      note: "prompt is a persona and role body member, not a flow one",
+      manifest_text: manifestText({ ...flowManifest, body: { ...flowBody, prompt: "PROMPT.md" } }),
+      expect: { code: "manifest_invalid", detail: { field: "body.prompt" } },
+    },
+    {
+      name: "flow_unknown_files_member",
+      note: "a tar mode leaked into the first files element",
+      manifest_text: manifestText({ ...flowManifest, files: flowFiles.map((entry, index) => (index === 0 ? { ...entry, mode: "0644" } : entry)) }),
+      expect: { code: "manifest_invalid", detail: { field: "files[].mode" } },
+    },
+    {
+      name: "manifest_truncated_json",
+      note: "cut bytes are not JSON, so no member can be named",
+      manifest_text: manifestText(flowManifest).slice(0, 64),
+      expect: { code: "manifest_invalid", detail: { field: "json" } },
+    },
+    {
+      name: "manifest_top_level_array",
+      note: "valid JSON whose top level is not an object names no member either",
+      manifest_text: "[]\n",
+      expect: { code: "manifest_invalid", detail: { field: "json" } },
+    },
+    {
+      name: "skill_unknown_script_member",
+      note: "a skill script does not allow a timeout member",
+      manifest_text: skillText.replace('"runs_with": "bash"', '"runs_with": "bash",\n        "timeout": 1'),
+      expect: { code: "manifest_invalid", detail: { field: "body.scripts[].timeout" } },
+    },
+    skillFileBytes("skill_file_bytes_fractional", "1.0", "a byte count cannot use a decimal point, even when the value is integral"),
+    skillFileBytes("skill_file_bytes_exponent", "1e0", "a byte count cannot use exponent notation"),
+    skillFileBytes("skill_file_bytes_negative_zero", "-0", "a byte count cannot have a minus sign, even for zero"),
+    skillFileBytes("skill_file_bytes_above_safe_integer", "9007199254740992", "a byte count cannot exceed 2^53 - 1"),
+    {
+      name: "skill_summary_unpaired_surrogate",
+      note: "an escaped unpaired surrogate does not represent valid Unicode text",
+      manifest_text: skillText.replace(/"summary": "[^"]*"/, '"summary": "\\ud800"'),
+      expect: { code: "manifest_invalid", detail: { field: "json" } },
+    },
+    {
+      name: "skill_version_at_64_bytes",
+      note: "a version of exactly 64 bytes is accepted",
+      manifest_text: skillText.replace('"version": "1.0.0"', `"version": "${versionAtLimit}"`),
+      expect: { ok: true },
+    },
+    {
+      name: "skill_version_over_64_bytes",
+      note: "a version of 65 bytes is refused at version",
+      manifest_text: skillText.replace('"version": "1.0.0"', `"version": "${versionOverLimit}"`),
+      expect: { code: "manifest_invalid", detail: { field: "version" } },
+    },
+  ]
+  for (const c of cases) {
+    const expected = "ok" in c.expect ? c.expect : { ok: false, code: c.expect.code, field: c.expect.detail.field }
+    expectSame(c.name, verifyManifest(c.manifest_text), expected)
+  }
+  return { schema: "ck-catalog-v1/unknown-member", cases }
+}
+
+function abilityPackageVectors() {
+  const calendar = "@cortexkit/ability-calendar-read"
+  const demo = "@cortexkit/ability-calendar-demo"
+  const thirdParty = "@example-lab/ability-calendar-read"
+  const ability = { module: "ability.wasm", manifest: "ability.json", actions: { reads: 0, acts: 0 }, platforms: ["macos"] }
+  const capability = { tag: "ability:cortexkit.calendar_read/v1", title: "Calendar read", summary: "Read sample calendar entries.", guide: "GUIDE.md" }
+  const withAbility = (overrides: Record<string, unknown>) => ({ ability: { ...ability, ...overrides }, capability })
+  const withCapability = (overrides: Record<string, unknown>) => ({ ability, capability: { ...capability, ...overrides } })
+  const sample = (name: string, body: Record<string, unknown>, expect: VerifyResult, options: {
+    packageName?: string; guideBytes?: number; moduleFile?: string; manifestFile?: string
+    previous?: { name: string; manifest_text: string }
+  } = {}) => {
+    const guide = "# Sample calendar ability\n"
+    const pkg = makePackage(name, {
+      schema: "ck-package/v1",
+      name: options.packageName ?? calendar,
+      version: options.previous ? "1.1.0" : "1.0.0",
+      kind: "ability",
+      summary: "Test-vector ability",
+      license: "MIT",
+      source: "https://example.invalid/ability",
+      requires: { capabilities: [], packages: {} },
+      body,
+    }, [
+      // The registry checks the file list and sizes, not the contents of these files.
+      { path: options.moduleFile ?? ability.module, content: "\0asm\x01\0\0\0" },
+      { path: options.manifestFile ?? ability.manifest, content: "{}\n" },
+      { path: capability.guide, content: options.guideBytes === undefined ? guide : guide.padEnd(options.guideBytes) },
+    ])
+    const manifest = JSON.parse(pkg.manifestText) as AbilityManifest
+    const previous = options.previous ? JSON.parse(options.previous.manifest_text) as AbilityManifest : undefined
+    expectSame(name, verifyAbilityPublish(manifest, previous), expect)
+    return {
+      name,
+      manifest_text: pkg.manifestText,
+      ...(options.previous && { previous_publish: options.previous.name }),
+      expect,
+    }
+  }
+  const ok = { ok: true } as const
+  const refuse = (name: string, body: Record<string, unknown>, field: string, options?: Parameters<typeof sample>[3]) => sample(name, body, manifestInvalid(field), options)
+
+  const allPlatforms = { ...ability, actions: { reads: 2, acts: 1 }, platforms: ["macos", "linux", "windows"] }
+  const demoCapability = { ...capability, tag: "ability:cortexkit.calendar_demo/v2" }
+  const demoPublish = sample("ability_all_platforms", { ability: allPlatforms, capability: demoCapability }, ok, { packageName: demo })
+
+  return {
+    schema: "ck-catalog-v1/ability-package",
+    cases: [
+      sample("ability_minimal", { ability, capability }, ok),
+      { ...demoPublish, browse_entry_ability: { ...allPlatforms.actions, platforms: allPlatforms.platforms } },
+      sample("ability_third_party", withCapability({ tag: "ability:example_lab.calendar_read/v1" }), ok, { packageName: thirdParty }),
+      sample("ability_wrong_prefix", { ability, capability }, { ok: false, code: "name_kind_mismatch", field: "name" }, { packageName: "@cortexkit/skill-calendar-read" }),
+      refuse("ability_missing_ability", { capability }, "body.ability"),
+      refuse("ability_missing_capability", { ability }, "body.capability"),
+      sample("ability_capability_wrong_name", withCapability({ tag: "ability:cortexkit.other/v1" }), { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" }),
+      sample("ability_capability_version_lowered", {
+        ability: allPlatforms,
+        capability: { ...demoCapability, tag: "ability:cortexkit.calendar_demo/v1" },
+      }, { ok: false, code: "capability_version_lowered", field: "body.capability.tag" }, { packageName: demo, previous: demoPublish }),
+      refuse("ability_module_wrong_extension", withAbility({ module: "ability.bin" }), "body.ability.module", { moduleFile: "ability.bin" }),
+      refuse("ability_manifest_wrong_basename", withAbility({ manifest: "other.json" }), "body.ability.manifest", { manifestFile: "other.json" }),
+      refuse("ability_module_not_in_files", withAbility({ module: "missing.wasm" }), "body.ability.module"),
+      refuse("ability_manifest_not_in_files", withAbility({ manifest: "missing/ability.json" }), "body.ability.manifest"),
+      refuse("ability_guide_not_in_files", withCapability({ guide: "OTHER.md" }), "body.capability.guide"),
+      refuse("ability_guide_over_16_kib", { ability, capability }, "body.capability.guide", { guideBytes: 16_385 }),
+      refuse("ability_platforms_empty", withAbility({ platforms: [] }), "body.ability.platforms"),
+      refuse("ability_platforms_duplicate", withAbility({ platforms: ["macos", "macos"] }), "body.ability.platforms"),
+      refuse("ability_platforms_unknown", withAbility({ platforms: ["macos", "test-os"] }), "body.ability.platforms"),
+      refuse("ability_actions_negative_reads", withAbility({ actions: { reads: -1, acts: 0 } }), "body.ability.actions.reads"),
+      refuse("ability_actions_fractional_reads", withAbility({ actions: { reads: 0.5, acts: 0 } }), "body.ability.actions.reads"),
+      refuse("ability_actions_negative_acts", withAbility({ actions: { reads: 0, acts: -1 } }), "body.ability.actions.acts"),
+      refuse("ability_actions_fractional_acts", withAbility({ actions: { reads: 0, acts: 0.5 } }), "body.ability.actions.acts"),
+    ],
+  }
+}
+
+function flowCardFixture() {
+  const subject = { name: "@cortexkit/flow-board-tidy", version: "1.0.0" }
+  const agentId = "test-agent"
+  const card_facts = {
+    basal_id: "cortexkit--flow-board-tidy",
+    // Basal's flow manifest version, the integer its approval binds to; not the catalog semver.
+    version: 3,
+    code_hash: sha256Hex("test-vector flow code"),
+    audience: { kind: "agent", id: agentId },
+    agent_id: agentId,
+  }
+  const reply = { ok: true, card_section: "Test-vector review for Board tidy.", card_facts }
+  const facts = { prefrontal: card_facts }
+  const answered_at_ms = 1_798_000_000_000
+  return { reply, subject, facts, answered_at_ms }
+}
+
+function cardProofVectors() {
+  const { reply, subject, facts, answered_at_ms } = flowCardFixture()
+  const padded = { ...reply.card_facts, padding: "" }
+  const unpaddedBytes = Buffer.byteLength(JSON.stringify(padded))
+  const paddedFacts = (bytes: number) => ({ ...padded, padding: "x".repeat(bytes - unpaddedBytes) })
+  return {
+    schema: "ck-catalog-v1/card-proof",
+    cases: [
+      { name: "card_facts_pass_through", method: "catalog_consumer.check", reply, expect: { ok: true } },
+      {
+        name: "card_facts_at_16_kib",
+        method: "catalog_consumer.check",
+        reply: { ...reply, card_facts: paddedFacts(16_384) },
+        expect: { ok: true },
+      },
+      {
+        name: "card_facts_over_16_kib",
+        method: "catalog_consumer.check",
+        reply: { ...reply, card_facts: paddedFacts(16_385) },
+        expect: { ok: false, code: "card_facts_too_large", field: "card_facts" },
+      },
+      ...[
+        { state: "approved", subject, answered_at_ms, facts },
+        { state: "declined", subject, answered_at_ms, facts },
+        { state: "pending", subject, facts },
+        { state: "expired", subject, facts },
+        { state: "unknown" },
+      ].map((reply) => ({ name: `card_status_${reply.state}`, method: "catalog.card_status", reply })),
+    ],
+  }
+}
+
+function cardPicksVectors() {
+  const { reply, subject, facts, answered_at_ms } = flowCardFixture()
+  const calendar = {
+    kind: "ability",
+    key: "calendar",
+    label: "Calendars this pack may read",
+    provider_module: "cerebellum",
+    min: 1,
+    max: 3,
+    options: [
+      // Cerebellum's ability-v1-vectors-2 sample contains only the first choice.
+      // The remaining choices are synthetic.
+      { id: "also-bound", label: "Work calendar" },
+      { id: "cal-personal", label: "Personal (iCloud)" },
+      { id: "cal-shared", label: "Shared calendar" },
+    ],
+  }
+  const room = {
+    kind: "destination",
+    key: "digest",
+    label: "Room for the daily digest",
+    min: 1,
+    max: 1,
+    options: [{ id: "room-planning", label: "Planning" }, { id: "room-updates", label: "Updates" }],
+  }
+  const card_picks = { sections: [calendar, room] }
+  const check = { ...reply, card_picks }
+  const serve = (picks: typeof card_picks) => ({ card_picks: picks, picks_digest: sha256Hex(jcs(picks)) })
+  const served = serve(card_picks)
+  const selections = { calendar: [calendar.options[1].id, calendar.options[0].id], digest: [room.options[1].id] }
+  const approve = { choice: "approve", selections, picks_digest: served.picks_digest }
+  const optionalRoom = serve({ sections: [calendar, { ...room, min: 0 }] })
+  const remainingCalendars = calendar.options.filter(({ id }) => id !== selections.calendar[0])
+  const reRaised = serve({ sections: [
+    { ...calendar, options: remainingCalendars, max: remainingCalendars.length }, room,
+  ] })
+  const invalidPick = (section: string) => ({ code: "pick_invalid", detail: { section } })
+  const tooLarge = { code: "card_picks_too_large", detail: { field: "card_picks" } }
+  return {
+    schema: "ck-catalog-v1/card-picks",
+    cases: [
+      { name: "check_answer_with_picks", method: "catalog_consumer.check", reply: check, expect: { ok: true } },
+      { name: "served_card", reply: served },
+      { name: "approve_answer", request: approve, expect: { ok: true } },
+      {
+        name: "approve_answer_empty_optional_section",
+        request: { ...approve, selections: { ...selections, digest: [] }, picks_digest: optionalRoom.picks_digest },
+        expect: { ok: true },
+        served_card: optionalRoom,
+      },
+      { name: "decline_answer", request: { choice: "decline" }, expect: { ok: true } },
+      { name: "card_changed", request: approve, expect: { code: "card_changed", detail: {} }, served_card: reRaised },
+      {
+        name: "pick_invalid_unknown_id",
+        request: { ...approve, selections: { ...selections, calendar: ["cal-unknown"] } },
+        expect: invalidPick("calendar"),
+      },
+      {
+        name: "pick_invalid_duplicate_id",
+        request: { ...approve, selections: { ...selections, calendar: [calendar.options[0].id, calendar.options[0].id] } },
+        expect: invalidPick("calendar"),
+      },
+      {
+        name: "pick_invalid_too_many_picks",
+        request: { ...approve, selections: { ...selections, digest: room.options.map(({ id }) => id) } },
+        expect: invalidPick("digest"),
+      },
+      {
+        name: "pick_invalid_missing_required_section",
+        request: { ...approve, selections: { calendar: selections.calendar } },
+        expect: invalidPick("digest"),
+      },
+      {
+        name: "card_picks_too_many_sections",
+        method: "catalog_consumer.check",
+        reply: { ...check, card_picks: { sections: [
+          ...card_picks.sections,
+          ...Array.from({ length: 15 }, (_, i) => ({
+            ...room, key: `digest-${i + 1}`, options: [{ id: `room-${i + 1}`, label: `Room ${i + 1}` }],
+          })),
+        ] } },
+        expect: tooLarge,
+      },
+      {
+        name: "card_picks_too_many_options",
+        method: "catalog_consumer.check",
+        reply: { ...check, card_picks: { sections: [
+          { ...calendar, options: [
+            ...calendar.options,
+            ...Array.from({ length: 496 }, (_, i) => ({ id: `cal-extra-${i + 1}`, label: `Calendar ${i + 1}` })),
+          ] }, room,
+        ] } },
+        expect: tooLarge,
+      },
+      {
+        name: "card_status_approved",
+        method: "catalog.card_status",
+        reply: { state: "approved", subject, answered_at_ms, facts, picks_digest: served.picks_digest, selections: { prefrontal: selections } },
+      },
     ],
   }
 }
@@ -1123,7 +1914,9 @@ export function verifyRecord(recordText: string, signatureHex: string, pkg: Vect
   if (r.schema !== "ck-record/v1") return { ok: false, code: "record_invalid", field: "schema" }
   const mapped = typeof r.name === "string" ? mapName(r.name) : null
   if (!mapped?.ok || mapped.canonical !== r.name) return { ok: false, code: "record_invalid", field: "name" }
-  if (typeof r.version !== "string" || !parseVersion(r.version)) return { ok: false, code: "record_invalid", field: "version" }
+  if (typeof r.version !== "string" || Buffer.byteLength(r.version, "utf8") > PACKAGE_VERSION_MAX || !parseVersion(r.version)) {
+    return { ok: false, code: "record_invalid", field: "version" }
+  }
   for (const key of ["manifest_sha256", "archive_sha256", "public_key"]) if (!isLowerHex(r[key], 64)) return { ok: false, code: "record_invalid", field: key }
   if (!Number.isSafeInteger(r.archive_bytes) || (r.archive_bytes as number) <= 0) return { ok: false, code: "record_invalid", field: "archive_bytes" }
   if (Object.hasOwn(r, "flow_version") && (!Number.isSafeInteger(r.flow_version) || (r.flow_version as number) <= 0)) {
@@ -1223,7 +2016,31 @@ function jcsVectors() {
 
 function recordVectors() {
   const trusted = [TEST_KEY_1.fingerprint]
-  const packages = { skill: SKILL_PACKAGE, flow: FLOW_PACKAGE, flow_module: FLOW_MODULE_PACKAGE }
+  // "1.0.0-" is 6 bytes, so 58 a's fill the 64-byte version limit exactly.
+  const versionAtLimit = `1.0.0-${"a".repeat(58)}`
+  const versionOverLimit = `1.0.0-${"a".repeat(59)}`
+  if (versionAtLimit.length !== 64 || versionOverLimit.length !== 65) throw new Error("record: version limit fixtures")
+  // The accepted 64-byte version needs a package that carries it: a record
+  // whose version differs from its package's manifest is a version mismatch.
+  const longVersionSkill = makePackage(
+    "skill_long_version",
+    {
+      schema: "ck-package/v1",
+      name: "@example/hello-skill",
+      version: versionAtLimit,
+      kind: "skill",
+      summary: "Test-vector skill that says hello",
+      license: "MIT",
+      source: "https://example.invalid/hello-skill",
+      requires: { capabilities: ["cap/example.read@1"], packages: {} },
+      body: { entry: "SKILL.md", audience: "user", scripts: [{ path: "scripts/hello.sh", runs_with: "bash" }] },
+    },
+    [
+      { path: "SKILL.md", content: SKILL_MD },
+      { path: "scripts/hello.sh", content: HELLO_SH },
+    ],
+  )
+  const packages = { skill: SKILL_PACKAGE, flow: FLOW_PACKAGE, flow_module: FLOW_MODULE_PACKAGE, skill_long_version: longVersionSkill }
 
   const valid = (["skill", "flow", "flow_module"] as const).map((label) => {
     const record = recordFor(packages[label], TEST_KEY_1)
@@ -1360,6 +2177,20 @@ function recordVectors() {
     { name: "flow_version_missing", note: "a flow record must carry flow.json's integer version", package: "flow", ...served(signed(without(flowRecord, "flow_version"))), expect: { ok: false, code: "record_mismatch", field: "flow_version" } },
     { name: "flow_version_mismatch", note: "flow.json says 3, the record says 2", package: "flow", ...served(signed({ ...flowRecord, flow_version: 2 })), expect: { ok: false, code: "record_mismatch", field: "flow_version" } },
     { name: "module_flow_valid", note: "a module flow uses the same signed record and archive verification as a script flow", package: "flow_module", ...served(signed(moduleFlowRecord)), expect: { ok: true } },
+    {
+      name: "version_at_64_bytes",
+      note: "a 64-byte version verifies against the package that carries it",
+      package: "skill_long_version",
+      ...served(signed(recordFor(longVersionSkill, TEST_KEY_1))),
+      expect: { ok: true },
+    },
+    {
+      name: "version_over_64_bytes",
+      note: "a 65-byte version is refused at version before the signature is checked",
+      package: "skill",
+      ...served(signed({ ...skillRecord, version: versionOverLimit })),
+      expect: { ok: false, code: "record_invalid", field: "version" },
+    },
   ]
   for (const c of cases) {
     const got = verifyRecord(c.served_text, c.signature, packages[c.package], trusted)
@@ -1388,7 +2219,7 @@ function recordVectors() {
     },
     keys: { trusted: keyOut(TEST_KEY_1), untrusted: keyOut(TEST_KEY_2) },
     jcs: jcsVectors(),
-    packages: { skill: packageOut(SKILL_PACKAGE), flow: packageOut(FLOW_PACKAGE), flow_module: packageOut(FLOW_MODULE_PACKAGE) },
+    packages: { skill: packageOut(SKILL_PACKAGE), flow: packageOut(FLOW_PACKAGE), flow_module: packageOut(FLOW_MODULE_PACKAGE), skill_long_version: packageOut(longVersionSkill) },
     valid,
     cases,
     flow_body_cases: flowBodyVectors(),
@@ -2464,7 +3295,7 @@ function starterBundleVectors() {
         prompt: "PERSONA.md",
         implements: [],
         delegates_to: {},
-        capabilities: { required: [], optional: [] },
+        capabilities: [],
         skills: [],
         flows: [],
       },
@@ -2774,25 +3605,9 @@ function starterBundleVectors() {
     ...persona.manifest,
     body: { ...(persona.manifest.body as Record<string, unknown>), memory_scope: "project" },
   }
-  const personaBodyFields = new Set([
-    "prompt",
-    "extends",
-    "implements",
-    "delegates_to",
-    "capabilities",
-    "routing",
-    "activation",
-    "skills",
-    "flows",
-    "memory_profile",
-  ])
-  const validateClosedPersonaBody = (body: unknown) => {
-    if (typeof body !== "object" || body === null || Array.isArray(body)) return refused("manifest_invalid")
-    return Object.keys(body).some((field) => !personaBodyFields.has(field)) ? refused("manifest_invalid") : { ok: true as const }
-  }
-  expectSame("valid starter persona body", validateClosedPersonaBody(persona.manifest.body), { ok: true })
-  const invalidPersonaManifestResult = validateClosedPersonaBody(invalidPersonaManifest.body)
-  expectSame("persona body carrying removed memory_scope", invalidPersonaManifestResult, refused("manifest_invalid"))
+  const personaFileList = persona.manifest.files as { path: string }[]
+  expectSame("valid starter persona body", amendedManifestField("persona", persona.manifest.body as Record<string, unknown>, {}, personaFileList) ?? null, null)
+  expectSame("persona body carrying removed memory_scope", amendedManifestField("persona", invalidPersonaManifest.body, {}, personaFileList), "body.memory_scope")
   const invalidPersonaManifestText = `${JSON.stringify(invalidPersonaManifest, null, 2)}\n`
 
   return {
@@ -2871,7 +3686,7 @@ function starterBundleVectors() {
         name: "persona_body_memory_scope",
         note: "Persona bodies are closed, so memory authorization is not declared by the package.",
         manifest_text: invalidPersonaManifestText,
-        expect: invalidPersonaManifestResult,
+        expect: refused("manifest_invalid"),
       },
     ],
   }
@@ -3039,9 +3854,9 @@ function capabilityManifestToToken(capability: string): string | null {
   return `cap/${area}${verb ? `.${verb}` : ""}@${version}`
 }
 
-type Kind = "persona" | "skill" | "flow" | "memory-profile"
+type Kind = "persona" | "role" | "skill" | "flow" | "memory-profile"
 type RefField = "extends" | "skills" | "flows" | "memory_profile" | "delegates_to"
-const REF_KIND: Record<RefField, Kind> = { extends: "persona", skills: "skill", flows: "flow", memory_profile: "memory-profile", delegates_to: "persona" }
+const REF_KIND: Record<RefField, Kind> = { extends: "persona", skills: "skill", flows: "flow", memory_profile: "memory-profile", delegates_to: "role" }
 type BodyRef = { field: RefField; package: string }
 type PersonaRefFields = Partial<Record<RefField, unknown>>
 type PackageRanges = Record<string, string>
@@ -3054,14 +3869,8 @@ function validatePersonaRefs(body: PersonaRefFields, packages: PackageRanges) {
   let ref: BodyRef | undefined
   if (Object.hasOwn(body, "extends")) {
     const target = body.extends
-    if (hasBuiltinPrefix(target)) {
-      if (target !== "builtin:alfonso" || Object.hasOwn(packages, target)) return invalid("body.extends")
-    } else {
-      if (typeof target !== "string") return invalid("body.extends")
-      const mapped = mapName(target)
-      if (!mapped.ok || mapped.canonical !== target) return invalid("body.extends")
-      ref = { field: "extends", package: target }
-    }
+    if (!isCanonicalName(target)) return invalid("body.extends")
+    ref = { field: "extends", package: target }
   }
   for (const field of ["memory_profile", "skills", "flows", "delegates_to"] as const) {
     const value = body[field]
@@ -3079,7 +3888,7 @@ export interface RegistryVersion {
   role?: MemoryProfileRole
   status: State
   requires: { capabilities: string[]; packages: PackageRanges }
-  body?: { extends: string }
+  body?: Record<string, unknown> & { extends?: string }
   refs?: BodyRef[]
 }
 
@@ -3437,7 +4246,7 @@ function resolverVectors() {
     },
     {
       name: "persona_closure",
-      note: "every body reference is in requires.packages and resolves to the kind its field expects",
+      note: "every body reference is in requires.packages and resolves to the expected kind; the delegate keeps its legacy name because prefixes are checked only on first publish",
       local_capabilities: caps,
       registry: {
         [head]: [
@@ -3455,7 +4264,7 @@ function resolverVectors() {
         "@x/base": [rv("1.0.0"), rv("1.4.1")],
         "@x/skill-a": [rv("2.0.0", { kind: "skill" }), rv("2.1.0", { kind: "skill" }), rv("3.0.0", { kind: "skill" })],
         "@x/flow-a": [rv("4.2.0", { kind: "flow" })],
-        "@x/mason": [rv("1.0.0")],
+        "@x/mason": [rv("1.0.0", { kind: "role" })],
         "@x/memory": [rv("1.0.0", { kind: "memory-profile" })],
       },
       root: { package: head, range: "^1" },
@@ -3463,9 +4272,9 @@ function resolverVectors() {
     },
     {
       name: "persona_extends_builtin",
-      note: "built-in inheritance adds no resolver reference or package dependency",
+      note: "a v2 root persona has no extends, so it adds no resolver reference or package dependency",
       local_capabilities: caps,
-      registry: { [head]: [{ ...rv("1.0.0"), body: { extends: "builtin:alfonso" } }] },
+      registry: { [head]: [{ ...rv("1.0.0"), body: rootPersonaBody("PROMPT.md") }] },
       root: { package: head, range: "^1" },
       expect: { ok: true, picks: { [head]: "1.0.0" } },
     },
@@ -3824,7 +4633,7 @@ function resolverVectors() {
 
 // ───────────────────────────── files ─────────────────────────────
 
-export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "defaults/existing-project-keeps-record.json"] as const
+export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
 export const IMPORTED_SHA256 = {
   "defaults/defaults.json": "21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96",
   "refusals/refusals.json": "7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a",
@@ -3835,6 +4644,99 @@ const SUMS_END = "<!-- sha256:end -->"
 
 function asJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`
+}
+
+function defaultsDisplayTextVectors() {
+  const REGISTRY = "https://catalog.example.invalid"
+  const KEY_ID = "test-registry-1"
+  const KEY = TEST_REGISTRY_KEY_1
+  const genesis = {
+    schema: DOMAIN_REGISTRY_KEY,
+    registry: REGISTRY,
+    key_id: KEY_ID,
+    public_key: KEY.publicKeyHex,
+    valid_from: "2030-01-01T00:00:00Z",
+  }
+  const key_chain = {
+    schema: "ck-registry-keys/v1",
+    registry: REGISTRY,
+    keys: [{ statement: genesis, signature: signCanonical(genesis, KEY, DOMAIN_REGISTRY_KEY).signature }],
+  }
+
+  const research = "@cortexkit/domain-research"
+  const software = "@cortexkit/domain-software"
+  const orphan = "@cortexkit/domain-other"
+  const base = {
+    schema: DOMAIN_DEFAULTS,
+    registry: REGISTRY,
+    registry_key_id: KEY_ID,
+    seq: 1,
+    issued_at: "2030-10-10T09:00:00Z",
+    defaults: { [software]: "@cortexkit/memory-swe", [research]: "@cortexkit/memory-research" },
+  }
+  // One kind carries both display fields; the other carries neither.
+  const accepted = {
+    ...base,
+    titles: { [software]: "Software engineering" },
+    summaries: { [software]: "Project memory for software work." },
+  }
+  const signDefaults = (statement: Record<string, unknown>) => signCanonical(statement, KEY, DOMAIN_DEFAULTS).signature
+  const { canonical, signature } = signCanonical(accepted, KEY, DOMAIN_DEFAULTS)
+  const body = JSON.stringify({ schema: DOMAIN_DEFAULTS, statement: accepted, signature })
+  const refusal = (name: string, statement: Record<string, unknown>) => ({ name, statement, signature: signDefaults(statement), expect: "refuse" })
+  const client_refusals = [
+    refusal("title_too_long", { ...base, titles: { [software]: "a".repeat(41) } }),
+    refusal("summary_too_long", { ...base, summaries: { [software]: "a".repeat(161) } }),
+    refusal("title_with_newline", { ...base, titles: { [software]: "Software\nengineering" } }),
+    refusal("summary_with_trailing_space", { ...base, summaries: { [software]: "Project memory for software work. " } }),
+    refusal("title_not_string", { ...base, titles: { [software]: 42 } }),
+    refusal("title_orphan_domain", { ...base, titles: { [orphan]: "Other work" } }),
+    refusal("empty_titles", { ...base, titles: {} }),
+    refusal("title_with_c1_control", { ...base, titles: { [software]: "Software\u0085engineering" } }),
+    refusal("summary_with_line_separator", { ...base, summaries: { [software]: "Project memory\u2028for software work." } }),
+    refusal("title_with_bidi_override", { ...base, titles: { [software]: "Software \u202eenigne" } }),
+  ]
+  // The bad cases must stay bad: each refusal carries a valid signature over
+  // its own bytes, so the client refuses the content, never the signature.
+  const bad = client_refusals.map((entry) => entry.statement as Record<string, Record<string, unknown>>)
+  if (Buffer.byteLength(bad[0].titles[software] as string, "utf8") !== 41) throw new Error("display-text title_too_long fixture")
+  if (Buffer.byteLength(bad[1].summaries[software] as string, "utf8") !== 161) throw new Error("display-text summary_too_long fixture")
+  if (!(bad[2].titles[software] as string).includes("\n")) throw new Error("display-text title_with_newline fixture")
+  if ((bad[3].summaries[software] as string).trimEnd() === bad[3].summaries[software]) throw new Error("display-text summary_with_trailing_space fixture")
+  if (typeof bad[4].titles[software] === "string") throw new Error("display-text title_not_string fixture")
+  if (Object.hasOwn(base.defaults, orphan)) throw new Error("display-text title_orphan_domain fixture")
+  if (Object.keys(bad[6].titles as object).length !== 0) throw new Error("display-text empty_titles fixture")
+  if (!(bad[7].titles[software] as string).includes("\u0085")) throw new Error("display-text title_with_c1_control fixture")
+  if (!(bad[8].summaries[software] as string).includes("\u2028")) throw new Error("display-text summary_with_line_separator fixture")
+  if (!(bad[9].titles[software] as string).includes("\u202e")) throw new Error("display-text title_with_bidi_override fixture")
+  for (const entry of client_refusals) {
+    if (!verifyHex(KEY.publicKeyHex, signingInput(DOMAIN_DEFAULTS, jcs(entry.statement)), entry.signature)) {
+      throw new Error(`display-text refusal ${entry.name}: signature did not verify`)
+    }
+  }
+  return {
+    schema: DOMAIN_DEFAULTS,
+    key_chain,
+    cases: {
+      with_titles: {
+        canonical,
+        signing_input_hex: signingInput(DOMAIN_DEFAULTS, canonical).toString("hex"),
+        signature,
+        registry_key_id: KEY_ID,
+        public_key_hex: KEY.publicKeyHex,
+        http: {
+          status: 200,
+          headers: {
+            "cache-control": "public, max-age=0, s-maxage=60",
+            "content-type": "application/json",
+            etag: `"${sha256Hex(body)}"`,
+          },
+          body,
+        },
+      },
+    },
+    client_refusals,
+  }
 }
 
 function existingProjectDefaultsVector() {
@@ -3860,13 +4762,19 @@ export function generateFiles(readmeText: string): Record<string, string> {
     "names.json": asJson(namesVectors()),
     "persona-v2.json": asJson(personaV2Vectors()),
     "role.json": asJson(roleVectors()),
+    "plugin.json": asJson(pluginVectors()),
+    "ability-package.json": asJson(abilityPackageVectors()),
+    "card-proof.json": asJson(cardProofVectors()),
+    "card-picks.json": asJson(cardPicksVectors()),
     "record.json": asJson(recordVectors()),
     "archive.json": asJson(archiveVectors()),
     "status.json": asJson(statusVectors()),
     "statements.json": asJson(statementsVectors()),
     "resolver.json": asJson(resolverVectors()),
     "starter-bundle.json": asJson(starterBundleVectors()),
+    "unknown-member.json": asJson(unknownMemberVectors()),
     "defaults/existing-project-keeps-record.json": asJson(existingProjectDefaultsVector()),
+    "defaults/display-text.json": asJson(defaultsDisplayTextVectors()),
   }
   const begin = readmeText.indexOf(SUMS_BEGIN)
   const end = readmeText.indexOf(SUMS_END)
