@@ -73,10 +73,14 @@ async fn hub_project_pack_set_and_clear_across_two_computers() {
     a.handler
         .fetch_project_pack_root_for_test(PACK, "1.0.0")
         .await;
+    let root = repo(
+        "pack-project",
+        "https://github.com/example/pack-project.git",
+    );
     call(
         &a,
         "register",
-        json!({"projectId":"P","name":"Project","roots":[]}),
+        json!({"projectId":"P","name":"Project","roots":[root]}),
         ROUTE,
     )
     .await;
@@ -146,6 +150,7 @@ async fn hub_project_pack_set_and_clear_across_two_computers() {
         member.store().rebuild().unwrap();
         assert_eq!(member.store().project_pack("P").unwrap()["state"], "unset");
     }
+    fs::remove_dir_all(root).unwrap();
 }
 
 async fn apply_through(source: &Machine, follower: &Machine) {
@@ -164,7 +169,7 @@ async fn call(machine: &Machine, method: &str, params: Value, route: RouteKey) -
     )
 }
 
-fn repo(label: &str, remote: &str) -> String {
+pub(super) fn repo(label: &str, remote: &str) -> String {
     let (path, _) = crate::tests::scratch_descriptor(label);
     assert!(Command::new("git")
         .args(["init", "--quiet"])
@@ -250,6 +255,10 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     let remote = "https://github.com/example/cascade.git";
     let source = repo("source-checkout", remote);
     let target = repo("follower-checkout", remote);
+    let successor = repo(
+        "successor-checkout",
+        "https://github.com/example/successor.git",
+    );
     call(
         &a,
         "register",
@@ -260,7 +269,7 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     call(
         &a,
         "register",
-        json!({"projectId":"S","name":"Successor","roots":[]}),
+        json!({"projectId":"S","name":"Successor","roots":[successor]}),
         ROUTE,
     )
     .await;
@@ -301,6 +310,7 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     assert!(b.store().verify().unwrap().ok);
     fs::remove_dir_all(source).unwrap();
     fs::remove_dir_all(target).unwrap();
+    fs::remove_dir_all(successor).unwrap();
 }
 
 #[tokio::test]

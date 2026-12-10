@@ -2828,7 +2828,7 @@ mod agent_lifecycle_tests {
     fn register_carries_live_agents_when_it_places_an_unplaced_project() {
         for role in ["head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", None);
+            seed_project_without_local_checkout(&f.store, "P", "P", None);
             let id = import_bound(&f, role, "P", "W1");
             let claims = f.store.agent_claims(&id).unwrap();
             let mut req = RegisterRequest {
@@ -2861,7 +2861,7 @@ mod agent_lifecycle_tests {
     fn upgrade_implicit_carries_live_agents_when_it_places_an_unplaced_project() {
         for role in ["head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", None);
+            seed_project_without_local_checkout(&f.store, "P", "P", None);
             let id = import_bound(&f, role, "P", "W1");
             let claims = f.store.agent_claims(&id).unwrap();
             let mut req = UpgradeImplicitRequest {
@@ -3122,6 +3122,27 @@ pub(crate) mod tests {
             fs::create_dir_all(&path).unwrap();
             RegistryStore::canonical_mutation_root(path.to_str().unwrap()).unwrap()
         }
+    }
+
+    /// Seed a historical registration without a local checkout, rather than a
+    /// permanent rootless project. Also works on schemas before migration 53.
+    pub(crate) fn seed_project_without_local_checkout(
+        store: &RegistryStore,
+        id: &str,
+        name: &str,
+        workspace: Option<&str>,
+    ) {
+        let payload = json!({"projectId":id,"name":name,"workspaceId":workspace,"roots":[]});
+        store.apply_entry("register", &payload.to_string(), "fixture", None, |tx| {
+            let now: i64 = tx.query_row("SELECT created_at FROM registry_journal WHERE seq=?1", [tx.last_insert_rowid()], |row| row.get(0))?;
+            tx.execute("INSERT INTO project (project_id,name,created_at,updated_at) VALUES(?1,?2,?3,?3)", params![id,name,now])?;
+            if let Some(workspace) = workspace {
+                tx.execute("INSERT OR IGNORE INTO workspace (workspace_id,name,created_at,updated_at) VALUES(?1,?1,?2,?2)", params![workspace,now])?;
+                tx.execute("INSERT INTO project_workspace (project_id,workspace_id) VALUES(?1,?2)", [id,workspace])?;
+                tx.execute("INSERT INTO workspace_member (workspace_id,ref_kind,device_fingerprint,project_id) VALUES(?1,'local','',?2)", [workspace,id])?;
+            }
+            Ok(())
+        }).unwrap();
     }
     pub(crate) fn result(blob: &[u8]) -> Value {
         serde_json::from_slice::<Value>(blob).unwrap()["result"].clone()

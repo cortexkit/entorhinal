@@ -1711,6 +1711,7 @@ fn node_with_install_readiness(record: &str) -> Value {
         "agent.set_supervisor",
         "catalog.install_set",
         "catalog.install_target_set",
+        "project.rootless",
         "project.unplace"
     ]);
     body["install_pin_digest"] = Value::Null;

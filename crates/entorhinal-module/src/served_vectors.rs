@@ -121,9 +121,14 @@ impl Fixture {
 
     async fn with_confirmer(label: &str, confirmer: std::sync::Arc<Approve>) -> Self {
         let fixture = Self::empty(label, confirmer);
-        // A rootless project is valid. Its fleet placement has no canonicalRoot,
-        // so scratch paths and Windows drive letters never enter the records.
-        fixture.handler.seed_project(json!({"projectId":"served-project","name":"Served project","roots":[],"workspaceId":"served-workspace"}), "direct").unwrap();
+        // The shared fixture has no local checkout until a test registers one.
+        // Without a local path, its fleet placement is portable across machines.
+        seed_project_without_local_checkout(
+            &fixture.handler,
+            "served-project",
+            "Served project",
+            Some("served-workspace"),
+        );
         fixture.settle_startup_jobs().await;
         fixture
     }
@@ -2296,7 +2301,7 @@ async fn project_resolve_v1_records_roundtrip_through_project_identity() {
     }
 }
 
-fn seed_project_without_local_checkout(
+pub(super) fn seed_project_without_local_checkout(
     handler: &ProjectsHandler,
     project_id: &str,
     name: &str,

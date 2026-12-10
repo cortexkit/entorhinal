@@ -1363,7 +1363,7 @@ mod tests {
         let root = f.dir("checkout");
         let parent = f.dir("parent");
         register(f, "P", vec![root.clone()], Some("W"));
-        register(f, "S", vec![], None);
+        crate::mutations::tests::seed_project_without_local_checkout(&f.store, "S", "S", None);
         append_local(
             f,
             "bind_root",
@@ -1429,8 +1429,14 @@ mod tests {
     #[test]
     fn supersede_replaces_shared_rows_cascades_local_rows_and_replays_cleared_keys() {
         let source = Fixture::new("supersede-cascade-source");
-        register(&source, "P1", vec![], Some("W1"));
-        register(&source, "P2", vec![], Some("W2"));
+        for (project, workspace) in [("P1", "W1"), ("P2", "W2")] {
+            crate::mutations::tests::seed_project_without_local_checkout(
+                &source.store,
+                project,
+                project,
+                Some(workspace),
+            );
+        }
         let mut first = serde_json::to_value(state(&source).snapshot(vec![])).unwrap();
         first["tables"]["project_root_key"]["upsert"] = json!([
             {"project_id":"P1","kind":"label","root_key":"K","created_at":1},
@@ -1521,7 +1527,12 @@ mod tests {
         check_rebuild(&f);
 
         let replacement = Fixture::new("supersede-cascade-replacement");
-        register(&replacement, "P1", vec![], Some("W1"));
+        crate::mutations::tests::seed_project_without_local_checkout(
+            &replacement.store,
+            "P1",
+            "P1",
+            Some("W1"),
+        );
         let mut last = serde_json::to_value(state(&replacement).snapshot(vec![])).unwrap();
         last["tables"]["project_root_key"]["upsert"] = json!([
             {"project_id":"P1","kind":"remote","root_key":"owner/new","created_at":2}

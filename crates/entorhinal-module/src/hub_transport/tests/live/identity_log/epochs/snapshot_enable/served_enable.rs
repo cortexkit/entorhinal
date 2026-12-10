@@ -476,7 +476,8 @@ async fn hub_catch_up_resumes_saved_enable_and_joins_disabled_store_then_applies
         }
     })
     .await;
-    result(a.handler.handle_served_request(&body("register", json!({"projectId":"after-bootstrap","name":"Tail entry","roots":[],"requestKey":"tail-status"})), ROUTE).await);
+    let root = convergence::repo("tail-checkout", "https://github.com/example/tail.git");
+    result(a.handler.handle_served_request(&body("register", json!({"projectId":"after-bootstrap","name":"Tail entry","roots":[root],"requestKey":"tail-status"})), ROUTE).await);
     let position = a.log.log_head(deadline()).await.unwrap();
     within(async {
         loop {
@@ -500,6 +501,7 @@ async fn hub_catch_up_resumes_saved_enable_and_joins_disabled_store_then_applies
             .count(),
         1
     );
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
