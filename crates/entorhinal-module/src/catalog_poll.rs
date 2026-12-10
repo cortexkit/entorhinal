@@ -261,7 +261,12 @@ impl Worker {
             let mut fast = Vec::new();
             for pin in pins {
                 let manifest = entorhinal_catalog::record::parse_manifest(
-                    &blobs.read_verified(&pin.manifest_sha256)?,
+                    &blobs.read_verified(
+                        &pin.source
+                            .catalog()
+                            .expect("flow has catalog digests")
+                            .manifest_sha256,
+                    )?,
                 )
                 .map_err(|e| {
                     crate::catalog_blob::CatalogError::new("invalid_reply", format!("{e:?}"))

@@ -17,9 +17,13 @@ pub(crate) fn pin(name: &str) -> InstallPin {
         version: "1.0.0".into(),
         kind: Kind::Plugin,
         role: None,
-        manifest_sha256: "12".repeat(32),
-        archive_sha256: "34".repeat(32),
-        publisher_fingerprint: "56".repeat(32),
+        source: crate::catalog_pin_source::PinSource::Catalog(
+            crate::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "12".repeat(32),
+                archive_sha256: "34".repeat(32),
+                publisher_fingerprint: "56".repeat(32),
+            },
+        ),
         installed_by: InstalledBy::Person,
         card_id: None,
         set_at_ms: 100,
@@ -263,7 +267,7 @@ fn catalog_install_target_migrates_legacy_entries_and_approvals_and_matches_fres
     let card_id = review.id.clone();
     old.apply_entry(SET_OP, &body.to_string(), "operator", None, |tx| {
         tx.execute("INSERT INTO catalog_install_pin VALUES(?1,?2,'plugin',NULL,?3,?4,?5,'person',NULL,100)",
-            params![pin.name, pin.version, pin.manifest_sha256, pin.archive_sha256, pin.publisher_fingerprint])?;
+            params![pin.name, pin.version, pin.source.catalog().unwrap().manifest_sha256, pin.source.catalog().unwrap().archive_sha256, pin.source.catalog().unwrap().publisher_fingerprint])?;
         tx.execute("INSERT INTO catalog_install_lock VALUES(?1,?2)", params![pin.name, json!(pin.exact_pin()).to_string()])?;
         tx.execute("INSERT INTO catalog_install_approval(pin_digest,card_id) VALUES(?1,?2),('superseded',NULL)", params![historical_digest, card_id])?;
         approve_saved_review(tx, &review_req, review, 101).map_err(|error| invalid(&error.to_string()))?;
@@ -379,7 +383,10 @@ fn catalog_install_target_approvals_record_only_the_packages_checked_on_this_com
         .catalog_install_has_local_approval(&waiting.exact_pin())
         .unwrap());
     let mut different_archive = approved.exact_pin();
-    different_archive.archive_sha256 = "78".repeat(32);
+    let PinSource::Catalog(d) = &mut different_archive.source else {
+        unreachable!()
+    };
+    d.archive_sha256 = "78".repeat(32);
     assert!(!f
         .store
         .catalog_install_has_local_approval(&different_archive)

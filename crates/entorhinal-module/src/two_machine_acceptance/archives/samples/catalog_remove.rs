@@ -54,9 +54,13 @@ fn selection_body() -> Value {
         version: "1.0.0".into(),
         kind: Kind::Persona,
         role: None,
-        manifest_sha256: "01".repeat(32),
-        archive_sha256: "02".repeat(32),
-        publisher_fingerprint: "03".repeat(32),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "01".repeat(32),
+                archive_sha256: "02".repeat(32),
+                publisher_fingerprint: "03".repeat(32),
+            },
+        ),
         installed_by: InstalledBy::Person,
         card_id: None,
         set_at_ms: 100,
@@ -175,7 +179,7 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         let a_transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
         advertise(&world,A,a_transport.kv_entry(&hub_moves::node_key(A),deadline).await.unwrap().unwrap()).await;
         let pin = InstallPin {name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
-            manifest_sha256:"01".repeat(32),archive_sha256:"02".repeat(32),publisher_fingerprint:"03".repeat(32),
+            source:entorhinal_core::catalog_pin_source::PinSource::Catalog(entorhinal_core::catalog_pin_source::CatalogDigests {manifest_sha256:"01".repeat(32),archive_sha256:"02".repeat(32),publisher_fingerprint:"03".repeat(32)}),
             installed_by:InstalledBy::Person,card_id:None,set_at_ms:700};
         let selection = InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into()};
         a.append_catalog_fixture("pack",json!({"op":"catalog.install_target_set","selection":selection})).await;
@@ -239,8 +243,8 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
         let transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
         advertise(&world, A, transport.kv_entry(&hub_moves::node_key(A), deadline).await.unwrap().unwrap()).await;
         let pin = InstallPin { name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
-            manifest_sha256:"a".repeat(64),archive_sha256:"b".repeat(64),publisher_fingerprint:"c".repeat(64),installed_by:InstalledBy::Person,card_id:None,set_at_ms:700 };
-        let pack = json!({"name":PACK,"version":"1.2.0","manifest_sha256":pin.manifest_sha256,"archive_sha256":pin.archive_sha256,"publisher_fingerprint":pin.publisher_fingerprint});
+            source:entorhinal_core::catalog_pin_source::PinSource::Catalog(entorhinal_core::catalog_pin_source::CatalogDigests {manifest_sha256:"a".repeat(64),archive_sha256:"b".repeat(64),publisher_fingerprint:"c".repeat(64)}),installed_by:InstalledBy::Person,card_id:None,set_at_ms:700 };
+        let pack = json!({"name":PACK,"version":"1.2.0","manifest_sha256":pin.source.catalog().unwrap().manifest_sha256,"archive_sha256":pin.source.catalog().unwrap().archive_sha256,"publisher_fingerprint":pin.source.catalog().unwrap().publisher_fingerprint});
         let root = a.machine.repo("xurl", &[]);
         assert!(matches!(a.call(DIRECT,"register",json!({"projectId":"xurl","name":"xurl","roots":[root]})).await, HandlerOutcome::Response(_)));
         a.append_catalog_fixture("legacy-assignment", json!({"op":"project_pack.set","project_id":"xurl","pack":pack,"set_at_ms":700,"set_by":"direct"})).await;

@@ -28,12 +28,17 @@ impl ProjectsHandler {
         let caller = stamp.attributes.agent_id.as_ref().expect("admitted agent");
         let name = arguments["package"].as_str().expect("validated package");
         let version = arguments.get("version").and_then(Value::as_str);
-        if !entorhinal_catalog::names::map_name(name).is_ok_and(|mapped| mapped.canonical == name)
-            || version.is_some_and(|version| {
-                version
-                    .parse::<entorhinal_catalog::semver::Version>()
-                    .is_err()
-            })
+        let commit = arguments.get("commit").and_then(Value::as_str);
+        let hash = arguments.get("content_sha256").and_then(Value::as_str);
+        let github = super::github::reference(name, version, commit, hash)?;
+        if github.is_none()
+            && (!entorhinal_catalog::names::map_name(name)
+                .is_ok_and(|mapped| mapped.canonical == name)
+                || version.is_some_and(|version| {
+                    version
+                        .parse::<entorhinal_catalog::semver::Version>()
+                        .is_err()
+                }))
         {
             return Err(HandlerError::new(
                 "invalid_request",
@@ -45,12 +50,20 @@ impl ProjectsHandler {
             if let Some(version) = version {
                 reply["version"] = json!(version);
             }
+            if let Some(commit) = commit {
+                reply["version"] = json!(commit);
+            }
             encode_tool_reply(reply)
         };
         let base_key = format!(
             "propose:{}:",
             entorhinal_catalog::sha256_hex(
-                json!([name, version, stamp.scope_ref, stamp.scope_epoch]).to_string()
+                if github.is_some() {
+                    json!([name, commit, hash, stamp.scope_ref, stamp.scope_epoch])
+                } else {
+                    json!([name, version, stamp.scope_ref, stamp.scope_epoch])
+                }
+                .to_string()
             )
         );
         let work = self.install_work();
@@ -80,6 +93,18 @@ impl ProjectsHandler {
             Err(_) => return preparing(),
         };
         if let Some(pin) = before.closure.iter().find(|pin| pin.name == name) {
+            if let Some(reference) = &github {
+                if !pin.same_content(&entorhinal_core::catalog_agent::CatalogPin::github(
+                    reference, false,
+                )) {
+                    return Err(pin_conflict(
+                        name,
+                        &pin.version,
+                        reference.commit.clone(),
+                        "(root)".into(),
+                    ));
+                }
+            }
             if let Some(version) = version.filter(|version| *version != pin.version) {
                 return Err(pin_conflict(
                     name,
@@ -104,7 +129,13 @@ impl ProjectsHandler {
                 json!([identity.agent_id, identity.request_key]).to_string()
             )
         );
-        let change = Change::single(target_key, name.into(), version.map(str::to_owned))?;
+        let change = if github.is_some() {
+            Change::decode(
+                json!({"request_key":target_key,"add":[{"name":name,"commit":commit,"content_sha256":hash}]}),
+            )?
+        } else {
+            Change::single(target_key, name.into(), version.map(str::to_owned))?
+        };
         let lease = self
             .consent_coordinator
             .try_lease(&identity)
@@ -170,9 +201,16 @@ impl ProjectsHandler {
             let third_party = detail
                 .packages
                 .iter()
-                .any(|package| !package.root_certified);
+                .any(|package| !package.root_certified && package.pin.source.catalog().is_some());
+            let contains_github = detail
+                .packages
+                .iter()
+                .any(|p| p.pin.source.github().is_some());
             let mode = self.agent_requests.get();
-            let no_question = mode == Mode::NoQuestion && !third_party && detail.picks().is_none();
+            let no_question = mode == Mode::NoQuestion
+                && !third_party
+                && !contains_github
+                && detail.picks().is_none();
             let policy = if third_party {
                 CardPolicy::PublisherCheck
             } else if mode == Mode::AskWithCheck || detail.picks().is_some() {
@@ -254,11 +292,16 @@ impl ProjectsHandler {
                 .iter()
                 .find(|package| package.pin.name == name)
                 .expect("card names root");
+            let mut target_scope =
+                json!({"operation":"install","fleet":true,"target":{"prepared":detail}});
+            if let Some(d) = publisher.pin.source.catalog() {
+                target_scope["target"]["publisher"] = json!(d.publisher_fingerprint);
+            }
             let context = CardContext {
                 caller_label: label,
                 target_kind: "catalog_plan".into(),
                 target_label: format!("{name}@{}", publisher.pin.version),
-                target_scope: json!({"operation":"install","fleet":true,"target":{"prepared":detail,"publisher":publisher.pin.publisher_fingerprint}}),
+                target_scope,
                 approves_folder: false,
                 policy: write.card_policy,
             };

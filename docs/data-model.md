@@ -179,6 +179,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 34 | Backfills `delegated` on machine-local session bindings whose stored head role conflicts with a known delegated registration prefix. No journal row is written. |
 | 35 | Index `session_binding_session_id` on `session_binding(session_id)`, so `agent.retired_chats` finds the other bindings holding a session id without scanning. |
 | 39 | Drops the obsolete role cache and per-project limits on agent-requested hires. Removes requests, plans, grants and audit rows for the removed hiring, head-creation and hire-retirement tools; other consent state stays. |
+| 54 | Adds source-specific GitHub skill pins to `catalog_install_pin`. The install journal still reproduces both roots and closure. `catalog_install_source_failure` holds only the current computer's prefetch hash failure, outside the journal. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

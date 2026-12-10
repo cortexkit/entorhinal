@@ -615,6 +615,48 @@ A removal is a replacement generation: consumers remove their old work and
 acknowledge even if the new filtered closure is empty. The generation and its
 consumer acknowledgements are local to the computer and are not agent-move data.
 
+### GitHub skills in the install set
+
+Add a skill with `catalog.install_target_set` and an `add` entry
+`{name: "github:owner/repo#skill", commit, content_sha256}`. The commit is a full
+40-digit lowercase hexadecimal Git object ID; `content_sha256` is the 64-digit
+lowercase SHA-256 of the canonical skill-folder listing, which records each
+regular file's Git mode, SHA-256, and relative path in path order. Pass neither
+field for a catalog package. To move an installed skill to another commit, use
+`update: {name, commit, content_sha256}`. The edit never promotes a dependency
+to a root. A selected persona or plugin supplies the starting commit and hash
+for a new leaf; once held, the install set's pin wins. A leaf disappears when
+its last declaring package leaves unless the person also installed it as a root.
+
+A GitHub add or update returns a review. Entorhinal shows the repository,
+folder, abbreviated commit and hash (and both commits for an update), and
+Prefrontal supplies the skill text. Approving the review grants no publisher
+trust. `catalog.update_preview` refuses `diff_unavailable`; only the consumer
+has the files. An agent's install proposal uses `catalog_install {package,
+commit, content_sha256}` and always requires approval for a new skill.
+
+GitHub pins carry `source: "github"`, `repository`, `skill`, `version` (the
+commit) and `content_sha256`. `catalog.installed` and the skill consumer get the
+source fields without a publisher. There are no manifest or archive digests,
+blobs in Entorhinal, or registry status records for these skills. Existing
+catalog entries have no `source` field and keep their original shape.
+
+On each computer the skill consumer fetches and verifies the folder. Its
+`catalog_consumer.prefetch` reply includes `github_skills: [{name,
+content_sha256}]` in `result`, reporting the hashes it computed for the
+requested GitHub entries. A duplicate or unrequested name makes the reply
+malformed. No report means the generation is still preparing. A different
+hash blocks readiness with `pending_error: {code: "source_hash_mismatch"}`;
+the prior active generation remains unchanged. Consumers that don't declare
+the skill kind receive no GitHub entries.
+
+Before writing an entry that carries a GitHub pin to a hub, every member must
+advertise `catalog.install.github` in `shared_ops`, or the write refuses
+`peer_build_too_old`. A GitHub root is still a skill root and also requires
+the fleet's `catalog.cutover` capability. Install readers that accept the
+[served examples](../test-vectors/catalog-github-skills-v1/) before using the
+feature on a shared fleet.
+
 ## Installing from the Alfonso app
 
 `catalog.app_install` installs a package for an Alfonso. Omit `version` to let

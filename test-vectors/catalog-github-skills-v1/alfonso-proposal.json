@@ -1,0 +1,4 @@
+[
+  {"case":"propose","reply_bytes":"{\"card_id\":\"elicitation-fixture\",\"state\":\"waiting_for_approval\"}","request_bytes":"{\"arguments\":{\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"content_sha256\":\"abcdefffabcdefffabcdefffabcdefffabcdefffabcdefffabcdefffabcdefff\",\"package\":\"github:cortexkit/skills#board-usage\"},\"name\":\"catalog_install\"}"},
+  {"case":"approved","reply_bytes":"{\"generation\":7,\"package\":\"github:cortexkit/skills#board-usage\",\"state\":\"installed\",\"version\":\"0123456789abcdef0123456789abcdef01234567\"}","request_bytes":"{\"arguments\":{\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"content_sha256\":\"abcdefffabcdefffabcdefffabcdefffabcdefffabcdefffabcdefffabcdefff\",\"package\":\"github:cortexkit/skills#board-usage\"},\"name\":\"catalog_install\"}"}
+]

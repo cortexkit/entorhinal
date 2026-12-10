@@ -45,9 +45,13 @@ fn selection(pack: &PackIdentity) -> InstallSelection {
         version: pack.version.clone(),
         kind: Kind::MemoryProfile,
         role: Some(MemoryRole::Project),
-        manifest_sha256: pack.manifest_sha256.clone(),
-        archive_sha256: pack.archive_sha256.clone(),
-        publisher_fingerprint: pack.publisher_fingerprint.clone(),
+        source: crate::catalog_pin_source::PinSource::Catalog(
+            crate::catalog_pin_source::CatalogDigests {
+                manifest_sha256: pack.manifest_sha256.clone(),
+                archive_sha256: pack.archive_sha256.clone(),
+                publisher_fingerprint: pack.publisher_fingerprint.clone(),
+            },
+        ),
         installed_by: install::InstalledBy::Person,
         card_id: None,
         set_at_ms: 200,

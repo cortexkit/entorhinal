@@ -17,9 +17,11 @@ pub const STALE_AFTER_MS: i64 = 900_000;
 // Poll both the requested selection and the one whose bytes are still in use.
 pub(crate) const PROTECTED: &str = "WITH protected(name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint) AS (
  SELECT name,pin->>'version',pin->>'kind',pin->>'manifest_sha256',pin->>'archive_sha256',pin->>'publisher_fingerprint' FROM catalog_install_lock
+ WHERE json_type(pin,'$.source') IS NULL
  UNION SELECT p.value->>'name',p.value->>'version',p.value->>'kind',p.value->>'manifest_sha256',
               p.value->>'archive_sha256',p.value->>'publisher_fingerprint'
  FROM catalog_generation g,json_each(g.closure) p WHERE g.target='install' AND g.state IN ('active','degraded')
+ AND json_type(p.value,'$.source') IS NULL
 )";
 
 type Listener = std::sync::Arc<dyn Fn() + Send + Sync>;
@@ -133,7 +135,7 @@ impl RegistryStore {
             let mut keep = std::collections::BTreeSet::new();
             for pin in pins {
                 if pin.kind != entorhinal_catalog::Kind::Flow { continue; }
-                let live: bool = tx.query_row(&format!("{PROTECTED} SELECT EXISTS(SELECT 1 FROM protected WHERE kind='flow' AND name=?1 AND version=?2 AND manifest_sha256=?3)"), params![pin.name,pin.version,pin.manifest_sha256], |r| r.get(0)).map_err(store_error)?;
+                let live: bool = tx.query_row(&format!("{PROTECTED} SELECT EXISTS(SELECT 1 FROM protected WHERE kind='flow' AND name=?1 AND version=?2 AND manifest_sha256=?3)"), params![pin.name,pin.version,pin.source.catalog().map(|d| &d.manifest_sha256)], |r| r.get(0)).map_err(store_error)?;
                 if live {
                     keep.insert((pin.name.clone(),pin.version.clone()));
                     tx.execute("INSERT OR IGNORE INTO catalog_fast_lane(name,version,entered_at_ms) VALUES(?1,?2,?3)", params![pin.name,pin.version,now]).map_err(store_error)?;

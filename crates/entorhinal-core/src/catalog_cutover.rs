@@ -149,7 +149,8 @@ impl Entry {
             else {
                 return Err(invalid("catalog cutover cannot remove a held package"));
             };
-            if PackIdentity::from_pin(next) != PackIdentity::from_pin(pin)
+            if next.version != pin.version
+                || next.source != pin.source
                 || next.kind != pin.kind
                 || next.role != pin.role
                 || before.selection.incarnation(&pin.name) != self.selection.incarnation(&pin.name)

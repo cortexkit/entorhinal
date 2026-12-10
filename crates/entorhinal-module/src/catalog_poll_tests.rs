@@ -8,6 +8,7 @@ use entorhinal_core::catalog_agent::{
     CatalogGeneration, CatalogPin, PreparedPackage, PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::InstallGenerationGraph;
+use entorhinal_core::catalog_pin_source::{CatalogDigests, PinSource};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
@@ -38,9 +39,11 @@ impl Fixture {
                 version: "1.0.0".into(),
                 kind: entorhinal_catalog::Kind::Skill,
                 role: None,
-                manifest_sha256: "11".repeat(32),
-                archive_sha256: "22".repeat(32),
-                publisher_fingerprint: "33".repeat(32),
+                source: PinSource::Catalog(CatalogDigests {
+                    manifest_sha256: "11".repeat(32),
+                    archive_sha256: "22".repeat(32),
+                    publisher_fingerprint: "33".repeat(32),
+                }),
                 root: true,
                 range: Some("^1".into()),
             }],
@@ -116,8 +119,8 @@ impl Fixture {
                 let mut document = signed(
                     json!({
                         "schema":"ck-status/v1", "registry_key_id":"test-registry-1",
-                        "name":pin.name, "version":pin.version, "archive_sha256":pin.archive_sha256,
-                        "publisher_key":pin.publisher_fingerprint, "sequence":seq,
+                        "name":pin.name, "version":pin.version, "archive_sha256":pin.source.catalog().unwrap().archive_sha256,
+                        "publisher_key":pin.source.catalog().unwrap().publisher_fingerprint, "sequence":seq,
                         "state":"available", "reason":null, "compromise_from":null,
                         "published_at":published, "changed_at":"2026-10-15T00:00:00Z"
                     }),
@@ -178,12 +181,14 @@ fn revocation_pin(store: &RegistryStore, kind: Kind) -> CatalogPin {
         version: "1.0.0".into(),
         kind,
         role: None,
-        manifest_sha256: digest,
-        archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
-        publisher_fingerprint: vectors["keys"]["trusted"]["fingerprint"]
-            .as_str()
-            .unwrap()
-            .into(),
+        source: PinSource::Catalog(CatalogDigests {
+            manifest_sha256: digest,
+            archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
+            publisher_fingerprint: vectors["keys"]["trusted"]["fingerprint"]
+                .as_str()
+                .unwrap()
+                .into(),
+        }),
         root: true,
         range: None,
     }
@@ -289,8 +294,11 @@ async fn catalog_poll_publisher_revocation_hourly_degrades_and_blocks_ready() {
     );
     let legacy = CatalogPin {
         name: "@example/legacy-pack".into(),
-        manifest_sha256: "55".repeat(32),
-        archive_sha256: "66".repeat(32),
+        source: PinSource::Catalog(CatalogDigests {
+            manifest_sha256: "55".repeat(32),
+            archive_sha256: "66".repeat(32),
+            ..pin.source.catalog().unwrap().clone()
+        }),
         ..pin.clone()
     };
     store
@@ -698,12 +706,14 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
             version: "1.0.0".into(),
             kind: entorhinal_catalog::Kind::Flow,
             role: None,
-            manifest_sha256: entorhinal_catalog::sha256_hex(bytes),
-            archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
-            publisher_fingerprint: record["keys"]["trusted"]["fingerprint"]
-                .as_str()
-                .unwrap()
-                .into(),
+            source: PinSource::Catalog(CatalogDigests {
+                manifest_sha256: entorhinal_catalog::sha256_hex(bytes),
+                archive_sha256: package["archive_sha256"].as_str().unwrap().into(),
+                publisher_fingerprint: record["keys"]["trusted"]["fingerprint"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            }),
             root: true,
             range: Some("^1".into()),
         }],
@@ -740,7 +750,10 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
     let mut no_caps: Value = serde_json::from_slice(bytes).unwrap();
     no_caps["requires"]["capabilities"] = json!([]);
     let mut pin = store.catalog_live_flow_pins().unwrap().remove(0);
-    pin.manifest_sha256 = crate::catalog_blob::BlobStore::new(store.store_folder())
+    let PinSource::Catalog(d) = &mut pin.source else {
+        unreachable!()
+    };
+    d.manifest_sha256 = crate::catalog_blob::BlobStore::new(store.store_folder())
         .unwrap()
         .publish(no_caps.to_string().as_bytes())
         .unwrap();

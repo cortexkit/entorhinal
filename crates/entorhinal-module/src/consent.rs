@@ -130,7 +130,10 @@ pub(super) fn render_card(
         && context.target_scope["target"]["prepared"]["packages"]
             .as_array()
             .is_some_and(|packages| {
-                !packages.is_empty() && packages.iter().all(|p| p["root_certified"] == false)
+                !packages.is_empty()
+                    && packages
+                        .iter()
+                        .all(|p| p["root_certified"] == false && p.get("source").is_none())
             })
     {
         options.push(json!({"id":"approve_always_publisher","label":"Always allow installs from these publishers for this agent","effect":"grant"}));
@@ -190,6 +193,25 @@ pub(super) fn render_card(
                     domain_error("consumer_contract_violation", "missing human card sections")
                 })?;
         card["facts"] = entorhinal_core::catalog_agent::catalog_facts(&checks)?;
+        let packages = &context.target_scope["target"]["prepared"]["packages"];
+        if packages
+            .as_array()
+            .is_some_and(|p| p.iter().any(|p| p["source"] == "github"))
+        {
+            let packages: Vec<entorhinal_core::catalog_agent::PreparedPackage> =
+                serde_json::from_value(packages.clone()).map_err(|_| {
+                    domain_error(
+                        "invalid_request",
+                        "invalid GitHub skill pins on consent card",
+                    )
+                })?;
+            card["facts"]
+                .as_array_mut()
+                .expect("catalog facts are an array")
+                .extend(entorhinal_core::catalog_agent::github_card_facts(
+                    &packages, None,
+                ));
+        }
         add_catalog_picks(&mut card, &checks);
     }
     if row.identity.tool == "catalog_install" {

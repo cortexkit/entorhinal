@@ -126,10 +126,16 @@ async fn catalog_packs_v1_records_match_published_files() {
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Flow,
         role: None,
-        manifest_sha256: verified.record.manifest_sha256.clone(),
-        archive_sha256: verified.record.archive_sha256.clone(),
-        publisher_fingerprint: entorhinal_catalog::record::record_fingerprint(&verified.record)
-            .unwrap(),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: verified.record.manifest_sha256.clone(),
+                archive_sha256: verified.record.archive_sha256.clone(),
+                publisher_fingerprint: entorhinal_catalog::record::record_fingerprint(
+                    &verified.record,
+                )
+                .unwrap(),
+            },
+        ),
         root: true,
         range: Some("^1.0.0".into()),
     };

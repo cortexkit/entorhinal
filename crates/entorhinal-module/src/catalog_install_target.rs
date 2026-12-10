@@ -17,6 +17,7 @@ use entorhinal_core::catalog_install_target::{
     InstallGenerationGraph, InstallPin, InstallSelection, InstallUpdate, InstalledBy,
     LEGACY_INCARNATION,
 };
+use entorhinal_core::catalog_pin_source::PREFIX as GITHUB;
 use entorhinal_core::RegistryStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -29,6 +30,7 @@ pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
 const BUDGET: Duration = Duration::from_secs(60);
 pub(super) mod defaults;
+pub(super) mod github;
 mod propose_tool;
 pub(super) mod remove;
 mod replan;
@@ -92,7 +94,7 @@ impl Change {
             let name: String = update.name.chars().take(40).collect();
             if self.add.is_empty() && self.remove.is_empty() {
                 let from: String = before
-                    .pins
+                    .closure
                     .iter()
                     .find(|pin| pin.name == update.name)
                     .expect("update root was checked")
@@ -100,7 +102,14 @@ impl Change {
                     .chars()
                     .take(12)
                     .collect();
-                let to: String = update.version.chars().take(12).collect();
+                let to: String = update
+                    .version
+                    .as_ref()
+                    .or(update.commit.as_ref())
+                    .expect("decoded update")
+                    .chars()
+                    .take(12)
+                    .collect();
                 format!("update {name} {from} -> {to}")
             } else {
                 format!(
@@ -150,6 +159,14 @@ impl Change {
     }
 
     pub(super) fn decode(value: Value) -> Result<Self, HandlerError> {
+        for item in value["add"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(value.get("update"))
+        {
+            github::validate_edit_members(item)?;
+        }
         let change: Self = serde_json::from_value(value).map_err(invalid_params)?;
         if change.request_key.is_empty()
             || change.request_key.len() > 256
@@ -170,8 +187,19 @@ impl Change {
                     "cannot add or remove a root named in update",
                 ));
             }
-            if !names::map_name(&update.name).is_ok_and(|mapped| mapped.canonical == update.name)
-                || update.version.parse::<semver::Version>().is_err()
+            if github::reference(
+                &update.name,
+                update.version.as_deref(),
+                update.commit.as_deref(),
+                update.content_sha256.as_deref(),
+            )?
+            .is_none()
+                && (!names::map_name(&update.name)
+                    .is_ok_and(|mapped| mapped.canonical == update.name)
+                    || !update
+                        .version
+                        .as_ref()
+                        .is_some_and(|v| v.parse::<semver::Version>().is_ok()))
             {
                 return Err(HandlerError::new(
                     "invalid_params",
@@ -181,9 +209,12 @@ impl Change {
         }
         let mut seen = BTreeSet::new();
         for name in change.add.iter().map(|p| &p.name).chain(&change.remove) {
-            if !names::map_name(name).is_ok_and(|mapped| &mapped.canonical == name)
-                || !seen.insert(name)
-            {
+            let valid = if name.starts_with(GITHUB) {
+                github::valid_name(name)?
+            } else {
+                names::map_name(name).is_ok_and(|mapped| &mapped.canonical == name)
+            };
+            if !valid || !seen.insert(name) {
                 return Err(HandlerError::new(
                     "invalid_params",
                     "package names must be canonical and occur only once",
@@ -191,10 +222,17 @@ impl Change {
             }
         }
         for add in &change.add {
-            if add
-                .version
-                .as_ref()
-                .is_some_and(|version| version.parse::<semver::Version>().is_err())
+            if github::reference(
+                &add.name,
+                add.version.as_deref(),
+                add.commit.as_deref(),
+                add.content_sha256.as_deref(),
+            )?
+            .is_none()
+                && add
+                    .version
+                    .as_ref()
+                    .is_some_and(|version| version.parse::<semver::Version>().is_err())
             {
                 return Err(HandlerError::new(
                     "invalid_params",
@@ -251,6 +289,7 @@ type Candidates = BTreeMap<(String, String), (VerifiedPackage, bool)>;
 struct SelectionPlan {
     selection: InstallSelection,
     candidates: Candidates,
+    requires: BTreeMap<String, Vec<String>>,
 }
 
 impl Work {
@@ -389,9 +428,14 @@ fn package_pin(candidate: &VerifiedPackage, root: bool) -> Result<CatalogPin, Ha
         version: record.version.clone(),
         kind: manifest.kind,
         role,
-        manifest_sha256: record.manifest_sha256.clone(),
-        archive_sha256: record.archive_sha256.clone(),
-        publisher_fingerprint: key_fingerprint(&record.public_key).expect("verified publisher key"),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: record.manifest_sha256.clone(),
+                archive_sha256: record.archive_sha256.clone(),
+                publisher_fingerprint: key_fingerprint(&record.public_key)
+                    .expect("verified publisher key"),
+            },
+        ),
         root,
         range: root.then(|| format!("={}", record.version)),
     })
@@ -407,22 +451,14 @@ fn kind_refusal(name: &str, field: &str) -> HandlerError {
 
 fn dependencies(
     selection: &InstallSelection,
-    candidates: &Candidates,
+    requires: &BTreeMap<String, Vec<String>>,
 ) -> BTreeMap<String, Vec<String>> {
     let mut of = BTreeMap::<String, Vec<String>>::new();
-    let versions: BTreeMap<_, _> = selection
-        .closure
-        .iter()
-        .map(|p| (&p.name, &p.version))
-        .collect();
     for root in &selection.pins {
         let mut seen = BTreeSet::from([root.name.clone()]);
         let mut queue = VecDeque::from([root.name.clone()]);
         while let Some(name) = queue.pop_front() {
-            let manifest = &candidates[&(name.clone(), versions[&name].clone())]
-                .0
-                .manifest;
-            for dependency in manifest.requires.packages.keys() {
+            for dependency in &requires[&name] {
                 if seen.insert(dependency.clone()) {
                     queue.push_back(dependency.clone());
                     of.entry(dependency.clone())
@@ -433,6 +469,26 @@ fn dependencies(
         }
     }
     of
+}
+
+fn requirements(
+    closure: &[CatalogPin],
+    candidates: &Candidates,
+    github_edges: BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    closure
+        .iter()
+        .map(|pin| {
+            let mut list: Vec<_> = candidates
+                .get(&(pin.name.clone(), pin.version.clone()))
+                .into_iter()
+                .flat_map(|(p, _)| p.manifest.requires.packages.keys().cloned())
+                .chain(github_edges.get(&pin.name).into_iter().flatten().cloned())
+                .collect();
+            list.sort();
+            (pin.name.clone(), list)
+        })
+        .collect()
 }
 
 fn resolve(
@@ -479,6 +535,7 @@ fn resolve(
                 locked
                     .closure
                     .iter()
+                    .filter(|p| p.source.catalog().is_some())
                     .map(|p| (p.name.clone(), p.version.clone()))
                     .collect(),
             )
@@ -623,6 +680,15 @@ fn prepared_packages(
         .closure
         .iter()
         .map(|pin| {
+            if pin.source.github().is_some() {
+                return PreparedPackage {
+                    pin: pin.clone(),
+                    trust: "first_contact".into(),
+                    capabilities: vec![],
+                    has_scripts: false,
+                    root_certified: false,
+                };
+            }
             let (package, certified) = &candidates[&(pin.name.clone(), pin.version.clone())];
             let manifest = &package.manifest;
             let scripts = &manifest.body["scripts"];
@@ -884,6 +950,7 @@ impl Work {
         let SelectionPlan {
             selection,
             candidates,
+            ..
         } = plan;
         if let Some(kind) = required_kind {
             let name = &change.add[0].name;
@@ -914,7 +981,9 @@ impl Work {
             .filter(|pkg| {
                 (!change.add.is_empty() || change.update.is_some())
                     && !old.closure.iter().any(|pin| {
-                        pin.name == pkg.pin.name && pin.archive_sha256 == pkg.pin.archive_sha256
+                        pin.name == pkg.pin.name
+                            && pin.same_content(&pkg.pin)
+                            && (pin.source.github().is_none() || pin.root == pkg.pin.root)
                     })
             })
             .cloned()
@@ -1018,7 +1087,10 @@ impl Work {
             .into_iter()
             .flat_map(|before| &before.closure)
             .filter(|pin| !old.closure.iter().any(|current| current.name == pin.name))
-            .chain(&old.closure);
+            .chain(&old.closure)
+            .filter(|p| p.source.catalog().is_some());
+        let mut github = github::GithubPins::from_selection(old);
+        github.apply(change, old)?;
         let mut held: BTreeMap<_, _> = held_pins
             .clone()
             .map(|p| (p.name.clone(), p.version.clone()))
@@ -1026,6 +1098,7 @@ impl Work {
         let mut roots: BTreeMap<_, _> = old
             .pins
             .iter()
+            .filter(|p| p.source.catalog().is_some())
             .map(|p| (p.name.clone(), format!("={}", p.version)))
             .collect();
         for remove in &change.remove {
@@ -1037,19 +1110,36 @@ impl Work {
             }
             roots.remove(remove);
         }
-        if let Some(update) = &change.update {
+        let catalog_update = change
+            .update
+            .as_ref()
+            .filter(|update| !update.name.starts_with(GITHUB));
+        if let Some(update) = catalog_update {
             update::root(old, &update.name)?;
             let kept = self
                 .held_by_other_roots(old, &roots, &update.name, deadline)
                 .await?;
             held.retain(|name, _| kept.contains(name));
-            roots.insert(update.name.clone(), format!("={}", update.version));
+            roots.insert(
+                update.name.clone(),
+                format!(
+                    "={}",
+                    update.version.as_deref().expect("decoded catalog update")
+                ),
+            );
         }
         let mut versions = held.clone();
-        if let Some(update) = &change.update {
-            versions.insert(update.name.clone(), update.version.clone());
+        if let Some(update) = catalog_update {
+            versions.insert(
+                update.name.clone(),
+                update.version.clone().expect("decoded catalog update"),
+            );
         }
-        for add in &change.add {
+        for add in change
+            .add
+            .iter()
+            .filter(|add| !add.name.starts_with(GITHUB))
+        {
             if let (Some(locked), Some(requested)) = (held.get(&add.name), &add.version) {
                 if locked != requested {
                     return Err(pin_conflict(
@@ -1088,7 +1178,7 @@ impl Work {
         } else {
             self.caps().await?
         };
-        let closure = resolve(
+        let mut closure = resolve(
             &roots,
             &candidates,
             &caps,
@@ -1097,6 +1187,20 @@ impl Work {
             &held,
             self.platform,
         )?;
+        let github_edges = github.extend_closure(&mut closure, &candidates)?;
+        let requires = requirements(&closure, &candidates, github_edges);
+        if let Some(update) = change
+            .update
+            .as_ref()
+            .filter(|update| update.name.starts_with(GITHUB))
+        {
+            if !closure.iter().any(|pin| pin.name == update.name) {
+                return Err(HandlerError::new(
+                    "not_installed",
+                    "GitHub skill would leave the install set",
+                ));
+            }
+        }
         let pins = closure
             .iter()
             .filter(|p| p.root)
@@ -1110,9 +1214,7 @@ impl Work {
                         version: p.version.clone(),
                         kind: p.kind,
                         role: p.role,
-                        manifest_sha256: p.manifest_sha256.clone(),
-                        archive_sha256: p.archive_sha256.clone(),
-                        publisher_fingerprint: p.publisher_fingerprint.clone(),
+                        source: p.source.clone(),
                         installed_by: InstalledBy::Person,
                         card_id: None,
                         set_at_ms: now,
@@ -1128,6 +1230,7 @@ impl Work {
         Ok(SelectionPlan {
             selection,
             candidates,
+            requires,
         })
     }
 
@@ -1177,7 +1280,7 @@ impl Work {
             deadline,
             self.prepare_generation(
                 selection,
-                (digest, incarnation_digest),
+                (digest.clone(), incarnation_digest.clone()),
                 card.clone(),
                 generation,
                 now,
@@ -1185,6 +1288,31 @@ impl Work {
         )
         .await
         .unwrap_or_else(|_| Err(catalog_sql::expired("prepare computer install target")));
+        if let Err(error) = &result {
+            if error.code == "source_hash_mismatch" {
+                let detail = error
+                    .detail
+                    .clone()
+                    .expect("hash mismatch reports both hashes");
+                let changed = self
+                    .db(move |store| {
+                        Ok(store.catalog_record_source_failure(
+                            &digest,
+                            &incarnation_digest,
+                            &detail,
+                        )?)
+                    })
+                    .await?;
+                if changed {
+                    tracing::warn!(detail = %error.detail.as_ref().unwrap(), "GitHub skill content hash differs from the install set");
+                    self.commits.notify_waiters();
+                }
+                return result;
+            }
+            if error.code == "source_hash_pending" {
+                return Ok(false);
+            }
+        }
         if let (Err(error), Some(card)) = (&result, card) {
             let code = error.code.clone();
             let changed = self
@@ -1223,11 +1351,13 @@ impl Work {
         let versions: BTreeMap<_, _> = selection
             .closure
             .iter()
+            .filter(|p| p.source.catalog().is_some())
             .map(|p| (p.name.clone(), p.version.clone()))
             .collect();
         let roots: BTreeMap<_, _> = selection
             .pins
             .iter()
+            .filter(|p| p.source.catalog().is_some())
             .map(|p| (p.name.clone(), format!("={}", p.version)))
             .collect();
         let candidates = self
@@ -1238,7 +1368,7 @@ impl Work {
         } else {
             self.caps().await?
         };
-        if resolve(
+        let mut closure = resolve(
             &roots,
             &candidates,
             &caps,
@@ -1246,15 +1376,20 @@ impl Work {
             Some(&selection),
             &BTreeMap::new(),
             self.platform,
-        )? != selection.closure
-        {
+        )?;
+        let github_edges = github::GithubPins::from_selection(&selection)
+            .extend_closure(&mut closure, &candidates)?;
+        if closure != selection.closure {
             return Err(HandlerError::new(
                 "install_lock_mismatch",
                 "locally verified closure does not match the shared install lock",
             ));
         }
         let mut packages = prepared_packages(&selection, &candidates);
-        for package in packages.iter_mut().filter(|p| !p.root_certified) {
+        for package in packages
+            .iter_mut()
+            .filter(|p| !p.root_certified && p.pin.source.catalog().is_some())
+        {
             let lookup = package.pin.clone();
             if !self
                 .db(move |store| Ok(store.catalog_install_has_local_approval(&lookup)?))
@@ -1265,7 +1400,7 @@ impl Work {
                     message: "this computer has not approved the locked third-party packages"
                         .into(),
                     detail: Some(
-                        json!({"name":package.pin.name,"publisher_fingerprint":package.pin.publisher_fingerprint}),
+                        json!({"name":package.pin.name,"publisher_fingerprint":package.pin.source.catalog().expect("catalog publisher").publisher_fingerprint}),
                     ),
                 });
             }
@@ -1291,21 +1426,10 @@ impl Work {
             .await?;
             (checks, prefetched)
         };
+        let requires = requirements(&closure, &candidates, github_edges);
         let graph = InstallGenerationGraph {
-            dependency_of: dependencies(&selection, &candidates),
-            requires: selection
-                .closure
-                .iter()
-                .map(|pin| {
-                    let manifest = &candidates[&(pin.name.clone(), pin.version.clone())]
-                        .0
-                        .manifest;
-                    (
-                        pin.name.clone(),
-                        manifest.requires.packages.keys().cloned().collect(),
-                    )
-                })
-                .collect(),
+            dependency_of: dependencies(&selection, &requires),
+            requires,
         };
         self.db(move |store| {
             store.catalog_ready_install_generation(
@@ -1523,6 +1647,10 @@ impl ProjectsHandler {
         let approval = if let Some(detail) = &proposal.review_detail {
             if offered.is_some()
                 || proposal.update_review.is_some()
+                || proposal
+                    .added
+                    .iter()
+                    .any(|p| p.pin.source.github().is_some())
                 || !detail.card_modules().is_empty()
             {
                 let _offer_lease = (!approving)
@@ -1643,7 +1771,10 @@ impl ProjectsHandler {
                     .await;
                 let ready_changed = matches!(result, Ok(true));
                 let error = result.err();
-                let code = error.as_ref().map(|e| e.code.clone());
+                let code = error
+                    .as_ref()
+                    .filter(|e| e.code != "source_hash_mismatch")
+                    .map(|e| e.code.clone());
                 let failure_changed = work
                     .db(move |store| Ok(store.catalog_set_install_error(code.as_deref(), None)?))
                     .await

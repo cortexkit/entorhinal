@@ -1,5 +1,6 @@
 //! Shared package identities and machine-local preparation/activation state.
 use crate::catalog::{store_error, CatalogWriteError};
+use crate::catalog_pin_source::{CatalogDigests, GithubSource, PinSource};
 use crate::{JournalWriter, RegistryError, RegistryStore};
 use entorhinal_catalog::{is_hex, jcs, names, record::MemoryRole, semver, sha256_hex, Kind};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -51,7 +52,13 @@ impl PreparedPackage {
     pub fn coverage(&self) -> crate::catalog_grants::CoveragePackage {
         crate::catalog_grants::CoveragePackage {
             name: self.pin.name.clone(),
-            publisher_fingerprint: self.pin.publisher_fingerprint.clone(),
+            publisher_fingerprint: self
+                .pin
+                .source
+                .catalog()
+                .expect("catalog publisher coverage")
+                .publisher_fingerprint
+                .clone(),
             capabilities: self.capabilities.clone(),
             has_scripts: self.has_scripts,
             root_certified: self.root_certified,
@@ -103,6 +110,28 @@ pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
         })
         .collect();
     Ok(Value::Array(rows))
+}
+
+pub fn github_card_facts(packages: &[PreparedPackage], update: Option<&Value>) -> Vec<Value> {
+    packages
+        .iter()
+        .filter_map(|package| {
+            let pin = &package.pin;
+            let skill = pin.source.github()?;
+            let short = |commit: &str| commit.chars().take(12).collect::<String>();
+            let current = short(&pin.version);
+            let commits = update
+                .filter(|u| u["source"] == "github" && u["package"] == pin.name)
+                .and_then(|u| u["from"].as_str())
+                .map_or_else(
+                    || format!("Commit: {current}"),
+                    |from| format!("Commit: {} → {current}", short(from)),
+                );
+            Some(json!({"label":"GitHub skill (Entorhinal)","value":format!(
+            "{} — {}\n{commits}\nSHA-256: {}\nFrom GitHub. CortexKit doesn't check or revoke it.",
+            skill.repository, skill.skill, skill.content_sha256)}))
+        })
+        .collect()
 }
 
 mod card_picks;
@@ -207,18 +236,42 @@ CREATE INDEX catalog_install_card_id ON consent_request(elicitation_id) WHERE to
 "#;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CatalogPin {
     pub name: String,
     pub version: String,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<MemoryRole>,
-    pub manifest_sha256: String,
-    pub archive_sha256: String,
-    pub publisher_fingerprint: String,
+    #[serde(flatten)]
+    pub source: PinSource,
     pub root: bool,
     pub range: Option<String>,
+}
+
+impl CatalogPin {
+    pub fn github(
+        reference: &entorhinal_catalog::github_skills::GithubSkillRef,
+        root: bool,
+    ) -> Self {
+        Self {
+            name: reference.skill.clone(),
+            version: reference.commit.clone(),
+            kind: Kind::Skill,
+            role: None,
+            source: PinSource::Github(
+                GithubSource::from_ref(reference).expect("validated GitHub reference"),
+            ),
+            root,
+            range: None,
+        }
+    }
+
+    pub fn same_content(&self, other: &Self) -> bool {
+        match (self.source.catalog(), other.source.catalog()) {
+            (Some(a), Some(b)) => a.archive_sha256 == b.archive_sha256,
+            _ => self.version == other.version && self.source == other.source,
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CatalogKindSlotConflict {
@@ -312,19 +365,28 @@ fn agent_plan_kind_supported(pin: &CatalogPin) -> bool {
 pub fn validate_pins(pins: &[CatalogPin]) -> rusqlite::Result<()> {
     let mut seen = BTreeSet::new();
     for pin in pins {
-        if !seen.insert(&pin.name)
-            || !names::map_name(&pin.name).is_ok_and(|n| n.canonical == pin.name)
-            || pin.version.parse::<semver::Version>().is_err()
-            || !is_hex(&pin.manifest_sha256, 64)
-            || !is_hex(&pin.archive_sha256, 64)
-            || !is_hex(&pin.publisher_fingerprint, 64)
-            || (pin.role.is_some() && pin.kind != Kind::MemoryProfile)
-            || pin.root != pin.range.is_some()
-            || pin
-                .range
-                .as_ref()
-                .is_some_and(|r| r.parse::<semver::Range>().is_err())
-        {
+        let valid = match &pin.source {
+            PinSource::Catalog(digests) => {
+                names::map_name(&pin.name).is_ok_and(|n| n.canonical == pin.name)
+                    && pin.version.parse::<semver::Version>().is_ok()
+                    && is_hex(&digests.manifest_sha256, 64)
+                    && is_hex(&digests.archive_sha256, 64)
+                    && is_hex(&digests.publisher_fingerprint, 64)
+                    && (pin.role.is_none() || pin.kind == Kind::MemoryProfile)
+                    && pin.root == pin.range.is_some()
+                    && pin
+                        .range
+                        .as_ref()
+                        .is_none_or(|r| r.parse::<semver::Range>().is_ok())
+            }
+            PinSource::Github(skill) => {
+                pin.kind == Kind::Skill
+                    && pin.role.is_none()
+                    && pin.range.is_none()
+                    && skill.valid(&pin.name, &pin.version)
+            }
+        };
+        if !seen.insert(&pin.name) || !valid {
             return Err(invalid("invalid catalog pin set"));
         }
     }
@@ -342,13 +404,17 @@ pub fn pin_digest(pins: &[CatalogPin]) -> rusqlite::Result<String> {
     let rows: Vec<_> = sorted
         .into_iter()
         .map(|p| {
-            json!({
-                "name":p.name,"version":p.version,"manifest_sha256":p.manifest_sha256,
-                "archive_sha256":p.archive_sha256,"publisher_fingerprint":p.publisher_fingerprint,
+            let d = p
+                .source
+                .catalog()
+                .ok_or_else(|| invalid("GitHub skills belong to the computer install set"))?;
+            Ok(json!({
+                "name":p.name,"version":p.version,"manifest_sha256":d.manifest_sha256,
+                "archive_sha256":d.archive_sha256,"publisher_fingerprint":d.publisher_fingerprint,
                 "root":p.root,"range":p.range
-            })
+            }))
         })
-        .collect();
+        .collect::<rusqlite::Result<_>>()?;
     Ok(sha256_hex(
         &jcs::to_string(&json!(rows)).map_err(|_| invalid("invalid pin JCS"))?,
     ))
@@ -373,6 +439,7 @@ impl CatalogPinSet {
             [&self.agent_id],
         )?;
         for p in &self.pins {
+            let d = p.source.catalog().expect("validated agent pin");
             tx.execute(
                 "INSERT INTO catalog_pin(agent_id,name,version,kind,manifest_sha256,archive_sha256,publisher_fingerprint,root,range,role) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![
@@ -380,9 +447,9 @@ impl CatalogPinSet {
                     p.name,
                     p.version,
                     serde_json::to_value(p.kind).unwrap().as_str().unwrap(),
-                    p.manifest_sha256,
-                    p.archive_sha256,
-                    p.publisher_fingerprint,
+                    d.manifest_sha256,
+                    d.archive_sha256,
+                    d.publisher_fingerprint,
                     p.root,
                     p.range,
                     p.role.map(MemoryRole::as_str)
@@ -397,7 +464,7 @@ pub(crate) fn read_pins(conn: &Connection, agent: &str) -> rusqlite::Result<Vec<
         .query_map([agent], |r| {
             let kind: String = r.get(2)?;
             let role: Option<String> = r.get(8)?;
-            Ok(CatalogPin {name:r.get(0)?,version:r.get(1)?,kind:serde_json::from_value(json!(kind)).map_err(crate::shared_entry::decode_error)?,manifest_sha256:r.get(3)?,archive_sha256:r.get(4)?,publisher_fingerprint:r.get(5)?,root:r.get(6)?,range:r.get(7)?,role:role.map(|role| MemoryRole::parse(&role).ok_or_else(|| invalid("invalid memory-profile role"))).transpose()?})
+            Ok(CatalogPin {name:r.get(0)?,version:r.get(1)?,kind:serde_json::from_value(json!(kind)).map_err(crate::shared_entry::decode_error)?,source:PinSource::Catalog(CatalogDigests{manifest_sha256:r.get(3)?,archive_sha256:r.get(4)?,publisher_fingerprint:r.get(5)?}),root:r.get(6)?,range:r.get(7)?,role:role.map(|role| MemoryRole::parse(&role).ok_or_else(|| invalid("invalid memory-profile role"))).transpose()?})
         })?.collect()
 }
 pub(crate) fn current_digest(conn: &Connection, agent: &str) -> rusqlite::Result<String> {
@@ -740,26 +807,30 @@ pub(crate) fn publisher_facts(
     prepared: Option<&PreparedPlan>,
 ) -> Vec<CatalogPublisherFact> {
     pins.iter()
-        .map(|pin| {
+        .filter_map(|pin| {
+            let d = pin.source.catalog()?;
             let scope = pin
                 .name
                 .split_once('/')
                 .map_or("", |(scope, _)| scope)
                 .to_owned();
-            let first_party = scope == "@cortexkit"
-                && prepared.is_some_and(|detail| {
-                    detail.packages.iter().any(|package| {
-                        package.pin.name == pin.name
-                            && package.pin.publisher_fingerprint == pin.publisher_fingerprint
-                            && package.root_certified
-                    })
-                });
-            CatalogPublisherFact {
+            let first_party =
+                scope == "@cortexkit"
+                    && prepared.is_some_and(|detail| {
+                        detail.packages.iter().any(|package| {
+                            package.pin.name == pin.name
+                                && package.pin.source.catalog().is_some_and(|p| {
+                                    p.publisher_fingerprint == d.publisher_fingerprint
+                                })
+                                && package.root_certified
+                        })
+                    });
+            Some(CatalogPublisherFact {
                 name: pin.name.clone(),
-                fingerprint: pin.publisher_fingerprint.clone(),
+                fingerprint: d.publisher_fingerprint.clone(),
                 scope,
                 first_party,
-            }
+            })
         })
         .collect()
 }
@@ -812,7 +883,7 @@ fn transition<T: Serialize + serde::de::DeserializeOwned>(
 }
 pub(crate) fn status_snapshot(conn: &Connection, pins: &[CatalogPin]) -> rusqlite::Result<Value> {
     let mut out = serde_json::Map::new();
-    for pin in pins {
+    for pin in pins.iter().filter(|pin| pin.source.catalog().is_some()) {
         let row: Option<(i64, String)> = conn
             .query_row(
                 "SELECT sequence,canonical FROM catalog_status WHERE name=?1 AND version=?2",
@@ -838,7 +909,7 @@ pub(crate) fn status_blocks(value: &Value) -> bool {
 }
 pub(crate) fn pin_statuses(conn: &Connection, pins: &[CatalogPin]) -> rusqlite::Result<Vec<Value>> {
     let mut statuses = Vec::new();
-    for pin in pins {
+    for pin in pins.iter().filter(|pin| pin.source.catalog().is_some()) {
         let identity = crate::project_pack::PackIdentity::from_pin(pin);
         if let Some(mut value) = crate::catalog_trust::effective_status(conn, &identity)? {
             if pin.kind == Kind::Flow {
@@ -1364,7 +1435,11 @@ pub(crate) fn app_trust_pins(
     }
     Ok(pins
         .into_iter()
-        .filter(|pin| pin.publisher_fingerprint == fingerprint)
+        .filter(|pin| {
+            pin.source
+                .catalog()
+                .is_some_and(|p| p.publisher_fingerprint == fingerprint)
+        })
         .collect())
 }
 fn registry_error(error: CatalogWriteError) -> RegistryError {
@@ -1569,7 +1644,7 @@ impl JournalWriter<'_> {
                 let mut ceilings = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
                 for p in &detail.packages {
                     ceilings
-                        .entry(p.pin.publisher_fingerprint.clone())
+                        .entry(p.pin.source.catalog().expect("catalog grant package").publisher_fingerprint.clone())
                         .or_default()
                         .extend(p.capabilities.clone());
                 }

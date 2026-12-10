@@ -51,6 +51,7 @@ impl Work {
             add: vec![InstallAdd {
                 name: name.into(),
                 version: Some(verified.version.clone()),
+                ..InstallAdd::default()
             }],
             ..InstallEdit::default()
         };

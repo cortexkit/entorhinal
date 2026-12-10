@@ -848,7 +848,10 @@ async fn hub_catalog_agent_proposals_require_each_card_and_keep_approval_on_writ
             .iter()
             .find(|pin| pin.name == package)
             .unwrap();
-        assert_eq!(root.publisher_fingerprint, fingerprint);
+        assert_eq!(
+            root.source.catalog().unwrap().publisher_fingerprint,
+            fingerprint
+        );
         assert_eq!(root.installed_by, InstalledBy::AgentRequest);
         assert_eq!(
             root.card_id.as_deref(),
@@ -918,9 +921,13 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Plugin,
         role: None,
-        manifest_sha256: "a1".repeat(32),
-        archive_sha256: "a2".repeat(32),
-        publisher_fingerprint: "a3".repeat(32),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "a1".repeat(32),
+                archive_sha256: "a2".repeat(32),
+                publisher_fingerprint: "a3".repeat(32),
+            },
+        ),
         installed_by: InstalledBy::Person,
         card_id: None,
         set_at_ms: 100,

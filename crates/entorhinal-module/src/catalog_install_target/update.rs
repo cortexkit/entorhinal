@@ -69,6 +69,10 @@ impl ProjectsHandler {
         self.admit(PREVIEW, route)?;
         let Preview { package, version } =
             serde_json::from_value(params).map_err(invalid_params)?;
+        if package.starts_with(super::GITHUB) {
+            super::github::valid_name(&package)?;
+            return Err(super::github::diff_unavailable());
+        }
         if !names::map_name(&package).is_ok_and(|mapped| mapped.canonical == package)
             || version.parse::<semver::Version>().is_err()
         {
@@ -88,7 +92,9 @@ impl ProjectsHandler {
                 .await?;
             let update = InstallUpdate {
                 name: package,
-                version,
+                version: Some(version),
+                commit: None,
+                content_sha256: None,
             };
             let change = InstallEdit {
                 update: Some(update.clone()),
@@ -109,7 +115,11 @@ impl ProjectsHandler {
 
 impl Work {
     async fn archive(&self, pin: &CatalogPin) -> Result<Vec<u8>, HandlerError> {
-        let digest = pin.archive_sha256.clone();
+        let d = pin
+            .source
+            .catalog()
+            .ok_or_else(super::github::diff_unavailable)?;
+        let digest = d.archive_sha256.clone();
         let cached = self
             .db(move |store| {
                 Ok(
@@ -127,15 +137,15 @@ impl Work {
             .await?
             .verify_version(&pin.name, &pin.version)
             .await?;
-        if verified.record.archive_sha256 != pin.archive_sha256
-            || verified.record.manifest_sha256 != pin.manifest_sha256
+        if verified.record.archive_sha256 != d.archive_sha256
+            || verified.record.manifest_sha256 != d.manifest_sha256
         {
             return Err(HandlerError::new(
                 "install_lock_mismatch",
                 "package no longer matches the held lock",
             ));
         }
-        let digest = pin.archive_sha256.clone();
+        let digest = d.archive_sha256.clone();
         self.db(move |store| {
             entorhinal_core::catalog_blob::read_verified(store.store_folder(), &digest)
                 .map_err(|error| HandlerError::new(error.code, error.message))
@@ -225,6 +235,26 @@ impl Work {
             return Ok((None, None));
         };
         let users = self.uses_for(old.changing(next), deadline).await?;
+        if update.name.starts_with(super::GITHUB) {
+            let before = super::github::lookup(old, &update.name)?;
+            let after = super::github::lookup(next, &update.name)?;
+            let hashes = |pin: &CatalogPin| {
+                pin.source
+                    .github()
+                    .expect("GitHub update")
+                    .content_sha256
+                    .clone()
+            };
+            return Ok((
+                Some(json!({
+                    "source":"github", "package":update.name, "from":before.version, "to":after.version,
+                    "from_content_sha256":hashes(before), "to_content_sha256":hashes(after),
+                    "used_by_digest":used_by_digest(&users), "used_by_total":users.len(),
+                    "used_by":users.into_iter().take(MAX_USERS).collect::<Vec<_>>(),
+                })),
+                None,
+            ));
+        }
         let before = root(old, &update.name)?;
         let after = root(next, &update.name)?;
         let old_archive = self.archive(before).await?;

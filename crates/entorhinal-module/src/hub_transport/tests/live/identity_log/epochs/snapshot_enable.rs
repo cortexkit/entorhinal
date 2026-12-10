@@ -6,6 +6,7 @@ use crate::{
 use entorhinal_core::enable_state::HubSnapshot;
 
 mod served_enable;
+mod source_capabilities;
 mod switch_baseline;
 
 const ROUTE: RouteKey = (125, 1);

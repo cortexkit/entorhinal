@@ -63,6 +63,7 @@ impl DefaultWork {
                 add: vec![InstallAdd {
                     name: pack.name.clone(),
                     version: Some(pack.version.clone()),
+                    ..InstallAdd::default()
                 }],
                 ..InstallEdit::default()
             };

@@ -193,10 +193,16 @@ fn propose(
     let mut manifests = crate::catalog_resolution::retain_after_removal(&pins, package, |pin| {
         // The pin authenticates the exact manifest independently of registry
         // availability and of any status changes since the pin was installed.
-        let manifest = crate::catalog_blob::read_verified(folder, &pin.manifest_sha256)
-            .ok()
-            .and_then(|bytes| parse_manifest(&bytes).ok())
-            .filter(|m| m.name == pin.name && m.version == pin.version && m.kind == pin.kind);
+        let manifest = crate::catalog_blob::read_verified(
+            folder,
+            &pin.source
+                .catalog()
+                .expect("legacy agent catalog pin")
+                .manifest_sha256,
+        )
+        .ok()
+        .and_then(|bytes| parse_manifest(&bytes).ok())
+        .filter(|m| m.name == pin.name && m.version == pin.version && m.kind == pin.kind);
         manifest.ok_or_else(|| RegistryError::Domain {
             code: "pinned_manifest_missing".into(),
             message: "cannot verify a retained pin's local manifest".into(),

@@ -45,7 +45,7 @@ const TOOLS: &[AgentTool] = &[
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"] },
     AgentTool { name: "catalog_install", role: "*", writes: true,
-        description: "Propose installing a catalog package for the fleet. If the requested version is already installed, no approval is needed. Otherwise the person may need to approve a card on this computer. Installing a package does not select it for an Alfonso or project. Give the package name, and a version only if you need one. If the reply says preparing or waiting for approval, call again with the same arguments later.",
+        description: "Propose installing a package for the fleet. For a catalog package give its name and, optionally, an exact version. For a GitHub skill give package as github:owner/repo#skill, the full commit, and content_sha256 instead of version. A new GitHub skill always needs the person's approval. Installing does not select the package for an Alfonso or project. If the reply says preparing or waiting for approval, call again with the same arguments later.",
         fields: &["package"] },
 ];
 
@@ -62,6 +62,8 @@ impl AgentTool {
         }
         if self.name == "catalog_install" {
             properties.insert("version".into(), json!({"type":"string"}));
+            properties.insert("commit".into(), json!({"type":"string"}));
+            properties.insert("content_sha256".into(), json!({"type":"string"}));
         }
         if self.writes && self.name != "catalog_install" {
             // Some regex engines let `$` precede a final newline. The negative

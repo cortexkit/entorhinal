@@ -17,9 +17,13 @@ fn select(store: &RegistryStore, pin: bool, key: &str) -> Option<String> {
         version: "1.0.0".into(),
         kind: Kind::Plugin,
         role: None,
-        manifest_sha256: "12".repeat(32),
-        archive_sha256: "34".repeat(32),
-        publisher_fingerprint: "56".repeat(32),
+        source: crate::catalog_pin_source::PinSource::Catalog(
+            crate::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "12".repeat(32),
+                archive_sha256: "34".repeat(32),
+                publisher_fingerprint: "56".repeat(32),
+            },
+        ),
         installed_by: InstalledBy::Person,
         card_id: None,
         set_at_ms: 100,

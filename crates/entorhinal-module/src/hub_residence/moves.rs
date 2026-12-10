@@ -714,6 +714,7 @@ impl Residence {
     ) -> Result<(), HandlerError> {
         let shared_ops = Some(vec![
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
+            entorhinal_core::catalog_pin_source::SHARED_OP.into(),
             entorhinal_core::catalog_install_target::INSTALL_SET.into(),
             entorhinal_core::catalog_install_target::SET_OP.into(),
             entorhinal_core::PROJECT_ROOTLESS_OP.into(),

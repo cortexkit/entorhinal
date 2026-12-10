@@ -744,6 +744,8 @@ async fn provider_discovery_catalog_and_hello_agree_on_exact_tool_table() {
         }
         if index == 2 {
             properties.insert("version".into(), json!({"type":"string"}));
+            properties.insert("commit".into(), json!({"type":"string"}));
+            properties.insert("content_sha256".into(), json!({"type":"string"}));
         }
         if index < 2 {
             required.push("request_key");
@@ -827,7 +829,7 @@ async fn catalog_digest_only_and_composition_are_stable_and_unsupported_inputs_r
 }
 
 #[tokio::test]
-async fn catalog_install_tool_provider_served_vectors_match_published_file() {
+async fn github_skills_tool_provider_served_vectors_match_published_file() {
     let f = Fixture::new();
     let mut records = Vec::new();
     for (case, arguments) in [
@@ -849,7 +851,7 @@ async fn catalog_install_tool_provider_served_vectors_match_published_file() {
             })
         ));
     }
-    crate::served_vectors::published_file("catalog-hire-v1", "tool-catalog.json", records);
+    crate::served_vectors::published_file("catalog-github-skills-v1", "tool-catalog.json", records);
 }
 
 #[tokio::test]

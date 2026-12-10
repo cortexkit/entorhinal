@@ -176,6 +176,19 @@ fn subset<'a>(consumer: &Consumer, packages: &'a [PreparedPackage]) -> Vec<&'a P
         .filter(|p| consumer.kinds.contains(&p.pin.kind))
         .collect()
 }
+
+fn wire_packages(packages: &[&PreparedPackage]) -> Vec<Value> {
+    packages
+        .iter()
+        .map(|package| {
+            if package.pin.source.github().is_some() {
+                json!(package.pin)
+            } else {
+                json!(package)
+            }
+        })
+        .collect()
+}
 async fn call(
     consumer: &Consumer,
     method: &str,
@@ -223,7 +236,7 @@ pub async fn check_with_ref(
     let mut has_picks = false;
     for consumer in consumers {
         let mut params = with_agent(
-            json!({"plan_id":plan_id,"packages":subset(consumer,packages)}),
+            json!({"plan_id":plan_id,"packages":wire_packages(&subset(consumer,packages))}),
             agent_id,
         );
         if let Some(connect_ref) = connect_ref {
@@ -400,6 +413,64 @@ pub(super) struct PrefetchCard {
     pub modules: std::collections::BTreeSet<String>,
 }
 
+fn check_github_hashes(
+    reply: &Value,
+    requested: &[&PreparedPackage],
+    module: &str,
+) -> Result<(), HandlerError> {
+    let expected: BTreeMap<_, _> = requested
+        .iter()
+        .filter_map(|p| {
+            Some((
+                p.pin.name.as_str(),
+                (&p.pin.version, &p.pin.source.github()?.content_sha256),
+            ))
+        })
+        .collect();
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Report {
+        name: String,
+        content_sha256: String,
+    }
+    let malformed = || unavailable(module, "invalid github_skills prefetch reply");
+    let reports: Vec<Report> = reply
+        .get("github_skills")
+        .map(|reports| serde_json::from_value(reports.clone()).map_err(|_| malformed()))
+        .transpose()?
+        .unwrap_or_default();
+    let mut actual = BTreeMap::new();
+    for report in reports {
+        if !expected.contains_key(report.name.as_str())
+            || !entorhinal_catalog::is_hex(&report.content_sha256, 64)
+            || actual.insert(report.name, report.content_sha256).is_some()
+        {
+            return Err(malformed());
+        }
+    }
+    if reply["ready"] != true {
+        return Ok(());
+    }
+    for (name, (version, hash)) in &expected {
+        if let Some(reported) = actual.get(*name).filter(|reported| *reported != *hash) {
+            return Err(HandlerError {
+                code: "source_hash_mismatch".into(),
+                message: format!("GitHub skill {name} has a different content hash"),
+                detail: Some(
+                    json!({"name":name,"version":version,"expected":hash,"actual":reported}),
+                ),
+            });
+        }
+    }
+    if expected.len() != actual.len() {
+        return Err(HandlerError::new(
+            "source_hash_pending",
+            "waiting for the skill consumer to report GitHub content hashes",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) async fn prefetch_consumers(
     daemon: &dyn ConsumerDiscovery,
     generation: &str,
@@ -426,14 +497,16 @@ pub(super) async fn prefetch_consumers(
         }
     }
     for consumer in &consumers {
+        let requested = subset(consumer, packages);
         let mut params = with_agent(
-            json!({"generation_id":generation,"packages":subset(consumer,packages)}),
+            json!({"generation_id":generation,"packages":wire_packages(&requested)}),
             agent_id,
         );
         if let Some(card) = card.filter(|card| card.modules.contains(&consumer.module)) {
             params["card_id"] = json!(card.id);
         }
         let reply = call(consumer, "catalog_consumer.prefetch", params, deadline).await?;
+        check_github_hashes(&reply, &requested, &consumer.module)?;
         if reply["ready"] != true {
             if let Some(refusals) = reply.get("refusals").and_then(|r| r.as_array()) {
                 return Err(refused(&consumer.module, Value::Array(refusals.clone())));

@@ -81,7 +81,11 @@ pub fn app_untrusted_package<'a>(
             !package.root_certified
                 && !grants.iter().any(|grant| {
                     grant.revoked_at_ms.is_none()
-                        && grant.publisher_fingerprint == package.pin.publisher_fingerprint
+                        && package
+                            .pin
+                            .source
+                            .catalog()
+                            .is_some_and(|p| grant.publisher_fingerprint == p.publisher_fingerprint)
                         && grant.operation == Operation::Install
                         && grant.placement_agent_id == agent_id
                         && package

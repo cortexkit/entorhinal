@@ -43,14 +43,12 @@ pub struct InstallApprovalWrite {
 
 fn record_packages(conn: &Connection, packages: &[CatalogPin]) -> rusqlite::Result<()> {
     for pin in packages {
+        let Some(d) = pin.source.catalog() else {
+            continue;
+        };
         conn.execute(
             "INSERT OR IGNORE INTO catalog_install_approval VALUES(?1,?2,?3,?4)",
-            params![
-                pin.name,
-                pin.version,
-                pin.manifest_sha256,
-                pin.archive_sha256
-            ],
+            params![pin.name, pin.version, d.manifest_sha256, d.archive_sha256],
         )?;
     }
     Ok(())
@@ -78,10 +76,11 @@ fn save_pending_card(
         return Ok(true);
     };
     if (card.facts.is_empty() && card.picks.is_none())
-        || !selection
-            .pins
-            .iter()
-            .any(|pin| pin.name == card.name && pin.version == card.version)
+        || !selection.closure.iter().any(|pin| {
+            pin.name == card.name
+                && pin.version == card.version
+                && (pin.root || pin.source.github().is_some())
+        })
     {
         return Ok(true);
     }
@@ -93,16 +92,19 @@ fn save_pending_card(
 }
 
 pub(super) fn prune_missing_proof(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM catalog_install_pending_proof AS p WHERE NOT EXISTS (SELECT 1 FROM catalog_install_pin WHERE name=p.name AND version=p.version)", [])?;
+    conn.execute("DELETE FROM catalog_install_pending_proof AS p WHERE NOT EXISTS (
+         SELECT 1 FROM catalog_install_pin WHERE name=p.name AND version=p.version
+         UNION ALL SELECT 1 FROM catalog_install_lock WHERE name=p.name AND json_extract(pin,'$.version')=p.version AND json_extract(pin,'$.source')='github')", [])?;
     Ok(())
 }
 
 pub(super) fn finish_activated_proof(conn: &Connection, generation: &str) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM catalog_install_pending_proof AS p WHERE EXISTS (
-        SELECT 1 FROM catalog_generation AS g, json_each(g.install_pins,'$.pins') AS root
+         SELECT 1 FROM catalog_generation AS g, json_each(g.closure) AS root
         WHERE g.generation_id=?1 AND json_extract(root.value,'$.name')=p.name
-          AND json_extract(root.value,'$.version')=p.version)",
+           AND json_extract(root.value,'$.version')=p.version
+           AND (json_extract(root.value,'$.root') OR json_extract(root.value,'$.source')='github'))",
         [generation],
     )?;
     Ok(())
@@ -120,6 +122,15 @@ pub(crate) fn migrate_legacy_approvals(conn: &Connection) -> rusqlite::Result<()
     // The old key hashes canonical JSON; SQL alone cannot recompute it. Keep
     // the source table until conversion commits so a crash can safely retry.
     let tx = conn.unchecked_transaction()?;
+    let has_approvals: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM catalog_install_approval_v47)",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_approvals {
+        tx.execute_batch("DROP TABLE catalog_install_approval_v47")?;
+        return tx.commit();
+    }
     let selection = read(&tx)?;
     let old: Option<Option<String>> = tx
         .query_row(
@@ -284,7 +295,7 @@ impl RegistryStore {
     ) -> Result<bool, RegistryError> {
         self.read(|conn| conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM catalog_install_approval WHERE name=?1 AND version=?2 AND manifest_sha256=?3 AND archive_sha256=?4)",
-            params![pin.name, pin.version, pin.manifest_sha256, pin.archive_sha256], |r| r.get(0),
+            params![pin.name, pin.version, pin.source.catalog().map(|d| &d.manifest_sha256), pin.source.catalog().map(|d| &d.archive_sha256)], |r| r.get(0),
         ))
     }
 

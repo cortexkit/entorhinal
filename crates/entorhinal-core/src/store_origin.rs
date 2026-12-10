@@ -51,6 +51,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "catalog_install_ack",
     "catalog_install_approval",
     "catalog_install_pending_proof",
+    "catalog_install_source_failure",
     "catalog_generation",
     "catalog_prepared",
     "catalog_plan",

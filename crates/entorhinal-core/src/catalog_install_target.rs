@@ -4,6 +4,7 @@ use crate::catalog_agent::{
     blocked_status, publisher_facts, read_generation, step_generation, validate_pins,
     CatalogGeneration, CatalogPin, PreparedPlan,
 };
+use crate::catalog_pin_source::{CatalogDigests, GithubSource, PinSource};
 use crate::{JournalWriter, RegistryError, RegistryStore};
 use entorhinal_catalog::{
     jcs,
@@ -119,6 +120,26 @@ INSERT INTO project_pack SELECT * FROM project_pack_v49;
 DROP TABLE project_pack_v49;
 "#;
 
+pub(crate) const V54_GITHUB_SKILLS: &str = r#"
+ALTER TABLE catalog_install_pin RENAME TO catalog_install_pin_v53;
+CREATE TABLE catalog_install_pin(
+ name TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('role','plugin','ability','skill','flow','persona','memory-profile')),
+ role TEXT, manifest_sha256 TEXT, archive_sha256 TEXT, publisher_fingerprint TEXT,
+ installed_by TEXT NOT NULL CHECK(installed_by IN ('person','agent_request','default')), card_id TEXT, set_at_ms INTEGER NOT NULL,
+ source TEXT CHECK(source IS NULL OR source='github'), repository TEXT, skill TEXT, content_sha256 TEXT,
+ CHECK((source IS NULL AND manifest_sha256 IS NOT NULL AND archive_sha256 IS NOT NULL AND publisher_fingerprint IS NOT NULL
+         AND repository IS NULL AND skill IS NULL AND content_sha256 IS NULL)
+    OR (source IS NOT NULL AND kind='skill' AND role IS NULL AND manifest_sha256 IS NULL AND archive_sha256 IS NULL
+         AND publisher_fingerprint IS NULL AND repository IS NOT NULL AND skill IS NOT NULL AND content_sha256 IS NOT NULL)));
+INSERT INTO catalog_install_pin(name,version,kind,role,manifest_sha256,archive_sha256,publisher_fingerprint,installed_by,card_id,set_at_ms)
+ SELECT name,version,kind,role,manifest_sha256,archive_sha256,publisher_fingerprint,installed_by,card_id,set_at_ms FROM catalog_install_pin_v53;
+DROP TABLE catalog_install_pin_v53;
+CREATE TABLE catalog_install_source_failure(
+ slot INTEGER PRIMARY KEY CHECK(slot=1), pin_digest TEXT NOT NULL, incarnation_digest TEXT NOT NULL,
+ detail TEXT NOT NULL CHECK(json_valid(detail)));
+"#;
+
 pub(crate) const V41_CATALOG_INSTALL_TARGET: &str = r#"
 CREATE TABLE catalog_install_pin(
  name TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('role','plugin')),
@@ -188,16 +209,14 @@ impl InstalledBy {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct InstallPin {
     pub name: String,
     pub version: String,
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<MemoryRole>,
-    pub manifest_sha256: String,
-    pub archive_sha256: String,
-    pub publisher_fingerprint: String,
+    #[serde(flatten)]
+    pub source: PinSource,
     pub installed_by: InstalledBy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_id: Option<String>,
@@ -211,11 +230,9 @@ impl InstallPin {
             version: self.version.clone(),
             kind: self.kind,
             role: self.role,
-            manifest_sha256: self.manifest_sha256.clone(),
-            archive_sha256: self.archive_sha256.clone(),
-            publisher_fingerprint: self.publisher_fingerprint.clone(),
+            source: self.source.clone(),
             root: true,
-            range: Some(format!("={}", self.version)),
+            range: self.source.catalog().map(|_| format!("={}", self.version)),
         }
     }
 }
@@ -240,18 +257,43 @@ pub struct InstallEdit {
     pub update: Option<InstallUpdate>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallAdd {
     pub name: String,
     pub version: Option<String>,
+    pub commit: Option<String>,
+    pub content_sha256: Option<String>,
+}
+
+impl Serialize for InstallAdd {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("name", &self.name)?;
+        if self.commit.is_none() || self.version.is_some() {
+            map.serialize_entry("version", &self.version)?;
+        }
+        if let Some(commit) = &self.commit {
+            map.serialize_entry("commit", commit)?;
+        }
+        if let Some(hash) = &self.content_sha256 {
+            map.serialize_entry("content_sha256", hash)?;
+        }
+        map.end()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InstallUpdate {
     pub name: String,
-    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
 }
 
 pub struct InstallEditCheck<'a> {
@@ -292,10 +334,11 @@ impl InstallSelection {
         self.closure
             .iter()
             .filter(|pin| {
-                !next
-                    .closure
-                    .iter()
-                    .any(|next| next.name == pin.name && next.version == pin.version)
+                !next.closure.iter().any(|next| {
+                    next.name == pin.name
+                        && next.version == pin.version
+                        && (pin.source.github().is_none() || next.source == pin.source)
+                })
             })
             .map(|pin| pin.name.as_str())
             .collect()
@@ -510,19 +553,25 @@ impl InstallPinSet {
         self.selection.digest()?;
         tx.execute("DELETE FROM catalog_install_pin", [])?;
         for p in &self.selection.pins {
+            let d = p.source.catalog();
+            let g = p.source.github();
             tx.execute(
-                "INSERT INTO catalog_install_pin VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                "INSERT INTO catalog_install_pin VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
                 params![
                     p.name,
                     p.version,
                     root_kind_name(p.kind),
                     p.role.map(MemoryRole::as_str),
-                    p.manifest_sha256,
-                    p.archive_sha256,
-                    p.publisher_fingerprint,
+                    d.map(|d| &d.manifest_sha256),
+                    d.map(|d| &d.archive_sha256),
+                    d.map(|d| &d.publisher_fingerprint),
                     p.installed_by.as_str(),
                     p.card_id,
-                    p.set_at_ms
+                    p.set_at_ms,
+                    g.map(|_| "github"),
+                    g.map(|g| &g.repository),
+                    g.map(|g| &g.skill),
+                    g.map(|g| &g.content_sha256),
                 ],
             )?;
         }
@@ -561,6 +610,12 @@ fn sync_kind_uses(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 pub(crate) fn advance_marker(conn: &Connection) -> rusqlite::Result<()> {
+    if let Some((digest, incarnation_digest)) = source_failure_at(conn)? {
+        let current = read(conn)?;
+        if current.digest()? != digest || current.incarnation_digest() != incarnation_digest {
+            conn.execute("DELETE FROM catalog_install_source_failure", [])?;
+        }
+    }
     conn.execute(
         "UPDATE catalog_install_marker SET revision=revision+1 WHERE id=1",
         [],
@@ -568,15 +623,40 @@ pub(crate) fn advance_marker(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+fn source_failure_at(conn: &Connection) -> rusqlite::Result<Option<(String, String)>> {
+    use rusqlite::OptionalExtension as _;
+    conn.query_row(
+        "SELECT pin_digest,incarnation_digest FROM catalog_install_source_failure WHERE slot=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
+fn pending_error(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    if source_failure_at(conn)?.is_some() {
+        return Ok(Some("source_hash_mismatch".into()));
+    }
+    conn.query_row(
+        "SELECT error_code FROM catalog_install_marker WHERE id=1",
+        [],
+        |r| r.get(0),
+    )
+}
+
 fn read_pins(conn: &Connection) -> rusqlite::Result<Vec<InstallPin>> {
-    conn.prepare("SELECT name,version,kind,role,manifest_sha256,archive_sha256,publisher_fingerprint,installed_by,card_id,set_at_ms FROM catalog_install_pin ORDER BY name")?
+    conn.prepare("SELECT name,version,kind,role,manifest_sha256,archive_sha256,publisher_fingerprint,installed_by,card_id,set_at_ms,source,repository,skill,content_sha256 FROM catalog_install_pin ORDER BY name")?
         .query_map([], |r| {
             let role: Option<String> = r.get(3)?;
             Ok(InstallPin {
                 name: r.get(0)?, version: r.get(1)?,
                 kind: serde_json::from_value(json!(r.get::<_, String>(2)?)).map_err(crate::shared_entry::decode_error)?,
                 role: role.map(|role| MemoryRole::parse(&role).ok_or_else(|| invalid("invalid pin role"))).transpose()?,
-                manifest_sha256: r.get(4)?, archive_sha256: r.get(5)?, publisher_fingerprint: r.get(6)?,
+                source: if r.get::<_, Option<String>>(10)?.is_some() {
+                    PinSource::Github(GithubSource::new(r.get(11)?,r.get(12)?,r.get(13)?))
+                } else {
+                    PinSource::Catalog(CatalogDigests{manifest_sha256:r.get(4)?, archive_sha256:r.get(5)?, publisher_fingerprint:r.get(6)?})
+                },
                 installed_by: serde_json::from_value(json!(r.get::<_, String>(7)?)).map_err(crate::shared_entry::decode_error)?,
                 card_id: r.get(8)?, set_at_ms: r.get(9)?,
             })
@@ -635,12 +715,26 @@ impl RegistryStore {
     }
 
     pub fn catalog_install_error(&self) -> Result<Option<String>, RegistryError> {
-        self.read(|conn| {
-            conn.query_row(
-                "SELECT error_code FROM catalog_install_marker WHERE id=1",
-                [],
-                |r| r.get(0),
-            )
+        self.read(pending_error)
+    }
+
+    pub fn catalog_record_source_failure(
+        &self,
+        digest: &str,
+        incarnation: &str,
+        detail: &Value,
+    ) -> Result<bool, CatalogWriteError> {
+        self.catalog_transaction(|tx| {
+            let current = read(tx).map_err(store_error)?;
+            if current.digest().map_err(store_error)? != digest || current.incarnation_digest() != incarnation {
+                return Ok(false);
+            }
+            let changed = tx.execute("INSERT INTO catalog_install_source_failure VALUES(1,?1,?2,?3)
+                ON CONFLICT(slot) DO UPDATE SET pin_digest=excluded.pin_digest,incarnation_digest=excluded.incarnation_digest,detail=excluded.detail
+                WHERE pin_digest!=excluded.pin_digest OR incarnation_digest!=excluded.incarnation_digest",
+                params![digest,incarnation,detail.to_string()]).map_err(store_error)? != 0;
+            if changed { advance_marker(tx).map_err(store_error)?; }
+            Ok(changed)
         })
     }
 
@@ -926,11 +1020,7 @@ impl RegistryStore {
                 generation: self.generation_from_connection(conn)?,
                 generations: read_install_generations(conn)?,
                 selection: read(conn)?,
-                error: conn.query_row(
-                    "SELECT error_code FROM catalog_install_marker WHERE id=1",
-                    [],
-                    |r| r.get(0),
-                )?,
+                error: pending_error(conn)?,
             })
         })
     }
@@ -982,6 +1072,7 @@ impl RegistryStore {
             tx.execute("UPDATE catalog_generation SET state='superseded' WHERE target='install' AND state='ready'", []).map_err(store_error)?;
             let approved = read_install_generation(tx, generation).map_err(store_error)?;
             let ready = step_generation(tx, &approved, None, "ready", None, now)?;
+            tx.execute("DELETE FROM catalog_install_source_failure", []).map_err(store_error)?;
             finish_install_activation(tx, ready, now)
         })
     }

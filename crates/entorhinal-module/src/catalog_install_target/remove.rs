@@ -62,7 +62,7 @@ impl Work {
             .iter()
             .any(|pin| pin.name == package)
         {
-            let required = dependencies(&removed.selection, &removed.candidates);
+            let required = dependencies(&removed.selection, &removed.requires);
             return Err(HandlerError {
                 code: "package_required".into(),
                 message: "another root requires this package".into(),
@@ -123,6 +123,7 @@ impl Work {
                         add: vec![InstallAdd {
                             name: default.package.clone(),
                             version: None,
+                            ..InstallAdd::default()
                         }],
                         ..InstallEdit::default()
                     };
@@ -196,7 +197,9 @@ impl Work {
 }
 
 fn validate_name(package: &str) -> Result<(), HandlerError> {
-    if names::map_name(package).is_ok_and(|name| name.canonical == package) {
+    if package.starts_with(super::GITHUB) {
+        super::github::valid_name(package).map(|_| ())
+    } else if names::map_name(package).is_ok_and(|name| name.canonical == package) {
         Ok(())
     } else {
         Err(HandlerError::new(

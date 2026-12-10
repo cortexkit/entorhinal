@@ -21,9 +21,13 @@ fn selection(stamp: Option<&str>) -> Value {
             version: "1.0.0".into(),
             kind: Kind::Plugin,
             role: None,
-            manifest_sha256: "01".repeat(32),
-            archive_sha256: "02".repeat(32),
-            publisher_fingerprint: "03".repeat(32),
+            source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                entorhinal_core::catalog_pin_source::CatalogDigests {
+                    manifest_sha256: "01".repeat(32),
+                    archive_sha256: "02".repeat(32),
+                    publisher_fingerprint: "03".repeat(32),
+                },
+            ),
             installed_by: InstalledBy::Person,
             card_id: None,
             set_at_ms: 100,

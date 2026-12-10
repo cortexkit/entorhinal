@@ -18,9 +18,13 @@ fn pin(pack: &Value) -> InstallPin {
         version: "1.0.0".into(),
         kind: Kind::MemoryProfile,
         role: Some(MemoryRole::Project),
-        manifest_sha256: pack["manifest_sha256"].as_str().unwrap().into(),
-        archive_sha256: pack["archive_sha256"].as_str().unwrap().into(),
-        publisher_fingerprint: pack["publisher_fingerprint"].as_str().unwrap().into(),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: pack["manifest_sha256"].as_str().unwrap().into(),
+                archive_sha256: pack["archive_sha256"].as_str().unwrap().into(),
+                publisher_fingerprint: pack["publisher_fingerprint"].as_str().unwrap().into(),
+            },
+        ),
         installed_by: InstalledBy::Person,
         card_id: None,
         set_at_ms: 700,

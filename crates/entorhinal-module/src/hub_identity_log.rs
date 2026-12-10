@@ -870,6 +870,30 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             self.require_shared_op(entorhinal_core::PROJECT_ROOTLESS_OP, deadline)
                 .await?;
         }
+        let github = |pin: &Value| pin["source"] == "github";
+        if [
+            "/selection/pins",
+            "/selection/closure",
+            "/tables/catalog_install_pin/upsert",
+        ]
+        .into_iter()
+        .any(|path| {
+            body.pointer(path)
+                .and_then(Value::as_array)
+                .is_some_and(|pins| pins.iter().any(github))
+        }) || body
+            .pointer("/tables/catalog_install_lock/upsert")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .filter_map(|row| row["pin"].as_str())
+                    .filter_map(|pin| serde_json::from_str::<Value>(pin).ok())
+                    .any(|pin| github(&pin))
+            })
+        {
+            self.require_shared_op(entorhinal_core::catalog_pin_source::SHARED_OP, deadline)
+                .await?;
+        }
         if body["op"] == SET_OP {
             if let Some(pins) = body.pointer("/selection/pins") {
                 let pins: Vec<InstallPin> =
@@ -895,6 +919,27 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
 
     async fn require_shared_op(&self, op: &str, deadline: Instant) -> Result<(), HandlerError> {
         let applied = self.applied_sequence(deadline).await?;
+        self.require_members_shared_op(op, applied, false, deadline)
+            .await
+    }
+
+    pub(super) async fn require_bootstrap_shared_op(
+        &self,
+        op: &str,
+        head: u64,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        self.require_members_shared_op(op, head, true, deadline)
+            .await
+    }
+
+    async fn require_members_shared_op(
+        &self,
+        op: &str,
+        applied: u64,
+        bootstrap: bool,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
         let members = self.current_member_episodes(applied).ok_or_else(|| {
             HandlerError::new("hub_not_ready", "hub membership barrier has not passed")
         })?;
@@ -906,7 +951,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             })
             .await?;
         let mut computers = Vec::new();
+        let self_id = bootstrap.then(|| self.box_id.to_string());
         for ((box_id, episode), name) in members.into_iter().zip(names) {
+            // The seeding computer cannot sign a node advertisement before it
+            // installs the log, but its running code already supports the fields.
+            if self_id.as_deref() == Some(box_id.as_str()) {
+                continue;
+            }
             let key = crate::hub_moves::node_key(&box_id);
             let supports = async {
                 let bytes = self.kv_fence_entry(&key, deadline).await.ok()??.value?;

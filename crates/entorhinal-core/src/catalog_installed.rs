@@ -17,7 +17,10 @@ struct InstalledPackage {
     name: String,
     version: String,
     kind: String,
-    publisher: Publisher,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher: Option<Publisher>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    github: Option<crate::catalog_pin_source::GithubSource>,
     used_by: UsedBy,
 }
 
@@ -123,13 +126,17 @@ fn read_installed(
         .closure
         .iter()
         .map(|pin| {
-            let id = PackIdentity::from_pin(pin);
             let kind = crate::catalog_install_target::root_kind_name(pin.kind);
             Ok(InstalledPackage {
-                publisher: publisher(conn, &id, kind)?,
-                used_by: uses.remove(&id.name).unwrap_or_default(),
-                name: id.name,
-                version: id.version,
+                publisher: pin
+                    .source
+                    .catalog()
+                    .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
+                    .transpose()?,
+                github: pin.source.github().cloned(),
+                used_by: uses.remove(&pin.name).unwrap_or_default(),
+                name: pin.name.clone(),
+                version: pin.version.clone(),
                 kind: kind.into(),
             })
         })

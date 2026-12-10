@@ -298,9 +298,13 @@ async fn memory_pack_v1_4_third_party_and_ignored_legacy_agent_pin() {
                     version: "1.0.0".into(),
                     kind: entorhinal_catalog::Kind::MemoryProfile,
                     role: Some(entorhinal_catalog::record::MemoryRole::Agent),
-                    manifest_sha256: "a".repeat(64),
-                    archive_sha256: "b".repeat(64),
-                    publisher_fingerprint: "c".repeat(64),
+                    source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                        entorhinal_core::catalog_pin_source::CatalogDigests {
+                            manifest_sha256: "a".repeat(64),
+                            archive_sha256: "b".repeat(64),
+                            publisher_fingerprint: "c".repeat(64),
+                        },
+                    ),
                     root: true,
                     range: Some("^1".into()),
                 }],

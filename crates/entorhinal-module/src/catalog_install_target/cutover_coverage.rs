@@ -272,7 +272,10 @@ async fn catalog_target_blob_reads_refuse_only_tombstoned_bindings() {
     );
     let store = f.store();
     let mut pin = store.catalog_install_selection().unwrap().closure.remove(0);
-    let digests = [pin.archive_sha256.clone(), pin.manifest_sha256.clone()];
+    let digests = [
+        pin.source.catalog().unwrap().archive_sha256.clone(),
+        pin.source.catalog().unwrap().manifest_sha256.clone(),
+    ];
     let mut trust = (f.tools.handler.catalog_agent.sources)(store.clone(), "@example").unwrap();
     let read = |digest: String| {
         f.op(

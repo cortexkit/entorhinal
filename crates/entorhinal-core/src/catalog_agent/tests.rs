@@ -26,9 +26,13 @@ pub(crate) fn pin(name: &str, version: &str, root: bool) -> CatalogPin {
         version: version.into(),
         kind: Kind::Skill,
         role: None,
-        manifest_sha256: "11".repeat(32),
-        archive_sha256: "22".repeat(32),
-        publisher_fingerprint: "33".repeat(32),
+        source: crate::catalog_pin_source::PinSource::Catalog(
+            crate::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "11".repeat(32),
+                archive_sha256: "22".repeat(32),
+                publisher_fingerprint: "33".repeat(32),
+            },
+        ),
         root,
         range: root.then(|| "^1".into()),
     }
@@ -67,9 +71,16 @@ fn malformed_pins_are_refused() {
         match field {
             "name" => bad.name = "@ACME/a".into(),
             "version" => bad.version = "1".into(),
-            "manifest" => bad.manifest_sha256 = "ff".into(),
-            "archive" => bad.archive_sha256 = "GG".repeat(32),
-            "publisher" => bad.publisher_fingerprint = "00".into(),
+            "manifest" | "archive" | "publisher" => {
+                let PinSource::Catalog(d) = &mut bad.source else {
+                    unreachable!()
+                };
+                match field {
+                    "manifest" => d.manifest_sha256 = "ff".into(),
+                    "archive" => d.archive_sha256 = "GG".repeat(32),
+                    _ => d.publisher_fingerprint = "00".into(),
+                }
+            }
             "root" => bad.root = false,
             _ => bad.range = Some("???".into()),
         }

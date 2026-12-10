@@ -5829,9 +5829,13 @@ async fn catalog_install_generation_status_and_blob_samples() {
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Skill,
         role: None,
-        manifest_sha256: "11".repeat(32),
-        archive_sha256: "22".repeat(32),
-        publisher_fingerprint: "33".repeat(32),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "11".repeat(32),
+                archive_sha256: "22".repeat(32),
+                publisher_fingerprint: "33".repeat(32),
+            },
+        ),
         root: true,
         range: Some("^1.0.0".into()),
     };
@@ -5854,9 +5858,13 @@ async fn catalog_install_generation_status_and_blob_samples() {
         version: "1.0.0".into(),
         kind: entorhinal_catalog::Kind::Skill,
         role: None,
-        manifest_sha256: "55".repeat(32),
-        archive_sha256: "66".repeat(32),
-        publisher_fingerprint: publisher_key["fingerprint"].as_str().unwrap().into(),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "55".repeat(32),
+                archive_sha256: "66".repeat(32),
+                publisher_fingerprint: publisher_key["fingerprint"].as_str().unwrap().into(),
+            },
+        ),
         root: true,
         range: Some("^1.0.0".into()),
     };
@@ -5922,7 +5930,7 @@ async fn catalog_install_generation_status_and_blob_samples() {
             .unwrap();
     };
     let status = |state: &str, seq: u64| {
-        let canonical = json!({"name":pin.name,"version":pin.version,"state":state,"reason":"publisher security notice","archive_sha256":pin.archive_sha256,"published_at":"2026-01-01T00:00:00Z","compromise_from":if state == "revoked" {json!("2026-01-01T00:00:00Z")} else {Value::Null}}).to_string();
+        let canonical = json!({"name":pin.name,"version":pin.version,"state":state,"reason":"publisher security notice","archive_sha256":pin.source.catalog().unwrap().archive_sha256,"published_at":"2026-01-01T00:00:00Z","compromise_from":if state == "revoked" {json!("2026-01-01T00:00:00Z")} else {Value::Null}}).to_string();
         store
             .catalog_trust_transaction::<_, entorhinal_core::catalog::CatalogWriteError>(
                 "@example",
@@ -6158,13 +6166,17 @@ async fn catalog_install_generation_status_and_blob_samples() {
     let closure = ready["result"]["ready"][0]["closure"].as_array().unwrap();
     assert_eq!(
         closure[0]["publisher"]["fingerprint"],
-        first_party_pin.publisher_fingerprint
+        first_party_pin
+            .source
+            .catalog()
+            .unwrap()
+            .publisher_fingerprint
     );
     assert_eq!(closure[0]["publisher"]["scope"], "@cortexkit");
     assert_eq!(closure[0]["publisher"]["first_party"], true);
     assert_eq!(
         closure[1]["publisher"]["fingerprint"],
-        pin.publisher_fingerprint
+        pin.source.catalog().unwrap().publisher_fingerprint
     );
     assert_eq!(closure[1]["publisher"]["scope"], "@example");
     assert_eq!(closure[1]["publisher"]["first_party"], false);
@@ -6495,9 +6507,13 @@ async fn memory_context_v1_records_match_published_files() {
             version: "1.0.0".into(),
             kind: entorhinal_catalog::Kind::MemoryProfile,
             role: None,
-            manifest_sha256: "a".repeat(64),
-            archive_sha256: "b".repeat(64),
-            publisher_fingerprint: "c".repeat(64),
+            source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                entorhinal_core::catalog_pin_source::CatalogDigests {
+                    manifest_sha256: "a".repeat(64),
+                    archive_sha256: "b".repeat(64),
+                    publisher_fingerprint: "c".repeat(64),
+                },
+            ),
             root: true,
             range: Some("^1.0.0".into()),
         }],
@@ -6641,9 +6657,13 @@ async fn memory_pack_v1_records_match_published_files() {
         version: "1.0.0".into(),
         kind,
         role,
-        manifest_sha256: "a".repeat(64),
-        archive_sha256: "b".repeat(64),
-        publisher_fingerprint: "c".repeat(64),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "a".repeat(64),
+                archive_sha256: "b".repeat(64),
+                publisher_fingerprint: "c".repeat(64),
+            },
+        ),
         root: kind == Kind::Persona,
         range: (kind == Kind::Persona).then(|| "^1".into()),
     })
@@ -6979,9 +6999,13 @@ async fn catalog_consumer_v1_memory_dependencies_match_published_files() {
                 version: "1.0.0".into(),
                 kind: Kind::MemoryProfile,
                 role: Some(role),
-                manifest_sha256: manifest.repeat(32),
-                archive_sha256: archive.repeat(32),
-                publisher_fingerprint: publisher.repeat(32),
+                source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                    entorhinal_core::catalog_pin_source::CatalogDigests {
+                        manifest_sha256: manifest.repeat(32),
+                        archive_sha256: archive.repeat(32),
+                        publisher_fingerprint: publisher.repeat(32),
+                    },
+                ),
                 root,
                 range: root.then(|| "^1.0.0".into()),
             },
@@ -7080,9 +7104,13 @@ async fn catalog_consumer_v1_requests_match_published_files() {
                 version: "1.0.0".into(),
                 kind: entorhinal_catalog::Kind::Skill,
                 role: None,
-                manifest_sha256: "11".repeat(32),
-                archive_sha256: "22".repeat(32),
-                publisher_fingerprint: "33".repeat(32),
+                source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                    entorhinal_core::catalog_pin_source::CatalogDigests {
+                        manifest_sha256: "11".repeat(32),
+                        archive_sha256: "22".repeat(32),
+                        publisher_fingerprint: "33".repeat(32),
+                    },
+                ),
                 root: true,
                 range: Some("^1.0.0".into()),
             },
@@ -7097,9 +7125,13 @@ async fn catalog_consumer_v1_requests_match_published_files() {
                 version: "2.0.0".into(),
                 kind: entorhinal_catalog::Kind::Flow,
                 role: None,
-                manifest_sha256: "44".repeat(32),
-                archive_sha256: "55".repeat(32),
-                publisher_fingerprint: "66".repeat(32),
+                source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                    entorhinal_core::catalog_pin_source::CatalogDigests {
+                        manifest_sha256: "44".repeat(32),
+                        archive_sha256: "55".repeat(32),
+                        publisher_fingerprint: "66".repeat(32),
+                    },
+                ),
                 root: true,
                 range: Some("^2.0.0".into()),
             },

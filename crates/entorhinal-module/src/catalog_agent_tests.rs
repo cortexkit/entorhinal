@@ -568,7 +568,7 @@ async fn catalog_install_tool_card_writes_target_and_consumers_ack_active() {
     assert_eq!(selection.pins.len(), 1);
     assert_agent_pin_tables_dropped(&f.store());
     assert_eq!(
-        selection.pins[0].archive_sha256,
+        selection.pins[0].source.catalog().unwrap().archive_sha256,
         card["scope"]["target"]["target"]["prepared"]["packages"][0]["archive_sha256"]
     );
     let generation = "generation:install:tool";

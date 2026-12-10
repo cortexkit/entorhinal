@@ -54,10 +54,14 @@ impl CatalogReview {
             .iter()
             .find(|package| package.pin.name == spec.package)
             .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?;
-        let scope = names::map_name(&package.pin.name)
-            .map_err(|_| invalid("invalid package name in a prepared review"))?
-            .scope;
-        let sections = catalog_facts(&prepared.checks)?;
+        let mut sections = catalog_facts(&prepared.checks)?;
+        sections
+            .as_array_mut()
+            .expect("catalog facts are an array")
+            .extend(super::github_card_facts(
+                &prepared.packages,
+                spec.update.as_ref(),
+            ));
         let picks = prepared.picks();
         let presence = picks.is_some()
             || spec.hire.is_some()
@@ -67,10 +71,16 @@ impl CatalogReview {
                     .any(|package| !package.root_certified);
         let mut content = json!({
             "subject": {"name":package.pin.name, "version":package.pin.version},
-            "publisher": {"scope":format!("@{scope}"), "fingerprint":package.pin.publisher_fingerprint},
             "sections": sections,
             "presence": presence,
         });
+        if let Some(d) = package.pin.source.catalog() {
+            let scope = names::map_name(&package.pin.name)
+                .map_err(|_| invalid("invalid package name in a prepared review"))?
+                .scope;
+            content["publisher"] =
+                json!({"scope":format!("@{scope}"), "fingerprint":d.publisher_fingerprint});
+        }
         if let Some((_, picks)) = picks {
             content["picks"] = picks.card_picks.clone();
         }

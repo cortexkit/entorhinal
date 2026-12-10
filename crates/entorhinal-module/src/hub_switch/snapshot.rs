@@ -265,6 +265,24 @@ pub(crate) async fn transfer_join<T: LogTransport, U: Trust + Send + Sync + 'sta
     transfer_inner(log, None, deadline, false).await
 }
 
+fn gated_snapshot_ops(snapshot: &HubSnapshot) -> Vec<&'static str> {
+    let rows = |table| snapshot.tables.get(table).into_iter().flatten();
+    let mut ops = Vec::new();
+    if rows("project").any(|row| row.get("rootless").is_some()) {
+        ops.push(entorhinal_core::PROJECT_ROOTLESS_OP);
+    }
+    if rows("catalog_install_pin")
+        .any(|row| row.get("source").is_some_and(|source| source == "github"))
+        || rows("catalog_install_lock")
+            .filter_map(|row| row.get("pin").and_then(Value::as_str))
+            .filter_map(|pin| serde_json::from_str::<Value>(pin).ok())
+            .any(|pin| pin["source"] == "github")
+    {
+        ops.push(entorhinal_core::catalog_pin_source::SHARED_OP);
+    }
+    ops
+}
+
 async fn transfer_inner<T: LogTransport, U: Trust + Send + Sync + 'static>(
     log: &std::sync::Arc<IdentityLog<T, U>>,
     expected: Option<&HubSnapshot>,
@@ -309,6 +327,10 @@ async fn transfer_inner<T: LogTransport, U: Trust + Send + Sync + 'static>(
         let (Some(expected), Some(frame)) = (expected, frame.as_ref()) else {
             return Ok(false);
         };
+        let ops = gated_snapshot_ops(expected);
+        for op in &ops {
+            log.require_bootstrap_shared_op(op, head, deadline).await?;
+        }
         if head == 0 {
             Controller::new(log.clone())
                 .ok_or_else(|| mismatch("epoch controller unavailable"))?
@@ -316,6 +338,14 @@ async fn transfer_inner<T: LogTransport, U: Trust + Send + Sync + 'static>(
                 .await?;
         }
         for (i, plain) in frame.bodies.iter().enumerate().skip(prefix.parts.len()) {
+            if !ops.is_empty() && i > prefix.parts.len() {
+                log.discover_bootstrap_membership(i as u64, deadline)
+                    .await?;
+                for op in &ops {
+                    log.require_bootstrap_shared_op(op, i as u64, deadline)
+                        .await?;
+                }
+            }
             let id = entry_id(&expected.migration_id, i);
             let body =
                 serde_json::from_str(plain).map_err(|_| mismatch("invalid local snapshot part"))?;

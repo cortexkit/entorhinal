@@ -16,6 +16,9 @@ pub(super) use review_tests::fleet_consumers;
 #[path = "catalog_install_target/update_tests.rs"]
 mod update_tests;
 pub(super) use update_tests::serve_versions;
+#[path = "catalog_install_target/github_tests.rs"]
+mod github_tests;
+pub(crate) use github_tests::configure_skill as configure_github_skill_consumer;
 
 fn pin(kind: Kind, name: &str) -> InstallPin {
     InstallPin {
@@ -23,9 +26,13 @@ fn pin(kind: Kind, name: &str) -> InstallPin {
         version: "1.0.0".into(),
         kind,
         role: None,
-        manifest_sha256: "01".repeat(32),
-        archive_sha256: "02".repeat(32),
-        publisher_fingerprint: "03".repeat(32),
+        source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+            entorhinal_core::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "01".repeat(32),
+                archive_sha256: "02".repeat(32),
+                publisher_fingerprint: "03".repeat(32),
+            },
+        ),
         installed_by: InstalledBy::Person,
         card_id: None,
         set_at_ms: 100,
@@ -117,15 +124,13 @@ pub(crate) fn replace_pins(
         .iter_mut()
         .filter(|pin| pin.root)
         .map(|pin| {
-            pin.range = Some(format!("={}", pin.version));
+            pin.range = pin.source.catalog().map(|_| format!("={}", pin.version));
             InstallPin {
                 name: pin.name.clone(),
                 version: pin.version.clone(),
                 kind: pin.kind,
                 role: pin.role,
-                manifest_sha256: pin.manifest_sha256.clone(),
-                archive_sha256: pin.archive_sha256.clone(),
-                publisher_fingerprint: pin.publisher_fingerprint.clone(),
+                source: pin.source.clone(),
                 installed_by: InstalledBy::Person,
                 card_id: None,
                 set_at_ms: 100,

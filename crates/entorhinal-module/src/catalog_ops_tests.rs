@@ -490,9 +490,13 @@ async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch(
             version: "1.0.0".into(),
             kind: Kind::Skill,
             role: None,
-            manifest_sha256: sha256_hex(manifest),
-            archive_sha256,
-            publisher_fingerprint: "c".repeat(64),
+            source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                entorhinal_core::catalog_pin_source::CatalogDigests {
+                    manifest_sha256: sha256_hex(manifest),
+                    archive_sha256,
+                    publisher_fingerprint: "c".repeat(64),
+                },
+            ),
             root: true,
             range: Some("*".into()),
         },
@@ -506,7 +510,7 @@ async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch(
         record: Mutex::new(None),
     });
     let discovery = ManifestCheckDiscovery(daemon, route.clone());
-    let params = json!({"archive_sha256":package.pin.archive_sha256,"path":"ck.json"});
+    let params = json!({"archive_sha256":package.pin.source.catalog().unwrap().archive_sha256,"path":"ck.json"});
     let db = rusqlite::Connection::open(route.fixture.root.join("store.db")).unwrap();
     for table in ["catalog_install_pin", "catalog_prepared", "project_pack"] {
         assert_eq!(
@@ -551,7 +555,12 @@ async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch(
     assert_eq!(slice["total"], manifest.len());
 
     // Keep the archive and its digest valid, but record a different manifest digest.
-    detail.packages[0].pin.manifest_sha256 = "f".repeat(64);
+    let entorhinal_core::catalog_pin_source::PinSource::Catalog(d) =
+        &mut detail.packages[0].pin.source
+    else {
+        unreachable!()
+    };
+    d.manifest_sha256 = "f".repeat(64);
     db.execute(
         "UPDATE catalog_prepared SET detail=?1 WHERE plan_id='prepared'",
         [serde_json::to_string(&detail).unwrap()],
@@ -560,7 +569,7 @@ async fn catalog_member_manifest_serves_during_first_check_and_refuses_mismatch(
     let (record, reply) = member_record(&route.fixture, "manifest_digest_mismatch", params).await;
     assert_eq!(reply["code"], "blob_corrupt");
     published_file("catalog-member-v1", "manifest-mismatch.json", vec![record]);
-    assert_eq!(code(route.fixture.call(READ_MEMBER, json!({"archive_sha256":detail.packages[0].pin.archive_sha256,"path":"not-in-inventory"})).await), "member_not_found");
+    assert_eq!(code(route.fixture.call(READ_MEMBER, json!({"archive_sha256":detail.packages[0].pin.source.catalog().unwrap().archive_sha256,"path":"not-in-inventory"})).await), "member_not_found");
 }
 
 #[tokio::test]

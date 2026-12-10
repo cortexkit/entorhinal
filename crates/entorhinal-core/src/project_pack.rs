@@ -37,12 +37,13 @@ pub struct PackIdentity {
 
 impl PackIdentity {
     pub fn from_pin(pin: &crate::catalog_agent::CatalogPin) -> Self {
+        let d = pin.source.catalog().expect("catalog package identity");
         Self {
             name: pin.name.clone(),
             version: pin.version.clone(),
-            manifest_sha256: pin.manifest_sha256.clone(),
-            archive_sha256: pin.archive_sha256.clone(),
-            publisher_fingerprint: pin.publisher_fingerprint.clone(),
+            manifest_sha256: d.manifest_sha256.clone(),
+            archive_sha256: d.archive_sha256.clone(),
+            publisher_fingerprint: d.publisher_fingerprint.clone(),
         }
     }
 

@@ -809,6 +809,14 @@ characters and is reused on approval rechecks and replacement reviews under the
 same request key. Non-review checks and prefetch omit it. A check reply can
 include `needs: [{provider}]`, with a non-empty provider of at most 128 bytes.
 
+GitHub skills also use `catalog.install_target_set`: add or update with
+`{name: "github:owner/repo#skill", commit, content_sha256}`. Both edits require a
+review. Skill consumers receive GitHub pins in `catalog.install_generation` and
+the consumer service without a publisher, manifest or archive digest. Inventory
+rows include the source metadata, and a GitHub update preview refuses
+`diff_unavailable`. See [GitHub skills in the install set](catalog.md#github-skills-in-the-install-set)
+for the hash reply and peer capability gate.
+
 `node.self` reads one local read-only snapshot without contacting the hub or
 writing a journal entry. `author` is the opaque identity-log author compared with
 `agent.where` and `agent.where_many`'s `holder`, or null until this machine has

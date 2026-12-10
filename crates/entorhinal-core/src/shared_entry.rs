@@ -266,6 +266,21 @@ impl SharedState {
                             {
                                 row.remove("incarnation");
                             }
+                            if *table == "catalog_install_pin" {
+                                let omitted = if row.get("source").is_some_and(|s| s == "github") {
+                                    &[
+                                        "manifest_sha256",
+                                        "archive_sha256",
+                                        "publisher_fingerprint",
+                                        "role",
+                                    ][..]
+                                } else {
+                                    &["source", "repository", "skill", "content_sha256"][..]
+                                };
+                                for field in omitted {
+                                    row.remove(*field);
+                                }
+                            }
                             row
                         })
                 })?
@@ -476,8 +491,20 @@ fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::
     let missing = |name: &str| {
         matches!(
             (table, name),
-            ("project", "domain" | "rootless") | ("catalog_install_lock", "incarnation")
+            ("project", "domain" | "rootless")
+                | ("catalog_install_lock", "incarnation")
+                | (
+                    "catalog_install_pin",
+                    "source" | "repository" | "skill" | "content_sha256"
+                )
         ) && !row.contains_key(name)
+            || (table == "catalog_install_pin"
+                && row.get("source").is_some_and(|s| s == "github")
+                && matches!(
+                    name,
+                    "manifest_sha256" | "archive_sha256" | "publisher_fingerprint" | "role"
+                )
+                && !row.contains_key(name))
     };
     let omitted = expected.iter().filter(|name| missing(name)).count();
     if row.len() + omitted != expected.len()
@@ -1013,6 +1040,7 @@ mod tests {
                     "catalog_install_approval",
                     "catalog_install_marker",
                     "catalog_install_pending_proof",
+                    "catalog_install_source_failure",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.

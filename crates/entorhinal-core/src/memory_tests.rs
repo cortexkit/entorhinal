@@ -457,9 +457,13 @@ fn memory_context_session_includes_only_active_install_pins_and_live_install_gen
         role: (kind == entorhinal_catalog::Kind::MemoryProfile)
             .then_some(entorhinal_catalog::record::MemoryRole::Agent),
         version: "1.0.0".into(),
-        manifest_sha256: "a".repeat(64),
-        archive_sha256: "b".repeat(64),
-        publisher_fingerprint: "c".repeat(64),
+        source: crate::catalog_pin_source::PinSource::Catalog(
+            crate::catalog_pin_source::CatalogDigests {
+                manifest_sha256: "a".repeat(64),
+                archive_sha256: "b".repeat(64),
+                publisher_fingerprint: "c".repeat(64),
+            },
+        ),
         root: true,
         range: Some("*".into()),
     })

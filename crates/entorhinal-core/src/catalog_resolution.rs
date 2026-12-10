@@ -1,14 +1,18 @@
 //! Adapt local pins and verified manifests to the unchanged catalog resolver.
 use crate::catalog_agent::{read_pins, CatalogPin, CatalogSpec};
 use crate::{RegistryError, RegistryStore};
-use entorhinal_catalog::record::{Manifest, VerifiedPackage};
 use entorhinal_catalog::resolver::{self, BodyRef, RefField, RegistryVersion, Resolution};
 use entorhinal_catalog::status::StatusRecord;
+use entorhinal_catalog::{
+    github_skills::GithubSkillRef,
+    record::{Manifest, VerifiedPackage},
+    Refusal,
+};
 use entorhinal_catalog::{key_fingerprint, Kind};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod removal;
 pub(crate) use removal::retain_after_removal;
@@ -69,6 +73,41 @@ pub fn persona_refs(manifest: &Manifest) -> Vec<BodyRef> {
     refs
 }
 
+/// Resolve unversioned dependency edges from the selected catalog manifests,
+/// using installed or explicitly selected commits instead of the starting pins.
+pub fn github_leaves<'a>(
+    manifests: impl IntoIterator<Item = &'a Manifest>,
+    held: impl IntoIterator<Item = &'a CatalogPin>,
+) -> Result<Vec<(CatalogPin, BTreeSet<String>)>, Refusal> {
+    let existing = held
+        .into_iter()
+        .filter_map(|pin| {
+            let github = pin.source.github()?;
+            Some((
+                pin.name.clone(),
+                resolver::GithubSkillPin {
+                    commit: pin.version.clone(),
+                    content_sha256: github.content_sha256.clone(),
+                },
+            ))
+        })
+        .collect();
+    Ok(resolver::resolve_github_skills(manifests, &existing)?
+        .into_iter()
+        .map(|(name, leaf)| {
+            let pin = CatalogPin::github(
+                &GithubSkillRef {
+                    skill: name,
+                    commit: leaf.pin.commit,
+                    content_sha256: leaf.pin.content_sha256,
+                },
+                false,
+            );
+            (pin, leaf.declared_by)
+        })
+        .collect())
+}
+
 impl RegistryStore {
     /// Candidates must come from record/archive verification. Held status is the
     /// authoritative eligibility overlay; an unheld candidate is not eligible.
@@ -119,10 +158,11 @@ impl RegistryStore {
                             .iter()
                             .find(|p| p.name == r.name)
                         {
-                            if pin.version == r.version {
-                                if pin.manifest_sha256 != r.manifest_sha256
-                                    || pin.archive_sha256 != r.archive_sha256
-                                    || Some(pin.publisher_fingerprint.clone())
+                             if pin.version == r.version {
+                                 let d = pin.source.catalog().expect("legacy agent catalog pin");
+                                 if d.manifest_sha256 != r.manifest_sha256
+                                     || d.archive_sha256 != r.archive_sha256
+                                     || Some(d.publisher_fingerprint.clone())
                                         != key_fingerprint(&r.public_key)
                                     || pin.kind != m.kind
                                 {
@@ -232,10 +272,12 @@ impl RegistryStore {
                             version: version.clone(),
                             kind: package.manifest.kind,
                             role: registry[name].iter().find(|entry| entry.version == *version).and_then(|entry| entry.role),
-                            manifest_sha256: package.record.manifest_sha256.clone(),
-                            archive_sha256: package.record.archive_sha256.clone(),
-                            publisher_fingerprint: key_fingerprint(&package.record.public_key)
-                                .ok_or_else(|| refusal("record_mismatch"))?,
+                            source: crate::catalog_pin_source::PinSource::Catalog(crate::catalog_pin_source::CatalogDigests {
+                                manifest_sha256: package.record.manifest_sha256.clone(),
+                                archive_sha256: package.record.archive_sha256.clone(),
+                                publisher_fingerprint: key_fingerprint(&package.record.public_key)
+                                    .ok_or_else(|| refusal("record_mismatch"))?,
+                            }),
                             root: roots.contains_key(name),
                             range: roots.get(name).cloned(),
                         });

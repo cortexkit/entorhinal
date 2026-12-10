@@ -204,6 +204,9 @@ impl RegistryStore {
         // No status record yet reads as null rather than a guessed state.
         let mut pins = Vec::with_capacity(held_pins.len());
         for held in held_pins {
+            if held.source.github().is_some() {
+                continue;
+            }
             let identity = PackIdentity::from_pin(held);
             let kind = json!(held.kind);
             let mut pin = json!(identity);
@@ -263,7 +266,7 @@ fn add_project_pack(
                 let mut dependencies: Vec<_> = active
                     .closure
                     .iter()
-                    .filter(|p| reached.contains(p.name.as_str()))
+                    .filter(|p| reached.contains(p.name.as_str()) && p.source.catalog().is_some())
                     .map(|p| Dependency {
                         identity: PackIdentity::from_pin(p),
                         kind: p.kind,

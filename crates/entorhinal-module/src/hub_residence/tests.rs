@@ -1709,6 +1709,7 @@ fn node_with_install_readiness(record: &str) -> Value {
     let mut body: Value = serde_json::from_str(record).unwrap();
     body["shared_ops"] = json!([
         "agent.set_supervisor",
+        "catalog.install.github",
         "catalog.install_set",
         "catalog.install_target_set",
         "project.rootless",

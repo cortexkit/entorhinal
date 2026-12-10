@@ -30,6 +30,7 @@ pub mod catalog_freshness;
 pub mod catalog_grants;
 pub mod catalog_install_target;
 pub mod catalog_installed;
+pub mod catalog_pin_source;
 pub mod catalog_remove;
 mod catalog_replay;
 pub mod catalog_resolution;
@@ -296,7 +297,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 53] = [
+const MIGRATIONS: [Migration; 54] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -508,6 +509,10 @@ const MIGRATIONS: [Migration; 53] = [
     Migration {
         version: 53,
         statements: rootless::V53_ROOTLESS_PROJECTS,
+    },
+    Migration {
+        version: 54,
+        statements: catalog_install_target::V54_GITHUB_SKILLS,
     },
 ];
 
@@ -2402,6 +2407,18 @@ mod tests {
         )));
     }
 
+    fn catalog_upgrade_preserving_agent_rows(descriptor: &StorageDescriptor) -> RegistryStore {
+        // Keep the historical agent rows available for these assertions. The
+        // live readers and approval conversion still need the current schema.
+        let mut migrations = MIGRATIONS.to_vec();
+        migrations
+            .iter_mut()
+            .find(|migration| migration.statements == catalog_cutover::V51_RETIRE_AGENT_PINS)
+            .unwrap()
+            .statements = "SELECT 1;";
+        RegistryStore::open_with_migrations(descriptor, &migrations).unwrap()
+    }
+
     #[test]
     fn catalog_install_target_upgrades_v40_and_preserves_agent_plans() {
         use crate::catalog_agent::{tests, CatalogSpec, CatalogTarget};
@@ -2437,7 +2454,7 @@ mod tests {
         }).unwrap();
         let prior = old.catalog_generation("agent-generation", &agent).unwrap();
         drop(old);
-        let upgraded = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..50]).unwrap();
+        let upgraded = catalog_upgrade_preserving_agent_rows(&descriptor);
         assert_eq!(
             upgraded.catalog_plan("agent-plan", &agent).unwrap(),
             prior_plan
@@ -2517,12 +2534,11 @@ mod tests {
         }).unwrap();
         drop(old);
 
-        let upgraded = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..50]).unwrap();
+        let upgraded = catalog_upgrade_preserving_agent_rows(&descriptor);
         let detail = upgraded.catalog_prepared(&plan.plan_id, &agent).unwrap();
         assert_eq!(detail.checks[0].card_section, "Review skill");
         assert!(detail.checks[0].card_facts.is_none());
-        // Read the historical row directly: v51 retires agent generations,
-        // and the live generation reader projects status using the v52 schema.
+        // Read the historical proof columns without adding current status facts.
         let (closure, card_id, installed_by) = upgraded
             .read(|conn| {
                 conn.query_row(
