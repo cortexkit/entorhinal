@@ -38,6 +38,7 @@ pub(crate) fn participant_target(module_id: &str) -> RouteTarget {
 #[async_trait]
 pub(crate) trait ParticipantDiscovery: Send + Sync {
     async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError>;
+    /// Running registrations only.
     async fn catalog_list(&self) -> Result<CatalogList, TransportError>;
     async fn open_participant(
         &self,
@@ -72,15 +73,7 @@ impl ParticipantDiscovery for SubcParticipantDiscovery {
     }
 
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        self.connector
-            .consumer()
-            .await?
-            .catalog_list()
-            .await
-            .map_err(|error| {
-                warn_call_error("subc", "control", "catalog.list", &error);
-                service_call_error(error)
-            })
+        self.connector.running_catalog().await
     }
 
     async fn open_participant(

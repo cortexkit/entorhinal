@@ -8,7 +8,9 @@ use std::{
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use subc_client_rs::{CallError, CallOptions, ConsumerError, ConsumerOptions, SubcConsumer};
+use subc_client_rs::{
+    CallError, CallOptions, CatalogList, ConsumerError, ConsumerOptions, SubcConsumer,
+};
 use subc_protocol::{BindIdentity, RouteTarget};
 
 #[derive(Clone, Debug)]
@@ -174,6 +176,21 @@ impl SubcConnector {
 
     pub(crate) async fn consumer(&self) -> Result<Arc<SubcConsumer>, TransportError> {
         Ok(self.transport().await?.consumer.clone())
+    }
+
+    /// Keep discovery based on running registrations, even when the daemon includes stopped modules.
+    pub(crate) async fn running_catalog(&self) -> Result<CatalogList, TransportError> {
+        let mut catalog = self
+            .consumer()
+            .await?
+            .catalog_list()
+            .await
+            .map_err(|error| {
+                warn_call_error("subc", "control", "catalog.list", &error);
+                service_call_error(error)
+            })?;
+        catalog.modules.retain(|entry| entry.is_running());
+        Ok(catalog)
     }
 
     pub(crate) async fn open_internal_service(
