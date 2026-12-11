@@ -44,6 +44,9 @@ impl ProjectsHandler {
 
 impl Drop for ProjectsHandler {
     fn drop(&mut self) {
+        if let Some(task) = self.grant_revoke_task.get_mut().unwrap().take() {
+            task.abort();
+        }
         if let Some(task) = self.liveness_bus_task.get_mut().unwrap().take() {
             task.abort();
         }

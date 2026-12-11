@@ -344,10 +344,7 @@ impl ConsentTransaction<'_, '_> {
     }
 
     pub fn revoke_grant(&self, id: &str, now: i64) -> Result<bool, AgentMutationError> {
-        Ok(self.tx.execute(
-            "UPDATE consent_grant SET revoked_at_ms=?2 WHERE id=?1 AND revoked_at_ms IS NULL",
-            params![id, now],
-        )? == 1)
+        Ok(revoke_grant_row(self.tx, id, now)?)
     }
 
     pub fn save_feed_cursor(
@@ -476,8 +473,31 @@ impl RegistryStore {
     }
 }
 
+pub(crate) fn revoke_grant_row(conn: &Connection, id: &str, now: i64) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "UPDATE consent_grant SET revoked_at_ms=?2 WHERE id=?1 AND revoked_at_ms IS NULL",
+        params![id, now],
+    )? == 1)
+}
+
+pub(crate) fn live_grant_time(
+    conn: &Connection,
+    id: &str,
+    holder: Option<&str>,
+) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT g.granted_at_ms FROM consent_grant g
+         JOIN agent a ON a.agent_id=g.holder_agent_id JOIN workspace w ON w.workspace_id=g.scope_id
+         WHERE g.id=?1 AND (?2 IS NULL OR g.holder_agent_id=?2) AND g.revoked_at_ms IS NULL
+             AND a.terminal_reason IS NULL AND g.class='register_project'",
+        params![id, holder],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 fn grant_live(conn: &Connection, id: &str, holder: &str) -> rusqlite::Result<bool> {
-    conn.query_row("SELECT EXISTS(SELECT 1 FROM consent_grant g JOIN agent a ON a.agent_id=g.holder_agent_id JOIN workspace w ON w.workspace_id=g.scope_id WHERE g.id=?1 AND g.holder_agent_id=?2 AND g.revoked_at_ms IS NULL AND a.terminal_reason IS NULL AND g.class='register_project')", params![id,holder], |r|r.get(0))
+    Ok(live_grant_time(conn, id, Some(holder))?.is_some())
 }
 
 /// Optional consent completion records the request outcome, its audit row and

@@ -11,6 +11,12 @@ fn clock() -> i64 {
     100
 }
 fn fixture(role: usize) -> (Fixture, FakeCingulate) {
+    let (f, fake) = fixture_before_revoke_drain(role);
+    f.handler.grant_revoke_drain.complete();
+    (f, fake)
+}
+
+fn fixture_before_revoke_drain(role: usize) -> (Fixture, FakeCingulate) {
     let mut f = Fixture::new();
     f.handler
         .agent_requests
@@ -237,6 +243,68 @@ async fn agent_requests_project_ask_allow_always_offers_and_uses_grant() {
     let reply = tool_result(f.call(tool, register(&f, "covered", "Covered")).await);
     assert_eq!(fake.card_count(), 1);
     assert_latest_audit(&f, tool, &reply, "grant").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_startup_registration_waits_then_cards_and_uses_grant_after_drain() {
+    let (f, fake) = fixture_before_revoke_drain(0);
+    let tool = "projects_register";
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    tool_result(f.call(tool, register(&f, "grant", "Grant")).await);
+    assert_eq!(
+        fake.card_count(),
+        1,
+        "a request without a grant asks immediately"
+    );
+
+    fake.script("consent.await", Effect::Answer("approve_once"));
+    let waiting = f.call(tool, register(&f, "waiting", "Waiting"));
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert_eq!(
+        fake.card_count(),
+        1,
+        "no card while the request waits for the drain"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    let reply = tool_result(waiting.await);
+    assert_eq!(fake.card_count(), 2);
+    assert_latest_audit(&f, tool, &reply, "card").await;
+
+    let waiting = f.call(tool, register(&f, "drained", "Drained"));
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    f.handler.grant_revoke_drain.complete();
+    let reply = tool_result(waiting.await);
+    assert_latest_audit(&f, tool, &reply, "grant").await;
+    let reply = tool_result(f.call(tool, register(&f, "after", "After")).await);
+    assert_latest_audit(&f, tool, &reply, "grant").await;
+    assert_eq!(fake.card_count(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn grant_revoke_startup_registration_checks_grant_again_after_drain() {
+    let (f, fake) = fixture_before_revoke_drain(0);
+    let tool = "projects_register";
+    fake.script("consent.await", Effect::Answer("approve_always_workspace"));
+    tool_result(f.call(tool, register(&f, "grant", "Grant")).await);
+    let id = store(&f).consent_grants().unwrap()[0].id.clone();
+
+    fake.script("consent.await", Effect::Answer("approve_once"));
+    let waiting = f.call(tool, register(&f, "waiting", "Waiting"));
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    assert!(store(&f)
+        .consent_transaction(|tx| tx.revoke_grant(&id, 100))
+        .unwrap());
+    f.handler.grant_revoke_drain.complete();
+    let reply = tool_result(waiting.await);
+    assert_eq!(
+        fake.card_count(),
+        2,
+        "waiting may not reuse a revoked grant"
+    );
+    assert_latest_audit(&f, tool, &reply, "card").await;
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ All traffic goes through daemon routes; entorhinal opens no network ports. The o
 - **Any module** reads project and agent identity. Magic Context keys memories on project ids and reads `context.*`; Plexus reads role claims; the apps read fleet identity and locations through Callosum.
 - **The NATS hub** hosts `HUB_IDLOG` and `KV_residence`. Envelopes are signed using the vault and sealed under the fleet epoch key. Readers verify records before applying them locally.
 - **engram** carries move data through its session door (`session-door`: `cut.*`), separate from move coordination on the hub.
-- **Cingulate** shows consent cards on the operator's phone and reads and revokes standing grants through `permissions/v1`.
+- **Cingulate** shows consent cards on the operator's phone, reads and revokes standing grants through `permissions/v1`, and sends durable revokes on the account bus.
 - **The daemon** shows operator presence prompts (`operator.confirm`), and its `supervisor.list` and `catalog.list` tell entorhinal which modules take part in moves and consume packages.
 - **agent-data participants** (any module declaring `agent-data/v1`) hold per-agent data and take part in moves. entorhinal is one of them, for package files and session bindings.
 - **Catalog consumers** (modules declaring `ck-catalog-consumer-<kind>/v1`) check and prefetch packages before an install.
@@ -53,7 +53,7 @@ The binary picks its role from its own name: run as `ck-projects`, `ck-workspace
 
 ## What the module declares
 
-- **Capabilities:** `project-identity/v1` and `agent-identity/v1` (modules that need identity declare these `required`), `bind-no-project/v1`, `permissions/v1`, `tool-provider/v1`, `agent-data/v1` and tool-provider call modes. It requires nothing: a `requires` entry on engram would make the daemon refuse every route here, reads included, while engram is down.
+- **Capabilities:** `project-identity/v1` and `agent-identity/v1` (modules that need identity declare these `required`), `bind-no-project/v1`, `permissions/v1`, `grant-revoke/v1`, `tool-provider/v1`, `agent-data/v1` and tool-provider call modes. It requires nothing: a `requires` entry on engram would make the daemon refuse every route here, reads included, while engram is down.
 - **Surfaces:** the management surface of module `entorhinal` (every operation in `docs/module-surface.md`), the tool-provider role (agent tools), and the `agent-data` internal service (its own move participant).
 - **Watches:** `agent.fleet_identity_watch`, `agent.where_watch`, `agent.sessions_watch` and `catalog.status_watch` are delivered as watches. One route holds at most 16, and at most 64 are open across all callers.
 
@@ -130,6 +130,7 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 - **Catalog status poll** (`catalog_poll.rs`): refreshes signed package statuses and publisher key revocations for installed scopes, at startup and then hourly at a stored random offset, backing off up to 6 h after failures. Live flows requiring capabilities also refresh every ten minutes, retry failures after one minute (doubling to ten), and become stale after fifteen minutes without confirmation.
 - **Starter bundle seed** (`catalog_seed.rs`): seeds the content store once if a starter bundle is present and the store is empty.
 - **Bus change publisher** (`bus_changes.rs`): keeps revision markers in the account-local `entorhinal.changes` KV bucket current after journal commits, hub join transitions, catalog status and install-generation changes, and changes to the cached fleet epoch view; retries bus outages without delaying reads.
+- **Grant revoke reader** (`grant_revokes.rs`): drains the account bus durable `m_entorhinal_revokes`, applies revokes on the local permissions writer, and acknowledges only after publishing confirmation. Until the first drain completes, a registration covered by a standing grant waits up to two seconds and then uses a consent card. Reads and health do not wait for the drain, and later bus outages do not suspend grants.
 
 ## Rules that bite
 

@@ -249,14 +249,25 @@ impl ProjectsHandler {
             state: RequestState::Awaiting,
             outcome: None,
         };
-        let grant = if saved.is_none() && mode == Mode::AskAllowAlways {
-            match plan.grant_class.zip(plan.scope_id.as_deref()) {
-                Some((class, scope)) => store.covering_consent_grant(caller, class, scope)?,
-                None => None,
+        let mut grant = None;
+        if saved.is_none() && mode == Mode::AskAllowAlways {
+            if let Some((class, scope)) = plan.grant_class.zip(plan.scope_id.as_deref()) {
+                let needs_drain = !self.grant_revoke_drain.ready();
+                grant = store.covering_consent_grant(caller, class, scope)?;
+                if needs_drain && grant.is_some() {
+                    let slot = std::sync::Arc::downgrade(&self.store);
+                    drop(store);
+                    let drained = self.grant_revoke_drain.wait(deadline).await;
+                    store = crate::consent::open_store(&slot)?;
+                    // The initial drain may have revoked the grant we found.
+                    grant = if drained {
+                        store.covering_consent_grant(caller, class, scope)?
+                    } else {
+                        None
+                    };
+                }
             }
-        } else {
-            None
-        };
+        }
         let mut attempt = None;
         let mut granted = None;
         let authorization = if saved.is_none() && mode == Mode::NoQuestion {

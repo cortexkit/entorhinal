@@ -3,6 +3,7 @@
 use crate::catalog::{store_error, CatalogWriteError};
 use crate::{
     agent::consent::{ConsentRequest, ConsentTransaction, RequestState},
+    grant_revoke::RevokeOutcome,
     RegistryError, RegistryStore,
 };
 use rusqlite::params;
@@ -220,19 +221,32 @@ impl RegistryStore {
         now: i64,
         principal: &serde_json::Value,
     ) -> Result<bool, CatalogWriteError> {
+        Ok(self.revoke_publisher_grant_before(id, None, now, principal)? == RevokeOutcome::Revoked)
+    }
+
+    pub(crate) fn revoke_publisher_grant_before(
+        &self,
+        id: &str,
+        requested_at_ms: Option<i64>,
+        now: i64,
+        principal: &serde_json::Value,
+    ) -> Result<RevokeOutcome, CatalogWriteError> {
         self.catalog_transaction(|tx| {
             let grant = read_grants(tx)
                 .map_err(store_error)?
                 .into_iter()
                 .find(|g| g.id == id && g.revoked_at_ms.is_none());
             let Some(grant) = grant else {
-                return Ok(false);
+                return Ok(RevokeOutcome::NotFound);
             };
             let live = crate::agent::load_row(tx, &grant.placement_agent_id)
                 .map_err(store_error)?
                 .is_some_and(|row| row.status == "live");
             if !live {
-                return Ok(false);
+                return Ok(RevokeOutcome::NotFound);
+            }
+            if requested_at_ms.is_some_and(|requested| grant.granted_at_ms > requested) {
+                return Ok(RevokeOutcome::KeptRegranted);
             }
             tx.execute(
                 "UPDATE catalog_publisher_grant SET revoked_at_ms=?2 WHERE id=?1",
@@ -240,7 +254,7 @@ impl RegistryStore {
             )
             .map_err(store_error)?;
             audit(tx, "grant_revoke", &grant, principal, now).map_err(store_error)?;
-            Ok(true)
+            Ok(RevokeOutcome::Revoked)
         })
     }
     pub fn catalog_audit(&self) -> Result<Vec<serde_json::Value>, RegistryError> {

@@ -40,6 +40,7 @@ pub mod claim_cache;
 pub mod context;
 mod derived_tables;
 pub mod folder_approval;
+pub mod grant_revoke;
 mod memory;
 pub mod project_kind;
 pub mod project_pack;

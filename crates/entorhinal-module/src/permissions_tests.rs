@@ -6,8 +6,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use entorhinal_core::{
-    agent::consent::{AuditRow, Authorization, GrantClass},
-    RegisterRequest,
+    agent::consent::{AuditRow, Authorization, GrantClass, StandingGrant},
+    RegisterRequest, RegistryStore,
 };
 use std::{
     future::Future,

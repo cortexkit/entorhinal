@@ -79,6 +79,7 @@ impl ProjectsHandler {
         {
             self.start_bus_changes();
             self.start_liveness_bus();
+            self.start_grant_revokes();
         }
         if let Ok(store) = self.with_store(|s| Ok(s.clone())) {
             crate::catalog_builtin::start(store.clone(), &self.catalog_sql);

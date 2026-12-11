@@ -3,10 +3,10 @@
 //! writer a short deadline; permission reads never join its queue.
 
 use super::{encode_result, HandlerError, ProjectsHandler, RouteKey};
-use entorhinal_core::agent::consent::StandingGrant;
-use entorhinal_core::RegistryStore;
+use entorhinal_core::grant_revoke::RevokeOutcome;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
 
@@ -14,7 +14,7 @@ pub(super) const CAPABILITY: &str = "permissions/v1";
 pub(super) const LIST: &str = "permissions.list";
 pub(super) const REVOKE: &str = "permissions.revoke";
 pub(super) const AUDIT: &str = "agent.audit_list";
-const REVOKE_BOUND: std::time::Duration = std::time::Duration::from_secs(4);
+pub(super) const REVOKE_BOUND: std::time::Duration = std::time::Duration::from_secs(4);
 
 fn revoke_unavailable() -> HandlerError {
     HandlerError::new(
@@ -23,32 +23,55 @@ fn revoke_unavailable() -> HandlerError {
     )
 }
 
-fn revoke_on_store(
-    store: &RegistryStore,
-    params: Value,
-    now: i64,
-    principal: Value,
-) -> Result<Vec<u8>, HandlerError> {
-    let request: RevokeRequest = parse(params)?;
-    let mut found = false;
-    for grant in store
-        .consent_grants()
-        .map_err(|error| HandlerError::new("storage_error", error.to_string()))?
-    {
-        if grant.id == request.id
-            && live(store, &grant)
-                .map_err(|error| HandlerError::new("storage_error", error.to_string()))?
-        {
-            found = true;
-            break;
-        }
+pub(super) struct Revoker {
+    slot: super::consent::StoreSlot,
+    refusal: Arc<super::store_open::Refusal>,
+    writer: Arc<tokio::sync::Mutex<()>>,
+    sql: Arc<super::move_driver::SqlOperations>,
+    clock: fn() -> i64,
+}
+
+impl Revoker {
+    #[cfg(not(test))]
+    pub(super) fn local_store_ready(&self) -> bool {
+        self.slot.upgrade().is_some_and(|slot| {
+            slot.lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|store| !store.is_foreign())
+        })
     }
-    let revoked = if found {
-        store.consent_transaction(|tx| tx.revoke_grant(&request.id, now))?
-    } else {
-        store.revoke_publisher_grant(&request.id, now, &principal)?
-    };
-    encode_result(json!({"outcome":if revoked { "revoked" } else { "not_found" }}))
+
+    pub(super) async fn apply(
+        &self,
+        id: String,
+        requested_at_ms: Option<i64>,
+        principal: Value,
+        deadline: Instant,
+    ) -> Result<RevokeOutcome, HandlerError> {
+        let writer = timeout_at(deadline, self.writer.clone().lock_owned())
+            .await
+            .map_err(|_| revoke_unavailable())?;
+        let slot = self.slot.clone();
+        let refusal = self.refusal.clone();
+        let clock = self.clock;
+        let work = self.sql.tracked(move || {
+            let _writer = writer;
+            let store = refusal.lookup_weak(&slot, || {
+                HandlerError::new("storage_unavailable", "projects storage is not ready")
+            })?;
+            if store.is_foreign() {
+                return Err(HandlerError::new(
+                    "store_from_another_machine",
+                    "permission revocation requires a local store",
+                ));
+            }
+            Ok(store.revoke_permission_grant(&id, requested_at_ms, clock(), &principal)?)
+        });
+        timeout_at(deadline, crate::catalog_sql::run(work))
+            .await
+            .map_err(|_| revoke_unavailable())?
+    }
 }
 
 pub(super) fn admit(method: &str, principal: Option<&Principal>) -> Result<(), HandlerError> {
@@ -95,16 +118,17 @@ fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, HandlerErro
     serde_json::from_value(params).map_err(|e| HandlerError::new("invalid_request", e.to_string()))
 }
 
-fn live(
-    store: &RegistryStore,
-    grant: &StandingGrant,
-) -> Result<bool, entorhinal_core::RegistryError> {
-    Ok(store
-        .covering_consent_grant(&grant.holder_agent_id, grant.class, &grant.scope_id)?
-        .is_some())
-}
-
 impl ProjectsHandler {
+    pub(super) fn permission_revoker(&self) -> Revoker {
+        Revoker {
+            slot: Arc::downgrade(&self.store),
+            refusal: self.health.store_refusal.clone(),
+            writer: self.writer.clone(),
+            sql: self.permission_revoke_sql.clone(),
+            clock: self.clock,
+        }
+    }
+
     pub(super) fn permissions_list(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         let request: ListRequest = parse(params)?;
         let grants = self.with_store(|store| {
@@ -172,13 +196,15 @@ impl ProjectsHandler {
         params: Value,
         key: RouteKey,
     ) -> Result<Vec<u8>, HandlerError> {
+        let request: RevokeRequest = parse(params)?;
         let store = self.with_store(|s| Ok(s.clone()))?;
-        revoke_on_store(
-            &store,
-            params,
+        let outcome = store.revoke_permission_grant(
+            &request.id,
+            None,
             (self.clock)(),
-            json!(self.admission_for(key).principal),
-        )
+            &json!(self.admission_for(key).principal),
+        )?;
+        encode_result(json!({"outcome": outcome}))
     }
 
     pub(super) async fn permissions_revoke_wait(
@@ -188,25 +214,13 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(REVOKE, key)?;
-        let deadline = received + REVOKE_BOUND;
-        // Refuse before starting SQL when the shared writer is occupied. The
-        // caller has a five-second timeout and does not retry automatically.
-        let writer = timeout_at(deadline, self.writer.clone().lock_owned())
-            .await
-            .map_err(|_| revoke_unavailable())?;
-        let store = self.with_store(|s| Ok(s.clone()))?;
-        let now = (self.clock)();
+        let request: RevokeRequest = parse(params)?;
         let principal = json!(self.admission_for(key).principal);
-        let worker = tokio::task::spawn_blocking(move || {
-            let _writer = writer;
-            #[cfg(test)]
-            tokio::task::block_in_place(|| {});
-            revoke_on_store(&store, params, now, principal)
-        });
-        timeout_at(deadline, worker)
-            .await
-            .map_err(|_| revoke_unavailable())?
-            .map_err(|error| HandlerError::new("storage_error", error.to_string()))?
+        let outcome = self
+            .permission_revoker()
+            .apply(request.id, None, principal, received + REVOKE_BOUND)
+            .await?;
+        encode_result(json!({"outcome": outcome}))
     }
 
     pub(super) fn agent_audit_list(&self, params: Value) -> Result<Vec<u8>, HandlerError> {

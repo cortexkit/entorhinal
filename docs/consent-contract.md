@@ -25,7 +25,7 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 |---|---|---|---|
 | `projects_create_workspace` | `assistant` | yes | Follows `/agent_requests`; no standing grant exists for it. |
 | `projects_register` | `assistant` | yes | Follows `/agent_requests`; can use a `workspace_projects` grant for the workspace. |
-| `catalog_install` | Any live agent role | yes | Follows `/agent_requests`; can use an applicable publisher grant. |
+| `catalog_install` | Any live agent role | yes | Follows `/agent_requests`; an outside publisher always requires a card. |
 
 | `/agent_requests` | Approval for a new request |
 |---|---|
@@ -35,7 +35,7 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 
 The daemon delivers changes live. A retry of an existing card still follows
 that card's rules. Catalog picks, structured consumer sections and flow
-sections always require a card. At `no_question`, an uncovered outside
+sections always require a card. Even at `no_question`, an outside
 publisher still requires a computer check to trust it for that install only;
 this does not create a standing grant. A project registered without a card
 does not gain folder approval.
@@ -110,7 +110,6 @@ The card's options are closed:
 |---|---|---|
 | `approve_once` | every card | Authorizes this request only. |
 | `approve_always_workspace` | `projects_register` with `ask_allow_always` | Authorizes this request and records a workspace grant. |
-| `approve_always_publisher` | An eligible `catalog_install` with `ask_allow_always` | Authorizes this request and records a publisher grant for the agent. |
 | `deny` | every card | Refuses. |
 
 A checked card sends `require_presence: true` and accepts approval only with
@@ -169,22 +168,25 @@ agents included, gets `permissions_operator_required`. entorhinal is a
 provider of `permissions/v1`; aggregating providers for the phone is
 Cingulate's job.
 
-Publisher grants are a separate local inventory scope, `catalog_publisher`.
-Their holder is the
-placement agent and their subject label is the publisher fingerprint. Coverage
-requires a live matching fingerprint/operation/placement row, required
-capabilities within its ceiling, and no scripts; an empty ceiling is valid for
-token-free packages. Root-certified CortexKit packages do not receive grants.
-The operator's `ck packages publisher trust` authorizes install only, using
-authenticated pinned manifests and operator confirmation. Pins are supplied by
-a local trait; until a production pin source exists it refuses
-`manifest_unavailable`, rather than trusting caller-supplied capabilities.
-Permissions admission is unchanged. Revoke sets `revoked_at_ms`, retains the row,
-and appends `grant_revoke`; refresh keeps its id and unions its capability ceiling.
-Grant writes append `grant_insert` or `grant_refresh`. Each catalog audit row
-includes fingerprint, operation, placement, ceiling and acting principal, and is
-not served by `agent.audit_list`. Publisher grant and audit state stays local
-through export and rebuild.
+The computer-wide install flow neither creates nor uses the per-agent publisher
+grants that the earlier per-agent install flow recorded.
+Live legacy rows remain listed as `catalog_publisher`, with the placement agent
+as holder and the publisher fingerprint as subject. Revoking a row stamps
+`revoked_at_ms` and appends `grant_revoke` to the local catalog audit, separate
+from `agent.audit_list`.
+
+For `grant-revoke/v1`, Cingulate can also revoke either inventory scope through
+the account bus, including while entorhinal is down. The reader returns
+`not_found` when no live row matches, `revoked` when the row's grant time is at
+or before Cingulate's request time, or `kept_regranted` when the row was granted
+again after that time. The bus message is acknowledged only after the outcome
+has been published. A retry applies the same rule and never revokes a newer grant.
+
+Until the first drain of pending revokes after startup, a registration that
+would use a workspace grant can wait up to two seconds. If the drain is still
+pending or revoked that grant, registration files the usual consent card.
+Reads, health, and requests that do not use a standing grant do not wait. A bus
+outage after the first drain does not suspend workspace grants.
 
 Tests: `grants_refresh_in_place_and_revocation_blocks_a_new_write`,
 `provider_drops_grants_when_holder_or_subject_ends`,

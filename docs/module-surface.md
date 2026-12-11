@@ -42,7 +42,7 @@ a query or a mutation; `ck-entorhinal --manifest` prints it.
 ## Capabilities
 
 entorhinal provides `project-identity/v1`, `agent-identity/v1`,
-`permissions/v1` and `tool-provider/v1` (with the call-modes capability of the
+`permissions/v1`, `grant-revoke/v1` and `tool-provider/v1` (with the call-modes capability of the
 tool-provider role). It requires none. Shared registry state lives on the hub;
 reads use the local store and watches. Agent moves use engram's session door
 to carry data, not to coordinate the move.
@@ -654,6 +654,14 @@ Refusals: `permissions_operator_required`, `audit_operator_required`,
 `direct_caller_required`, `caller_forbidden`. These permission and catalog reads
 are not open to every caller.
 
+For `grant-revoke/v1`, entorhinal reads
+`ck.{acct}.event.cingulate.grant_revoke.v1.entorhinal` on `m_entorhinal_revokes`
+and publishes `{revoke_id, grant_id, outcome, applied_at_ms}` to
+`ck.{acct}.event.entorhinal.grant_revoke_applied.v1.cingulate` before acknowledging
+the revoke. The direct `permissions.revoke` operation is unchanged. See the
+[consent contract](consent-contract.md#5-grants) for outcomes and startup behavior
+and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodies.
+
 ## Hub moves
 
 | Operation | Kind | Who | What it does |
@@ -794,7 +802,7 @@ stay on the computer that launched them and do not block a move.
 | `catalog.agent_remove_preview {agent_id, package}` | query | Direct only | Returns `{drops: [{name, version}], digest}` for a per-agent removal, with the named package first. Refuses `package_not_installed` or `package_required` with sorted `detail.required_by` when surviving pins require the package. |
 | `catalog.agent_remove {agent_id, package, digest, request_key}` | mutate | Direct, with operator presence | Confirms the preview and removes the package and unused dependencies through shared pin replacement, leaving every other pin unchanged. Refuses `operator_approval_stale` if the preview changed. Returns a `generation_id` for the local replacement generation, even when it is empty; it uses the usual readiness and activation protocol. |
 | `catalog.app_install {agent_id, package, version?, request_key, approve?: {review_digest, selections?}}` | mutate | Direct or `reserved:callosum` with a `fed-phone:` bind harness; phone installs require the phone's own presence check, and reviews with picks always require operator presence | Resolves, verifies and checks an additive package install for an Alfonso. Returns `{state: "installed", package, version, generation}` or, if a consumer requires review, `{state: "review", review_id, review_digest, subject, publisher, sections, picks?, needs?, presence}` without installing. Approve with the same install arguments and key. `review_changed` carries the current review in `detail`; `review_expired` requires a new key. Refuses `publisher_not_trusted` with `detail.publisher: {scope, fingerprint}` before showing a review. Retry with the same arguments and key to replay a completed install. |
-| `catalog.trust_publisher {agent_id, fingerprint, request_key}` | mutate | Direct, always with operator presence | Uses the still-valid verified plan from the named `publisher_not_trusted` refusal and any installed pins to bound a machine-local, install-only publisher grant. Returns `{outcome: "trusted", id, operation: "install"}`. Retrying for the same publisher and request replays the grant receipt. |
+| `catalog.trust_publisher` | retired | — | No longer served. The current install flow does not use or create publisher grants. |
 | `catalog.hire_prepare {package, version?, project_id, request_key, agent_id?}` | mutate | `reserved:prefrontal` | Check a persona and its closure for a not-yet-created Alfonso. Returns the app-install review shape plus `agent_id`, without creating an agent or changing pins. Omit the id to draw one; providing an occupied id for a fresh request refuses `agent_id_taken`. An identical request replays the saved review. |
 | `catalog.install_target_set {request_key, add: [{name, version?}], remove: [name], approve?: {review_digest, selections?}}` | mutate | Direct; always confirms before commit | Changes the shared computer-wide selection. If newly added packages supply card facts, picks, or connection needs, first returns the app-install review shape for the first addition, without prompting or writing pins. Approve with the same edit and key. `review_changed` carries the updated review; `review_expired` requires a new key. Success returns `{generation, noop, pin_digest}`. Only roles and plugins may be added as roots; a mismatched kind refuses `kind_not_allowed` with `detail.field`. Refuses `operator_approval_stale` if the confirmed selection, status or approval checks changed, and `peer_build_too_old` with `detail: {op, computers}` if a live hub computer does not advertise support. |
 | `catalog.install_generation {}` | query | reserved catalog consumer | `{active, ready}` using the agent-generation closure entry shape, filtered to each explicitly declared `ck-catalog-consumer-<kind>/v1` capability. A generation may have an empty closure after filtering. Root entries carry `installed_by` and, when there is a card, `card_id`; dependency entries include `dependency_of` with root names. An approved computer review adds a generation-level `card_id` to reads and ack replies. Prefetch includes it only for consumers that supplied facts or picks for the review. The ID and selections are local to the approving computer and absent on another computer reconciling the shared target. A locally blocked preparation can also report `pending_error.code`. |

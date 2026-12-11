@@ -86,6 +86,7 @@ mod cli;
 #[cfg(test)]
 mod fake_registry;
 mod fleet_epoch_current;
+mod grant_revokes;
 mod liveness_bus;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
@@ -733,6 +734,9 @@ struct ProjectsHandler {
     commits: Arc<tokio::sync::Notify>,
     bus_changes_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     liveness_bus_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    grant_revoke_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    grant_revoke_drain: Arc<grant_revokes::FirstDrain>,
+    permission_revoke_sql: Arc<move_driver::SqlOperations>,
     bus_changes_sql: Arc<move_driver::SqlOperations>,
     feed_waits: tokio::sync::Semaphore,
     feed_clock: Arc<dyn agent_reads::FeedClock>,
@@ -1216,6 +1220,9 @@ impl ProjectsHandler {
             commits: Arc::new(tokio::sync::Notify::new()),
             bus_changes_task: Mutex::new(None),
             liveness_bus_task: Mutex::new(None),
+            grant_revoke_task: Mutex::new(None),
+            grant_revoke_drain: Arc::default(),
+            permission_revoke_sql: Arc::default(),
             bus_changes_sql: Arc::default(),
             feed_waits: tokio::sync::Semaphore::new(8),
             feed_clock: Arc::new(agent_reads::TokioFeedClock),
@@ -1597,6 +1604,7 @@ impl ModuleHandler for ProjectsHandler {
         {
             self.start_bus_changes();
             self.start_liveness_bus();
+            self.start_grant_revokes();
         }
     }
 
@@ -3268,6 +3276,7 @@ fn manifest() -> ModuleManifest {
             // Route admission trusts the daemon's session metadata, not a caller-supplied project.
             BIND_NO_PROJECT_CAPABILITY.to_owned(),
             permissions::CAPABILITY.to_owned(),
+            grant_revokes::CAPABILITY.to_owned(),
             cortexkit_role_tool_provider::PROVIDES.to_owned(),
             cortexkit_role_agent_data::PROVIDES.to_owned(),
             cortexkit_role_tool_provider::CALL_MODES_CAPABILITY.to_owned(),
@@ -3971,6 +3980,7 @@ mod tests {
 
     pub(super) async fn stop_store_tasks(handler: &ProjectsHandler) {
         handler.stop_liveness_bus().await;
+        handler.stop_grant_revokes().await;
         stop_catch_up(handler).await;
         handler.stop_hub_residence().await;
         handler.stop_move_driver().await;
@@ -6011,6 +6021,7 @@ mod tests {
                 "agent-identity/v1",
                 "bind-no-project/v1",
                 "permissions/v1",
+                "grant-revoke/v1",
                 "tool-provider/v1",
                 "agent-data/v1",
                 "call-modes/v1",
