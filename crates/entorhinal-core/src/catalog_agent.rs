@@ -141,9 +141,11 @@ pub fn github_card_facts(packages: &[PreparedPackage], update: Option<&Value>) -
                     || format!("Commit: {current}"),
                     |from| format!("Commit: {} → {current}", short(from)),
                 );
-            Some(json!({"label":"GitHub skill (Agents and Projects)","value":format!(
+            Some(
+                json!({"label":"GitHub skill (Agents and Projects)","value":format!(
             "{} — {}\n{commits}\nSHA-256: {}\nFrom GitHub. CortexKit doesn't check or revoke it.",
-            skill.repository, skill.skill, skill.content_sha256)}))
+            skill.repository, skill.skill, skill.content_sha256)}),
+            )
         })
         .collect()
 }
