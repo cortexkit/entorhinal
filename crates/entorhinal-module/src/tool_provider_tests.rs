@@ -52,7 +52,10 @@ impl Fixture {
         store
             .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
             .unwrap();
-        // The published catalog-hire samples refer to this historical ID.
+        // Keep project ID "P": the published samples in
+        // test-vectors/catalog-hire-v1/ use it, and they predate the rule that
+        // project IDs start with "pj-". Seed it through the journal, which
+        // replays recorded IDs without that check.
         store
             .apply_entry(
                 "register",
