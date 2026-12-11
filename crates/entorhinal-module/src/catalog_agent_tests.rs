@@ -267,7 +267,7 @@ impl ConsumerDiscovery for FakeConsumers {
         };
         let mut modules = if self.available.load(Ordering::SeqCst) {
             vec![
-                json!({"module_id":crate::WRITER_MODULE,"ready":self.ready.load(Ordering::SeqCst),"roles":roles,"control_ops":[],"capabilities":{"provides":[*self.capability.lock().unwrap()],"requires":[]}}),
+                json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":self.ready.load(Ordering::SeqCst),"roles":roles,"control_ops":[],"capabilities":{"provides":[*self.capability.lock().unwrap()],"requires":[]}}),
             ]
         } else {
             vec![]
@@ -572,7 +572,7 @@ async fn catalog_install_tool_card_writes_target_and_consumers_ack_active() {
         .unwrap()
         .params;
     assert_eq!(card["facts"][0]["value"], "Verified skill section");
-    assert_eq!(card["facts"][0]["label"], "Skills (prefrontal)");
+    assert_eq!(card["facts"][0]["label"], "Skills (Agent Coordination)");
     let selection = f.store().catalog_install_selection().unwrap();
     assert_eq!(selection.pins.len(), 1);
     assert_agent_pin_tables_dropped(&f.store());
@@ -1145,4 +1145,90 @@ async fn catalog_install_tool_preparation_sql_is_off_runtime_and_bounded() {
         .script("consent.await", Effect::AnswerWithPresence);
     let reply = tool_result(f.install_package(NAME).await);
     assert_eq!(reply["state"], "installed");
+}
+/// The live Alfonso install card names the package `<name>@<version>` and each
+/// consumer by plain display name. No live card builder may show a raw `plan:`
+/// or `generation:` id where a person reads it: the retired per-Alfonso path
+/// did (see the historical `records.json`), and this test fails if one does.
+#[tokio::test]
+async fn catalog_install_consent_card_names_package_and_consumers() {
+    let mut f = Fixture::new().await;
+    use_proof_fixture_agent(&mut f);
+    f.consumers.cingulate_picks.store(true, Ordering::SeqCst);
+    *f.consumers.consumer.check_reply.lock().unwrap() = json!({
+        "ok": true,
+        "card_section": "Verified skill section",
+        "card_picks": {
+            "sections": [{
+                "key": "boards",
+                "kind": "board",
+                "label": "Boards to enable",
+                "min": 1,
+                "max": 2,
+                "options": [
+                    {"id": "board-tidy", "label": "Board tidy"},
+                    {"id": "board-inbox", "label": "Inbox"},
+                ],
+            }],
+        },
+    });
+    let waiting = tool_result(f.install_package(NAME).await);
+    assert_eq!(waiting["state"], "waiting_for_approval");
+    let card_id = waiting["card_id"]
+        .as_str()
+        .expect("pending install card id")
+        .to_owned();
+
+    // The fake files the card only after the Cingulate decoder accepts it.
+    let card = agent_requests_install_card(&f);
+    assert_eq!(
+        card["target"],
+        json!({"kind": "catalog_plan", "label": "@example/hello-skill@1.0.0"})
+    );
+    assert_eq!(
+        card["facts"],
+        json!([{"label": "Skills (Agent Coordination)", "value": "Verified skill section"}])
+    );
+    for (field, text) in [
+        ("title", card["title"].clone()),
+        ("prompt", card["prompt"].clone()),
+        ("target.label", card["target"]["label"].clone()),
+        ("facts[0].label", card["facts"][0]["label"].clone()),
+        ("facts[0].value", card["facts"][0]["value"].clone()),
+    ] {
+        let text = text.as_str().expect("card text is a string");
+        for marker in ["plan:", "generation:"] {
+            assert!(!text.contains(marker), "{field} shows a raw id: {text}");
+        }
+    }
+
+    let selections = json!({"boards": ["board-tidy"]});
+    f.cingulate
+        .answer_picks(
+            &card_id,
+            card["picks_digest"].as_str().expect("picks digest"),
+            &selections,
+            true,
+        )
+        .expect("answer the install card picks");
+    let installed = tool_result(f.install_package(NAME).await);
+    assert_eq!(installed["state"], "installed");
+
+    let mut card = agent_requests_install_card(&f);
+    // The freshly minted connection reference changes on every proposal.
+    *card
+        .pointer_mut("/scope/target/target/prepared/connect_ref")
+        .unwrap() = json!("0".repeat(32));
+    let request = crate::consent_client::request_bytes("consent.request", &card).unwrap();
+    crate::served_vectors::published_file(
+        "catalog-card-picks-v1",
+        "install-card-with-picks.json",
+        vec![format!(
+            "  {}",
+            json!({
+                "case": "install_with_picks",
+                "request_bytes": String::from_utf8(request).unwrap(),
+            })
+        )],
+    );
 }

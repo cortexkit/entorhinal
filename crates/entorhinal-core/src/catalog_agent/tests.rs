@@ -358,3 +358,59 @@ fn status_news_crash_rolls_back_status_and_effect() {
         .is_empty());
     assert_eq!(install_generation(&f.store, "g").state, "active");
 }
+fn consumer_check(
+    module: &str,
+    display_name: Option<&str>,
+    kinds: Vec<Kind>,
+    section: &str,
+) -> ConsumerCheck {
+    ConsumerCheck {
+        module_id: module.into(),
+        kinds,
+        card_section: section.into(),
+        card_facts: None,
+        picks: None,
+        needs: Vec::new(),
+        display_name: display_name.map(str::to_owned),
+    }
+}
+
+#[test]
+fn catalog_facts_labels_use_plain_display_names() {
+    let checks = vec![
+        consumer_check(
+            "basal",
+            Some("Automations"),
+            vec![Kind::Flow],
+            "Flow section",
+        ),
+        consumer_check(
+            "prefrontal",
+            Some("Agent Coordination"),
+            vec![Kind::Skill],
+            "Skill section",
+        ),
+    ];
+    assert_eq!(
+        catalog_facts(&checks).unwrap(),
+        json!([
+            {"label": "Flows (Automations)", "value": "Flow section"},
+            {"label": "Skills (Agent Coordination)", "value": "Skill section"},
+        ])
+    );
+}
+
+#[test]
+fn catalog_facts_labels_fall_back_to_module_ids() {
+    let checks = vec![
+        consumer_check("zeta", None, vec![Kind::Skill], "Skill section"),
+        consumer_check("blank", Some("  "), vec![Kind::Flow], "Flow section"),
+    ];
+    assert_eq!(
+        catalog_facts(&checks).unwrap(),
+        json!([
+            {"label": "Flows (blank)", "value": "Flow section"},
+            {"label": "Skills (zeta)", "value": "Skill section"},
+        ])
+    );
+}

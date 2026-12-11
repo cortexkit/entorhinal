@@ -102,6 +102,7 @@ fn route_unavailable(module: &str, error: TransportError) -> HandlerError {
 }
 pub struct Consumer {
     module: String,
+    display_name: String,
     kinds: Vec<Kind>,
     route: Arc<dyn LogTransport>,
 }
@@ -148,8 +149,18 @@ pub async fn discover(
             .open(&module.module_id)
             .await
             .map_err(|e| route_unavailable(&module.module_id, e))?;
+        // Name install-card rows with the module's plain display name from the
+        // daemon's catalog.list entry, not its inner id. No extra call is
+        // needed: discovery already holds the entry.
+        let display_name = entry
+            .display_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(module.module_id.as_str())
+            .to_owned();
         consumers.push(Consumer {
             module: module.module_id.clone(),
+            display_name,
             kinds,
             route,
         });
@@ -299,6 +310,11 @@ pub async fn check_with_ref(
                 detail: Some(json!({"module_id":consumer.module,"field":"card_picks"})),
             });
         }
+        // Store the display name only when it changes the card label, so stored
+        // plans and review digests for unchanged installs keep their bytes when
+        // a module advertises no display name.
+        let display_name =
+            (consumer.display_name != consumer.module).then(|| consumer.display_name.clone());
         checks.push(ConsumerCheck {
             module_id: consumer.module.clone(),
             kinds: consumer.kinds.clone(),
@@ -306,6 +322,7 @@ pub async fn check_with_ref(
             card_facts,
             picks,
             needs: check_needs(&reply, &consumer.module)?,
+            display_name,
         });
     }
     Ok(checks)

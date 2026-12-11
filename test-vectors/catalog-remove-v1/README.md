@@ -20,3 +20,9 @@ To regenerate these handler samples from the worktree root:
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_remove_from_all
 (cd test-vectors/catalog-remove-v1 && shasum -a 256 *.json > SHA256SUMS)
 ```
+
+Install-card and review section labels name consumer modules by their plain
+display names from the daemon's `catalog.list` entry (Rule 2), falling back to
+the module id when a module advertises none. `review_digest` covers those
+labels, so digests recorded before the display names landed no longer match an
+unchanged install.

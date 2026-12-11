@@ -31,3 +31,9 @@ To regenerate the samples from the worktree root:
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_hire catalog_install_tool catalog_install_target_reviews_admit
 (cd test-vectors/catalog-hire-v1 && shasum -a 256 *.json > SHA256SUMS)
 ```
+
+Install-card and review section labels name consumer modules by their plain
+display names from the daemon's `catalog.list` entry (Rule 2), falling back to
+the module id when a module advertises none. `review_digest` covers those
+labels, so digests recorded before the display names landed no longer match an
+unchanged install.

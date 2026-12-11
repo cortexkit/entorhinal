@@ -76,6 +76,20 @@ pub struct ConsumerCheck {
     pub picks: Option<CardPicks>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// Plain display name from the daemon's `catalog.list` entry, stored only
+    /// when it differs from the module id. Labels fall back to the module id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
+/// Rule 2 names a module by its plain display name, never its inner id.
+/// Consumers without a display name keep their module id label.
+fn display_name(check: &ConsumerCheck) -> &str {
+    check
+        .display_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&check.module_id)
 }
 
 /// Display rows shared by the install card and the app review.
@@ -106,7 +120,7 @@ pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
                 .collect();
             kinds.sort_unstable();
             kinds.dedup();
-            json!({"label":format!("{} ({})", kinds.join(", "), check.module_id), "value":check.card_section})
+            json!({"label":format!("{} ({})", kinds.join(", "), display_name(check)), "value":check.card_section})
         })
         .collect();
     Ok(Value::Array(rows))

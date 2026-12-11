@@ -36,7 +36,7 @@ impl ConsumerDiscovery for SkillConsumer {
     }
 
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![json!({"module_id":crate::WRITER_MODULE,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PLUGIN],"requires":[]}})]).catalog)
+        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PLUGIN],"requires":[]}})]).catalog)
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {

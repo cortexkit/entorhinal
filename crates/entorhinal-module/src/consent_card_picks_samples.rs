@@ -50,6 +50,7 @@ fn install_card(picks: CardPicks) -> Value {
         card_facts: None,
         picks: Some(picks),
         needs: vec![],
+        display_name: None,
     };
     let context = CardContext {
         caller_label: "ALF".into(),

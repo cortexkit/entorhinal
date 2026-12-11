@@ -21,3 +21,9 @@ which that JSON encoding is canonical.
 Regenerate the served sample with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_update_served_review_caps_and_refusals`,
 then update `SHA256SUMS`.
+
+Install-card and review section labels name consumer modules by their plain
+display names from the daemon's `catalog.list` entry (Rule 2), falling back to
+the module id when a module advertises none. `review_digest` covers those
+labels, so digests recorded before the display names landed no longer match an
+unchanged install.

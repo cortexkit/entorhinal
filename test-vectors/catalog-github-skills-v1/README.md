@@ -19,3 +19,9 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- git
 cargo test --workspace --all-targets --locked -- github_skills
 cargo test --workspace --all-targets --locked -- test_vector_sha256sums_match_samples
 ```
+
+Install-card and review section labels name consumer modules by their plain
+display names from the daemon's `catalog.list` entry (Rule 2), falling back to
+the module id when a module advertises none. `review_digest` covers those
+labels, so digests recorded before the display names landed no longer match an
+unchanged install.

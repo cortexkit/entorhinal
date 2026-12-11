@@ -31,8 +31,8 @@ impl ConsumerDiscovery for Consumers {
         Ok(DaemonSnapshot::new(
             1,
             vec![],
-            [(PLEXUS, catalog_consumer::PLUGIN), (crate::WRITER_MODULE, catalog_consumer::SKILL)]
-                .map(|(module_id, kind)| json!({"module_id":module_id,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[kind],"requires":[]}}))
+            [(PLEXUS, catalog_consumer::PLUGIN, "Service Connections"), (crate::WRITER_MODULE, catalog_consumer::SKILL, "Agent Coordination")]
+                .map(|(module_id, kind, display_name)| json!({"module_id":module_id,"display_name":display_name,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[kind],"requires":[]}}))
                 .to_vec(),
         ).catalog)
     }
@@ -227,7 +227,7 @@ async fn catalog_install_target_ability_review_picks_and_activation() {
     );
     assert_eq!(
         review["sections"][0]["label"],
-        format!("Abilities ({})", crate::WRITER_MODULE)
+        "Abilities (Agent Coordination)"
     );
     assert_eq!(review["picks"]["sections"][0]["options"][0]["id"], ADA);
     assert!(f

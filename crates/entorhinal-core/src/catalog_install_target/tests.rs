@@ -414,6 +414,7 @@ fn prepared(selection: &InstallSelection) -> PreparedPlan {
             card_facts: Some([("needs_access".into(), json!(true))].into_iter().collect()),
             picks: None,
             needs: vec![],
+            display_name: Some("Service Connections".into()),
         }],
         connect_ref: None,
     }

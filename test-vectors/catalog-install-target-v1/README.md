@@ -53,3 +53,9 @@ account-local `entorhinal.changes` KV bucket (see `bus_changes.rs`); re-read
 `catalog_install_generation_status_and_blob_samples` test to compare the
 capture with the handler. To regenerate it, set `ENTO_WRITE_SERVED_VECTORS=1`
 for that test and update `SHA256SUMS`.
+
+Install-card and review section labels name consumer modules by their plain
+display names from the daemon's `catalog.list` entry (Rule 2), falling back to
+the module id when a module advertises none. `review_digest` covers those
+labels, so digests recorded before the display names landed no longer match an
+unchanged install.
