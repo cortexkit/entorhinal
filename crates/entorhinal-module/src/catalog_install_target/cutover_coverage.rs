@@ -198,7 +198,7 @@ async fn catalog_target_prefetch_retries_refusals_and_requires_each_ack_without_
 #[tokio::test(start_paused = true)]
 async fn catalog_target_prefetch_and_ack_sql_are_off_runtime_and_bounded() {
     use crate::catalog_sql::tests::{finish, poll, responsive, started, tracked, HeldSql};
-    use std::{task::Poll, time::Duration};
+    use std::{sync::mpsc, time::Duration};
     let f = finish(Fixture::new()).await;
     f.cingulate
         .script("consent.await", Effect::AnswerWithPresence);
@@ -208,17 +208,32 @@ async fn catalog_target_prefetch_and_ack_sql_are_off_runtime_and_bounded() {
     );
     let work = f.tools.handler.install_work();
     let generation = "bounded-target-generation";
-    let held = HeldSql::new(f.store()).await;
-    let (prefetch, entered) = tracked(work.reconcile(|| Ok(generation.into()), clock()));
-    let mut prefetch = Box::pin(prefetch);
-    started(prefetch.as_mut(), &entered).await;
+    // Park the selection read itself: holding the writer cannot stop a WAL read.
+    let store = f.store();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let (release, wait) = mpsc::channel::<()>();
+    store.set_read_hook(Some(Arc::new({
+        let entered = entered.clone();
+        let wait = Mutex::new(wait);
+        move || {
+            entered.notify_one();
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
+    })));
+    let mut prefetch = Box::pin(work.reconcile(|| Ok(generation.into()), clock()));
+    finish(async {
+        tokio::select! {
+            _ = entered.notified() => {},
+            answer = &mut prefetch => panic!("prefetch returned before the selection read parked: {answer:?}"),
+        }
+    })
+    .await;
+    store.set_read_hook(None);
     responsive(&f.tools.handler).await;
     tokio::time::advance(Duration::from_millis(60_001)).await;
-    assert!(
-        matches!(poll(prefetch.as_mut()), Poll::Ready(Err(error)) if error.code == "catalog_timeout")
-    );
-    held.finish().await;
-    drop(prefetch);
+    let error = prefetch.await.expect_err("prefetch SQL should time out");
+    assert_eq!(error.code, "catalog_timeout", "{error:?}");
+    release.send(()).unwrap();
     f.tools.handler.catalog_sql.wait().await;
     finish(work.reconcile(|| Ok(generation.into()), clock()))
         .await
@@ -236,10 +251,9 @@ async fn catalog_target_prefetch_and_ack_sql_are_off_runtime_and_bounded() {
     assert!(poll(ack.as_mut()).is_pending());
     responsive(&f.tools.handler).await;
     tokio::time::advance(Duration::from_millis(25_001)).await;
-    assert!(
-        matches!(poll(ack.as_mut()), Poll::Ready(outcome) if error_code(outcome.clone()) == "catalog_timeout")
-    );
+    assert_eq!(error_code(ack.await), "catalog_timeout", "ack SQL timeout");
     held.finish().await;
+    f.tools.handler.catalog_sql.wait().await;
     let active = result(
         finish(f.op(
             crate::tests::reserved(crate::WRITER_MODULE),
