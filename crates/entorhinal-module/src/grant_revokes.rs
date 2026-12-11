@@ -5,8 +5,6 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 #[cfg(not(test))]
 use cortexkit_bus_client::{BusClient, BusClientOptions, EventDelivery, EventItem, EventReader};
-#[cfg(not(test))]
-use cortexkit_bus_naming::AccountNames;
 use entorhinal_core::grant_revoke::RevokeOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -140,20 +138,13 @@ impl Inbox for BusInbox {
     type Delivery = EventDelivery;
 
     async fn is_empty(&mut self) -> Result<bool, String> {
-        // EventReader::next waits through empty pulls. Until the SDK exposes
-        // drain state, ask the bus for the provisioned durable's counters.
-        let names = AccountNames::derive(self.client.acct()).map_err(|e| e.to_string())?;
-        let js = async_nats::jetstream::new(self.client.connection().client());
-        let consumer = js
-            .get_consumer_from_stream::<async_nats::jetstream::consumer::pull::Config, _, _>(
-                DURABLE,
-                &names.streams().event,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let info = consumer.cached_info();
         // A previous reader instance may have pulled a revoke without confirming it.
-        Ok(info.num_pending == 0 && info.num_ack_pending == 0)
+        Ok(self
+            .reader
+            .pending()
+            .await
+            .map_err(|e| e.to_string())?
+            .is_drained())
     }
 
     async fn next(&mut self) -> Result<Option<EventDelivery>, String> {
