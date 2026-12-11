@@ -819,8 +819,8 @@ pub(super) mod tests {
     fn avatar_read_fingerprints_match_stored_avatars_and_fleet_identity() {
         let f = fixture(true);
         let a = create(&f, "Versioned", "assistant", None, None);
-        let b = create(&f, "Second", "assistant", None, None);
-        for (id, genome, version) in [(&a, "a", 2), (&b, "b", 1)] {
+        let b = create(&f, "Unversioned", "assistant", None, None);
+        for (id, genome, version) in [(&a, "a", Some(2)), (&b, "b", None)] {
             call(
                 &f,
                 "agent.set_avatar",
@@ -863,18 +863,18 @@ pub(super) mod tests {
         call(
             &f,
             "agent.set_avatar",
-            json!({"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"request_key":"avatar"}),
+            json!({"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","request_key":"avatar"}),
         );
         let fingerprint = avatar_fingerprint(&AgentAvatar {
             genome: "a".repeat(2048),
             avatar_type: Some("creature.classic".into()),
-            version: Some(2),
+            version: None,
         });
         assert_eq!(
             read(&f, "agent.avatar_read", json!({"agentIds":[b,"bad",a,a]})),
             json!({"avatars":[
-            {"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"fingerprint":fingerprint},
-            {"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"fingerprint":fingerprint}],"generation":f.store.generation().unwrap()})
+            {"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","fingerprint":fingerprint},
+            {"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","fingerprint":fingerprint}],"generation":f.store.generation().unwrap()})
         );
         for identity in [
             Value::Null,

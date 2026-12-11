@@ -340,11 +340,7 @@ fn plan(
             problems.push(format!("{id}: duplicate agent_id"));
         }
         types.insert(entry.avatar_type.clone());
-        if let Err(error) = validate_agent_avatar(
-            &entry.avatar_genome,
-            Some(&entry.avatar_type),
-            Some(entry.avatar_version),
-        ) {
+        if let Err(error) = validate_agent_avatar(&entry.avatar_genome, Some(&entry.avatar_type)) {
             problems.push(format!("{id}: {error}"));
         }
         let entry_request = batch_key
@@ -524,7 +520,6 @@ impl JournalWriter<'_> {
                 validate_agent_avatar(
                     &expected.entry.avatar_genome,
                     Some(&expected.entry.avatar_type),
-                    Some(expected.entry.avatar_version),
                 )?;
             }
             let mut row = planned.row.clone().ok_or_else(stale)?;
@@ -1046,12 +1041,7 @@ mod tests {
         for entry in entries {
             assert_eq!(entry.avatar_type, "creature.wild");
             assert_eq!(entry.avatar_version, 1);
-            validate_agent_avatar(
-                &entry.avatar_genome,
-                Some(&entry.avatar_type),
-                Some(entry.avatar_version),
-            )
-            .unwrap();
+            validate_agent_avatar(&entry.avatar_genome, Some(&entry.avatar_type)).unwrap();
         }
     }
 }

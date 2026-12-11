@@ -1037,7 +1037,7 @@ pub(crate) mod tests {
                 "agent.update_tag" => json!({"agent_id":A,"tag":"changed"}),
                 "agent.set_labels" => json!({"agent_id":A,"labels":["One","Two"]}),
                 "agent.set_avatar" => {
-                    json!({"agentId":A,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"seedOnly":false})
+                    json!({"agentId":A,"genome":"a".repeat(2048),"type":"creature.classic","seedOnly":false})
                 }
                 "agent.set_github_identity" => json!({"agent_id":A,"github_identity":null}),
                 "agent.set_supervisor" => json!({"agent_id":A,"supervisor_agent_id":null}),

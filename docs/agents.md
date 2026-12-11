@@ -96,11 +96,7 @@ each entry has exactly `agent_id`, `avatar_genome`, `avatar_type` and
 (32,768 hex characters): `creature.wild` (versions 1 and 2 share this layout),
 `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`,
 `creature.knitted-toys`, `creature.small-robots` and `creature.drawn-heads`.
-The type and version belong to each entry, not to the whole file. Fresh writes
-also require a version: `agent.set_avatar` and `agent.create` with an avatar
-refuse `invalid_request`, naming the `version` field, when it is missing or
-null. Rows recorded before versions existed still replay, and read back
-without a `version`.
+The type and version belong to each entry, not to the whole file.
 
 ```sh
 ck agents avatars --manifest avatars.json                 # preview, no writes

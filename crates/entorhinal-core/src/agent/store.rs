@@ -533,7 +533,7 @@ fn validate_create(
         name: name.clone(),
     };
     if let Some(avatar) = &r.avatar {
-        validate_agent_avatar(&avatar.genome, Some(&avatar.avatar_type), avatar.version)?;
+        validate_agent_avatar(&avatar.genome, Some(&avatar.avatar_type))?;
     }
     let row = AgentRow {
         agent_id: String::new(),
@@ -776,7 +776,7 @@ fn validate(
             Mutation::Tag(r) => row.tag = validate_agent_tag(&r.tag)?,
             Mutation::Labels(r) => row.labels = validate_agent_labels(&r.labels)?,
             Mutation::Avatar(r) => {
-                validate_agent_avatar(&r.genome, r.avatar_type.as_deref(), r.version)?;
+                validate_agent_avatar(&r.genome, r.avatar_type.as_deref())?;
                 applied = !r.seed_only || row.avatar.is_none();
                 if applied {
                     row.avatar = Some(StoredAgentAvatar {
@@ -1269,11 +1269,7 @@ impl JournalWriter<'_> {
             };
             if prepared.previous.is_none() && prepared.row.avatar.is_none() {
                 if let Some(avatar) = &self.create_avatar {
-                    validate_agent_avatar(
-                        &avatar.genome,
-                        Some(&avatar.avatar_type),
-                        avatar.version,
-                    )?;
+                    validate_agent_avatar(&avatar.genome, Some(&avatar.avatar_type))?;
                     prepared.row.avatar = Some(avatar.clone());
                 }
             }
@@ -2109,17 +2105,7 @@ mod tests {
             ),
             (
                 "agent.set_avatar",
-                json!({"genome":"a".repeat(2048),"type":"creature.classic"}),
-                "invalid_request",
-            ),
-            (
-                "agent.set_avatar",
-                json!({"genome":"a".repeat(2048),"type":"creature.classic","version":null}),
-                "invalid_request",
-            ),
-            (
-                "agent.set_avatar",
-                json!({"genome":"a".repeat(2048),"type":"unknown","version":2}),
+                json!({"genome":"a".repeat(2048),"type":"unknown"}),
                 "invalid_request",
             ),
             (
@@ -2146,7 +2132,7 @@ mod tests {
             ("agent.set_labels", json!({"agent":id,"labels":labels})),
             (
                 "agent.set_avatar",
-                json!({"agentId":id,"genome":format!("{}z","a".repeat(2047)),"type":"creature.classic","version":2,"seedOnly":true}),
+                json!({"agentId":id,"genome":format!("{}z","a".repeat(2047)),"type":"creature.classic","seedOnly":true}),
             ),
             (
                 "agent.set_github_identity",
@@ -2163,7 +2149,7 @@ mod tests {
             assert_eq!(changed.updated_at_ms, 30 + i as i64);
             if op == "agent.set_avatar" {
                 assert_eq!(reply["applied"], true);
-                assert_eq!(reply["avatar"]["version"], 2);
+                assert!(reply["avatar"].get("version").is_none());
             }
             params["request_key"] = json!(format!("same-{i}"));
             let head = f.store.generation().unwrap();
@@ -2182,134 +2168,6 @@ mod tests {
         let before = projection(&f);
         f.store.rebuild().unwrap();
         assert_eq!(projection(&f), before);
-    }
-
-    // A fresh set_avatar without a version (missing or null) refuses
-    // invalid_request and names the version field, instead of storing a
-    // version-less avatar that apps cannot draw.
-    #[test]
-    fn set_avatar_without_version_refuses_invalid_request_naming_version() {
-        let f = fixture("avatar-version-gate");
-        let id = assistant(&f, "Agent", "create");
-        for (case, mut params) in [
-            (
-                "missing",
-                json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic"}),
-            ),
-            (
-                "null",
-                json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","version":null}),
-            ),
-        ] {
-            params["request_key"] = json!(format!("avatar-{case}"));
-            let error = refuse(&f, "agent.set_avatar", params, "invalid_request");
-            assert!(
-                error.message.contains("version"),
-                "refusal must name the version field: {error}"
-            );
-        }
-        assert!(row(&f, &id).avatar.is_none());
-    }
-
-    // A fresh create carrying an avatar without a version refuses the same
-    // way. The create-with-install request shares this validation, so it is
-    // gated the same way without a separate check.
-    #[test]
-    fn create_with_avatar_without_version_refuses_invalid_request_naming_version() {
-        let f = fixture("avatar-create-version-gate");
-        for (case, avatar) in [
-            (
-                "missing",
-                json!({"genome":"a".repeat(2048),"type":"creature.classic"}),
-            ),
-            (
-                "null",
-                json!({"genome":"a".repeat(2048),"type":"creature.classic","version":null}),
-            ),
-        ] {
-            let error = refuse(
-                &f,
-                "agent.create",
-                json!({"role":"assistant","name":format!("Agent-{case}"),"tag":"ok","avatar":avatar,"request_key":format!("create-{case}")}),
-                "invalid_request",
-            );
-            assert!(
-                error.message.contains("version"),
-                "refusal must name the version field: {error}"
-            );
-        }
-    }
-
-    // A create carrying a versioned avatar still stores it, pinning the
-    // accepted shape next to the refusals above.
-    #[test]
-    fn create_with_versioned_avatar_stores_it() {
-        let f = fixture("avatar-create-versioned");
-        let reply = call(
-            &f,
-            "agent.create",
-            json!({"role":"assistant","name":"Agent","tag":"ok","avatar":{"genome":"a".repeat(2048),"type":"creature.classic","version":2},"request_key":"create"}),
-            10,
-        );
-        let id = reply["agent"]["agent_id"].as_str().unwrap();
-        let avatar = row(&f, id).avatar.unwrap();
-        assert_eq!(avatar.avatar_type, "creature.classic");
-        assert_eq!(avatar.version, Some(2));
-    }
-
-    // Rows recorded before avatars had versions still replay: the journal and
-    // the shared log restore them as written, and reads omit the version.
-    #[test]
-    fn recorded_avatar_without_version_still_replays_and_reads_without_version() {
-        let f = fixture("avatar-version-replay");
-        let id = assistant(&f, "Agent", "create");
-        // Record a version-less avatar the way an old journal row holds it,
-        // bypassing fresh-write validation exactly as replay does.
-        let mut recorded = row(&f, &id);
-        recorded.avatar = Some(StoredAgentAvatar {
-            genome: "a".repeat(2048),
-            avatar_type: "creature.classic".into(),
-            version: None,
-        });
-        recorded.agent_generation += 1;
-        recorded.updated_at_ms = 50;
-        f.store
-            .apply_entry(
-                "agent.set_avatar",
-                "{}",
-                "test",
-                Some("avatar-replay"),
-                |tx| {
-                    write_row(tx, &recorded)?;
-                    let mut entry =
-                        AgentChangeEntry::new("agent.set_avatar", recorded.clone(), vec![]);
-                    entry.seq = tx.query_row("SELECT MAX(seq) FROM registry_journal", [], |r| {
-                        r.get::<_, i64>(0)
-                    })?;
-                    tx.execute(
-                        "UPDATE registry_journal SET payload_json=?1 WHERE seq=?2",
-                        rusqlite::params![
-                            serde_json::json!({"entry": entry}).to_string(),
-                            entry.seq
-                        ],
-                    )?;
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert_eq!(row(&f, &id).avatar.unwrap().version, None);
-        let before = projection(&f);
-        assert!(f.store.rebuild().unwrap().replay.ok);
-        assert_eq!(projection(&f), before);
-        let reply: Value = serde_json::from_slice(
-            &f.store
-                .agent_read("agent.avatar_read", json!({"agentIds": [id]}))
-                .unwrap(),
-        )
-        .unwrap();
-        let avatars = reply["result"]["avatars"].as_array().unwrap();
-        assert_eq!(avatars.len(), 1);
-        assert!(avatars[0].get("version").is_none());
     }
 
     #[test]
@@ -2554,7 +2412,7 @@ mod tests {
             original
         );
         assert_eq!(f.store.generation().unwrap(), head);
-        let avatar = json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"request_key":"seed"});
+        let avatar = json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","request_key":"seed"});
         call(&f, "agent.set_avatar", avatar.clone(), 30);
         let mut seed = avatar.clone();
         seed["seedOnly"] = json!(true);

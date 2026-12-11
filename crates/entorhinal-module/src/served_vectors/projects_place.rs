@@ -1731,37 +1731,6 @@ async fn pack_request_keys_match_published_file() {
     f.publish("pack-request-keys.json");
 }
 
-#[tokio::test]
-async fn avatar_version_refusal_matches_published_file() {
-    let mut f = Place::new("served-projects-place-avatar-version").await;
-    f.seed(PROJECT, "Atlas", Some(WORKSPACE), &[]);
-    f.cutover().await;
-    f.agent(
-        HEAD,
-        json!({"role":"head","name":"Mira","tag":"Lead","project_id":PROJECT,"request_key":"atlas-head"}),
-    );
-    let generation = f.store().generation().unwrap();
-    // A fresh avatar write without a version is refused before any prompt,
-    // naming the version field, so an undrawable avatar is never stored.
-    let error = f
-        .record(
-            "avatar-missing-version",
-            DIRECT,
-            "agent.set_avatar",
-            json!({"agentId":HEAD,"genome":"a".repeat(2048),"type":"creature.classic","request_key":"avatar-no-version"}),
-            Some("invalid_request"),
-        )
-        .await;
-    assert!(
-        error["message"].as_str().unwrap().contains("version"),
-        "{error}"
-    );
-    assert!(error["detail"].is_null());
-    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 0);
-    assert_eq!(f.store().generation().unwrap(), generation);
-    f.publish("avatar-version-refusal.json");
-}
-
 fn replace_checkout_token(root: &str) {
     std::fs::write(
         Path::new(root).join(".git/cortexkit-root-incarnation"),
