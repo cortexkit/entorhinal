@@ -20,7 +20,7 @@ cargo test --workspace --all-targets --locked
 
 - `scripts/check-cortexkit-layout.sh` confirms that nothing under
   `.cortexkit/` is tracked except the folders the layout allows
-  (`release-notes/`, `skills/`, `rules/`) and `WORKER.md`. It exits 0 when
+  (`release-notes/`, `rules/`) and `WORKER.md`. It exits 0 when
   clean, 1 when a disallowed file is tracked, and 2 when the `.gitignore`
   rules it relies on are missing.
 - `scripts/check-file-sizes.sh` enforces the Linux CI limit of fewer than 5,000
