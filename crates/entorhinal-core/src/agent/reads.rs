@@ -569,10 +569,10 @@ pub(super) mod tests {
         f.store
             .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
             .unwrap();
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         let a = create(&f, "Assistant", "assistant", None, None);
-        let b = create(&f, "Head", "head", Some("P"), None);
-        let c = create(&f, "Hire", "hiree", Some("P"), None);
+        let b = create(&f, "Head", "head", Some("pj-P"), None);
+        let c = create(&f, "Hire", "hiree", Some("pj-P"), None);
         call(
             &f,
             "agent.dispose",
@@ -597,12 +597,12 @@ pub(super) mod tests {
         let filtered = read(
             &f,
             "agent.list",
-            json!({"role":"hiree","project_id":" P ","workspace_id":" W "}),
+            json!({"role":"hiree","project_id":" pj-P ","workspace_id":" W "}),
         );
         assert_eq!(filtered["agents"].as_array().unwrap().len(), 1);
         assert_eq!(
             filtered["agents"][0],
-            json!({"agent_id":c,"name":"Hire","name_version":1,"tag":"tag","labels":[],"role":"hiree","created_at":100,"agent_generation":1,"project_id":"P","workspace_id":null})
+            json!({"agent_id":c,"name":"Hire","name_version":1,"tag":"tag","labels":[],"role":"hiree","created_at":100,"agent_generation":1,"project_id":"pj-P","workspace_id":null})
         );
         // Stored rows alone do not activate the registry.
         f.store
@@ -644,10 +644,10 @@ pub(super) mod tests {
     #[test]
     fn resolve_name_pins_core_refusals_prefix_hint_and_claimed_workspace() {
         let f = fixture(true);
-        placed(&f, "P1", "W1");
-        placed(&f, "P2", "W2");
-        let a = create(&f, "Café", "head", Some("P1"), None);
-        let b = create(&f, "Café", "head", Some("P2"), None);
+        placed(&f, "pj-P1", "W1");
+        placed(&f, "pj-P2", "W2");
+        let a = create(&f, "Café", "head", Some("pj-P1"), None);
+        let b = create(&f, "Café", "head", Some("pj-P2"), None);
         let c = create(&f, "Assistant", "assistant", None, None);
         assert_eq!(
             read(&f, "agent.resolve_name", json!({"name":"Missing"}))["refused"],
@@ -773,17 +773,17 @@ pub(super) mod tests {
         f.store
             .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
             .unwrap();
-        placed(&f, "P1", "W");
-        placed(&f, "P2", "W");
-        placed(&f, "P3", "Elsewhere");
-        placed(&f, "P4", "W");
+        placed(&f, "pj-P1", "W");
+        placed(&f, "pj-P2", "W");
+        placed(&f, "pj-P3", "Elsewhere");
+        placed(&f, "pj-P4", "W");
         let w = create(&f, "Workspace", "workspace_head", None, Some("W"));
-        let a = create(&f, "First", "head", Some("P1"), None);
-        let b = create(&f, "Second", "head", Some("P2"), None);
-        create(&f, "Elsewhere", "head", Some("P3"), None);
-        create(&f, "Hire", "hiree", Some("P1"), None);
+        let a = create(&f, "First", "head", Some("pj-P1"), None);
+        let b = create(&f, "Second", "head", Some("pj-P2"), None);
+        create(&f, "Elsewhere", "head", Some("pj-P3"), None);
+        create(&f, "Hire", "hiree", Some("pj-P1"), None);
         create(&f, "Assistant", "assistant", None, None);
-        let retired = create(&f, "Retired", "head", Some("P4"), None);
+        let retired = create(&f, "Retired", "head", Some("pj-P4"), None);
         call(
             &f,
             "agent.dispose",
@@ -810,8 +810,8 @@ pub(super) mod tests {
             read(&f, "agent.peer_roster", json!({"workspace_id":"W"})),
             json!({"peers":[
             {"agent_id":w,"name":"Workspace","tag":"tag","role":"workspace_head"},
-            {"agent_id":a,"name":"First","tag":"tag","role":"head","project_id":"P1","github_identity":identity},
-            {"agent_id":b,"name":"Second","tag":"tag","role":"head","project_id":"P2"}],"generation":f.store.generation().unwrap()})
+            {"agent_id":a,"name":"First","tag":"tag","role":"head","project_id":"pj-P1","github_identity":identity},
+            {"agent_id":b,"name":"Second","tag":"tag","role":"head","project_id":"pj-P2"}],"generation":f.store.generation().unwrap()})
         );
     }
 
@@ -857,8 +857,8 @@ pub(super) mod tests {
     #[test]
     fn avatar_and_github_reads_pin_core_presence_and_agent_generation() {
         let f = fixture(true);
-        placed(&f, "P", "W");
-        let a = create(&f, "Head", "head", Some("P"), None);
+        placed(&f, "pj-P", "W");
+        let a = create(&f, "Head", "head", Some("pj-P"), None);
         let b = create(&f, "Other", "assistant", None, None);
         call(
             &f,
@@ -889,7 +889,7 @@ pub(super) mod tests {
             let reply = read(&f, "agent.github_identity", json!({"agent_id":a}));
             assert_eq!(
                 reply,
-                json!({"github_identity":identity,"projectId":"P","agent_generation":f.store.agent_row(&a).unwrap().unwrap().agent_generation,"generation":f.store.generation().unwrap()})
+                json!({"github_identity":identity,"projectId":"pj-P","agent_generation":f.store.agent_row(&a).unwrap().unwrap().agent_generation,"generation":f.store.generation().unwrap()})
             );
             assert_ne!(reply["agent_generation"], reply["generation"]);
         }

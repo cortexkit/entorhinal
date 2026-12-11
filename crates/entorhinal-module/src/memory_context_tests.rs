@@ -57,7 +57,7 @@ impl Fixture {
         let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
         store
             .register(entorhinal_core::RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Project".into(),
                 workspace_id: Some("W".into()),
                 ..Default::default()
@@ -114,7 +114,7 @@ impl Fixture {
         let store = self.store();
         store
             .add_root(entorhinal_core::AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: root.clone(),
                 label: None,
                 actor: None,
@@ -130,7 +130,7 @@ impl Fixture {
         store
             .register(entorhinal_core::RegisterRequest {
                 project_id: Some(id.into()),
-                name: format!("Project {id}"),
+                name: format!("Project {}", id.trim_start_matches("pj-")),
                 roots: vec![root.clone()],
                 workspace_id: Some("W".into()),
                 ..Default::default()
@@ -483,12 +483,12 @@ fn batch_params(roots: &[(&str, &str)]) -> Value {
 #[tokio::test]
 async fn folder_presence_batch_approves_three_projects_and_replays_retry() {
     let f = Fixture::new(false);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", true);
-    let c = f.batch_project("C", true);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", true);
+    let c = f.batch_project("pj-C", true);
     let store = f.store();
     let before = store.generation().unwrap();
-    let mut params = batch_params(&[("A", &a), ("B", &b), ("C", &c)]);
+    let mut params = batch_params(&[("pj-A", &a), ("pj-B", &b), ("pj-C", &c)]);
     params["canonicalRoots"]
         .as_array_mut()
         .unwrap()
@@ -497,9 +497,9 @@ async fn folder_presence_batch_approves_three_projects_and_replays_retry() {
     assert_eq!(
         reply,
         json!({
-            "approved":[{"projectId":"A","name":"Project A","roots":[a]},
-                        {"projectId":"B","name":"Project B","roots":[b]},
-                        {"projectId":"C","name":"Project C","roots":[c]}],
+            "approved":[{"projectId":"pj-A","name":"Project A","roots":[a]},
+                        {"projectId":"pj-B","name":"Project B","roots":[b]},
+                        {"projectId":"pj-C","name":"Project C","roots":[c]}],
             "alreadyApproved":[], "generation":before + 4,
         })
     );
@@ -521,15 +521,15 @@ async fn folder_presence_batch_approves_three_projects_and_replays_retry() {
 #[tokio::test]
 async fn folder_presence_batch_skips_approved_projects_and_roots_and_remains_local_on_hub() {
     let f = Fixture::new(false);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", true);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", true);
     let second = f.checkout("B-second");
     let third = f.checkout("B-third");
     let store = f.store();
     for root in [&second, &third] {
         store
             .add_root(entorhinal_core::AddRootRequest {
-                project_id: "B".into(),
+                project_id: "pj-B".into(),
                 root: root.clone(),
                 label: None,
                 actor: None,
@@ -550,13 +550,13 @@ async fn folder_presence_batch_skips_approved_projects_and_roots_and_remains_loc
         })
         .unwrap();
     let before = store.generation().unwrap();
-    let mut params = batch_params(&[("B", &second), ("B", &third)]);
+    let mut params = batch_params(&[("pj-B", &second), ("pj-B", &third)]);
     params["canonicalRoots"] = json!([a, b]);
     let reply = f.approve_projects(params.clone()).await.unwrap();
     assert_eq!(
         reply,
-        json!({"approved":[{"projectId":"B","name":"Project B","roots":[second,third]}],
-        "alreadyApproved":[{"projectId":"A","name":"Project A"}],"generation":before+3})
+        json!({"approved":[{"projectId":"pj-B","name":"Project B","roots":[second,third]}],
+        "alreadyApproved":[{"projectId":"pj-A","name":"Project A"}],"generation":before+3})
     );
     assert_eq!(
         *f.prompt.summaries.lock().unwrap(),
@@ -574,8 +574,8 @@ async fn folder_presence_batch_skips_approved_projects_and_roots_and_remains_loc
     assert_eq!(f.approve_projects(params.clone()).await.unwrap(), reply);
     params["expected"] = json!([]);
     params["requestKey"] = json!("nothing-to-do");
-    let noop = json!({"approved":[],"alreadyApproved":[{"projectId":"A","name":"Project A"},
-        {"projectId":"B","name":"Project B"}],"generation":before+3});
+    let noop = json!({"approved":[],"alreadyApproved":[{"projectId":"pj-A","name":"Project A"},
+        {"projectId":"pj-B","name":"Project B"}],"generation":before+3});
     assert_eq!(f.approve_projects(params.clone()).await.unwrap(), noop);
     assert_eq!(f.approve_projects(params).await.unwrap(), noop);
     assert_eq!(f.count(), 1);
@@ -585,13 +585,13 @@ async fn folder_presence_batch_skips_approved_projects_and_roots_and_remains_loc
 #[tokio::test]
 async fn folder_presence_batch_names_all_blocked_folders_without_prompting() {
     let f = Fixture::new(false);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", false);
-    let c = f.batch_project("C", false);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", false);
+    let c = f.batch_project("pj-C", false);
     std::fs::remove_dir_all(std::path::Path::new(&c).join(".git")).unwrap();
     let store = f.store();
     let before = store.generation().unwrap();
-    let mut params = batch_params(&[("A", &a)]);
+    let mut params = batch_params(&[("pj-A", &a)]);
     params["canonicalRoots"] = json!([a, b, c]);
     let HandlerOutcome::Error { code, message, .. } =
         f.outcome(DIRECT, "approve_projects", params).await
@@ -617,12 +617,12 @@ async fn folder_presence_batch_names_all_blocked_folders_without_prompting() {
 #[tokio::test]
 async fn folder_presence_batch_decline_writes_nothing() {
     let f = Fixture::new(true);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", true);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", true);
     let store = f.store();
     let before = store.generation().unwrap();
     assert_eq!(
-        f.approve_projects(batch_params(&[("A", &a), ("B", &b)]))
+        f.approve_projects(batch_params(&[("pj-A", &a), ("pj-B", &b)]))
             .await
             .unwrap_err(),
         "operator_declined"
@@ -636,15 +636,15 @@ async fn folder_presence_batch_decline_writes_nothing() {
 #[tokio::test]
 async fn folder_presence_batch_stale_in_one_project_writes_nothing_in_either() {
     let f = Fixture::new(false);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", true);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", true);
     let store = f.store();
     let before = store.generation().unwrap();
     let marker = std::path::Path::new(&b).join(".git/cortexkit-root-incarnation");
     *f.prompt.on_prompt.lock().unwrap() =
         Some(Box::new(move || std::fs::remove_file(marker).unwrap()));
     assert_eq!(
-        f.approve_projects(batch_params(&[("A", &a), ("B", &b)]))
+        f.approve_projects(batch_params(&[("pj-A", &a), ("pj-B", &b)]))
             .await
             .unwrap_err(),
         "operator_approval_stale"
@@ -658,14 +658,14 @@ async fn folder_presence_batch_stale_in_one_project_writes_nothing_in_either() {
 #[tokio::test]
 async fn folder_presence_batch_root_added_after_preview_is_refused_before_prompt() {
     let f = Fixture::new(false);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", true);
-    let params = batch_params(&[("A", &a), ("B", &b)]);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", true);
+    let params = batch_params(&[("pj-A", &a), ("pj-B", &b)]);
     let added = f.checkout("B-added");
     let store = f.store();
     store
         .add_root(entorhinal_core::AddRootRequest {
-            project_id: "B".into(),
+            project_id: "pj-B".into(),
             root: added.clone(),
             label: None,
             actor: None,
@@ -687,9 +687,9 @@ async fn folder_presence_batch_root_added_after_preview_is_refused_before_prompt
 #[tokio::test]
 async fn folder_presence_batch_last_approval_failure_rolls_back_every_project() {
     let f = Fixture::new(false);
-    let a = f.batch_project("A", true);
-    let b = f.batch_project("B", true);
-    let c = f.batch_project("C", true);
+    let a = f.batch_project("pj-A", true);
+    let b = f.batch_project("pj-B", true);
+    let c = f.batch_project("pj-C", true);
     let store = f.store();
     let before = store.generation().unwrap();
     // Fail only after two approvals have been inserted. If each project had
@@ -703,7 +703,7 @@ async fn folder_presence_batch_last_approval_failure_rolls_back_every_project() 
         )
         .unwrap();
     assert_eq!(
-        f.approve_projects(batch_params(&[("A", &a), ("B", &b), ("C", &c)]))
+        f.approve_projects(batch_params(&[("pj-A", &a), ("pj-B", &b), ("pj-C", &c)]))
             .await
             .unwrap_err(),
         "storage_error"
@@ -744,14 +744,14 @@ async fn folder_presence_register_approval_is_one_transaction() {
     let root = f.checkout("new");
     let store = f.store();
     let before = store.generation().unwrap();
-    let params = json!({"projectId":"New","name":"New","roots":[root],"requestKey":"new"});
+    let params = json!({"projectId":"pj-New","name":"pj-New","roots":[root],"requestKey":"new"});
     let reader = store.clone();
     *f.prompt.on_prompt.lock().unwrap() = Some(Box::new(move || {
         assert_eq!(reader.generation().unwrap(), before);
     }));
     let reply = f.call(DIRECT, "register", params.clone()).await.unwrap();
     assert_eq!(f.count(), 1);
-    assert_eq!(reply["projectId"], "New");
+    assert_eq!(reply["projectId"], "pj-New");
     assert_eq!(
         reply["folderApprovals"],
         json!([{"root":root,"state":"approved"}])
@@ -785,14 +785,14 @@ async fn folder_presence_register_approval_is_one_transaction() {
         f.call(
             DIRECT,
             "register",
-            json!({"projectId":"Failed","name":"Failed","roots":[failed]})
+            json!({"projectId":"pj-Failed","name":"pj-Failed","roots":[failed]})
         )
         .await
         .unwrap_err(),
         "storage_error"
     );
     assert_eq!(store.generation().unwrap(), before);
-    assert_ne!(store.trust(&failed).unwrap().project_id, "Failed");
+    assert_ne!(store.trust(&failed).unwrap().project_id, "pj-Failed");
 }
 
 #[tokio::test]
@@ -821,12 +821,12 @@ async fn folder_presence_register_non_git_is_confirmed_but_unapproved() {
 #[tokio::test(start_paused = true)]
 async fn registry_review_register_retry_replays_approval_only_write() {
     let f = Fixture::new(false);
-    let root = f.batch_project("A", true);
+    let root = f.batch_project("pj-A", true);
     let second = f.checkout("second");
     let store = f.store();
     store
         .add_root(entorhinal_core::AddRootRequest {
-            project_id: "A".into(),
+            project_id: "pj-A".into(),
             root: second.clone(),
             label: None,
             actor: None,
@@ -834,7 +834,7 @@ async fn registry_review_register_retry_replays_approval_only_write() {
         .unwrap();
     store.bind_root(&second, "fixture").unwrap();
     let before = store.generation().unwrap();
-    let params = json!({"projectId":"A","name":"Project A","roots":[root,second],"requestKey":"approve-existing"});
+    let params = json!({"projectId":"pj-A","name":"Project A","roots":[root,second],"requestKey":"approve-existing"});
     let first = f.call(DIRECT, "register", params.clone()).await.unwrap();
     assert_eq!(first["noop"], false);
     assert_eq!(store.generation().unwrap(), before + 3);
@@ -883,7 +883,7 @@ async fn folder_presence_prefrontal_mutation_admission_preserves_derived_parent(
         .unwrap()
         .root_records
         .remove(0);
-    let params = json!({"projectId":"P","root":root,"container":container,"registrationEpoch":record.registration_epoch,"incarnation":record.incarnation.unwrap().value});
+    let params = json!({"projectId":"pj-P","root":root,"container":container,"registrationEpoch":record.registration_epoch,"incarnation":record.incarnation.unwrap().value});
     assert_eq!(
         f.call(CORE, "attach_derived_parent", params.clone())
             .await
@@ -904,7 +904,7 @@ fn document(revision: i64) -> Value {
 async fn memory_direct_domain_and_document_writes_require_touch_id() {
     for decline in [true, false] {
         let f = Fixture::new(decline);
-        let req = json!({"project_id":"P","domain":"@example/software","request_key":"domain"});
+        let req = json!({"project_id":"pj-P","domain":"@example/software","request_key":"domain"});
         let result = f.call(DIRECT, "project.set_domain", req.clone()).await;
         assert_eq!(f.count(), 1);
         assert_eq!(
@@ -995,7 +995,7 @@ async fn memory_documents_refuse_every_non_direct_principal_and_flow_before_deco
     f.call(
         CORE,
         "project.set_domain",
-        json!({"project_id":"P","domain":null,"request_key":"clear"}),
+        json!({"project_id":"pj-P","domain":null,"request_key":"clear"}),
     )
     .await
     .unwrap();
@@ -1021,7 +1021,7 @@ async fn memory_validation_and_long_summaries_refuse_before_prompt() {
     f.handler
         .with_store(|s| {
             s.register(entorhinal_core::RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "x".repeat(200),
                 ..Default::default()
             })
@@ -1032,7 +1032,7 @@ async fn memory_validation_and_long_summaries_refuse_before_prompt() {
         f.call(
             DIRECT,
             "project.set_domain",
-            json!({"project_id":"P","domain":"@example/software","request_key":"long"})
+            json!({"project_id":"pj-P","domain":"@example/software","request_key":"long"})
         )
         .await
         .unwrap_err(),

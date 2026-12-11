@@ -682,7 +682,7 @@ mod tests {
                 Some(reserved(WRITER_MODULE)),
                 Some(Principal::Direct),
                 Some(reserved("callosum")),
-                Some(reserved("other")),
+                Some(reserved("pj-other")),
                 Some(Principal::Unverified),
                 None,
             ] {
@@ -755,7 +755,7 @@ mod tests {
         use std::{sync::mpsc, thread, time::Instant};
 
         let f = Fixture::new(true);
-        let root = f.project("P", Some("W"));
+        let root = f.project("pj-P", Some("W"));
         let agent = f.create("Alice");
         let mut requests = read_requests(f.head(), std::path::Path::new(&root));
         requests.push(("resolve_remote", json!({"owner":"owner","repo":"repo"})));
@@ -847,7 +847,7 @@ mod tests {
         use subc_client_rs::ModuleHandler;
 
         let f = Fixture::new(true);
-        f.project("P", None);
+        f.project("pj-P", None);
         let generation = f.head();
         let (parked_tx, parked_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -945,7 +945,7 @@ mod tests {
                 "reserved:prefrontal",
             )
             .unwrap();
-        f.project("other", None);
+        f.project("pj-other", None);
         let mut actual = json!({"result":f.ok("resolve", json!({"canonicalRoot":root}))});
         assert_eq!(
             actual["result"]
@@ -1002,13 +1002,13 @@ mod tests {
     #[test]
     fn inherited_wire_bodies_pin_core_keys_casing_and_removed_fields() {
         let f = Fixture::new(true);
-        f.project("P", Some("W"));
+        f.project("pj-P", Some("W"));
         // Expected keys come from core encoders, not entorhinal's own output.
         // Replies omit runtime keys such as `residence` and `wake_policy`.
         // Entorhinal adds generation and incarnation, plus agent_generation
         // or an avatar fingerprint where applicable.
         // Source: prefrontal 873870be8 crates/prefrontal-core-module/src/agent_registry_ops.rs:548-732,950-1001,3085-3422.
-        let created = f.ok("agent.create", json!({"role":"hiree","name":"Alice","tag":"test","project_id":"P","request_key":"create","actor":null,"supervisor_agent_id":null}));
+        let created = f.ok("agent.create", json!({"role":"hiree","name":"Alice","tag":"test","project_id":"pj-P","request_key":"create","actor":null,"supervisor_agent_id":null}));
         fleet_keys(&created, &["agent"]);
         let id = created["agent"]["agent_id"].as_str().unwrap();
         keys(
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(created["agent"]["role"], "hiree");
         let head = f.ok(
             "agent.create",
-            json!({"role":"head","name":"Head","tag":"test","project_id":"P","request_key":"head"}),
+            json!({"role":"head","name":"Head","tag":"test","project_id":"pj-P","request_key":"head"}),
         );
         let head_id = head["agent"]["agent_id"].as_str().unwrap();
         for (method, params, top) in [
@@ -1065,7 +1065,7 @@ mod tests {
             ),
             (
                 "agent.list",
-                json!({"role":"hiree","project_id":"P","workspace_id":"W","include_gone":false,"activated_only":true,"cursor":null,"limit":50}),
+                json!({"role":"hiree","project_id":"pj-P","workspace_id":"W","include_gone":false,"activated_only":true,"cursor":null,"limit":50}),
                 vec!["agents"],
             ),
             (
@@ -1089,7 +1089,7 @@ mod tests {
             if method == "agent.peer_roster" {
                 assert_eq!(
                     reply["peers"],
-                    json!([{"agent_id":head_id,"name":"Head","tag":"test","role":"head","project_id":"P"}])
+                    json!([{"agent_id":head_id,"name":"Head","tag":"test","role":"head","project_id":"pj-P"}])
                 );
             }
             // Every inherited decoder refuses unknown, removed, and caller
@@ -1146,7 +1146,7 @@ mod tests {
             let read = f.ok("agent.github_identity", json!({"agent_id":id}));
             fleet_keys(&read, &["github_identity", "projectId", "agent_generation"]);
             assert_eq!(read["github_identity"], identity);
-            assert_eq!(read["projectId"], "P");
+            assert_eq!(read["projectId"], "pj-P");
             assert_ne!(read["agent_generation"], read["generation"]);
             params["github_identity"] =
                 json!({"kind":"user_token","login":"alice","credential_ref":"cred","secret":"no"});
@@ -1179,8 +1179,8 @@ mod tests {
         fleet_keys(&unknown, &["refused"]);
         keys(&unknown["refused"], &["code", "details"]);
         assert_eq!(unknown["refused"]["code"], "name_unknown");
-        f.project("P2", Some("W2"));
-        f.ok("agent.create", json!({"role":"head","name":"Head","tag":"test","project_id":"P2","request_key":"head2"}));
+        f.project("pj-P2", Some("W2"));
+        f.ok("agent.create", json!({"role":"head","name":"Head","tag":"test","project_id":"pj-P2","request_key":"head2"}));
         let ambiguous = f.ok("agent.resolve_name", json!({"name":"Head"}));
         fleet_keys(&ambiguous, &["refused"]);
         assert_eq!(
@@ -1193,10 +1193,10 @@ mod tests {
     fn inherited_error_codes_decode_core_conditions_and_structured_detail() {
         let f = Fixture::new(true);
         let id = f.create("Alice");
-        f.project("P", Some("W"));
+        f.project("pj-P", Some("W"));
         f.ok(
             "agent.create",
-            json!({"role":"head","name":"Head","tag":"test","project_id":"P","request_key":"head"}),
+            json!({"role":"head","name":"Head","tag":"test","project_id":"pj-P","request_key":"head"}),
         );
         // Conditions and codes are core's validator/error contract.
         // Source: prefrontal 873870be8 crates/prefrontal-core-module/src/agent_registry_ops.rs:774-808,3038-3049,3107-3119;
@@ -1214,7 +1214,7 @@ mod tests {
             ),
             (
                 "agent.create",
-                json!({"role":"head","name":"Other","tag":"test","project_id":"P","request_key":"e-head"}),
+                json!({"role":"head","name":"Other","tag":"test","project_id":"pj-P","request_key":"e-head"}),
                 "agent_project_taken",
             ),
             (
@@ -1264,7 +1264,7 @@ mod tests {
             ),
             (
                 "agent.create",
-                json!({"role":"assistant","name":"New","tag":"test","project_id":"P","request_key":"e-shape"}),
+                json!({"role":"assistant","name":"New","tag":"test","project_id":"pj-P","request_key":"e-shape"}),
                 "invalid_role_shape",
             ),
             ("agent.list", json!({"limit":0}), "invalid_cursor"),
@@ -1289,10 +1289,10 @@ mod tests {
         );
         let gone = f.fail("agent.github_identity", json!({"agent_id":id}), "gone");
         assert_eq!(gone.detail, Some(json!({"reason":"deleted","at":700})));
-        f.project("Unplaced", None);
-        f.fail("agent.create", json!({"role":"head","name":"Unplaced head","tag":"test","project_id":"Unplaced","request_key":"e-unplaced"}), "unresolved_workspace");
+        f.project("pj-Unplaced", None);
+        f.fail("agent.create", json!({"role":"head","name":"Unplaced head","tag":"test","project_id":"pj-Unplaced","request_key":"e-unplaced"}), "unresolved_workspace");
         f.sql("DROP TABLE project_workspace;");
-        f.fail("agent.create", json!({"role":"hiree","name":"Gap","tag":"test","project_id":"P","request_key":"e-gap"}), "activation_gap");
+        f.fail("agent.create", json!({"role":"hiree","name":"Gap","tag":"test","project_id":"pj-P","request_key":"e-gap"}), "activation_gap");
         let before = Fixture::new(false);
         before.fail(
             "agent.peer_roster",
@@ -1578,7 +1578,7 @@ mod tests {
             changes(cursor, Some(true)),
         ));
         pending(&mut wait).await;
-        f.project("P", None);
+        f.project("pj-P", None);
         let expected =
             json!({"incarnation":INCARNATION,"generation":f.head(),"cursor":f.head(),"entries":[]});
         assert_eq!(success(ready(&mut wait).await), expected);
@@ -1713,7 +1713,7 @@ mod tests {
     #[test]
     fn fleet_tokens_use_pair_invalidate_on_every_listed_append_and_restart() {
         let mut f = Fixture::new(true);
-        let root = f.project("P", Some("W"));
+        let root = f.project("pj-P", Some("W"));
         assert!(std::process::Command::new("git")
             .args(["init", "--quiet", &root])
             .status()
@@ -1751,7 +1751,7 @@ mod tests {
             ),
             (
                 "register",
-                json!({"projectId":"P","name":"Renamed project","roots":[root]}),
+                json!({"projectId":"pj-P","name":"Renamed project","roots":[root]}),
             ),
             ("approve_root", json!({"root":root})),
             (
@@ -1760,7 +1760,7 @@ mod tests {
             ),
             (
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2"}),
+                json!({"projectId":"pj-P","workspaceId":"W2"}),
             ),
         ] {
             let full = f.ok("agent.fleet_identity", json!({}));

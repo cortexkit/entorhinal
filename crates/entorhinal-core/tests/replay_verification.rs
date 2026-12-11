@@ -55,7 +55,7 @@ impl Fixture {
         .unwrap();
         store
             .register(RegisterRequest {
-                project_id: Some("p-main".into()),
+                project_id: Some("pj-p-main".into()),
                 name: "Journal name".into(),
                 roots: vec![project_root.clone()],
                 workspace_id: Some("w-main".into()),
@@ -239,16 +239,16 @@ fn corrupt_verify_reports_all_tables_and_rebuild_repairs_the_same_difference() {
     assert_eq!(database_image(&f.conn), membership_consistent);
     // The unjournaled w-extra row alone produces workspace (0 missing, 1
     // unexpected). Clearing w-main's local path changes workspace_root instead.
-    f.conn.execute_batch("UPDATE project SET name='Wrong name' WHERE project_id='p-main';
+    f.conn.execute_batch("UPDATE project SET name='Wrong name' WHERE project_id='pj-p-main';
         UPDATE project_root SET added_at=added_at+1;
-        INSERT INTO project_alias(old_id,project_id,created_at) VALUES ('extra-alias','p-main',10);
-        INSERT INTO derived_root_parent(canonical_parent,project_id,source_root,registration_epoch) VALUES ('/untracked-parent','p-main',NULL,NULL);
+        INSERT INTO project_alias(old_id,project_id,created_at) VALUES ('extra-alias','pj-p-main',10);
+        INSERT INTO derived_root_parent(canonical_parent,project_id,source_root,registration_epoch) VALUES ('/untracked-parent','pj-p-main',NULL,NULL);
         INSERT INTO workspace(workspace_id,name,created_at,updated_at) VALUES ('w-extra','Unjournaled',10,10);
         UPDATE workspace_root SET root=NULL WHERE workspace_id='w-main';
         UPDATE project_workspace SET workspace_id='w-extra';
         DELETE FROM workspace_member;
-        INSERT INTO root_binding(canonical_root,project_id,incarnation,registration_epoch,bound_seq) VALUES ('/untracked-root','p-main','token','extra-binding',1);
-        INSERT INTO retired_binding(registration_epoch,canonical_root,project_id,incarnation,reason,retired_seq) VALUES ('extra-retired','/retired-root','p-main','token','removed',1);
+        INSERT INTO root_binding(canonical_root,project_id,incarnation,registration_epoch,bound_seq) VALUES ('/untracked-root','pj-p-main','token','extra-binding',1);
+        INSERT INTO retired_binding(registration_epoch,canonical_root,project_id,incarnation,reason,retired_seq) VALUES ('extra-retired','/retired-root','pj-p-main','token','removed',1);
         INSERT INTO root_approval(registration_epoch,approved_seq) VALUES ('extra-binding',1);
         UPDATE agent SET agent_generation=agent_generation+1;").unwrap();
     let corrupted = database_image(&f.conn);
@@ -257,7 +257,7 @@ fn corrupt_verify_reports_all_tables_and_rebuild_repairs_the_same_difference() {
     assert!(!reply.replay.ok);
     assert_eq!(reply.local_members, 0);
     assert_eq!(reply.project_workspaces, 1);
-    assert_eq!(reply.mismatches, ["w-extra:p-main"]);
+    assert_eq!(reply.mismatches, ["w-extra:pj-p-main"]);
     let tables = &reply.replay.tables;
     // Expectations come from the raw changes above, not the replay comparator.
     assert_eq!(
@@ -288,12 +288,12 @@ fn corrupt_verify_reports_all_tables_and_rebuild_repairs_the_same_difference() {
             json!([{"agent_id":f.agent_id}]),
         ),
         (
-            json!([{"workspace_id":"w-main","ref_kind":"local","device_fingerprint":"","project_id":"p-main"}]),
+            json!([{"workspace_id":"w-main","ref_kind":"local","device_fingerprint":"","project_id":"pj-p-main"}]),
             json!([]),
         ),
         (
-            json!([{"project_id":"p-main"}]),
-            json!([{"project_id":"p-main"}]),
+            json!([{"project_id":"pj-p-main"}]),
+            json!([{"project_id":"pj-p-main"}]),
         ),
         (json!([]), json!([{"old_id":"extra-alias"}])),
         (json!([]), json!([{"canonical_parent":"/untracked-parent"}])),
@@ -302,7 +302,7 @@ fn corrupt_verify_reports_all_tables_and_rebuild_repairs_the_same_difference() {
             json!([{"canonical_root":f.project_root}]),
         ),
         (
-            json!([{"project_id":"p-main"}]),
+            json!([{"project_id":"pj-p-main"}]),
             json!([
                 {"project_id":"extra-0"}, {"project_id":"extra-1"}, {"project_id":"extra-2"},
                 {"project_id":"extra-3"},

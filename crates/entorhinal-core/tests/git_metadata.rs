@@ -191,7 +191,7 @@ impl Drop for Unreadable {
 fn unreadable_config_reports_os_error_and_no_remotes() {
     let f = Fixture::new();
     let root = f.repo("root", "owner/unreadable");
-    f.register("P", &[&root], None);
+    f.register("pj-P", &[&root], None);
     assert!(f.record(&root).get("remotesError").is_none());
     let _unreadable = Unreadable::config(&root);
     let error = fs::read_to_string(Path::new(&root).join(".git/config"))
@@ -208,7 +208,7 @@ fn unreadable_config_register_and_add_root_mint_no_key() {
     f.enabled(true);
     let root = f.repo("first", "owner/first");
     let _unreadable = Unreadable::config(&root);
-    f.register("P", &[&root], Some("must-not-fallback"));
+    f.register("pj-P", &[&root], Some("must-not-fallback"));
     assert!(
         f.keys().is_empty(),
         "unreadable register must mint neither remote nor label key"
@@ -217,7 +217,7 @@ fn unreadable_config_register_and_add_root_mint_no_key() {
     let _added_unreadable = Unreadable::config(&added);
     f.store
         .add_root(AddRootRequest {
-            project_id: "P".into(),
+            project_id: "pj-P".into(),
             root: added,
             label: Some("must-not-fallback".into()),
             actor: None,
@@ -229,10 +229,10 @@ fn unreadable_config_register_and_add_root_mint_no_key() {
         .iter()
         .all(|(_, kind, key)| kind.is_none() && key.is_none()));
     let keyed = f.repo("keyed", "owner/keyed");
-    f.register("K", &[&keyed], None);
+    f.register("pj-K", &[&keyed], None);
     let before = (f.keys(), f.mappings());
     let _keyed_unreadable = Unreadable::config(&keyed);
-    f.register("K", &[&keyed], Some("do-not-rekey"));
+    f.register("pj-K", &[&keyed], Some("do-not-rekey"));
     assert_eq!(
         (f.keys(), f.mappings()),
         before,
@@ -251,10 +251,10 @@ fn unreadable_config_hub_snapshot_carries_key_rows_and_keeps_mappings() {
         "[core]\nbare = false\n",
     )
     .unwrap();
-    f.register("P", &[&keyed, &second], None);
+    f.register("pj-P", &[&keyed, &second], None);
     let unkeyed = f.repo("c-unkeyed", "owner/unkeyed");
     let _unkeyed_unreadable = Unreadable::config(&unkeyed);
-    f.register("U", &[&unkeyed], Some("no-fallback"));
+    f.register("pj-U", &[&unkeyed], Some("no-fallback"));
     let before = (f.keys(), f.mappings());
     assert_eq!(before.0.len(), 1);
     let _unreadable = Unreadable::config(&keyed);
@@ -274,7 +274,7 @@ fn unreadable_config_hub_snapshot_preserves_key_shared_by_two_roots() {
         f.enabled(true);
         let first = f.repo("a-first", "owner/shared");
         let last = f.repo("z-last", "owner/shared");
-        f.register("P", &[&first, &last], None);
+        f.register("pj-P", &[&first, &last], None);
         let before = (f.keys(), f.mappings());
         assert_eq!(before.0.len(), 1);
         let unreadable = if unreadable_name == "a-first" {
@@ -298,7 +298,7 @@ fn unreadable_config_existing_key_refuses_register_from_another_project() {
     let f = Fixture::new();
     f.enabled(true);
     let carried = f.repo("a-carried", "owner/collision");
-    f.register("P", &[&carried], None);
+    f.register("pj-P", &[&carried], None);
     let _unreadable = Unreadable::config(&carried);
     let foreign = f.repo("z-foreign", "owner/collision");
     let before = (
@@ -309,8 +309,8 @@ fn unreadable_config_existing_key_refuses_register_from_another_project() {
     let error = f
         .store
         .register(RegisterRequest {
-            project_id: Some("Q".into()),
-            name: "Q".into(),
+            project_id: Some("pj-Q".into()),
+            name: "pj-Q".into(),
             roots: vec![foreign],
             ..Default::default()
         })
@@ -330,16 +330,16 @@ fn unreadable_config_existing_key_refuses_register_from_another_project() {
 fn unreadable_config_resolve_remote_skips_only_bad_root() {
     let f = Fixture::new();
     let bad = f.repo("a-bad", "owner/bad");
-    f.register("A", &[&bad], None);
+    f.register("pj-A", &[&bad], None);
     let good = f.repo("z-good", "owner/good");
-    f.register("Z", &[&good], None);
+    f.register("pj-Z", &[&good], None);
     let _unreadable = Unreadable::config(&bad);
     assert!(matches!(
         f.store.resolve_remote("owner", "bad").unwrap().status,
         ResolveRemoteStatus::None
     ));
     assert!(
-        matches!(f.store.resolve_remote("owner", "good").unwrap().status, ResolveRemoteStatus::Found { project_id, .. } if project_id == "Z")
+        matches!(f.store.resolve_remote("owner", "good").unwrap().status, ResolveRemoteStatus::Found { project_id, .. } if project_id == "pj-Z")
     );
 }
 
@@ -347,7 +347,7 @@ fn unreadable_config_resolve_remote_skips_only_bad_root() {
 fn unreadable_config_owned_remotes_refusal_writes_nothing() {
     let f = Fixture::new();
     let root = f.repo("root", "owner/root");
-    f.register("P", &[&root], None);
+    f.register("pj-P", &[&root], None);
     let _unreadable = Unreadable::config(&root);
     let before = serde_json::to_value(f.store.journal_tail(0, 100).unwrap()).unwrap();
     let error = f

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 const SWE: &str = "@cortexkit/memory-swe";
 const BASE: &str = "@cortexkit/memory-base";
-const PROJECT: &str = "served-project";
+const PROJECT: &str = "pj-vector-served-project";
 
 async fn fixture(label: &str) -> Fixture {
     let f = Fixture::new(label).await;
@@ -38,24 +38,28 @@ fn certified() -> Value {
     json!({"scope":"@cortexkit","first_party":true})
 }
 
-async fn set_pack(f: &Fixture, name: &str) -> Value {
+async fn set_pack(f: &Fixture, project: &str, name: &str) -> Value {
     f.success(
         DIRECT,
         SET,
-        json!({"project_id":PROJECT,"name":name,"request_key":"set-pack"}),
+        json!({"project_id":project,"name":name,"request_key":"set-pack"}),
     )
     .await
 }
 
 #[tokio::test]
 async fn memory_context_v1_project_pack_for_agentless_project() {
-    let mut f = Fixture::new("context-project-pack").await;
+    const PROJECT: &str = "served-project";
+    let mut f = Fixture::with_historical_project(
+        "context-project-pack",
+        Arc::new(Approve {
+            summaries: Default::default(),
+        }),
+    )
+    .await;
     let root = crate::tests::canonical_test_path(&f.dir).join("project");
     std::fs::create_dir_all(&root).unwrap();
-    f.handler.seed_project(
-        json!({"projectId":PROJECT,"name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
-        "reserved:prefrontal",
-    ).unwrap();
+    f.seed_historical_project(json!({"projectId":PROJECT,"name":"Served project","roots":[root],"workspaceId":"served-workspace"}));
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     assert_eq!(
         reply["result"]["project_pack"],
@@ -64,7 +68,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
     publish_project_pack("context-project-pack-unset.json", record, &root);
 
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
-    assert_eq!(set_pack(&f, SWE).await["pack"], pack);
+    assert_eq!(set_pack(&f, PROJECT, SWE).await["pack"], pack);
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     let mut pack = pack;
     pack["publisher"] = certified();
@@ -144,7 +148,7 @@ fn publish_project_pack(name: &str, record: String, root: &Path) {
 async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
     let mut f = fixture("project-pack-certified-closure").await;
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
-    assert_eq!(set_pack(&f, SWE).await["pack"], pack);
+    assert_eq!(set_pack(&f, PROJECT, SWE).await["pack"], pack);
     let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
     let mut expected_pack = pack;
     expected_pack["publisher"] = certified();
@@ -280,7 +284,7 @@ async fn memory_pack_v1_4_third_party_and_agent_pin() {
     let mut f = fixture("project-pack-third-party").await;
     let (fake, pack) = example::registry().await;
     example::connect(&mut f.handler, &fake);
-    assert_eq!(set_pack(&f, example::PACK).await["pack"], pack);
+    assert_eq!(set_pack(&f, PROJECT, example::PACK).await["pack"], pack);
     f.handler
         .with_store(|store| {
             store.with_principal("test").catalog_set_pins(

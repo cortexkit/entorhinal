@@ -22,13 +22,13 @@ async fn project_kind_samples() {
     let mut f = Fixture::new("project-kinds").await;
     let store = trust_fixture(&mut f, &fake);
     sample(&f, "empty.json", LIST, json!({}), json!({"kinds":[]})).await;
-    let id = json!({"project_id":"served-project"});
+    let id = json!({"project_id":"pj-vector-served-project"});
     sample(
         &f,
         "show-unset.json",
         GET,
         id.clone(),
-        json!({"project_id":"served-project","domain":null}),
+        json!({"project_id":"pj-vector-served-project","domain":null}),
     )
     .await;
     assert_eq!(
@@ -38,13 +38,13 @@ async fn project_kind_samples() {
         )["code"],
         "project_unknown"
     );
-    domain(&f, "served-project", SOFTWARE).await;
+    domain(&f, "pj-vector-served-project", SOFTWARE).await;
     sample(
         &f,
         "show-set.json",
         GET,
         id,
-        json!({"project_id":"served-project","domain":SOFTWARE}),
+        json!({"project_id":"pj-vector-served-project","domain":SOFTWARE}),
     )
     .await;
 
@@ -62,7 +62,7 @@ async fn project_kind_samples() {
         json!({"kinds":[]})
     );
     let result = f.success(DIRECT, crate::project_pack::SET, json!({
-        "project_id":"served-project","name":PACK,"version":"1.0.0","request_key":"kinds-set-pack"
+        "project_id":"pj-vector-served-project","name":PACK,"version":"1.0.0","request_key":"kinds-set-pack"
     })).await;
     assert_eq!(result["pack"], pack);
     let calls = fake.calls.lock().unwrap().len();
@@ -97,7 +97,7 @@ async fn project_kind_samples() {
     f.success(
         DIRECT,
         crate::project_pack::CLEAR,
-        json!({"project_id":"served-project","request_key":"kinds-clear-pack"}),
+        json!({"project_id":"pj-vector-served-project","request_key":"kinds-clear-pack"}),
     )
     .await;
     sample(
@@ -241,7 +241,7 @@ impl crate::agent_ops::OperatorConfirmer for SetDuringApproval {
                 .with_principal("reserved:prefrontal")
                 .set_project_domain_at(
                     entorhinal_core::SetProjectDomainRequest {
-                        project_id: "racing-project".into(),
+                        project_id: "pj-vector-racing-project".into(),
                         domain: Some(RESEARCH.into()),
                         request_key: "racing-write".into(),
                     },
@@ -262,12 +262,12 @@ async fn project_kind_seed_prompts_once_writes_each_row_and_replays() {
         store: Default::default(),
     });
     let f = Fixture::empty("project-kind-seed", confirmer.clone());
-    add_project(&f, "served-project", "Served project");
-    add_project(&f, "another-project", "Another project");
-    add_project(&f, "racing-project", "Racing project");
-    add_project(&f, "already-set", "Already set");
+    add_project(&f, "pj-vector-served-project", "Served project");
+    add_project(&f, "pj-vector-another-project", "Another project");
+    add_project(&f, "pj-vector-racing-project", "Racing project");
+    add_project(&f, "pj-vector-already-set", "Already set");
     f.settle_startup_jobs().await;
-    domain(&f, "already-set", DESIGN).await;
+    domain(&f, "pj-vector-already-set", DESIGN).await;
     let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
     let before = store.generation().unwrap();
     *confirmer.store.lock().unwrap() = Some(store.clone());
@@ -280,9 +280,9 @@ async fn project_kind_seed_prompts_once_writes_each_row_and_replays() {
     assert_eq!(
         preview["projects"],
         json!([
-            {"project_id":"another-project","project_name":"Another project"},
-            {"project_id":"racing-project","project_name":"Racing project"},
-            {"project_id":"served-project","project_name":"Served project"},
+            {"project_id":"pj-vector-another-project","project_name":"Another project"},
+            {"project_id":"pj-vector-racing-project","project_name":"Racing project"},
+            {"project_id":"pj-vector-served-project","project_name":"Served project"},
         ])
     );
     let params =
@@ -295,19 +295,25 @@ async fn project_kind_seed_prompts_once_writes_each_row_and_replays() {
     assert_eq!(
         reply["projects"],
         json!([
-            {"project_id":"another-project","project_name":"Another project","status":"set"},
-            {"project_id":"racing-project","project_name":"Racing project","status":"skipped","reason":"domain_already_set"},
-            {"project_id":"served-project","project_name":"Served project","status":"set"},
+            {"project_id":"pj-vector-another-project","project_name":"Another project","status":"set"},
+            {"project_id":"pj-vector-racing-project","project_name":"Racing project","status":"skipped","reason":"domain_already_set"},
+            {"project_id":"pj-vector-served-project","project_name":"Served project","status":"set"},
         ])
     );
     let after = store.generation().unwrap();
     assert_eq!(after, before + 3);
     assert_eq!(
-        store.project_domain("racing-project").unwrap().as_deref(),
+        store
+            .project_domain("pj-vector-racing-project")
+            .unwrap()
+            .as_deref(),
         Some(RESEARCH)
     );
     assert_eq!(
-        store.project_domain("already-set").unwrap().as_deref(),
+        store
+            .project_domain("pj-vector-already-set")
+            .unwrap()
+            .as_deref(),
         Some(DESIGN)
     );
     let journal = store.journal_tail(before, 20).unwrap();
@@ -323,7 +329,10 @@ async fn project_kind_seed_prompts_once_writes_each_row_and_replays() {
             payload["project_id"].as_str().unwrap().to_owned()
         })
         .collect();
-    assert_eq!(entries, ["another-project", "served-project"]);
+    assert_eq!(
+        entries,
+        ["pj-vector-another-project", "pj-vector-served-project"]
+    );
     assert!(store.verify().unwrap().ok);
     assert_eq!(f.success(DIRECT, SEED, params).await, reply);
     let empty = f.success(DIRECT, PREVIEW_SEED, json!({})).await;
@@ -351,7 +360,7 @@ async fn project_kind_seed_refuses_stale_plan_and_invalid_domain_before_promptin
         "invalid_domain"
     );
     params["domain"] = json!(SOFTWARE);
-    add_project(&f, "new", "New since preview");
+    add_project(&f, "pj-vector-new", "New since preview");
     assert_eq!(
         refusal(f.outcome(DIRECT, SEED, params).await)["code"],
         "operator_approval_stale"

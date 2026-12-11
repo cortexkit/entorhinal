@@ -449,6 +449,40 @@ fn register(id: &str, name: &str, root: &str, workspace: Option<&str>) -> Value 
 }
 
 #[tokio::test]
+async fn project_id_namespace_register_refuses_before_prompt() {
+    let mut f = Place::new("project-id-prefix").await;
+    let root = f.folder("atlas", true);
+    let generation = f.store().generation().unwrap();
+    let error = f
+        .record(
+            "register with a reserved project ID prefix",
+            DIRECT,
+            "register",
+            register("agent:atlas", "Atlas", &root, None),
+            Some("reserved_project_id_namespace"),
+        )
+        .await;
+    assert_eq!(
+        error["message"],
+        "project ID must start with pj-: agent:atlas"
+    );
+    assert!(error["detail"].is_null());
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 0);
+    assert_eq!(f.store().generation().unwrap(), generation);
+    f.publish("register-project-id-prefix.json");
+
+    let reply = f
+        .fixture
+        .success(
+            DIRECT,
+            "register",
+            register("pj-atlas", "Atlas", &root, None),
+        )
+        .await;
+    assert_eq!(reply["projectId"], "pj-atlas");
+}
+
+#[tokio::test]
 async fn create_workspace_matches_published_file() {
     const GARDEN: &str = "wk-garden";
     const FIRST: &str = "pj-planting";

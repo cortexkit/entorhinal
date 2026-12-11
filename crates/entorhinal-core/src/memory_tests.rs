@@ -45,7 +45,7 @@ impl Fixture {
         };
         f.store
             .register(RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Project".into(),
                 workspace_id: Some("W".into()),
                 roots: vec![f.folder()],
@@ -267,7 +267,7 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
     }
     for (n, domain) in [Some("@third-party/project"), None].into_iter().enumerate() {
         let req = SetProjectDomainRequest {
-            project_id: "P".into(),
+            project_id: "pj-P".into(),
             domain: domain.map(str::to_owned),
             request_key: format!("domain-{n}"),
         };
@@ -293,7 +293,7 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
         f.verify();
     }
     let register = RegisterRequest {
-        project_id: Some("P".into()),
+        project_id: Some("pj-P".into()),
         name: "Project".into(),
         domain: Some("@scope/new".into()),
         ..Default::default()
@@ -334,7 +334,7 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
         .with_principal("direct")
         .with_confirmation(PlacementConfirmation::NoPrompt)
         .register(RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "Project".into(),
             ..Default::default()
         })
@@ -344,13 +344,13 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
         "@scope/new"
     );
     let mut req = SetProjectDomainRequest {
-        project_id: "P".into(),
+        project_id: "pj-P".into(),
         domain: None,
         request_key: "long".into(),
     };
     f.store
         .register(RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "x".repeat(200),
             ..Default::default()
         })
@@ -386,7 +386,7 @@ fn memory_context_project_is_one_read_transaction() {
         *c.borrow_mut() = Some(Box::new(move || {
             writer
                 .register(RegisterRequest {
-                    project_id: Some("P".into()),
+                    project_id: Some("pj-P".into()),
                     name: "Changed".into(),
                     domain: Some("@scope/new".into()),
                     ..Default::default()
@@ -398,7 +398,7 @@ fn memory_context_project_is_one_read_transaction() {
     assert_eq!(snapshot["domain"], Value::Null);
     assert_eq!(snapshot["stamp"]["generation"], before);
     assert_eq!(snapshot["stamp"]["logPosition"], 0);
-    assert_eq!(snapshot["members_digest"], sha256_hex("P"));
+    assert_eq!(snapshot["members_digest"], sha256_hex("pj-P"));
     assert_eq!(snapshot["document"]["revision"], 1);
     assert_eq!(
         f.store.context_project(&f.folder(), "fixed").unwrap()["domain"],
@@ -522,14 +522,14 @@ fn memory_registration_combines_domain_and_name_carry_in_one_approval() {
     let f = Fixture::new();
     let id = "agent_0000000000000001";
     f.store.apply_entry("agent.cutover","{}","test",None,|tx|{
-  tx.execute("DELETE FROM project_workspace WHERE project_id='P'",[])?;
-  tx.execute("DELETE FROM workspace_member WHERE project_id='P'",[])?;
-  tx.execute("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES(?1,'Ada','','head','P',1,1)",[id])?;
-  tx.execute("INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES(?1,'workspace','P','ada','Ada',1)",[id])?;
+  tx.execute("DELETE FROM project_workspace WHERE project_id='pj-P'",[])?;
+  tx.execute("DELETE FROM workspace_member WHERE project_id='pj-P'",[])?;
+  tx.execute("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES(?1,'Ada','','head','pj-P',1,1)",[id])?;
+  tx.execute("INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES(?1,'workspace','pj-P','ada','Ada',1)",[id])?;
   Ok(())
  }).unwrap();
     let request = RegisterRequest {
-        project_id: Some("P".into()),
+        project_id: Some("pj-P".into()),
         name: "Project".into(),
         workspace_id: Some("W".into()),
         domain: Some("@example/software".into()),

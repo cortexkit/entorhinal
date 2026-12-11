@@ -393,7 +393,7 @@ mod tests {
     fn ownership_default_marks_and_resolves_only_origin() {
         let f = fixture("ownership-default");
         let root = repo(&f, "root", "ualtinok/opencode", "public/upstream");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         assert_eq!(
             flags(&f, &root),
             [("origin".into(), true), ("upstream".into(), false)]
@@ -407,7 +407,7 @@ mod tests {
                 {"name":"upstream", "owner":"public", "repo":"upstream", "owned":false}
             ])
         );
-        found(&f, "ualtinok", "opencode", "p", &root);
+        found(&f, "ualtinok", "opencode", "pj-p", &root);
         assert_eq!(lookup(&f, "public", "upstream")["status"], "none");
     }
 
@@ -415,20 +415,20 @@ mod tests {
     fn ownership_case_insensitive_lookup() {
         let f = fixture("ownership-case");
         let root = repo(&f, "root", "ualtinok/opencode", "");
-        register(&f, "p", root.clone());
-        found(&f, "UALTINOK", "OpenCode", "p", &root);
+        register(&f, "pj-p", root.clone());
+        found(&f, "UALTINOK", "OpenCode", "pj-p", &root);
     }
 
     #[test]
     fn ownership_none_and_live_ambiguity() {
         let f = fixture("ownership-live");
-        let a = repo(&f, "a", "x/shared", "");
+        let a = repo(&f, "pj-a", "x/shared", "");
         let b = repo(&f, "b", "x/other", "");
-        let clone = repo(&f, "clone", "X/SHARED", "");
-        register(&f, "z", a.clone());
-        add(&f, "z", &clone).unwrap();
-        found(&f, "x", "shared", "z", &a);
-        register(&f, "a", b.clone());
+        let clone = repo(&f, "pj-clone", "X/SHARED", "");
+        register(&f, "pj-z", a.clone());
+        add(&f, "pj-z", &clone).unwrap();
+        found(&f, "x", "shared", "pj-z", &a);
+        register(&f, "pj-a", b.clone());
         let generation = f.store.generation().unwrap();
         assert_eq!(
             lookup(&f, "missing", "repo"),
@@ -440,37 +440,37 @@ mod tests {
         );
         assert_eq!(
             lookup(&f, "x", "shared"),
-            json!({"status":"ambiguous", "projectIds":["a","z"], "generation":generation})
+            json!({"status":"ambiguous", "projectIds":["pj-a","pj-z"], "generation":generation})
         );
     }
 
     #[test]
     fn ownership_forks_register_and_add() {
         let f = fixture("ownership-forks");
-        let root = repo(&f, "original", "public/shared", "public/nonowned");
-        register(&f, "original", root);
-        let fork = repo(&f, "fork", "mine/fork", "PUBLIC/SHARED");
-        register(&f, "fork", fork.clone());
+        let root = repo(&f, "pj-original", "public/shared", "public/nonowned");
+        register(&f, "pj-original", root);
+        let fork = repo(&f, "pj-fork", "mine/fork", "PUBLIC/SHARED");
+        register(&f, "pj-fork", fork.clone());
         let extra = repo(&f, "extra", "mine/extra", "public/shared");
-        add(&f, "fork", &extra).unwrap();
+        add(&f, "pj-fork", &extra).unwrap();
         // The other side of the comparison must ignore non-owned remotes too.
-        let nonowned = repo(&f, "nonowned", "public/nonowned", "");
-        register(&f, "nonowned", nonowned.clone());
-        found(&f, "public", "nonowned", "nonowned", &nonowned);
-        assert_eq!(f.store.resolve(&extra).unwrap().project_id, "fork");
-        found(&f, "mine", "fork", "fork", &fork);
+        let nonowned = repo(&f, "pj-nonowned", "public/nonowned", "");
+        register(&f, "pj-nonowned", nonowned.clone());
+        found(&f, "public", "nonowned", "pj-nonowned", &nonowned);
+        assert_eq!(f.store.resolve(&extra).unwrap().project_id, "pj-fork");
+        found(&f, "mine", "fork", "pj-fork", &fork);
     }
 
     #[test]
     fn ownership_register_refuses_owned_clone_atomically() {
         let f = fixture("ownership-register-conflict");
-        let root = repo(&f, "original", "ualtinok/opencode", "");
-        register(&f, "original", root);
+        let root = repo(&f, "pj-original", "ualtinok/opencode", "");
+        register(&f, "pj-original", root);
         let safe = repo(&f, "safe", "mine/safe", "");
-        let clone = repo(&f, "clone", "UALTINOK/OpenCode", "");
+        let clone = repo(&f, "pj-clone", "UALTINOK/OpenCode", "");
         let err = refusal(&f, "repository_owned", || {
             f.store.register(RegisterRequest {
-                project_id: Some("clone".into()),
+                project_id: Some("pj-clone".into()),
                 name: "Clone".into(),
                 roots: vec![safe, clone],
                 request_key: Some("refused".into()),
@@ -478,7 +478,7 @@ mod tests {
             })
         });
         assert!(
-            err.contains("UALTINOK/OpenCode belongs to original"),
+            err.contains("UALTINOK/OpenCode belongs to pj-original"),
             "{err}"
         );
     }
@@ -488,14 +488,14 @@ mod tests {
         let f = fixture("ownership-add-conflict");
         register(
             &f,
-            "original",
-            repo(&f, "original", "ualtinok/opencode", ""),
+            "pj-original",
+            repo(&f, "pj-original", "ualtinok/opencode", ""),
         );
-        register(&f, "other", repo(&f, "other", "mine/other", ""));
-        let clone = repo(&f, "clone", "UALTINOK/OpenCode", "");
-        let err = refusal(&f, "repository_owned", || add(&f, "other", &clone));
+        register(&f, "pj-other", repo(&f, "pj-other", "mine/other", ""));
+        let clone = repo(&f, "pj-clone", "UALTINOK/OpenCode", "");
+        let err = refusal(&f, "repository_owned", || add(&f, "pj-other", &clone));
         assert!(
-            err.contains("UALTINOK/OpenCode belongs to original"),
+            err.contains("UALTINOK/OpenCode belongs to pj-original"),
             "{err}"
         );
     }
@@ -504,7 +504,7 @@ mod tests {
     fn ownership_overrides_reset_and_future_names() {
         let f = fixture("ownership-overrides");
         let root = repo(&f, "root", "mine/fork", "public/upstream");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let out = result(
             &set(
                 &f,
@@ -519,12 +519,12 @@ mod tests {
             flags(&f, &root),
             [("origin".into(), false), ("upstream".into(), true)]
         );
-        found(&f, "public", "upstream", "p", &root);
+        found(&f, "public", "upstream", "pj-p", &root);
         assert_eq!(lookup(&f, "mine", "fork")["status"], "none");
         let out = result(&set(&f, &root, None).unwrap());
         assert_eq!(out["remotes"], json!(["origin"]));
         assert!(overrides(&f).is_empty());
-        found(&f, "mine", "fork", "p", &root);
+        found(&f, "mine", "fork", "pj-p", &root);
         assert_eq!(
             flags(&f, &root),
             [("origin".into(), true), ("upstream".into(), false)]
@@ -538,7 +538,7 @@ mod tests {
             &root,
             &["remote", "add", "mirror", "https://github.com/mine/mirror"],
         );
-        found(&f, "mine", "mirror", "p", &root);
+        found(&f, "mine", "mirror", "pj-p", &root);
         set(&f, &root, Some(&[])).unwrap();
         assert_eq!(
             flags(&f, &root),
@@ -555,13 +555,13 @@ mod tests {
     fn ownership_conflicting_override_and_reset_write_nothing() {
         let f = fixture("ownership-override-conflict");
         let root = repo(&f, "root", "mine/fork", "PUBLIC/SHARED");
-        let other = repo(&f, "other", "public/shared", "");
-        register(&f, "p", root.clone());
-        register(&f, "other", other);
+        let other = repo(&f, "pj-other", "public/shared", "");
+        register(&f, "pj-p", root.clone());
+        register(&f, "pj-other", other);
         let err = refusal(&f, "repository_owned", || {
             set(&f, &root, Some(&["upstream"]))
         });
-        assert!(err.contains("PUBLIC/SHARED belongs to other"), "{err}");
+        assert!(err.contains("PUBLIC/SHARED belongs to pj-other"), "{err}");
         set(&f, &root, Some(&[])).unwrap();
         git(
             &root,
@@ -579,7 +579,7 @@ mod tests {
     fn ownership_request_key_cache_and_attribution() {
         let f = fixture("ownership-cache");
         let root = repo(&f, "root", "mine/fork", "public/upstream");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let request = SetOwnedRemotesRequest {
             root: root.clone(),
             remotes: Some(vec!["upstream".into()]),
@@ -622,12 +622,12 @@ mod tests {
         let f = fixture("ownership-replay");
         // Replay reaches this owner before add_root, so the later config edit
         // would conflict if add_root rechecked today's repositories.
-        let other = repo(&f, "other", "public/other", "");
-        register(&f, "other", other.clone());
+        let other = repo(&f, "pj-other", "public/other", "");
+        register(&f, "pj-other", other.clone());
         let root = repo(&f, "root", "mine/fork", "public/upstream");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let extra = repo(&f, "extra", "mine/extra", "");
-        add(&f, "p", &extra).unwrap();
+        add(&f, "pj-p", &extra).unwrap();
         set(&f, &root, Some(&["upstream"])).unwrap();
         set(&f, &extra, Some(&[])).unwrap();
         // A later config edit creates a conflict that would refuse a live
@@ -682,24 +682,24 @@ mod tests {
         let root = repo(&f, "root", "mine/root", "");
         let extra = repo(&f, "extra", "mine/extra", "");
         refusal(&f, "not_found", || set(&f, &root, Some(&[])));
-        register(&f, "p", root.clone());
-        add(&f, "p", &extra).unwrap();
+        register(&f, "pj-p", root.clone());
+        add(&f, "pj-p", &extra).unwrap();
         refusal(&f, "invalid_params", || set(&f, &root, Some(&[""])));
         set(&f, &root, Some(&[])).unwrap();
         set(&f, &extra, Some(&[])).unwrap();
         f.store
             .remove_root(RemoveRootRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 root: extra.clone(),
                 actor: None,
             })
             .unwrap();
         assert_eq!(overrides(&f), [(root.clone(), "[]".into())]);
-        add(&f, "p", &extra).unwrap();
-        found(&f, "mine", "extra", "p", &extra);
+        add(&f, "pj-p", &extra).unwrap();
+        found(&f, "mine", "extra", "pj-p", &extra);
         f.store
             .remove(RemoveRequest {
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 ..Default::default()
             })
             .unwrap();

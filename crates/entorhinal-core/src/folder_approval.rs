@@ -1065,7 +1065,7 @@ mod tests {
         let f = Fixture::new("presence-name");
         let root = f.dir(&"x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT));
         let request = FolderWrite::Register(RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "Project".into(),
             roots: vec![root],
             ..Default::default()
@@ -1086,7 +1086,7 @@ mod tests {
             .max(1);
         let root = f.dir(&format!("home/{}/{leaf}", "d".repeat(padding)));
         let request = FolderWrite::Register(RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "Register a long project folder".into(),
             roots: vec![root.clone()],
             ..Default::default()
@@ -1106,7 +1106,7 @@ mod tests {
         request
             .commit(&f.store.with_principal("direct"), &plan, 70)
             .unwrap();
-        assert_eq!(f.store.root_count("P").unwrap(), 1);
+        assert_eq!(f.store.root_count("pj-P").unwrap(), 1);
         let journal = f.store.journal_tail(0, 10).unwrap();
         let entry = journal
             .entries
@@ -1143,7 +1143,7 @@ mod tests {
         )
         .unwrap();
         let request = FolderWrite::Register(RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "Project".into(),
             roots: vec![root.clone()],
             ..Default::default()
@@ -1162,7 +1162,7 @@ mod tests {
             || request.commit(&local.store.with_principal("direct"), &plan, 70),
         );
         code(rolled_back.unwrap_err(), "hub_write_preview");
-        assert_eq!(local.store.root_count("P").unwrap(), 0);
+        assert_eq!(local.store.root_count("pj-P").unwrap(), 0);
         let (bytes, reply, approvals) = captured.take().unwrap();
         assert!(approvals.is_some());
         let shared = std::str::from_utf8(&bytes).unwrap();
@@ -1183,7 +1183,7 @@ mod tests {
             70,
             reply,
             Some(HubRoots {
-                project: "P".into(),
+                project: "pj-P".into(),
                 roots: vec![root.clone()],
                 parents: Vec::new(),
             }),
@@ -1227,7 +1227,7 @@ mod tests {
             .store
             .apply_hub_remote_entry(&entry, 0, b"fixture")
             .unwrap();
-        assert_eq!(follower.store.root_count("P").unwrap(), 0);
+        assert_eq!(follower.store.root_count("pj-P").unwrap(), 0);
         let state = || {
             local
                 .store

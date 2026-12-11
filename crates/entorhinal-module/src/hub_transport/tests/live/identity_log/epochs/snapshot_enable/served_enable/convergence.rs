@@ -69,7 +69,7 @@ async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
     call(
         &a,
         "register",
-        json!({"projectId":"P","name":"Project","roots":[]}),
+        json!({"projectId":"pj-P","name":"Project","roots":[]}),
         ROUTE,
     )
     .await;
@@ -77,7 +77,7 @@ async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
     let set = call(
         &a,
         "project.set_pack",
-        json!({"project_id":"P","request_key":"hub-set-pack","name":PACK}),
+        json!({"project_id":"pj-P","request_key":"hub-set-pack","name":PACK}),
         ROUTE,
     )
     .await;
@@ -89,10 +89,10 @@ async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
     b.handler.start_catalog_poll();
     let fetched = tokio::time::timeout(Duration::from_secs(5), async {
         entered.notified().await;
-        let missing = b.store().project_pack("P").unwrap();
+        let missing = b.store().project_pack("pj-P").unwrap();
         release.notify_one();
         let local = loop {
-            let value = b.store().project_pack("P").unwrap();
+            let value = b.store().project_pack("pj-P").unwrap();
             if value["local"] == true {
                 break value;
             }
@@ -113,17 +113,23 @@ async fn hub_project_pack_set_fetch_and_clear_across_two_computers() {
     let clear = call(
         &b,
         "project.clear_pack",
-        json!({"project_id":"P","request_key":"hub-clear-pack"}),
+        json!({"project_id":"pj-P","request_key":"hub-clear-pack"}),
         ROUTE,
     )
     .await;
     assert_eq!(clear["state"], "unset");
     apply_through(&b, &a).await;
     for member in [&a, &b] {
-        assert_eq!(member.store().project_pack("P").unwrap()["state"], "unset");
+        assert_eq!(
+            member.store().project_pack("pj-P").unwrap()["state"],
+            "unset"
+        );
         assert!(member.store().verify().unwrap().ok);
         member.store().rebuild().unwrap();
-        assert_eq!(member.store().project_pack("P").unwrap()["state"], "unset");
+        assert_eq!(
+            member.store().project_pack("pj-P").unwrap()["state"],
+            "unset"
+        );
     }
 }
 
@@ -169,9 +175,9 @@ async fn hub_memory_policy_round_trips_and_rebuilds() {
     };
     let (a, b) = pair(&rig, false).await;
     let root = repo("policy-project", "https://github.com/example/policy.git");
-    call(&a, "register", json!({"projectId":"P","name":"Project","workspaceId":"W","roots":[root],"domain":"@example/software"}), ROUTE).await;
+    call(&a, "register", json!({"projectId":"pj-P","name":"Project","workspaceId":"W","roots":[root],"domain":"@example/software"}), ROUTE).await;
     apply_through(&a, &b).await;
-    assert_eq!(b.store().root_count("P").unwrap(), 0);
+    assert_eq!(b.store().root_count("pj-P").unwrap(), 0);
     for revision in 0..3 {
         let (writer, other) = if revision == 0 { (&a, &b) } else { (&b, &a) };
         call(writer, "workspace.set_document", json!({"workspace_id":"W","expected_revision":revision,"charter":if revision==2 {"\t".repeat(4096)}else{"Purpose".into()},"document":if revision==2 {"\"".repeat(65_536)}else{format!("Policy {revision}")},"request_key":format!("document-{revision}")}), ROUTE).await;
@@ -196,7 +202,7 @@ async fn hub_memory_policy_round_trips_and_rebuilds() {
         call(
             &b,
             "project.set_domain",
-            json!({"project_id":"P","domain":domain,"request_key":key}),
+            json!({"project_id":"pj-P","domain":domain,"request_key":key}),
             ROUTE,
         )
         .await;
@@ -207,7 +213,7 @@ async fn hub_memory_policy_round_trips_and_rebuilds() {
         assert_eq!(report["domain"], domain);
         assert_eq!(
             report["members_digest"],
-            entorhinal_catalog::sha256_hex("P")
+            entorhinal_catalog::sha256_hex("pj-P")
         );
         assert_eq!(
             report["stamp"]["logPosition"],
@@ -232,19 +238,19 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     call(
         &a,
         "register",
-        json!({"projectId":"P","name":"Project","workspaceId":"W","roots":[source]}),
+        json!({"projectId":"pj-P","name":"Project","workspaceId":"W","roots":[source]}),
         ROUTE,
     )
     .await;
     call(
         &a,
         "register",
-        json!({"projectId":"S","name":"Successor","roots":[]}),
+        json!({"projectId":"pj-S","name":"Successor","roots":[]}),
         ROUTE,
     )
     .await;
     apply_through(&a, &b).await;
-    assert_eq!(b.store().root_count("P").unwrap(), 0);
+    assert_eq!(b.store().root_count("pj-P").unwrap(), 0);
     call(&b, "attach_root", json!({"path":target}), ROUTE).await;
     let before = call(&b, "resolve", json!({"canonicalRoot":target}), ROUTE).await;
     let record = &before["rootRecords"][0];
@@ -253,7 +259,7 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     call(
         &a,
         "remove",
-        json!({"projectId":"P","successorProjectId":"S"}),
+        json!({"projectId":"pj-P","successorProjectId":"pj-S"}),
         ROUTE,
     )
     .await;
@@ -265,18 +271,18 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
         ROUTE,
     )
     .await;
-    assert_eq!(resolved["projectId"], "S");
+    assert_eq!(resolved["projectId"], "pj-S");
     assert_eq!(resolved["bindingStatus"], "retired");
     assert_eq!(
         resolved["rootRecords"][0]["approval"]["state"],
         "unapproved"
     );
-    assert_eq!(b.store().root_count("S").unwrap(), 1);
+    assert_eq!(b.store().root_count("pj-S").unwrap(), 1);
     b.store().rebuild().unwrap();
-    assert_eq!(b.store().root_count("S").unwrap(), 1);
-    call(&a, "remove", json!({"projectId":"S"}), ROUTE).await;
+    assert_eq!(b.store().root_count("pj-S").unwrap(), 1);
+    call(&a, "remove", json!({"projectId":"pj-S"}), ROUTE).await;
     apply_through(&a, &b).await;
-    assert_eq!(b.store().root_count("S").unwrap(), 0);
+    assert_eq!(b.store().root_count("pj-S").unwrap(), 0);
     assert!(b.store().verify().unwrap().ok);
     fs::remove_dir_all(source).unwrap();
     fs::remove_dir_all(target).unwrap();

@@ -50,7 +50,7 @@ impl Fixture {
             .unwrap();
         store
             .register(RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Project".into(),
                 workspace_id: Some("W".into()),
                 ..Default::default()
@@ -58,7 +58,7 @@ impl Fixture {
             .unwrap();
         let agents = ["assistant", "head"].into_iter().map(|role| {
             let body = store.agent_mutation("agent.create", json!({
-                "name":role,"role":role,"tag":"test","project_id":if role == "head" { Some("P") } else { None },
+                "name":role,"role":role,"tag":"test","project_id":if role == "head" { Some("pj-P") } else { None },
                 "request_key":role,
             }), 100).unwrap();
             serde_json::from_slice::<Value>(&body).unwrap()["result"]["agent"]["agent_id"].as_str().unwrap().into()
@@ -612,7 +612,7 @@ async fn removed_hiring_cap_is_not_a_management_operation() {
     let f = Fixture::new(Ok(()));
     assert_eq!(
         error(
-            f.call("agent.set_hire_cap", json!({"project_id":"P","cap":0}))
+            f.call("agent.set_hire_cap", json!({"project_id":"pj-P","cap":0}))
                 .await
         )["code"],
         "unknown_method"

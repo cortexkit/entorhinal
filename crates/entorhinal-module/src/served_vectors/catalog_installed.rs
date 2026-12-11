@@ -7,8 +7,8 @@ use entorhinal_core::catalog_agent::{
 
 const DIRECTORY: &str = "catalog-installed-v1";
 const MERGED: &str = "agent_0000000000000005";
-const PROJECT: &str = "served-project";
-const OTHER_PROJECT: &str = "another-project";
+const PROJECT: &str = "pj-vector-served-project";
+const OTHER_PROJECT: &str = "pj-vector-another-project";
 const PACK: &str = "@example/memory";
 const FLOW: &str = "@cortexkit/flow";
 

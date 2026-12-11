@@ -1273,6 +1273,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_id_namespace_replay_keeps_a_recorded_id() {
+        let f = Fixture::new("replay-id-prefix");
+        enable(&f);
+        let id = "agent:historical";
+        let entry = envelope(
+            1,
+            &json!({"op":"project.shared","tables":{"project":{"upsert":[{
+                "project_id":id,"name":"Historical","implicit":0,"seed_identity":null,
+                "created_at":10,"updated_at":10,"domain":null
+            }],"delete":[]}}}),
+            false,
+        );
+        // New writes reserve other prefixes, but refusing an already-recorded
+        // ID here would stop the shared log tail or prevent a journal rebuild.
+        f.store.apply_remote_entry(&entry, None).unwrap();
+        assert_eq!(f.store.resolve_project_id(id).unwrap().via, "current");
+        f.store.rebuild().unwrap();
+        assert_eq!(f.store.resolve_project_id(id).unwrap().via, "current");
+    }
+
     fn empty_project() -> ProjectEntry {
         ProjectEntry {
             op: "project.shared".into(),
@@ -1310,12 +1331,12 @@ mod tests {
     fn local_checkout(f: &Fixture) -> (String, String) {
         let root = f.dir("checkout");
         let parent = f.dir("parent");
-        register(f, "P", vec![root.clone()], Some("W"));
-        register(f, "S", vec![], None);
+        register(f, "pj-P", vec![root.clone()], Some("W"));
+        register(f, "pj-S", vec![], None);
         append_local(
             f,
             "bind_root",
-            json!({"canonicalRoot":root,"projectId":"P","incarnation":"inc","registrationEpoch":"epoch"}),
+            json!({"canonicalRoot":root,"projectId":"pj-P","incarnation":"inc","registrationEpoch":"epoch"}),
         );
         append_local(
             f,
@@ -1325,11 +1346,11 @@ mod tests {
         append_local(
             f,
             "attach_derived_parent",
-            json!({"projectId":"P","root":root,"incarnation":"inc","registrationEpoch":"epoch","container":parent}),
+            json!({"projectId":"pj-P","root":root,"incarnation":"inc","registrationEpoch":"epoch","container":parent}),
         );
         append_local(f, "set_owned_remotes", json!({"root":root,"remotes":[]}));
         let mut image = empty_project();
-        image.tables.insert("project_root_key".into(), TableChanges { upsert:vec![serde_json::from_value(json!({"project_id":"P","kind":"remote","root_key":"owner/repo","created_at":10})).unwrap()], delete:vec![] });
+        image.tables.insert("project_root_key".into(), TableChanges { upsert:vec![serde_json::from_value(json!({"project_id":"pj-P","kind":"remote","root_key":"owner/repo","created_at":10})).unwrap()], delete:vec![] });
         f.store
             .apply_remote_entry(&envelope(1, &image, false), None)
             .unwrap();
@@ -1357,8 +1378,8 @@ mod tests {
         source
             .store
             .remove(RemoveRequest {
-                project_id: Some("P".into()),
-                successor_project_id: successor.then(|| "S".into()),
+                project_id: Some("pj-P".into()),
+                successor_project_id: successor.then(|| "pj-S".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -1377,13 +1398,13 @@ mod tests {
     #[test]
     fn supersede_replaces_shared_rows_cascades_local_rows_and_replays_cleared_keys() {
         let source = Fixture::new("supersede-cascade-source");
-        register(&source, "P1", vec![], Some("W1"));
-        register(&source, "P2", vec![], Some("W2"));
+        register(&source, "pj-P1", vec![], Some("W1"));
+        register(&source, "pj-P2", vec![], Some("W2"));
         let mut first = serde_json::to_value(state(&source).snapshot(vec![])).unwrap();
         first["tables"]["project_root_key"]["upsert"] = json!([
-            {"project_id":"P1","kind":"label","root_key":"K","created_at":1},
-            {"project_id":"P1","kind":"remote","root_key":"owner/old","created_at":1},
-            {"project_id":"P2","kind":"label","root_key":"local","created_at":1}
+            {"project_id":"pj-P1","kind":"label","root_key":"K","created_at":1},
+            {"project_id":"pj-P1","kind":"remote","root_key":"owner/old","created_at":1},
+            {"project_id":"pj-P2","kind":"label","root_key":"pj-local","created_at":1}
         ]);
         first["snapshot_id"] = "original".into();
         first["part"] = 1.into();
@@ -1426,7 +1447,7 @@ mod tests {
         ]);
         let label_request = AttachRootRequest {
             path: root.clone(),
-            project_id: Some("P1".into()),
+            project_id: Some("pj-P1".into()),
             label: Some("K".into()),
             ..Default::default()
         };
@@ -1439,8 +1460,8 @@ mod tests {
         f.store
             .attach_root(AttachRootRequest {
                 path: removed.clone(),
-                project_id: Some("P2".into()),
-                label: Some("local".into()),
+                project_id: Some("pj-P2".into()),
+                label: Some("pj-local".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -1469,10 +1490,10 @@ mod tests {
         check_rebuild(&f);
 
         let replacement = Fixture::new("supersede-cascade-replacement");
-        register(&replacement, "P1", vec![], Some("W1"));
+        register(&replacement, "pj-P1", vec![], Some("W1"));
         let mut last = serde_json::to_value(state(&replacement).snapshot(vec![])).unwrap();
         last["tables"]["project_root_key"]["upsert"] = json!([
-            {"project_id":"P1","kind":"remote","root_key":"owner/new","created_at":2}
+            {"project_id":"pj-P1","kind":"remote","root_key":"owner/new","created_at":2}
         ]);
         last["snapshot_id"] = "replacement".into();
         last["part"] = 1.into();
@@ -1484,9 +1505,9 @@ mod tests {
         f.store.read(|conn| {
             let roots = conn.prepare("SELECT canonical_root,project_id,root_key_kind,root_key FROM project_root ORDER BY canonical_root")?.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             assert_eq!(roots.len(), 2);
-            assert!(roots.iter().all(|(path, project, kind, key)| [root.as_str(),remote.as_str()].contains(&path.as_str()) && project == "P1" && kind.is_none() && key.is_none()));
+            assert!(roots.iter().all(|(path, project, kind, key)| [root.as_str(),remote.as_str()].contains(&path.as_str()) && project == "pj-P1" && kind.is_none() && key.is_none()));
             for table in ["project", "project_root", "root_binding", "project_alias", "derived_root_parent", "project_root_key", "project_workspace"] {
-                assert_eq!(conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id='P2'"), [], |r| r.get::<_,i64>(0))?, 0, "{table}");
+                assert_eq!(conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE project_id='pj-P2'"), [], |r| r.get::<_,i64>(0))?, 0, "{table}");
             }
             for table in ["workspace_root", "workspace_member", "workspace"] {
                 assert_eq!(conn.query_row(&format!("SELECT COUNT(*) FROM {table} WHERE workspace_id='W2'"), [], |r| r.get::<_,i64>(0))?, 0, "{table}");
@@ -1494,7 +1515,7 @@ mod tests {
             assert_eq!(conn.query_row("SELECT COUNT(*) FROM root_approval WHERE registration_epoch=?1", [&epoch], |r| r.get::<_,i64>(0))?, 0);
             let bytes: Vec<u8> = conn.query_row("SELECT entry FROM registry_journal WHERE log_position=2", [], |r| r.get(0))?;
             let entry: ProjectEntry = serde_json::from_slice(&bytes).map_err(decode_error)?;
-            assert_eq!(entry.tables["project"].delete, vec![serde_json::from_value(json!({"project_id":"P2"})).unwrap()]);
+            assert_eq!(entry.tables["project"].delete, vec![serde_json::from_value(json!({"project_id":"pj-P2"})).unwrap()]);
             assert_eq!(entry.tables["project_root_key"].delete.len(), 3);
             let payload: String = conn.query_row("SELECT payload_json FROM registry_journal WHERE log_position=2", [], |r| r.get(0))?;
             let payload: Value = serde_json::from_str(&payload).map_err(decode_error)?;
@@ -1506,7 +1527,7 @@ mod tests {
             assert!(f
                 .store
                 .resolve_root_key(ResolveRootKeyRequest {
-                    project_id: "P1".into(),
+                    project_id: "pj-P1".into(),
                     kind: kind.into(),
                     root_key: key.into()
                 })
@@ -1523,7 +1544,7 @@ mod tests {
             .starts_with("root_key_not_found:"));
         f.store
             .remove_root(RemoveRootRequest {
-                project_id: "P1".into(),
+                project_id: "pj-P1".into(),
                 root: root.clone(),
                 ..Default::default()
             })
@@ -1548,7 +1569,7 @@ mod tests {
             .starts_with("root_conflict:"));
         f.store
             .remove_root(RemoveRootRequest {
-                project_id: "P1".into(),
+                project_id: "pj-P1".into(),
                 root: remote.clone(),
                 ..Default::default()
             })
@@ -1557,7 +1578,7 @@ mod tests {
         assert_eq!(
             f.store
                 .resolve_root_key(ResolveRootKeyRequest {
-                    project_id: "P1".into(),
+                    project_id: "pj-P1".into(),
                     kind: "remote".into(),
                     root_key: "owner/new".into()
                 })
@@ -1714,11 +1735,11 @@ mod tests {
     fn remote_delete_cannot_erase_a_machine_local_implicit_alias() {
         let f = Fixture::new("remote-delete-implicit-alias");
         let root = f.dir("checkout");
-        register(&f, "Local", vec![root.clone()], None);
+        register(&f, "pj-Local", vec![root.clone()], None);
         enable(&f);
         let source = Fixture::new("remote-delete-alias-source");
         let start = state(&source);
-        register(&source, "Remote", vec![], None);
+        register(&source, "pj-Remote", vec![], None);
         let mut change = delta(&source, start);
         // Delete rows contain only primary keys. They must obey the same path
         // isolation rule as upserts, or a peer can destroy local checkout aliases.
@@ -1789,7 +1810,7 @@ mod tests {
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )?;
-                assert_eq!(row, (root, "P".into(), "removed".into()));
+                assert_eq!(row, (root, "pj-P".into(), "removed".into()));
                 Ok(())
             })
             .unwrap();
@@ -1812,7 +1833,7 @@ mod tests {
                     "project_alias",
                 ] {
                     let wrong: i64 = conn.query_row(
-                        &format!("SELECT COUNT(*) FROM {table} WHERE project_id <> 'S'"),
+                        &format!("SELECT COUNT(*) FROM {table} WHERE project_id <> 'pj-S'"),
                         [],
                         |r| r.get(0),
                     )?;
@@ -1863,7 +1884,7 @@ mod tests {
     #[test]
     fn remote_workspace_delete_drops_local_path_and_all_members() {
         let f = Fixture::new("remote-workspace");
-        register(&f, "P", vec![], Some("W"));
+        register(&f, "pj-P", vec![], Some("W"));
         let root = f.dir("workspace");
         f.store
             .set_workspace_root(SetWorkspaceRootRequest {
@@ -1881,7 +1902,7 @@ mod tests {
             "project_workspace".into(),
             TableChanges {
                 upsert: vec![],
-                delete: vec![serde_json::from_value(json!({"project_id":"P"})).unwrap()],
+                delete: vec![serde_json::from_value(json!({"project_id":"pj-P"})).unwrap()],
             },
         );
         image.tables.insert(
@@ -1894,7 +1915,7 @@ mod tests {
         f.store
             .apply_remote_entry(&envelope(1, &image, false), None)
             .unwrap();
-        register(&f, "Q", vec![], Some("W"));
+        register(&f, "pj-Q", vec![], Some("W"));
         f.store
             .read(|conn| {
                 assert_eq!(
@@ -1905,7 +1926,7 @@ mod tests {
                 assert_eq!(
                     conn.query_row("SELECT project_id FROM workspace_member", [], |r| r
                         .get::<_, String>(0))?,
-                    "Q"
+                    "pj-Q"
                 );
                 Ok(())
             })
@@ -1916,7 +1937,7 @@ mod tests {
     #[test]
     fn remote_apply_rejects_unknown_envelopes_and_constraints_atomically() {
         let f = Fixture::new("remote-invalid");
-        register(&f, "P", vec![], None);
+        register(&f, "pj-P", vec![], None);
         let before = image(&f);
         let mut cases = vec![];
         let valid = envelope(1, &empty_project(), false);
@@ -1935,7 +1956,7 @@ mod tests {
             false,
         ));
         cases.push(envelope(1,&json!({"op":"project.shared","tables":{"workspace":{"upsert":[{"workspace_id":"W","name":"W","created_at":0,"updated_at":0,"root":"/foreign"}],"delete":[]}}}),false));
-        cases.push(envelope(1,&json!({"op":"project.shared","tables":{"project_root_key":{"upsert":[{"project_id":"P","kind":"unknown","root_key":"x","created_at":0}],"delete":[]}}}),false));
+        cases.push(envelope(1,&json!({"op":"project.shared","tables":{"project_root_key":{"upsert":[{"project_id":"pj-P","kind":"unknown","root_key":"x","created_at":0}],"delete":[]}}}),false));
         cases.push(envelope(1,&json!({"op":"project.shared","tables":{"workspace":{"upsert":[{"workspace_id":"W","name":"W","created_at":0,"updated_at":0}],"delete":[]},"project_workspace":{"upsert":[{"project_id":"missing","workspace_id":"W"}],"delete":[]}}}),false));
         cases.push(envelope(1, &empty_project(), true));
         for entry in cases {
@@ -1951,10 +1972,10 @@ mod tests {
     #[test]
     fn mixed_history_restores_here_entries_remote_projects_and_agent_ops() {
         let f = Fixture::new("mixed-history");
-        register(&f, "legacy", vec![f.dir("legacy")], Some("W"));
+        register(&f, "pj-legacy", vec![f.dir("pj-legacy")], Some("W"));
         enable(&f);
-        let local_root = f.dir("local");
-        register(&f, "local", vec![local_root.clone()], None);
+        let local_root = f.dir("pj-local");
+        register(&f, "pj-local", vec![local_root.clone()], None);
         // The recorded after-image, not the request, is authoritative for shared
         // cells. Keep the original request's path for machine-local replay.
         f.store
@@ -1970,7 +1991,7 @@ mod tests {
                 stored.tables.get_mut("project").unwrap().upsert[0]
                     .insert("name".into(), json!("after-image"));
                 tx.execute(
-                    "UPDATE project SET name='after-image' WHERE project_id='local'",
+                    "UPDATE project SET name='after-image' WHERE project_id='pj-local'",
                     [],
                 )?;
                 tx.execute(
@@ -1983,7 +2004,7 @@ mod tests {
         let source = Fixture::new("mixed-source");
         register(
             &source,
-            "remote",
+            "pj-remote",
             vec![source.dir("foreign-checkout")],
             Some("RW"),
         );
@@ -2099,7 +2120,7 @@ mod tests {
                         [],
                         |r| r.get::<_, String>(0)
                     )?,
-                    "remote"
+                    "pj-remote"
                 );
                 Ok(())
             })
@@ -2208,15 +2229,15 @@ mod tests {
     #[test]
     fn remote_set_namespace_entry_moves_its_own_claim_but_not_another_agents() {
         let f = Fixture::new("remote-set-namespace");
-        register(&f, "P", vec![], Some("W1"));
-        register(&f, "Q", vec![], Some("W2"));
+        register(&f, "pj-P", vec![], Some("W1"));
+        register(&f, "pj-Q", vec![], Some("W2"));
         enable(&f);
         f.store
             .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
             .unwrap();
         let a = "agent_0000000000000001";
         let b = "agent_0000000000000002";
-        for (id, name, project) in [(a, "Ada", "P"), (b, "Grace", "Q")] {
+        for (id, name, project) in [(a, "Ada", "pj-P"), (b, "Grace", "pj-Q")] {
             f.store
                 .with_principal("test")
                 .agent_mutation_with_id(
@@ -2301,7 +2322,7 @@ mod tests {
     #[test]
     fn enable_marker_preserves_legacy_workspace_timestamp_then_uses_local_rules() {
         let f = Fixture::new("replay-marker");
-        register(&f, "P", vec![f.dir("checkout")], Some("W"));
+        register(&f, "pj-P", vec![f.dir("checkout")], Some("W"));
         let root = f.dir("workspace");
         f.store
             .set_workspace_root(SetWorkspaceRootRequest {
@@ -2337,7 +2358,11 @@ mod tests {
             Ok(())
         }).unwrap();
         let checkout = f.dir("checkout");
-        append_local(&f, "remove_root", json!({"projectId":"P","root":checkout}));
+        append_local(
+            &f,
+            "remove_root",
+            json!({"projectId":"pj-P","root":checkout}),
+        );
         f.store.read(|conn| {
             assert_eq!(conn.query_row("SELECT updated_at FROM workspace",[],|r| r.get::<_,i64>(0))?,legacy);
             assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_root",[],|r| r.get::<_,i64>(0))?,0);
@@ -2351,7 +2376,7 @@ mod tests {
     fn verify_shared_history_uses_private_committed_snapshot_without_writer_lock() {
         let f = Fixture::new("shared-verify-reader");
         enable(&f);
-        register(&f, "P", vec![], None);
+        register(&f, "pj-P", vec![], None);
         let before = image(&f);
         let (parked, received) = mpsc::channel();
         let (release, resume) = mpsc::channel();

@@ -510,7 +510,7 @@ mod tests {
         })
         .unwrap();
         a.register(crate::RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "Project".into(),
             roots: vec![root.clone()],
             ..Default::default()
@@ -553,7 +553,7 @@ mod tests {
             let resolve = || {
                 store
                     .resolve_root_key(crate::ResolveRootKeyRequest {
-                        project_id: "P".into(),
+                        project_id: "pj-P".into(),
                         kind: "remote".into(),
                         root_key: "owner/repo".into(),
                     })

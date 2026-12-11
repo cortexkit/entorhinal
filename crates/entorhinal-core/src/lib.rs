@@ -2791,21 +2791,21 @@ mod tests {
         };
         let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..4]).unwrap();
         let request = RegisterRequest {
-            project_id: Some("legacy".into()),
+            project_id: Some("pj-legacy".into()),
             name: "Legacy".into(),
             request_key: Some("K".into()),
             actor: Some("original actor".into()),
             ..Default::default()
         };
         let cached =
-            r#"{"result":{"projectId":"legacy","name":"Legacy","generation":1,"noop":false}}"#;
+            r#"{"result":{"projectId":"pj-legacy","name":"Legacy","generation":1,"noop":false}}"#;
         old.db.with_conn_fenced(|tx| {
             tx.execute(
                 "INSERT INTO registry_journal(op,payload_json,actor,request_key,created_at,response_json)
                  VALUES('register',?1,'original actor','K',123,?2)",
                 params![serde_json::to_string(&request).unwrap(), cached],
             )?;
-            tx.execute("INSERT INTO project(project_id,name,implicit,created_at,updated_at) VALUES('legacy','Legacy',0,123,123)", [])?;
+            tx.execute("INSERT INTO project(project_id,name,implicit,created_at,updated_at) VALUES('pj-legacy','Legacy',0,123,123)", [])?;
             Ok(())
         }).unwrap();
         drop(old);
@@ -2868,7 +2868,7 @@ mod tests {
                 .store
                 .with_principal(principal)
                 .register(RegisterRequest {
-                    project_id: Some(format!("project-{index}")),
+                    project_id: Some(format!("pj-project-{index}")),
                     name: format!("Project {index}"),
                     actor: Some("body actor".into()),
                     ..Default::default()
@@ -3132,7 +3132,7 @@ mod path_identity_tests {
         std::fs::create_dir(&child).unwrap();
         let link = Path::new(&left).join("link");
         std::os::unix::fs::symlink(child, &link).unwrap();
-        for (id, root) in [("left", &left), ("right", &right)] {
+        for (id, root) in [("pj-left", &left), ("pj-right", &right)] {
             let git = Path::new(root).join(".git");
             std::fs::create_dir(&git).unwrap();
             std::fs::write(git.join("config"), "[core]\n").unwrap();
@@ -3149,7 +3149,7 @@ mod path_identity_tests {
         let query = link.join("..");
         assert_eq!(std::fs::canonicalize(&query).unwrap(), Path::new(&right));
         let resolved = f.store.resolve(query.to_str().unwrap()).unwrap();
-        assert_eq!(resolved.project_id, "right");
+        assert_eq!(resolved.project_id, "pj-right");
         let approval: serde_json::Value = serde_json::from_slice(
             &f.store
                 .approve_root(query.to_str().unwrap(), "test")

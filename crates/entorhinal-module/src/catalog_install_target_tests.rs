@@ -279,7 +279,7 @@ async fn catalog_install_target_use_owner_detaches_while_reconcile_is_blocked() 
     );
     let project = store
         .register(entorhinal_core::RegisterRequest {
-            project_id: Some("fixture-project".into()),
+            project_id: Some("pj-fixture-project".into()),
             name: "Fixture project".into(),
             ..Default::default()
         })

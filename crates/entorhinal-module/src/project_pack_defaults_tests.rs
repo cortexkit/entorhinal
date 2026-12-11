@@ -241,7 +241,7 @@ async fn catalog_defaults_records_a_first_default_without_prompt() {
     });
     let mut f = Fixture::with_confirmer("defaults-first-pack", confirmer.clone()).await;
     let store = trust_fixture(&mut f, &fake);
-    let req = json!({"request_key":"pack-by-default","project_id":"served-project"});
+    let req = json!({"request_key":"pack-by-default","project_id":"pj-vector-served-project"});
     assert_eq!(
         record(
             &f,
@@ -252,7 +252,7 @@ async fn catalog_defaults_records_a_first_default_without_prompt() {
         .await["code"],
         "no_domain"
     );
-    domain(&f, "served-project", DOMAIN).await;
+    domain(&f, "pj-vector-served-project", DOMAIN).await;
     assert_eq!(
         record(
             &f,
@@ -280,7 +280,7 @@ async fn catalog_defaults_records_a_first_default_without_prompt() {
     let db = Connection::open(f.dir.join("store.db")).unwrap();
     assert_eq!(
         db.query_row(
-            "SELECT set_by FROM project_pack WHERE project_id='served-project'",
+            "SELECT set_by FROM project_pack WHERE project_id='pj-vector-served-project'",
             [],
             |row| row.get::<_, String>(0)
         )
@@ -302,8 +302,8 @@ async fn catalog_defaults_preserves_registry_and_archive_outages() {
     let store = trust_fixture(&mut f, &fake);
     vector_reply(&fake, "two_domains");
     poll(&f, &store).await.unwrap();
-    domain(&f, "served-project", DOMAIN).await;
-    let request = json!({"request_key":"outage-default","project_id":"served-project"});
+    domain(&f, "pj-vector-served-project", DOMAIN).await;
+    let request = json!({"request_key":"outage-default","project_id":"pj-vector-served-project"});
     let before = store.generation().unwrap();
 
     fake.serve(
@@ -325,7 +325,7 @@ async fn catalog_defaults_preserves_registry_and_archive_outages() {
     );
     assert_eq!(store.generation().unwrap(), before);
     assert_eq!(
-        store.project_pack("served-project").unwrap()["state"],
+        store.project_pack("pj-vector-served-project").unwrap()["state"],
         "unset"
     );
     assert!(confirmer.summaries.lock().unwrap().is_empty());
@@ -339,7 +339,7 @@ async fn catalog_defaults_existing_project_keeps_record() {
     let mut f = Fixture::new("defaults-keep-existing-pack").await;
     let store = trust_fixture(&mut f, &fake);
     let domain_name = vector["project"]["domain"].as_str().unwrap();
-    domain(&f, "served-project", domain_name).await;
+    domain(&f, "pj-vector-served-project", domain_name).await;
     let mut previous = vector["project"]["pack"].clone();
     previous["archive_sha256"] = json!("11".repeat(32));
     previous["manifest_sha256"] = json!("22".repeat(32));
@@ -347,25 +347,26 @@ async fn catalog_defaults_existing_project_keeps_record() {
     store
         .with_principal("direct")
         .set_project_pack_for_test(json!({"op":"project_pack.set",
-        "project_id":"served-project","pack":previous,"set_at_ms":700,"set_by":"direct"}))
+        "project_id":"pj-vector-served-project","pack":previous,"set_at_ms":700,"set_by":"direct"}))
         .unwrap();
     vector_reply(&fake, vector["defaults_case"].as_str().unwrap());
     poll(&f, &store).await.unwrap();
 
     // Prove the replacement is eligible using a different project in the same domain.
-    add_project(&f, "eligible", "Eligible project");
-    domain(&f, "eligible", domain_name).await;
+    add_project(&f, "pj-eligible", "Eligible project");
+    domain(&f, "pj-eligible", domain_name).await;
     let recorded = f
         .success(
             CORE,
             SET_DEFAULT,
-            json!({"request_key":"eligible-by-default","project_id":"eligible"}),
+            json!({"request_key":"eligible-by-default","project_id":"pj-eligible"}),
         )
         .await;
     assert_eq!(recorded["pack"], eligible);
     assert_eq!(recorded["pack"]["name"], vector["expect"]["default"]);
     let before = store.generation().unwrap();
-    let request = json!({"request_key":"default-on-existing","project_id":"served-project"});
+    let request =
+        json!({"request_key":"default-on-existing","project_id":"pj-vector-served-project"});
     assert_eq!(
         record(
             &f,
@@ -376,7 +377,7 @@ async fn catalog_defaults_existing_project_keeps_record() {
         .await["code"],
         "pack_already_set"
     );
-    let read = store.project_pack("served-project").unwrap();
+    let read = store.project_pack("pj-vector-served-project").unwrap();
     assert_eq!(
         read["pack"]["name"],
         vector["expect"]["project_pack"]["name"]
@@ -395,13 +396,19 @@ async fn catalog_defaults_seed_previews_and_prompts_once_for_shared_writes() {
     let confirmer = Arc::new(Approve {
         summaries: Default::default(),
     });
-    let mut f = Fixture::with_confirmer("defaults-seed-batch", confirmer.clone()).await;
+    let mut f = Fixture::with_historical_project("defaults-seed-batch", confirmer.clone()).await;
     let store = trust_fixture(&mut f, &fake);
     vector_reply(&fake, "two_domains");
     poll(&f, &store).await.unwrap();
-    add_project(&f, "also-seed", "Second project");
-    add_project(&f, "skip-me", "No matching default");
-    add_project(&f, "no-domain", "Uncategorized");
+    for (id, name) in [
+        ("also-seed", "Second project"),
+        ("skip-me", "No matching default"),
+        ("no-domain", "Uncategorized"),
+    ] {
+        f.seed_historical_project(
+            json!({"projectId":id,"name":name,"workspaceId":"served-workspace"}),
+        );
+    }
     domain(&f, "served-project", DOMAIN).await;
     domain(&f, "also-seed", DOMAIN).await;
     domain(&f, "skip-me", "@example/unmapped").await;
@@ -474,11 +481,14 @@ async fn registry_review_seed_packs_replays_committed_batch() {
     let store = trust_fixture(&mut f, &fake);
     vector_reply(&fake, "two_domains");
     poll(&f, &store).await.unwrap();
-    domain(&f, "served-project", DOMAIN).await;
+    domain(&f, "pj-vector-served-project", DOMAIN).await;
     let preview = f.success(DIRECT, PREVIEW_SEED, json!({})).await;
     let params = json!({"request_key":"seed-retry","plan_digest":preview["plan_digest"]});
     let first = f.success(DIRECT, SEED, params.clone()).await;
-    assert_eq!(store.project_pack("served-project").unwrap()["pack"], pack);
+    assert_eq!(
+        store.project_pack("pj-vector-served-project").unwrap()["pack"],
+        pack
+    );
     let retry = f.success(DIRECT, SEED, params).await;
     assert_eq!(retry, first);
     assert_eq!(confirmer.summaries.lock().unwrap().len(), 1);
@@ -495,9 +505,9 @@ async fn registry_review_seed_packs_resumes_after_a_row_commits_before_its_check
     let store = trust_fixture(&mut f, &fake);
     vector_reply(&fake, "two_domains");
     poll(&f, &store).await.unwrap();
-    add_project(&f, "a-first", "First project");
-    add_project(&f, "b-existing", "Project set independently");
-    let ids = ["a-first", "b-existing", "served-project"];
+    add_project(&f, "pj-a-first", "First project");
+    add_project(&f, "pj-b-existing", "Project set independently");
+    let ids = ["pj-a-first", "pj-b-existing", "pj-vector-served-project"];
     for id in ids {
         domain(&f, id, DOMAIN).await;
     }

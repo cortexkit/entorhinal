@@ -154,7 +154,7 @@ async fn record_on(
 }
 
 fn set(key: &str, version: Option<&str>) -> Value {
-    let mut params = json!({"request_key":key,"project_id":"served-project","name":PACK});
+    let mut params = json!({"request_key":key,"project_id":"pj-vector-served-project","name":PACK});
     if let Some(version) = version {
         params["version"] = json!(version);
     }
@@ -162,7 +162,7 @@ fn set(key: &str, version: Option<&str>) -> Value {
 }
 
 fn clear(key: &str) -> Value {
-    json!({"request_key":key,"project_id":"served-project"})
+    json!({"request_key":key,"project_id":"pj-vector-served-project"})
 }
 
 #[tokio::test]
@@ -193,7 +193,11 @@ async fn project_pack_write_served_samples_and_context() {
         .success(READER, "context.session", json!({"agent_id":HEAD}))
         .await;
     let read = f
-        .success(READER, GET, json!({"project_id":"served-project"}))
+        .success(
+            READER,
+            GET,
+            json!({"project_id":"pj-vector-served-project"}),
+        )
         .await;
     let mut expected = read.clone();
     expected["pack"]["publisher"] = json!({"scope":"@example"});
@@ -217,13 +221,13 @@ async fn project_pack_write_served_samples_and_context() {
         .await;
     assert_eq!(
         session["project_pack"],
-        json!({"project_id":"served-project","state":"unset"})
+        json!({"project_id":"pj-vector-served-project","state":"unset"})
     );
     assert_eq!(store.generation().unwrap(), cursor + 2);
     assert!(store.verify().unwrap().ok);
     store.rebuild().unwrap();
     assert_eq!(
-        store.project_pack("served-project").unwrap(),
+        store.project_pack("pj-vector-served-project").unwrap(),
         session["project_pack"]
     );
     assert!(store.journal_tail(cursor, 100).unwrap().entries.is_empty());
@@ -257,7 +261,7 @@ async fn project_pack_write_served_samples_and_context() {
     ] {
         assert_eq!(record(&f, sample, SET, request).await["code"], code);
     }
-    let wrong_kind = json!({"request_key":"wrong-kind","project_id":"served-project","name":"@example/hello-skill","version":"1.0.0"});
+    let wrong_kind = json!({"request_key":"wrong-kind","project_id":"pj-vector-served-project","name":"@example/hello-skill","version":"1.0.0"});
     assert_eq!(
         refusal(f.outcome(DIRECT, SET, wrong_kind).await)["code"],
         "not_project_pack"
@@ -292,7 +296,7 @@ impl crate::agent_ops::OperatorConfirmer for OutsideChange {
         store
             .with_principal("test")
             .set_project_pack_for_test(json!({"op":"project_pack.set",
-            "project_id":"served-project","set_at_ms":701,"set_by":"other-computer",
+            "project_id":"pj-vector-served-project","set_at_ms":701,"set_by":"other-computer",
             "pack":{"name":"@example/other","version":"1.0.0","manifest_sha256":"1".repeat(64),
                 "archive_sha256":"2".repeat(64),"publisher_fingerprint":"3".repeat(64)}}))
             .unwrap();
@@ -321,7 +325,11 @@ async fn project_pack_operator_approval_rejects_outside_change() {
         .unwrap();
     assert_eq!(refusal(outcome)["code"], "operator_approval_stale");
     let read = f
-        .success(READER, GET, json!({"project_id":"served-project"}))
+        .success(
+            READER,
+            GET,
+            json!({"project_id":"pj-vector-served-project"}),
+        )
         .await;
     assert_eq!(read["pack"]["name"], "@example/other");
 }
@@ -361,7 +369,7 @@ async fn project_pack_remote_record_triggers_archive_fetch() {
             envelope_version: ENVELOPE_VERSION,
             kind: "change".into(),
             entry: serde_json::to_vec(
-                &json!({"op":"project_pack.set","project_id":"served-project",
+                &json!({"op":"project_pack.set","project_id":"pj-vector-served-project",
                 "pack":pack,"set_at_ms":701,"set_by":"direct"}),
             )
             .unwrap(),

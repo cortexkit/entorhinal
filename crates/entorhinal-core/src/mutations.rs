@@ -41,8 +41,8 @@ pub struct RegisterRequest {
 impl RegisterRequest {
     pub(crate) fn normalize(&mut self) -> Result<(), RegistryError> {
         crate::memory::validate_domain(self.domain.as_deref())?;
-        if let Some(id) = self.project_id.as_ref().filter(|id| reserved(id)) {
-            return Err(domain("reserved_project_id_namespace", id));
+        if let Some(id) = &self.project_id {
+            validate_explicit_project_id(id)?;
         }
         self.workspace_id = self
             .workspace_id
@@ -337,6 +337,23 @@ pub(crate) fn root_conflict(owner: &str, message: impl Into<String>) -> Registry
 pub(crate) fn validate_workspace_id(raw: &str) -> Result<String, RegistryError> {
     super::agent::validate_workspace_id(raw)
         .map_err(|error| domain("invalid_workspace_id", error.to_string()))
+}
+
+pub(crate) fn validate_project_id_prefix(id: &str) -> Result<(), RegistryError> {
+    if !id.starts_with("pj-") {
+        return Err(domain(
+            "reserved_project_id_namespace",
+            format!("project ID must start with pj-: {id}"),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_explicit_project_id(id: &str) -> Result<(), RegistryError> {
+    if reserved(id) {
+        return Err(domain("reserved_project_id_namespace", id));
+    }
+    validate_project_id_prefix(id)
 }
 
 fn reserved(id: &str) -> bool {
@@ -1259,15 +1276,14 @@ impl super::JournalWriter<'_> {
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
         if let Some(id) = &req.project_id {
-            if reserved(id) {
-                return Err(domain("reserved_project_id_namespace", id));
-            }
+            validate_explicit_project_id(id)?;
         }
         req.workspace_id = req
             .workspace_id
             .as_deref()
             .map(validate_workspace_id)
             .transpose()?;
+        validate_project_id_prefix(&req.implicit_id)?;
         if let Some(r) = req.root.take() {
             req.roots.push(r)
         }
@@ -1371,6 +1387,8 @@ impl super::JournalWriter<'_> {
                 if s == &id || tx.query_row("SELECT 1 FROM project WHERE project_id=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_none() {
                     return Err(domain("not_found", s));
                 }
+                validate_project_id_prefix(&id)?;
+                validate_project_id_prefix(s)?;
             }
             // Removing the source also merges its aliases when a successor is
             // supplied. Refusing every bound source prevents two live heads from
@@ -2576,11 +2594,11 @@ mod agent_lifecycle_tests {
     fn remove_bound_project_refuses_and_writes_nothing() {
         for role in ["head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", Some("W"));
-            let id = create(&f, role, Some("P"), None, "Bound");
+            placed(&f, "pj-P", Some("W"));
+            let id = create(&f, role, Some("pj-P"), None, "Bound");
             refused(&f, || {
                 f.store.remove(RemoveRequest {
-                    project_id: Some("P".into()),
+                    project_id: Some("pj-P".into()),
                     request_key: Some("remove".into()),
                     ..Default::default()
                 })
@@ -2588,7 +2606,7 @@ mod agent_lifecycle_tests {
             dispose(&f, &id);
             f.store
                 .remove(RemoveRequest {
-                    project_id: Some("P".into()),
+                    project_id: Some("pj-P".into()),
                     request_key: Some("remove".into()),
                     ..Default::default()
                 })
@@ -2600,13 +2618,13 @@ mod agent_lifecycle_tests {
     #[test]
     fn project_merge_by_alias_refuses_two_live_heads() {
         let f = fixture("merge-heads");
-        placed(&f, "P", Some("W"));
-        placed(&f, "Q", Some("W"));
-        let source = create(&f, "head", Some("P"), None, "Source");
-        let target = create(&f, "head", Some("Q"), None, "Target");
+        placed(&f, "pj-P", Some("W"));
+        placed(&f, "pj-Q", Some("W"));
+        let source = create(&f, "head", Some("pj-P"), None, "Source");
+        let target = create(&f, "head", Some("pj-Q"), None, "Target");
         let req = RemoveRequest {
-            project_id: Some("P".into()),
-            successor_project_id: Some("Q".into()),
+            project_id: Some("pj-P".into()),
+            successor_project_id: Some("pj-Q".into()),
             request_key: Some("merge".into()),
             ..Default::default()
         };
@@ -2620,17 +2638,17 @@ mod agent_lifecycle_tests {
                 .unwrap()
                 .project_id
                 .as_deref(),
-            Some("Q")
+            Some("pj-Q")
         );
         assert_eq!(
             f.store
                 .read(|conn| conn.query_row(
-                    "SELECT project_id FROM project_alias WHERE old_id='P'",
+                    "SELECT project_id FROM project_alias WHERE old_id='pj-P'",
                     [],
                     |r| r.get::<_, String>(0)
                 ))
                 .unwrap(),
-            "Q"
+            "pj-Q"
         );
     }
 
@@ -2638,15 +2656,15 @@ mod agent_lifecycle_tests {
     fn remove_bound_workspace_refuses_heads_and_live_hires() {
         for role in ["workspace_head", "head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", Some("W"));
+            placed(&f, "pj-P", Some("W"));
             if role == "hiree" {
-                let head = create(&f, "head", Some("P"), None, "RetiredHead");
+                let head = create(&f, "head", Some("pj-P"), None, "RetiredHead");
                 dispose(&f, &head);
             }
             let id = if role == "workspace_head" {
                 create(&f, role, None, Some("W"), "Bound")
             } else {
-                create(&f, role, Some("P"), None, "Bound")
+                create(&f, role, Some("pj-P"), None, "Bound")
             };
             let req = RemoveRequest {
                 workspace_id: Some("W".into()),
@@ -2660,7 +2678,7 @@ mod agent_lifecycle_tests {
                 .store
                 .read(|conn| conn
                     .query_row(
-                        "SELECT workspace_id FROM project_workspace WHERE project_id='P'",
+                        "SELECT workspace_id FROM project_workspace WHERE project_id='pj-P'",
                         [],
                         |r| r.get::<_, String>(0)
                     )
@@ -2674,9 +2692,9 @@ mod agent_lifecycle_tests {
     fn stored_workspace_alone_does_not_bind_but_project_placement_does() {
         for role in ["head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", Some("W2"));
-            placed(&f, "Spare", Some("W1"));
-            let id = import_bound(&f, role, "P", "W1");
+            placed(&f, "pj-P", Some("W2"));
+            placed(&f, "pj-Spare", Some("W1"));
+            let id = import_bound(&f, role, "pj-P", "W1");
             let row = f.store.agent_row(&id).unwrap();
             let claims = f.store.agent_claims(&id).unwrap();
             f.store
@@ -2741,18 +2759,18 @@ mod agent_lifecycle_tests {
         for role in ["head", "hiree"] {
             for workspace in [Some("W1"), None] {
                 let f = fixture(role);
-                placed(&f, "P", workspace);
+                placed(&f, "pj-P", workspace);
                 let id = if workspace.is_some() {
-                    create(&f, role, Some("P"), None, "Bound")
+                    create(&f, role, Some("pj-P"), None, "Bound")
                 } else {
-                    import_bound(&f, role, "P", "W1")
+                    import_bound(&f, role, "pj-P", "W1")
                 };
                 let head = f.store.generation().unwrap();
                 let out = result(
                     &f.store
                         .with_principal("direct")
                         .assign_workspace(AssignWorkspaceRequest {
-                            project_id: "P".into(),
+                            project_id: "pj-P".into(),
                             workspace_id: "W2".into(),
                             request_key: Some("move".into()),
                             ..Default::default()
@@ -2773,7 +2791,7 @@ mod agent_lifecycle_tests {
                 let out = result(
                     &f.store
                         .assign_workspace(AssignWorkspaceRequest {
-                            project_id: "P".into(),
+                            project_id: "pj-P".into(),
                             workspace_id: "W2".into(),
                             ..Default::default()
                         })
@@ -2789,11 +2807,11 @@ mod agent_lifecycle_tests {
     fn register_carries_live_agents_when_it_places_an_unplaced_project() {
         for role in ["head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", None);
-            let id = import_bound(&f, role, "P", "W1");
+            placed(&f, "pj-P", None);
+            let id = import_bound(&f, role, "pj-P", "W1");
             let claims = f.store.agent_claims(&id).unwrap();
             let mut req = RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Renamed".into(),
                 roots: vec![f.dir("new-root")],
                 request_key: Some("register".into()),
@@ -2822,12 +2840,12 @@ mod agent_lifecycle_tests {
     fn upgrade_implicit_carries_live_agents_when_it_places_an_unplaced_project() {
         for role in ["head", "hiree"] {
             let f = fixture(role);
-            placed(&f, "P", None);
-            let id = import_bound(&f, role, "P", "W1");
+            placed(&f, "pj-P", None);
+            let id = import_bound(&f, role, "pj-P", "W1");
             let claims = f.store.agent_claims(&id).unwrap();
             let mut req = UpgradeImplicitRequest {
-                implicit_id: "old-id".into(),
-                project_id: Some("P".into()),
+                implicit_id: "pj-old-id".into(),
+                project_id: Some("pj-P".into()),
                 name: "Renamed".into(),
                 roots: vec![f.dir("new-root")],
                 request_key: Some("upgrade".into()),
@@ -2835,7 +2853,7 @@ mod agent_lifecycle_tests {
             };
             f.store.upgrade_implicit(req.clone()).unwrap();
             assert_eq!(f.store.agent_claims(&id).unwrap(), claims);
-            req.implicit_id = "other-old-id".into();
+            req.implicit_id = "pj-other-old-id".into();
             req.workspace_id = Some("W2".into());
             req.request_key = Some("place".into());
             let head = f.store.generation().unwrap();
@@ -2936,9 +2954,9 @@ mod agent_lifecycle_tests {
     #[test]
     fn all_terminal_agents_allow_operator_moves_and_new_workspace_creation() {
         let f = fixture("terminal-move");
-        placed(&f, "P", Some("W1"));
-        let head = create(&f, "head", Some("P"), None, "Head");
-        let hire = create(&f, "hiree", Some("P"), None, "Hire");
+        placed(&f, "pj-P", Some("W1"));
+        let head = create(&f, "head", Some("pj-P"), None, "Head");
+        let hire = create(&f, "hiree", Some("pj-P"), None, "Hire");
         dispose(&f, &head);
         let target = create(&f, "assistant", None, None, "Target");
         f.store
@@ -2952,13 +2970,13 @@ mod agent_lifecycle_tests {
         f.store
             .with_principal("direct")
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 workspace_id: "New".into(),
                 workspace_name: Some("Team".into()),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(f.store.read(|conn| conn.query_row("SELECT w.workspace_id,w.name FROM workspace w JOIN project_workspace pw USING(workspace_id) WHERE pw.project_id='P'", [], |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?)))).unwrap(), ("New".into(), "Team".into()));
+        assert_eq!(f.store.read(|conn| conn.query_row("SELECT w.workspace_id,w.name FROM workspace w JOIN project_workspace pw USING(workspace_id) WHERE pw.project_id='pj-P'", [], |r| Ok((r.get::<_, String>(0)?,r.get::<_, String>(1)?)))).unwrap(), ("New".into(), "Team".into()));
         assert_eq!(f.store.agent_claims(&hire).unwrap(), claims);
         let before = projection(&f);
         f.store.rebuild().unwrap();
@@ -3102,10 +3120,80 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn project_id_namespace_upgrade_implicit_checks_project_and_alias_ids() {
+        let f = Fixture::new("upgrade-id-prefix");
+        let root = f.dir("root");
+        let implicit_id = implicit_project_id(&root);
+        let valid = UpgradeImplicitRequest {
+            implicit_id: implicit_id.clone(),
+            project_id: Some("pj-atlas".into()),
+            name: "Atlas".into(),
+            roots: vec![root],
+            ..Default::default()
+        };
+        for request in [
+            UpgradeImplicitRequest {
+                project_id: Some("agent:atlas".into()),
+                ..valid.clone()
+            },
+            UpgradeImplicitRequest {
+                implicit_id: "agent:atlas".into(),
+                ..valid.clone()
+            },
+        ] {
+            code(
+                f.store.upgrade_implicit(request).unwrap_err(),
+                "reserved_project_id_namespace",
+            );
+            assert_eq!(f.store.generation().unwrap(), 0);
+        }
+        let reply = f.store.upgrade_implicit(valid).unwrap();
+        assert_eq!(result(&reply)["projectId"], "pj-atlas");
+        assert_eq!(
+            f.store.resolve_project_id(&implicit_id).unwrap().via,
+            "alias"
+        );
+    }
+
+    #[test]
+    fn project_id_namespace_remove_refuses_to_turn_a_recorded_id_into_an_alias() {
+        let f = Fixture::new("remove-id-prefix");
+        let legacy = "agent:atlas";
+        f.store
+            .apply_entry(
+                "register",
+                &json!({"projectId":legacy,"name":"Legacy"}).to_string(),
+                "test",
+                None,
+                |_| Ok(()),
+            )
+            .unwrap();
+        f.store.rebuild().unwrap();
+        register(&f, "pj-atlas", f.dir("root"));
+        let request = RemoveRequest {
+            project_id: Some(legacy.into()),
+            successor_project_id: Some("pj-atlas".into()),
+            ..Default::default()
+        };
+        let generation = f.store.generation().unwrap();
+        code(
+            f.store.remove(request.clone()).unwrap_err(),
+            "reserved_project_id_namespace",
+        );
+        assert_eq!(f.store.generation().unwrap(), generation);
+        f.store
+            .remove(RemoveRequest {
+                successor_project_id: None,
+                ..request
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn register_happy_path_universal_alias_and_closed_noop() {
         let f = Fixture::new("register");
         let root = f.dir("root");
-        let first = register(&f, "p1", root.clone());
+        let first = register(&f, "pj-p1", root.clone());
         assert_eq!(result(&first)["generation"], 1);
         assert_eq!(
             f.store
@@ -3117,8 +3205,8 @@ pub(crate) mod tests {
         let second = f
             .store
             .register(RegisterRequest {
-                project_id: Some("p1".into()),
-                name: "p1".into(),
+                project_id: Some("pj-p1".into()),
+                name: "pj-p1".into(),
                 roots: vec![root],
                 ..Default::default()
             })
@@ -3132,8 +3220,8 @@ pub(crate) mod tests {
         let f = Fixture::new("request-key");
         let root = f.dir("root");
         let request = RegisterRequest {
-            project_id: Some("p".into()),
-            name: "p".into(),
+            project_id: Some("pj-p".into()),
+            name: "pj-p".into(),
             roots: vec![root],
             request_key: Some("rk".into()),
             ..Default::default()
@@ -3152,7 +3240,7 @@ pub(crate) mod tests {
             f.store
                 .register(RegisterRequest {
                     project_id: Some("pj-implicit1-bad".into()),
-                    name: "x".into(),
+                    name: "pj-x".into(),
                     roots: vec![],
                     ..Default::default()
                 })
@@ -3162,25 +3250,25 @@ pub(crate) mod tests {
         code(
             f.store
                 .register(RegisterRequest {
-                    project_id: Some("x".into()),
-                    name: "x".into(),
+                    project_id: Some("pj-x".into()),
+                    name: "pj-x".into(),
                     roots: vec![Path::new(&root).join(".").to_str().unwrap().into()],
                     ..Default::default()
                 })
                 .unwrap_err(),
             "not_canonical",
         );
-        register(&f, "owner", root.clone());
+        register(&f, "pj-owner", root.clone());
         let conflict = f
             .store
             .register(RegisterRequest {
-                project_id: Some("other".into()),
-                name: "other".into(),
+                project_id: Some("pj-other".into()),
+                name: "pj-other".into(),
                 roots: vec![root.clone()],
                 ..Default::default()
             })
             .unwrap_err();
-        assert!(conflict.to_string().contains("owner"));
+        assert!(conflict.to_string().contains("pj-owner"));
         code(
             f.store
                 .assign_workspace(AssignWorkspaceRequest {
@@ -3206,11 +3294,11 @@ pub(crate) mod tests {
     fn assign_workspace_refuses_invalid_ids_without_writes() {
         let f = Fixture::new("assign-invalid-id");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let generation = f.store.generation().unwrap();
         for id in ["", " \u{2003}\t", &"é".repeat(257)] {
             let reply = f.store.assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: id.into(),
                 request_key: Some("invalid-assignment".into()),
                 ..Default::default()
@@ -3231,12 +3319,12 @@ pub(crate) mod tests {
     fn assign_workspace_replays_historical_empty_id_verbatim() {
         let f = Fixture::new("assign-legacy-id");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         // The old request path could write this payload before IDs were checked.
         f.store
             .apply_entry(
                 "assign_workspace",
-                r#"{"projectId":"p","workspaceId":""}"#,
+                r#"{"projectId":"pj-p","workspaceId":""}"#,
                 "module",
                 None,
                 |_| Ok(()),
@@ -3250,7 +3338,7 @@ pub(crate) mod tests {
         let reply = f.store.enumerate(Some("")).unwrap();
         assert_eq!(reply.workspaces.len(), 1);
         assert_eq!(reply.workspaces[0].workspace_id, "");
-        assert_eq!(reply.projects[0].project_id, "p");
+        assert_eq!(reply.projects[0].project_id, "pj-p");
         assert!(f.store.verify().unwrap().ok);
     }
 
@@ -3264,11 +3352,11 @@ pub(crate) mod tests {
     fn assign_workspace_moves_between_workspaces() {
         let f = Fixture::new("assign_move");
         let root = f.dir("root");
-        register(&f, "p", root);
+        register(&f, "pj-p", root);
         for ws in ["w1", "w2"] {
             f.store
                 .assign_workspace(AssignWorkspaceRequest {
-                    project_id: "p".into(),
+                    project_id: "pj-p".into(),
                     workspace_id: ws.into(),
                     ..Default::default()
                 })
@@ -3283,16 +3371,24 @@ pub(crate) mod tests {
         // The unscoped enumerate carries placement per row (the peer-roster
         // join field): placed projects say where, unplaced say nothing.
         let all = f.store.enumerate(None).unwrap();
-        let placed = all.projects.iter().find(|p| p.project_id == "p").unwrap();
+        let placed = all
+            .projects
+            .iter()
+            .find(|p| p.project_id == "pj-p")
+            .unwrap();
         assert_eq!(
             placed.workspace_id.as_deref(),
             Some("w2"),
             "enumerate must carry the project's current workspace"
         );
         let unplaced_root = f.dir("unplaced");
-        register(&f, "q", unplaced_root);
+        register(&f, "pj-q", unplaced_root);
         let all = f.store.enumerate(None).unwrap();
-        let unplaced = all.projects.iter().find(|p| p.project_id == "q").unwrap();
+        let unplaced = all
+            .projects
+            .iter()
+            .find(|p| p.project_id == "pj-q")
+            .unwrap();
         assert_eq!(
             unplaced.workspace_id, None,
             "an unplaced project must carry NO workspace, not an empty one"
@@ -3314,11 +3410,11 @@ pub(crate) mod tests {
     fn assign_workspace_replay_converges_on_last_assignment() {
         let f = Fixture::new("assign_replay");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         for ws in ["w1", "\u{2003}w2 "] {
             f.store
                 .assign_workspace(AssignWorkspaceRequest {
-                    project_id: "p".into(),
+                    project_id: "pj-p".into(),
                     workspace_id: ws.into(),
                     ..Default::default()
                 })
@@ -3346,11 +3442,11 @@ pub(crate) mod tests {
     fn assign_workspace_dual_write_and_noop() {
         let f = Fixture::new("assign");
         let root = f.dir("root");
-        register(&f, "p", root);
+        register(&f, "pj-p", root);
         let a = f
             .store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 ..Default::default()
             })
@@ -3361,7 +3457,7 @@ pub(crate) mod tests {
         let n = f
             .store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 ..Default::default()
             })
@@ -3379,15 +3475,15 @@ pub(crate) mod tests {
             .store
             .upgrade_implicit(UpgradeImplicitRequest {
                 implicit_id: old.clone(),
-                project_id: Some("explicit".into()),
+                project_id: Some("pj-explicit".into()),
                 name: "named".into(),
                 root: Some(root),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(result(&out)["projectId"], "explicit");
+        assert_eq!(result(&out)["projectId"], "pj-explicit");
         let resolved = f.store.resolve_project_id(&old).unwrap();
-        assert_eq!(resolved.project_id, "explicit");
+        assert_eq!(resolved.project_id, "pj-explicit");
         assert!(!resolved.gone);
     }
 
@@ -3396,36 +3492,36 @@ pub(crate) mod tests {
         let f = Fixture::new("remove");
         let r1 = f.dir("one");
         let r2 = f.dir("two");
-        register(&f, "removed", r1.clone());
-        register(&f, "successor", r2);
+        register(&f, "pj-removed", r1.clone());
+        register(&f, "pj-successor", r2);
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "removed".into(),
+                project_id: "pj-removed".into(),
                 workspace_id: "old-w".into(),
                 ..Default::default()
             })
             .unwrap();
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "successor".into(),
+                project_id: "pj-successor".into(),
                 workspace_id: "new-w".into(),
                 ..Default::default()
             })
             .unwrap();
-        f.store.apply_entry("remote", "{}", "test", None, |tx| { tx.execute("INSERT INTO workspace_member(workspace_id,ref_kind,device_fingerprint,project_id) VALUES('old-w','remote','device','removed')",[])?; Ok(()) }).unwrap();
+        f.store.apply_entry("remote", "{}", "test", None, |tx| { tx.execute("INSERT INTO workspace_member(workspace_id,ref_kind,device_fingerprint,project_id) VALUES('old-w','remote','device','pj-removed')",[])?; Ok(()) }).unwrap();
         let out = f
             .store
             .remove(RemoveRequest {
-                project_id: Some("removed".into()),
-                successor_project_id: Some("successor".into()),
+                project_id: Some("pj-removed".into()),
+                successor_project_id: Some("pj-successor".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(result(&out)["droppedWorkspaceId"], "old-w");
-        assert_eq!(f.store.resolve(&r1).unwrap().project_id, "successor");
+        assert_eq!(f.store.resolve(&r1).unwrap().project_id, "pj-successor");
         assert_eq!(
-            f.store.resolve_project_id("removed").unwrap().project_id,
-            "successor"
+            f.store.resolve_project_id("pj-removed").unwrap().project_id,
+            "pj-successor"
         );
         let remote: i64 = f
             .store
@@ -3439,7 +3535,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(remote, 1);
-        let local_old:i64=f.store.db.with_conn(|c|c.query_row("SELECT COUNT(*) FROM workspace_member WHERE ref_kind='local' AND project_id='removed'",[],|r|r.get(0))).unwrap();
+        let local_old:i64=f.store.db.with_conn(|c|c.query_row("SELECT COUNT(*) FROM workspace_member WHERE ref_kind='local' AND project_id='pj-removed'",[],|r|r.get(0))).unwrap();
         assert_eq!(local_old, 0);
     }
 
@@ -3448,7 +3544,7 @@ pub(crate) mod tests {
         let f = Fixture::new("seed");
         let owned = f.dir("owned");
         let fresh = f.dir("fresh");
-        register(&f, "existing", owned.clone());
+        register(&f, "pj-existing", owned.clone());
         let request = SeedImportRequest {
             source: "mc".into(),
             request_key: None,
@@ -3494,8 +3590,8 @@ pub(crate) mod tests {
             .db
             .with_conn(|c| {
                 c.query_row(
-                    "SELECT seed_identity FROM project WHERE project_id LIKE 'pj-%'",
-                    [],
+                    "SELECT seed_identity FROM project WHERE project_id=?1",
+                    [seed_id("git:one")],
                     |r| r.get(0),
                 )
                 .optional()
@@ -3508,7 +3604,7 @@ pub(crate) mod tests {
     fn rebuild_replays_journal_and_preserves_generation_and_seed_provenance() {
         let f = Fixture::new("rebuild");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let before: Vec<(String, String)> = f
             .store
             .db
@@ -3540,13 +3636,13 @@ pub(crate) mod tests {
     fn every_effectful_mutation_advances_generation_and_every_noop_does_not() {
         let f = Fixture::new("i8");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let g = f.store.generation().unwrap();
         let noop = f
             .store
             .register(RegisterRequest {
-                project_id: Some("p".into()),
-                name: "p".into(),
+                project_id: Some("pj-p".into()),
+                name: "pj-p".into(),
                 roots: vec![root],
                 ..Default::default()
             })
@@ -3555,7 +3651,7 @@ pub(crate) mod tests {
         let assigned = f
             .store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 ..Default::default()
             })
@@ -3564,7 +3660,7 @@ pub(crate) mod tests {
         let noassign = f
             .store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 ..Default::default()
             })
@@ -3587,10 +3683,10 @@ pub(crate) mod tests {
     fn generation_never_decreases_or_repeats_across_a_journal_replay() {
         let f = Fixture::new("generation-replay");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 ..Default::default()
             })
@@ -3615,7 +3711,7 @@ pub(crate) mod tests {
         let after = f
             .store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w2".into(),
                 ..Default::default()
             })
@@ -3650,8 +3746,8 @@ mod adversarial_tests {
         let child = RegistryStore::canonical_mutation_root(child.to_str().unwrap()).unwrap();
         f.store
             .register(RegisterRequest {
-                project_id: Some("foreign".into()),
-                name: "foreign".into(),
+                project_id: Some("pj-foreign".into()),
+                name: "pj-foreign".into(),
                 derived_root_parents: vec![tree.clone()],
                 ..Default::default()
             })
@@ -3659,8 +3755,8 @@ mod adversarial_tests {
         code(
             f.store
                 .register(RegisterRequest {
-                    project_id: Some("late".into()),
-                    name: "late".into(),
+                    project_id: Some("pj-late".into()),
+                    name: "pj-late".into(),
                     roots: vec![child],
                     ..Default::default()
                 })
@@ -3670,8 +3766,8 @@ mod adversarial_tests {
         let root2 = f.dir("root2");
         f.store
             .register(RegisterRequest {
-                project_id: Some("root-owner".into()),
-                name: "root-owner".into(),
+                project_id: Some("pj-root-owner".into()),
+                name: "pj-root-owner".into(),
                 roots: vec![root2.clone()],
                 ..Default::default()
             })
@@ -3680,8 +3776,8 @@ mod adversarial_tests {
         code(
             f.store
                 .register(RegisterRequest {
-                    project_id: Some("parent-owner".into()),
-                    name: "parent-owner".into(),
+                    project_id: Some("pj-parent-owner".into()),
+                    name: "pj-parent-owner".into(),
                     derived_root_parents: vec![parent2],
                     ..Default::default()
                 })
@@ -3690,7 +3786,7 @@ mod adversarial_tests {
         );
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "foreign".into(),
+                project_id: "pj-foreign".into(),
                 workspace_id: "w1".into(),
                 ..Default::default()
             })
@@ -3711,7 +3807,7 @@ mod adversarial_tests {
         // case that clause exists to defer to.
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "foreign".into(),
+                project_id: "pj-foreign".into(),
                 workspace_id: "w2".into(),
                 ..Default::default()
             })
@@ -3856,12 +3952,12 @@ mod adversarial_tests {
         let root = f.dir("root");
         let occupied = seed_id("git:occupied");
         register(&f, &occupied, root.clone());
-        let successor_root = f.dir("successor");
-        register(&f, "successor", successor_root);
+        let successor_root = f.dir("pj-successor");
+        register(&f, "pj-successor", successor_root);
         f.store
             .remove(RemoveRequest {
                 project_id: Some(occupied),
-                successor_project_id: Some("successor".into()),
+                successor_project_id: Some("pj-successor".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -3950,7 +4046,7 @@ mod audit_fix_tests {
         let root_b = f.dir("b");
         store
             .register(RegisterRequest {
-                project_id: Some("p1".into()),
+                project_id: Some("pj-p1".into()),
                 name: "one".into(),
                 roots: vec![root_a.clone()],
                 derived_root_parents: vec![],
@@ -3965,7 +4061,7 @@ mod audit_fix_tests {
         // Second project claiming p1's root: domain error root_conflict.
         let err = store
             .register(RegisterRequest {
-                project_id: Some("p2".into()),
+                project_id: Some("pj-p2".into()),
                 name: "two".into(),
                 roots: vec![root_a.clone()],
                 derived_root_parents: vec![],
@@ -3980,7 +4076,7 @@ mod audit_fix_tests {
         // Nothing committed: generation unchanged, no journal row carries the
         // failed request_key, and p2 does not exist.
         assert_eq!(store.generation().unwrap(), generation_before);
-        let resolved = store.resolve_project_id("p2");
+        let resolved = store.resolve_project_id("pj-p2");
         assert!(
             resolved.is_err() || resolved.unwrap().gone,
             "failed register must not mint the project"
@@ -3989,7 +4085,7 @@ mod audit_fix_tests {
         // the same key succeeds rather than serving a cached NULL.
         store
             .register(RegisterRequest {
-                project_id: Some("p2".into()),
+                project_id: Some("pj-p2".into()),
                 name: "two".into(),
                 roots: vec![root_b],
                 derived_root_parents: vec![],
@@ -4012,7 +4108,7 @@ mod audit_fix_tests {
         let root_a = f.dir("a");
         let blob = store
             .register(RegisterRequest {
-                project_id: Some("p1".into()),
+                project_id: Some("pj-p1".into()),
                 name: "one".into(),
                 roots: vec![root_a],
                 derived_root_parents: vec![],
@@ -4024,13 +4120,13 @@ mod audit_fix_tests {
             })
             .unwrap();
         let registered: serde_json::Value = serde_json::from_slice(&blob).unwrap();
-        assert_eq!(registered["result"]["projectId"], "p1");
+        assert_eq!(registered["result"]["projectId"], "pj-p1");
         // Same request_key, different op: typed refusal — never the other
         // op's cached reply (silent corruption) and never a raw UNIQUE
         // constraint error.
         let err = store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p1".into(),
+                project_id: "pj-p1".into(),
                 workspace_id: "w1".into(),
                 workspace_name: None,
                 request_key: Some("shared-key".into()),
@@ -4044,8 +4140,8 @@ mod audit_fix_tests {
         // Contrastive: SAME op with the same key replays the cached reply.
         let replay = store
             .register(RegisterRequest {
-                project_id: Some("ignored".into()),
-                name: "ignored".into(),
+                project_id: Some("pj-ignored".into()),
+                name: "pj-ignored".into(),
                 roots: vec![],
                 derived_root_parents: vec![],
                 workspace_id: None,
@@ -4069,11 +4165,11 @@ mod workspace_root_tests {
     use super::*;
 
     fn placed_project(f: &Fixture) -> String {
-        let root = f.dir("member");
+        let root = f.dir("pj-member");
         f.store
             .register(RegisterRequest {
-                project_id: Some("member".into()),
-                name: "member".into(),
+                project_id: Some("pj-member".into()),
+                name: "pj-member".into(),
                 workspace_id: Some("ws".into()),
                 roots: vec![root.clone()],
                 ..Default::default()
@@ -4160,7 +4256,7 @@ mod workspace_root_tests {
             "root_not_found",
         );
         let file = Path::new(&f.dir("holder")).join("a-file");
-        std::fs::write(&file, b"x").unwrap();
+        std::fs::write(&file, b"pj-x").unwrap();
         code(set(&f, "ws", file.to_str()).unwrap_err(), "not_a_directory");
         let root = f.dir("workspace-root");
         code(
@@ -4430,7 +4526,7 @@ mod project_replay_tests {
         let root = f.dir("root");
         f.store
             .register(RegisterRequest {
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "Original".into(),
                 roots: vec![root.clone()],
                 workspace_id: Some("w".into()),
@@ -4440,7 +4536,7 @@ mod project_replay_tests {
         f.store
             .upgrade_implicit(UpgradeImplicitRequest {
                 implicit_id: implicit_project_id(&root),
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "Renamed".into(),
                 roots: vec![root.clone()],
                 workspace_id: Some("w".into()),
@@ -4449,13 +4545,13 @@ mod project_replay_tests {
             .unwrap();
         assert_eq!(
             project_names(&f),
-            BTreeMap::from([("p".into(), "Renamed".into())])
+            BTreeMap::from([("pj-p".into(), "Renamed".into())])
         );
         assert_eq!(
             f.store.resolve(&root).unwrap().workspace_id.as_deref(),
             Some("w")
         );
-        bind_live_head(&f, "p");
+        bind_live_head(&f, "pj-p");
         assert_rebuild_preserves_projection(&f);
     }
 
@@ -4465,7 +4561,7 @@ mod project_replay_tests {
         let root = f.dir("root");
         let req = UpgradeImplicitRequest {
             implicit_id: implicit_project_id(&root),
-            project_id: Some("p".into()),
+            project_id: Some("pj-p".into()),
             name: "Project".into(),
             roots: vec![root.clone()],
             ..Default::default()
@@ -4482,7 +4578,7 @@ mod project_replay_tests {
         assert_eq!(out["noop"], true);
         assert!(projection(&f)["workspace"].is_empty());
         assert!(projection(&f)["project_workspace"].is_empty());
-        bind_live_head(&f, "p");
+        bind_live_head(&f, "pj-p");
         assert_rebuild_preserves_projection(&f);
     }
 
@@ -4491,7 +4587,7 @@ mod project_replay_tests {
         let f = Fixture::new("replay-register-owner");
         let root = f.dir("root");
         let fresh = f.dir("fresh");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         let out = result(
             &f.store
                 .register(RegisterRequest {
@@ -4501,12 +4597,12 @@ mod project_replay_tests {
                 })
                 .unwrap(),
         );
-        assert_eq!(out["projectId"], "p");
+        assert_eq!(out["projectId"], "pj-p");
         assert_eq!(
             project_names(&f),
-            BTreeMap::from([("p".into(), "Renamed".into())])
+            BTreeMap::from([("pj-p".into(), "Renamed".into())])
         );
-        bind_live_head(&f, "p");
+        bind_live_head(&f, "pj-p");
         assert_rebuild_preserves_projection(&f);
     }
 
@@ -4516,7 +4612,7 @@ mod project_replay_tests {
         let parent = f.dir("parent");
         f.store
             .register(RegisterRequest {
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "Original".into(),
                 derived_root_parents: vec![parent.clone()],
                 ..Default::default()
@@ -4531,12 +4627,12 @@ mod project_replay_tests {
                 })
                 .unwrap(),
         );
-        assert_eq!(out["projectId"], "p");
+        assert_eq!(out["projectId"], "pj-p");
         assert_eq!(
             project_names(&f),
-            BTreeMap::from([("p".into(), "Renamed".into())])
+            BTreeMap::from([("pj-p".into(), "Renamed".into())])
         );
-        bind_live_head(&f, "p");
+        bind_live_head(&f, "pj-p");
         assert_rebuild_preserves_projection(&f);
     }
 
@@ -4544,10 +4640,10 @@ mod project_replay_tests {
     fn rebuild_assign_workspace_uses_journaled_workspace_name() {
         let f = Fixture::new("replay-assign-name");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 workspace_name: Some("Team".into()),
                 ..Default::default()
@@ -4557,7 +4653,7 @@ mod project_replay_tests {
             projection(&f)["workspace"][0][1],
             SqlValue::Text("Team".into())
         );
-        bind_live_head(&f, "p");
+        bind_live_head(&f, "pj-p");
         assert_rebuild_preserves_projection(&f);
     }
 
@@ -4712,11 +4808,11 @@ mod project_replay_tests {
         let f = Fixture::new("replay-seed-alias-occupied");
         let id = seed_id("git:occupied");
         register(&f, &id, f.dir("old"));
-        register(&f, "successor", f.dir("successor"));
+        register(&f, "pj-successor", f.dir("pj-successor"));
         f.store
             .remove(RemoveRequest {
                 project_id: Some(id),
-                successor_project_id: Some("successor".into()),
+                successor_project_id: Some("pj-successor".into()),
                 ..Default::default()
             })
             .unwrap();
@@ -4734,7 +4830,7 @@ mod project_replay_tests {
         assert_eq!(out["noop"], false);
         assert_eq!(
             project_names(&f),
-            BTreeMap::from([("successor".into(), "successor".into())])
+            BTreeMap::from([("pj-successor".into(), "pj-successor".into())])
         );
         assert_rebuild_preserves_projection(&f);
     }
@@ -4862,7 +4958,7 @@ mod project_replay_tests {
     fn rebuild_legacy_request_only_rows_apply_live_rules_without_disk_or_cached_replies() {
         let f = Fixture::new("replay-legacy-requests");
         let root = f.dir("root");
-        register(&f, "p", root.clone());
+        register(&f, "pj-p", root.clone());
         f.store
             .register(RegisterRequest {
                 name: "Inferred rename".into(),
@@ -4873,7 +4969,7 @@ mod project_replay_tests {
         f.store
             .upgrade_implicit(UpgradeImplicitRequest {
                 implicit_id: implicit_project_id(&root),
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "Upgraded rename".into(),
                 roots: vec![root.clone()],
                 ..Default::default()
@@ -4881,7 +4977,7 @@ mod project_replay_tests {
             .unwrap();
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "w".into(),
                 workspace_name: Some("Team".into()),
                 ..Default::default()
@@ -4919,7 +5015,7 @@ mod project_replay_tests {
         assert_eq!(
             project_names(&f),
             BTreeMap::from([
-                ("p".into(), "Upgraded rename".into()),
+                ("pj-p".into(), "Upgraded rename".into()),
                 (seed_id("git:seeded"), "Seeded name".into()),
             ])
         );

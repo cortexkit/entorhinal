@@ -3450,7 +3450,7 @@ mod tests {
             "attach".into(),
             path.to_string_lossy().into_owned(),
             "--project".into(),
-            "p".into(),
+            "pj-p".into(),
             "--label".into(),
             "local".into(),
         ];
@@ -3476,7 +3476,7 @@ mod tests {
             );
             assert_eq!(
                 params,
-                json!({"path":root,"projectId":"p","label":"local","actor":"ck-projects"})
+                json!({"path":root,"projectId":"pj-p","label":"local","actor":"ck-projects"})
             );
             let wire = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
             let subc_client_rs::HandlerOutcome::Response(data) =
@@ -3486,11 +3486,12 @@ mod tests {
             };
             let value: Value = serde_json::from_slice(&data).unwrap();
             let value = unwrap_result(value).unwrap();
-            let projects = json!({"projects":[{"projectId":"p","name":"move-scratch"}]});
+            let projects = json!({"projects":[{"projectId":"pj-p","name":"move-scratch"}]});
             let project_name = project_name_from_list(&projects, &value["projectId"]).unwrap();
             let rendered = format_attach(&value, Some(&project_name), confirmed);
             assert!(
-                rendered.contains("project:   p\nname:      move-scratch\nroot key:  label:local"),
+                rendered
+                    .contains("project:   pj-p\nname:      move-scratch\nroot key:  label:local"),
                 "{rendered}"
             );
             assert!(
@@ -3510,7 +3511,7 @@ mod tests {
                 let roots = handler
                     .with_store(|s| {
                         s.resolve_root_key(entorhinal_core::ResolveRootKeyRequest {
-                            project_id: "p".into(),
+                            project_id: "pj-p".into(),
                             kind: "label".into(),
                             root_key: "local".into(),
                         })
@@ -3529,7 +3530,7 @@ mod tests {
                 assert!(handler
                     .with_store(
                         |s| s.resolve_root_key(entorhinal_core::ResolveRootKeyRequest {
-                            project_id: "p".into(),
+                            project_id: "pj-p".into(),
                             kind: "label".into(),
                             root_key: "local".into()
                         })

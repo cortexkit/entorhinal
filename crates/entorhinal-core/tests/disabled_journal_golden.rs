@@ -28,8 +28,8 @@ fn git(root: &Path, args: &[&str]) {
 // target/disabled-baseline/Cargo.toml -p entorhinal-core --test
 // disabled_journal_golden --locked -- --nocapture
 // Agent clocks are fixed; journal creation times are not part of the fixture.
-// Only filesystem prefixes, randomly minted binding tokens and epochs are
-// replaced in raw strings; JSON is never parsed
+// Fixture IDs, filesystem prefixes, randomly minted binding tokens and epochs
+// are replaced in raw strings; JSON is never parsed
 // and re-encoded for comparison, so changes in key order or whitespace fail.
 #[test]
 fn disabled_workload_matches_pre_identity_log_reply_and_journal_bytes() {
@@ -71,7 +71,7 @@ fn disabled_workload_matches_pre_identity_log_reply_and_journal_bytes() {
     let mut replies = vec![
         writer
             .register(RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Project".into(),
                 workspace_id: Some("W".into()),
                 roots: vec![one.clone()],
@@ -82,7 +82,7 @@ fn disabled_workload_matches_pre_identity_log_reply_and_journal_bytes() {
             .unwrap(),
         writer
             .add_root(AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: two.clone(),
                 actor: Some("operator".into()),
                 ..Default::default()
@@ -98,7 +98,7 @@ fn disabled_workload_matches_pre_identity_log_reply_and_journal_bytes() {
             .unwrap(),
         writer
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 workspace_id: "W2".into(),
                 workspace_name: Some("Second".into()),
                 actor: Some("operator".into()),
@@ -115,6 +115,7 @@ fn disabled_workload_matches_pre_identity_log_reply_and_journal_bytes() {
     let conn = Connection::open(root.join("store.db")).unwrap();
     // Replace complete JSON string encodings, not raw platform-dependent prefixes.
     let mut replacements: Vec<(String, String)> = [
+        ("pj-P".into(), "P"),
         (one.clone(), "$ROOT/one"),
         (two.clone(), "$ROOT/two"),
         (workspace, "$ROOT/workspace"),
@@ -145,7 +146,7 @@ fn disabled_workload_matches_pre_identity_log_reply_and_journal_bytes() {
     replies.push(
         writer
             .remove(RemoveRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 request_key: Some("remove".into()),
                 actor: Some("operator".into()),
                 ..Default::default()

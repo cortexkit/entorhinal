@@ -1,0 +1,3 @@
+[
+  {"case":"register with a reserved project ID prefix","request":{"method":"register","params":{"name":"Atlas","projectId":"agent:atlas","requestKey":"agent:atlas","roots":["/fixture/atlas"],"workspaceId":null}},"principal":{"kind":"direct"},"reply":{"code":"reserved_project_id_namespace","detail":null,"message":"project ID must start with pj-: agent:atlas"}}
+]

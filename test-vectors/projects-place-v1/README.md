@@ -71,6 +71,10 @@ still require a presence prompt before it can commit. The list reads and
 | Retire an Alfonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired agent succeeds with the same `gone` value and a new generation. Unknown agent, stale approval, and unrelated reserved principal refused. |
 | Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct with presence, or reserved executive without presence | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. |
 
+An explicit `projectId` must start with `pj-`. The
+[reserved prefix refusal](register-project-id-prefix.json) shows `register`
+rejecting an `agent:` ID with `reserved_project_id_namespace` before prompting.
+
 There is no standalone project rename method. `register` is an upsert, not an
 existence check: a new explicit project ID can register a new project rather
 than return an unknown-project refusal. There is no unique project-name

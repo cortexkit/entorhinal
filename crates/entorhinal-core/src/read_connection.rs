@@ -230,7 +230,7 @@ mod tests {
 
         fn request(&self, name: &str) -> RegisterRequest {
             RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: name.into(),
                 roots: vec![self.checkout.clone()],
                 workspace_id: Some("W".into()),
@@ -268,10 +268,11 @@ mod tests {
             let (name, generation) = f
                 .store
                 .read(|conn| {
-                    let name: String =
-                        conn.query_row("SELECT name FROM project WHERE project_id='P'", [], |r| {
-                            r.get(0)
-                        })?;
+                    let name: String = conn.query_row(
+                        "SELECT name FROM project WHERE project_id='pj-P'",
+                        [],
+                        |r| r.get(0),
+                    )?;
                     start_tx.send(()).unwrap();
                     done_rx
                         .recv_timeout(std::time::Duration::from_secs(3))
@@ -453,7 +454,7 @@ mod tests {
                 let store = f.store.clone();
                 let start = start.clone();
                 let request = RegisterRequest {
-                    project_id: Some(format!("P{index}")),
+                    project_id: Some(format!("pj-P{index}")),
                     name: format!("Project {index}"),
                     request_key: Some("one-request".into()),
                     ..Default::default()
@@ -483,7 +484,7 @@ mod tests {
                 let store = f.store.clone();
                 let start = start.clone();
                 let request = RegisterRequest {
-                    project_id: Some(format!("R{index}")),
+                    project_id: Some(format!("pj-R{index}")),
                     name: "same-name".into(),
                     roots: vec![f.checkout.clone()],
                     ..Default::default()

@@ -697,19 +697,19 @@ mod tests {
     /// a released claim.
     fn stale_store() -> Fixture {
         let f = fixture(false);
-        placed(&f, "P", "W1");
-        placed(&f, "Q", "W2");
+        placed(&f, "pj-P", "W1");
+        placed(&f, "pj-Q", "W2");
         import_core(&f, &format!(
             "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms) VALUES
-                ('{ADA}','Ada','tag','head','P','P',1,2,NULL,NULL),
-                ('{GRACE}','Grace','tag','head','Q','W2',1,2,NULL,NULL),
-                ('{LINUS}','Linus','tag','hiree','P',NULL,1,2,NULL,NULL),
-                ('{BABBAGE}','Babbage','tag','head','P','P',1,2,'deleted',3);
+                ('{ADA}','Ada','tag','head','pj-P','pj-P',1,2,NULL,NULL),
+                ('{GRACE}','Grace','tag','head','pj-Q','W2',1,2,NULL,NULL),
+                ('{LINUS}','Linus','tag','hiree','pj-P',NULL,1,2,NULL,NULL),
+                ('{BABBAGE}','Babbage','tag','head','pj-P','pj-P',1,2,'deleted',3);
              INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms,released_at_ms) VALUES
-                ('{ADA}','workspace','P','ada','Ada',3,NULL),
+                ('{ADA}','workspace','pj-P','ada','Ada',3,NULL),
                 ('{GRACE}','workspace','W2','grace','Grace',3,NULL),
                 ('{LINUS}','workspace','W1','linus','Linus',3,NULL),
-                ('{BABBAGE}','workspace','P','babbage','Babbage',3,4);"
+                ('{BABBAGE}','workspace','pj-P','babbage','Babbage',3,4);"
         ));
         f
     }
@@ -810,9 +810,9 @@ mod tests {
         assert_eq!(
             read(&f, "agent.preview_repair_workspaces", json!({})),
             json!({"changes":[
-                {"agent_id":ADA,"name":"Ada","role":"head","project_id":"P","clears_workspace":true,"claim_from":"workspace/P","claim_to":"workspace/W1"},
-                {"agent_id":GRACE,"name":"Grace","role":"head","project_id":"Q","clears_workspace":true,"claim_from":null,"claim_to":null},
-                {"agent_id":BABBAGE,"name":"Babbage","role":"head","project_id":"P","clears_workspace":true,"claim_from":null,"claim_to":null},
+                {"agent_id":ADA,"name":"Ada","role":"head","project_id":"pj-P","clears_workspace":true,"claim_from":"workspace/pj-P","claim_to":"workspace/W1"},
+                {"agent_id":GRACE,"name":"Grace","role":"head","project_id":"pj-Q","clears_workspace":true,"claim_from":null,"claim_to":null},
+                {"agent_id":BABBAGE,"name":"Babbage","role":"head","project_id":"pj-P","clears_workspace":true,"claim_from":null,"claim_to":null},
             ],"refusal":null})
         );
         match f
@@ -885,14 +885,14 @@ mod tests {
         let f = fixture(false);
         f.store
             .register(RegisterRequest {
-                project_id: Some("R".into()),
-                name: "R".into(),
+                project_id: Some("pj-R".into()),
+                name: "pj-R".into(),
                 ..Default::default()
             })
             .unwrap();
         import_core(&f, &format!(
-            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','R','R',1,2);
-             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','R','ada','Ada',3);"
+            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','pj-R','pj-R',1,2);
+             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','pj-R','ada','Ada',3);"
         ));
         assert_eq!(
             agent_mismatches(&f),
@@ -901,23 +901,23 @@ mod tests {
                 format!("agent_claim_off_placement:{ADA}"),
             ]
         );
-        let unresolved = json!({"agent_id":ADA,"project_id":"R"});
+        let unresolved = json!({"agent_id":ADA,"project_id":"pj-R"});
         // Two moving names collide in one workspace, and a moving name is
         // already held there: each refusal names both agents and the target.
         let batch = fixture(false);
-        placed(&batch, "P", "W1");
-        placed(&batch, "Q", "W1");
+        placed(&batch, "pj-P", "W1");
+        placed(&batch, "pj-Q", "W1");
         import_core(&batch, &format!(
-            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','P','P',1,2),('{GRACE}','Ada','tag','head','Q','Q',1,2);
-             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','P','ada','Ada',3),('{GRACE}','workspace','Q','ada','Ada',3);"
+            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','pj-P','pj-P',1,2),('{GRACE}','Ada','tag','head','pj-Q','pj-Q',1,2);
+             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','pj-P','ada','Ada',3),('{GRACE}','workspace','pj-Q','ada','Ada',3);"
         ));
         let colliding = json!({"agent_id":GRACE,"holder_agent_id":ADA,"workspace_id":"W1"});
         let stored = fixture(false);
-        placed(&stored, "P", "W1");
-        placed(&stored, "Q", "W1");
+        placed(&stored, "pj-P", "W1");
+        placed(&stored, "pj-Q", "W1");
         import_core(&stored, &format!(
-            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','P','P',1,2),('{GRACE}','Ada','tag','head','Q',NULL,1,2);
-             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','P','ada','Ada',3),('{GRACE}','workspace','W1','ada','Ada',3);"
+            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','pj-P','pj-P',1,2),('{GRACE}','Ada','tag','head','pj-Q',NULL,1,2);
+             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','pj-P','ada','Ada',3),('{GRACE}','workspace','W1','ada','Ada',3);"
         ));
         let held = json!({"agent_id":ADA,"holder_agent_id":GRACE,"workspace_id":"W1"});
         for (f, code, detail) in [
@@ -1008,20 +1008,20 @@ mod tests {
     #[test]
     fn moving_a_project_carries_its_live_head_and_hiree_but_not_retired_claims() {
         let f = fixture(true);
-        placed(&f, "P", "W1");
-        let retired = create(&f, "Old", "head", Some("P"), None);
+        placed(&f, "pj-P", "W1");
+        let retired = create(&f, "Old", "head", Some("pj-P"), None);
         call(
             &f,
             "agent.dispose",
             json!({"agent_id":retired,"request_key":"dispose"}),
         );
         let retired_claims = f.store.agent_claims(&retired).unwrap();
-        let head = create(&f, "Ada", "head", Some("P"), None);
-        let hiree = create(&f, "Linus", "hiree", Some("P"), None);
+        let head = create(&f, "Ada", "head", Some("pj-P"), None);
+        let hiree = create(&f, "Linus", "hiree", Some("pj-P"), None);
         let cursor = generation(&f);
         f.store
             .with_principal("reserved:prefrontal-core")
-            .assign_workspace(assign("P", "W2", "move"))
+            .assign_workspace(assign("pj-P", "W2", "move"))
             .unwrap();
         assert_eq!(
             journal_since(&f, cursor),
@@ -1069,7 +1069,7 @@ mod tests {
         let cursor = generation(&f);
         f.store
             .with_principal("reserved:prefrontal-core")
-            .assign_workspace(assign("P", "W3", "move"))
+            .assign_workspace(assign("pj-P", "W3", "move"))
             .unwrap();
         // Ada's claim moves off its project id and Linus's off W1; both now
         // store no workspace. The retired head is not carried.
@@ -1099,23 +1099,23 @@ mod tests {
     #[test]
     fn a_carry_into_a_taken_name_refuses_naming_both_agents_and_writes_nothing() {
         let f = fixture(true);
-        placed(&f, "P", "W1");
-        placed(&f, "Q", "W2");
-        let mover = create(&f, "Ada", "head", Some("P"), None);
-        let holder = create(&f, "ada", "head", Some("Q"), None);
+        placed(&f, "pj-P", "W1");
+        placed(&f, "pj-Q", "W2");
+        let mover = create(&f, "Ada", "head", Some("pj-P"), None);
+        let holder = create(&f, "ada", "head", Some("pj-Q"), None);
         let head = generation(&f);
         let detail = json!({"agent_id":mover,"holder_agent_id":holder,"workspace_id":"W2"});
         let error = f
             .store
             .with_principal("reserved:prefrontal-core")
-            .assign_workspace(assign("P", "W2", "move"))
+            .assign_workspace(assign("pj-P", "W2", "move"))
             .unwrap_err();
         registry_refusal(error, "name_conflict", detail.clone());
         let precheck = f
             .store
             .precheck_agent_confirmation(
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2","requestKey":"move"}),
+                json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"move"}),
                 100,
             )
             .err()
@@ -1131,15 +1131,15 @@ mod tests {
         // name in two different namespaces; moving the project would put both
         // in the target workspace, which the unique index forbids.
         let f = fixture(false);
-        placed(&f, "P", "W1");
+        placed(&f, "pj-P", "W1");
         import_core(&f, &format!(
-            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','P','P',1,2),('{GRACE}','Ada','tag','hiree','P',NULL,1,2);
-             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','P','ada','Ada',3),('{GRACE}','workspace','W1','ada','Ada',3);"
+            "INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ADA}','Ada','tag','head','pj-P','pj-P',1,2),('{GRACE}','Ada','tag','hiree','pj-P',NULL,1,2);
+             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ADA}','workspace','pj-P','ada','Ada',3),('{GRACE}','workspace','W1','ada','Ada',3);"
         ));
         let head = generation(&f);
         let error = f
             .store
-            .assign_workspace(assign("P", "W2", "move"))
+            .assign_workspace(assign("pj-P", "W2", "move"))
             .unwrap_err();
         registry_refusal(
             error,
@@ -1152,10 +1152,10 @@ mod tests {
     #[test]
     fn placement_precheck_orders_cache_refusals_no_prompt_and_ready_and_the_write_rechecks() {
         let f = fixture(true);
-        placed(&f, "P", "W1");
-        placed(&f, "E", "W1");
-        create(&f, "Ada", "head", Some("P"), None);
-        create(&f, "Linus", "hiree", Some("P"), None);
+        placed(&f, "pj-P", "W1");
+        placed(&f, "pj-E", "W1");
+        create(&f, "Ada", "head", Some("pj-P"), None);
+        create(&f, "Linus", "hiree", Some("pj-P"), None);
         let precheck = |params: Value| {
             f.store
                 .precheck_agent_confirmation("assign_workspace", params, 100)
@@ -1168,26 +1168,27 @@ mod tests {
             "not_found"
         );
         assert!(matches!(
-            precheck(json!({"projectId":"E","workspaceId":"W2"})).unwrap(),
+            precheck(json!({"projectId":"pj-E","workspaceId":"W2"})).unwrap(),
             AgentPrecheck::NoPrompt
         ));
         assert!(matches!(
             f.store
                 .precheck_agent_confirmation(
                     "register",
-                    json!({"projectId":"New","name":"New","workspaceId":"W2"}),
+                    json!({"projectId":"pj-New","name":"New","workspaceId":"W2"}),
                     100
                 )
                 .unwrap(),
             AgentPrecheck::NoPrompt
         ));
-        let plan = match precheck(json!({"projectId":"P","workspaceId":"W2","requestKey":"move"}))
-            .unwrap()
-        {
-            AgentPrecheck::Placement(plan) => plan,
-            _ => panic!("a carrying move asks the operator"),
-        };
-        assert_eq!(plan.summary, r#"move "P" to "W2": "Ada", "Linus""#);
+        let plan =
+            match precheck(json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"move"}))
+                .unwrap()
+            {
+                AgentPrecheck::Placement(plan) => plan,
+                _ => panic!("a carrying move asks the operator"),
+            };
+        assert_eq!(plan.summary, r#"move "pj-P" to "W2": "Ada", "Linus""#);
         // The precheck wrote nothing.
         let head = generation(&f);
         assert_eq!(journal_since(&f, 0).len() as i64, head);
@@ -1195,7 +1196,7 @@ mod tests {
             f.store
                 .with_principal("direct")
                 .with_confirmation(confirmation)
-                .assign_workspace(assign("P", "W2", "move"))
+                .assign_workspace(assign("pj-P", "W2", "move"))
         };
         for confirmation in [
             PlacementConfirmation::NoPrompt,
@@ -1213,14 +1214,15 @@ mod tests {
         f.store
             .with_principal("direct")
             .with_confirmation(PlacementConfirmation::NoPrompt)
-            .assign_workspace(assign("E", "W2", "move-empty"))
+            .assign_workspace(assign("pj-E", "W2", "move-empty"))
             .unwrap();
         let body = direct(PlacementConfirmation::Approved(
             OperatorApproval::for_placement(plan),
         ))
         .unwrap();
         // A same-key retry returns the committed reply before anything else.
-        match precheck(json!({"projectId":"P","workspaceId":"W2","requestKey":"move"})).unwrap() {
+        match precheck(json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"move"})).unwrap()
+        {
             AgentPrecheck::Cached(cached) => assert_eq!(cached, body),
             _ => panic!("a committed request key is served from the cache"),
         }
@@ -1231,15 +1233,15 @@ mod tests {
     #[test]
     fn a_carry_summary_lists_the_names_that_fit_and_counts_the_rest() {
         let f = fixture(true);
-        placed(&f, "P", "W1");
-        let head = create(&f, "Head", "head", Some("P"), None);
+        placed(&f, "pj-P", "W1");
+        let head = create(&f, "Head", "head", Some("pj-P"), None);
         let mut ids = vec![head];
         for n in 0..12 {
             ids.push(create(
                 &f,
                 &format!("Hiree number {n:02}"),
                 "hiree",
-                Some("P"),
+                Some("pj-P"),
                 None,
             ));
         }
@@ -1248,7 +1250,7 @@ mod tests {
             .store
             .precheck_agent_confirmation(
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2"}),
+                json!({"projectId":"pj-P","workspaceId":"W2"}),
                 100,
             )
             .unwrap()
@@ -1260,7 +1262,7 @@ mod tests {
             summary.chars().count() <= OPERATOR_SUMMARY_LIMIT,
             "{summary}"
         );
-        assert!(summary.starts_with(r#"move "P" to "W2": "#), "{summary}");
+        assert!(summary.starts_with(r#"move "pj-P" to "W2": "#), "{summary}");
         let shown = summary.matches('"').count() / 2 - 2;
         assert!(
             summary.ends_with(&format!(" and {} more", 13 - shown)),
@@ -1271,9 +1273,9 @@ mod tests {
     #[test]
     fn carries_are_refused_before_the_switchover() {
         let f = fixture(true);
-        placed(&f, "P", "W1");
-        placed(&f, "E", "W1");
-        create(&f, "Ada", "head", Some("P"), None);
+        placed(&f, "pj-P", "W1");
+        placed(&f, "pj-E", "W1");
+        create(&f, "Ada", "head", Some("pj-P"), None);
         // Raw SQL takes away the switchover marker the fixture wrote, leaving
         // a live head in a store that has not cut over.
         f.store
@@ -1285,7 +1287,7 @@ mod tests {
         let head = generation(&f);
         match f
             .store
-            .assign_workspace(assign("P", "W2", "move"))
+            .assign_workspace(assign("pj-P", "W2", "move"))
             .unwrap_err()
         {
             RegistryError::Domain { code, .. } => assert_eq!(code, "authority_not_cut_over"),
@@ -1294,7 +1296,7 @@ mod tests {
         assert_eq!(generation(&f), head);
         // A placement that carries nothing is unaffected.
         f.store
-            .assign_workspace(assign("E", "W2", "empty"))
+            .assign_workspace(assign("pj-E", "W2", "empty"))
             .unwrap();
     }
 
@@ -1348,7 +1350,7 @@ mod tests {
         let cursor = generation(&writer);
         writer
             .store
-            .assign_workspace(assign("P", "W3", "move"))
+            .assign_workspace(assign("pj-P", "W3", "move"))
             .unwrap();
         let carried = shared_since(&writer, cursor);
         assert_eq!(carried.len(), 1);

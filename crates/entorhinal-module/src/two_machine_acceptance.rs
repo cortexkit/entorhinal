@@ -383,20 +383,20 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
     let root = m.repo("remote", &[("origin", "disabled/one")]);
     let second = m.repo("second", &[("origin", "disabled/two")]);
     let label = m.repo("label", &[]);
-    m.register("P", &root, Some("W")).await;
+    m.register("pj-P", &root, Some("W")).await;
     m.call(
         "register",
-        json!({"projectId":"L","name":"Label","roots":[label],"label":"local"}),
+        json!({"projectId":"pj-L","name":"Label","roots":[label],"label":"local"}),
     )
     .await
     .unwrap();
-    m.call("add_root", json!({"projectId":"P","root":second}))
+    m.call("add_root", json!({"projectId":"pj-P","root":second}))
         .await
         .unwrap();
     let binding = m.approve(&root).await;
     let container = m.dir.join("workers");
     std::fs::create_dir_all(&container).unwrap();
-    m.call("attach_derived_parent", json!({"projectId":"P","root":root,"incarnation":binding["incarnation"],"registrationEpoch":binding["registrationEpoch"],"container":container})).await.unwrap();
+    m.call("attach_derived_parent", json!({"projectId":"pj-P","root":root,"incarnation":binding["incarnation"],"registrationEpoch":binding["registrationEpoch"],"container":container})).await.unwrap();
     m.call(
         "set_owned_remotes",
         json!({"root":root,"remotes":["origin"],"request_key":"owned"}),
@@ -408,7 +408,7 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
         .unwrap();
     m.call(
         "assign_workspace",
-        json!({"projectId":"L","workspaceId":"W"}),
+        json!({"projectId":"pj-L","workspaceId":"W"}),
     )
     .await
     .unwrap();
@@ -418,11 +418,11 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
     )
     .await
     .unwrap();
-    m.call("remove_root", json!({"projectId":"P","root":second}))
+    m.call("remove_root", json!({"projectId":"pj-P","root":second}))
         .await
         .unwrap();
     assert_eq!(
-        m.call("remove_root", json!({"projectId":"P","root":root}))
+        m.call("remove_root", json!({"projectId":"pj-P","root":root}))
             .await
             .unwrap_err(),
         "last_root"
@@ -436,7 +436,7 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
         assert_eq!(
             m.call(
                 "attach_root",
-                json!({"path":path,"projectId":"P","label":key})
+                json!({"path":path,"projectId":"pj-P","label":key})
             )
             .await
             .unwrap_err(),
@@ -445,7 +445,7 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
         assert_eq!(
             m.call(
                 "resolve_root_key",
-                json!({"projectId":"P","kind":kind,"rootKey":key})
+                json!({"projectId":"pj-P","kind":kind,"rootKey":key})
             )
             .await
             .unwrap_err(),
@@ -453,10 +453,10 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
         );
     }
     assert_eq!(m.rows("registry_journal"), before);
-    m.call("remove", json!({"projectId":"L"})).await.unwrap();
+    m.call("remove", json!({"projectId":"pj-L"})).await.unwrap();
     m.call("remove", json!({"workspaceId":"W"})).await.unwrap();
     let implicit_root = m.repo("implicit", &[("origin", "disabled/implicit")]);
-    m.call("upgrade_implicit", json!({"implicitId":entorhinal_core::implicit_project_id(&implicit_root),"projectId":"U","name":"Upgraded","roots":[implicit_root]})).await.unwrap();
+    m.call("upgrade_implicit", json!({"implicitId":entorhinal_core::implicit_project_id(&implicit_root),"projectId":"pj-U","name":"Upgraded","roots":[implicit_root]})).await.unwrap();
     let seeded = m.repo("seeded", &[("origin", "disabled/seeded")]);
     m.call("seed_import", json!({"source":"mc","exclude_home_scoped":false,"payload":{"pairs":[{"canonicalRoot":seeded,"mcIdentity":"Seed","name":"Seed"}]}})).await.unwrap();
     let snapshot = m.dir.join("empty-agents.db");

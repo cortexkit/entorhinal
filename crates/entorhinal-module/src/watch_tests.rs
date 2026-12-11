@@ -121,7 +121,7 @@ fn store(f: &Fixture) -> RegistryStore {
 async fn identity_resume_safety_resyncs_non_agent_ranges_and_bad_tokens() {
     let f = seeded("watch-resume-safety").await;
     let old = fleet(&f)["token"].clone();
-    f.success(DIRECT, "assign_workspace", json!({"projectId":"served-project","workspaceId":"new-workspace","requestKey":"placement"})).await;
+    f.success(DIRECT, "assign_workspace", json!({"projectId":"pj-vector-served-project","workspaceId":"new-workspace","requestKey":"placement"})).await;
     let current = fleet(&f)["token"].clone();
     for token in [
         Value::Null,
@@ -207,7 +207,7 @@ async fn identity_current_resume_waits_and_coalesces_full_row_placement_changes(
     .await;
     pending(watch.as_mut()).await;
     tokio::time::advance(Duration::from_millis(100)).await;
-    f.success(DIRECT, "assign_workspace", json!({"projectId":"served-project","workspaceId":"new-workspace","requestKey":"placement"})).await;
+    f.success(DIRECT, "assign_workspace", json!({"projectId":"pj-vector-served-project","workspaceId":"new-workspace","requestKey":"placement"})).await;
     pending(watch.as_mut()).await;
     tokio::time::advance(Duration::from_millis(199)).await;
     pending(watch.as_mut()).await;
@@ -642,11 +642,11 @@ async fn identity_project_name_workspace_name_and_root_commits_wake_full_row_dif
     for (op, params) in [
         (
             "register",
-            json!({"projectId":"served-project","name":"Renamed project","roots":[]}),
+            json!({"projectId":"pj-vector-served-project","name":"Renamed project","roots":[]}),
         ),
         (
             "upgrade_implicit",
-            json!({"implicitId":"former-implicit","projectId":"served-project","name":"Upgraded project"}),
+            json!({"implicitId":"pj-former-implicit","projectId":"pj-vector-served-project","name":"Upgraded project"}),
         ),
         (
             "seed_import",
@@ -654,15 +654,15 @@ async fn identity_project_name_workspace_name_and_root_commits_wake_full_row_dif
         ),
         (
             "add_root",
-            json!({"projectId":"served-project","root":root}),
+            json!({"projectId":"pj-vector-served-project","root":root}),
         ),
         (
             "add_root",
-            json!({"projectId":"served-project","root":first_root}),
+            json!({"projectId":"pj-vector-served-project","root":first_root}),
         ),
         (
             "remove_root",
-            json!({"projectId":"served-project","root":first_root}),
+            json!({"projectId":"pj-vector-served-project","root":first_root}),
         ),
     ] {
         f.success(DIRECT, op, params).await;

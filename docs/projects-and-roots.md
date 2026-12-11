@@ -56,6 +56,11 @@ agents on this computer in the same transaction. A folder that cannot be bound
 An agent's registration tool also approves a bindable checkout when the person
 answers this call's consent card. A standing grant does not approve the folder.
 
+Callers of the module's `register` operation can supply a hand-chosen
+`projectId` such as `pj-my-app`. It must start with `pj-` and cannot use the
+reserved `pj-implicit<digits>-` namespace. Other prefixes are reserved for
+consumers rather than registered projects.
+
 Verify:
 
 ```sh

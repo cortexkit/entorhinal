@@ -1090,7 +1090,7 @@ pub(crate) mod tests {
             self.handler
                 .with_store(|store| {
                     store.register(RegisterRequest {
-                        project_id: Some("project".into()),
+                        project_id: Some("pj-project".into()),
                         workspace_id: Some("workspace".into()),
                         name: "Project".into(),
                         ..Default::default()
@@ -1178,7 +1178,7 @@ pub(crate) mod tests {
     /// cache entries, even when their bodies would otherwise decode or succeed.
     fn commit_every_mutation(f: &Fixture) -> Vec<(&'static str, Value, Value)> {
         f.register();
-        f.source_sql("INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('agent_0000000000000003','Stale head','','head','project','workspace',10,10); INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('agent_0000000000000003','workspace','workspace','stale head','Stale head',10);");
+        f.source_sql("INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('agent_0000000000000003','Stale head','','head','pj-project','workspace',10,10); INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('agent_0000000000000003','workspace','workspace','stale head','Stale head',10);");
         let import = f.cut_over();
         assert_eq!(import["agents_imported"], 1);
         assert_eq!(import["claims_imported"], 1);
@@ -1438,8 +1438,8 @@ pub(crate) mod tests {
         for (role, project, workspace) in [
             ("assistant", None, None),
             ("workspace_head", None, Some("workspace")),
-            ("head", Some("project"), None),
-            ("hiree", Some("project"), None),
+            ("head", Some("pj-project"), None),
+            ("hiree", Some("pj-project"), None),
         ] {
             let body = json!({"role":role,"name":role,"tag":"test","project_id":project,"workspace_id":workspace,"actor":null,"supervisor_agent_id":null,"request_key":role});
             let reply = f.success("agent.create", body);
@@ -1480,7 +1480,7 @@ pub(crate) mod tests {
         }
         for (method, field, value) in [
             ("agent.create", "role", json!("hire")),
-            ("agent.create", "projectId", json!("project")),
+            ("agent.create", "projectId", json!("pj-project")),
             (
                 "agent.set_github_identity",
                 "github_identity",
@@ -1535,12 +1535,12 @@ pub(crate) mod tests {
     fn structured_refusals_use_error_with_detail_and_wire_decoder() {
         let f = Fixture::new();
         f.register();
-        f.source_sql("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES('agent_0000000000000001','Imported','test','head','project',1,2);
+        f.source_sql("INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms) VALUES('agent_0000000000000001','Imported','test','head','pj-project',1,2);
             INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('agent_0000000000000001','workspace','workspace','imported','Imported',1);");
         f.cut_over();
         let mut params = f.params("agent.create", Some("taken"));
         params["role"] = json!("head");
-        params["project_id"] = json!("project");
+        params["project_id"] = json!("pj-project");
         let error = f.refusal(OPERATOR, "agent.create", params, "agent_project_taken");
         assert_eq!(error.detail, Some(json!({"agent_id":A,"request_key":null})));
         f.success("agent.dispose", f.params("agent.dispose", Some("dispose")));
@@ -1557,7 +1557,7 @@ pub(crate) mod tests {
         assert_eq!(error.detail, Some(json!({"reason":"deleted","at":NOW})));
         let mut head = f.params("agent.create", Some("head-create"));
         head["role"] = json!("head");
-        head["project_id"] = json!("project");
+        head["project_id"] = json!("pj-project");
         let created = f.success("agent.create", head.clone());
         head["name"] = json!("Another head");
         head["request_key"] = json!("head-duplicate");

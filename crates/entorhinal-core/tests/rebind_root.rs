@@ -96,7 +96,7 @@ impl Fixture {
     fn register(&self) {
         self.store
             .register(RegisterRequest {
-                project_id: Some("project".into()),
+                project_id: Some("pj-project".into()),
                 name: "Project".into(),
                 roots: vec![self.root.clone()],
                 ..Default::default()
@@ -165,7 +165,7 @@ fn rebind_replaced_checkout_preserves_project_and_requires_approval() {
             .rebind_root(&f.root, "entorhinal")
             .unwrap(),
     );
-    assert_eq!(reply["projectId"], "project");
+    assert_eq!(reply["projectId"], "pj-project");
     assert_eq!(reply["canonicalRoot"], f.root);
     assert_eq!(reply["oldIdentity"], "replaced");
     assert_eq!(reply["identity"], "bound");
@@ -176,7 +176,7 @@ fn rebind_replaced_checkout_preserves_project_and_requires_approval() {
     assert_ne!(rebound["incarnation"], before["incarnation"]);
     assert_eq!(rebound["rootKey"], before["rootKey"]);
     assert_eq!(rebound["remotes"], before["remotes"]);
-    assert_eq!(f.store.resolve(&f.root).unwrap().project_id, "project");
+    assert_eq!(f.store.resolve(&f.root).unwrap().project_id, "pj-project");
     let journal = f.store.journal_tail(head, 10).unwrap().entries;
     assert_eq!(journal.len(), 1);
     assert_eq!(journal[0].op, "bind_root");
@@ -217,7 +217,7 @@ fn rebind_bound_checkout_is_noop_without_journal_or_token_changes() {
             .unwrap(),
     );
     assert_eq!(reply["canonicalRoot"], f.root);
-    assert_eq!(reply["projectId"], "project");
+    assert_eq!(reply["projectId"], "pj-project");
     assert_eq!(reply["oldIdentity"], "bound");
     assert_eq!(reply["identity"], "bound");
     assert_eq!(reply["noop"], true);

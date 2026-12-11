@@ -2433,7 +2433,7 @@ mod tests {
         }
         assert_eq!(git_common_dir(Path::new(&root)).unwrap(), common);
         assert_eq!(github_remotes(Path::new(&root)).unwrap()[0].repo, "symlink");
-        register(&f, "P", root.clone());
+        register(&f, "pj-P", root.clone());
         bind(&f, &root);
         assert!(common.join(INCARNATION_FILE).is_file());
         assert_eq!(first_record(&f, &root).identity, "bound");
@@ -2466,7 +2466,7 @@ mod tests {
             github_remotes(Path::new(&root)).unwrap()[0].repo,
             "separate"
         );
-        register(&f, "P", root.clone());
+        register(&f, "pj-P", root.clone());
         bind(&f, &root);
         assert!(common.join(INCARNATION_FILE).is_file());
         assert_eq!(first_record(&f, &root).identity, "bound");
@@ -2504,7 +2504,7 @@ mod tests {
     fn marker_accepts_one_lf_or_crlf_and_rejects_other_endings() {
         let f = store("marker-newlines");
         let root = repo(&f, "alpha", None);
-        register(&f, "P", root.clone());
+        register(&f, "pj-P", root.clone());
         let common = Path::new(&root).join(".git");
         let token = "a".repeat(64);
         for ending in ["\n", "\r\n"] {

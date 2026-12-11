@@ -40,7 +40,7 @@ fn commit(
 
 fn project_registration() -> (Fixture, String, ConsentWrite) {
     let f = fixture(true);
-    placed(&f, "P", "W");
+    placed(&f, "pj-P", "W");
     let assistant = create(&f, "Assistant", "assistant", None, None);
     let dir = RegistryStore::canonical_mutation_root(f.root.to_str().unwrap()).unwrap();
     let plan = f
@@ -382,7 +382,7 @@ fn audit_pages_visit_tied_timestamps_once_and_since_is_inclusive() {
                     time_ms: time,
                     agent_id: "assistant".into(),
                     action: "projects_register".into(),
-                    target: json!("P"),
+                    target: json!("pj-P"),
                     authorization: Authorization::Grant {
                         id: "grant1".into(),
                     },

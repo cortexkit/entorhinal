@@ -398,7 +398,7 @@ async fn tool_result_limits_workspace_maximum_reply() {
 }
 
 fn alias_fixture(f: &Fixture, dir: &std::path::Path, owner_bytes: usize) {
-    let owner = "\0".repeat(owner_bytes);
+    let owner = format!("pj-{}", "\0".repeat(owner_bytes - "pj-".len()));
     store(f)
         .register(entorhinal_core::RegisterRequest {
             project_id: Some(owner.clone()),

@@ -454,7 +454,7 @@ mod tests {
         enable(&f);
         backfill(&f);
         assert!(facts(&f).is_empty());
-        for (id, workspace) in [("P", None), ("Q", Some("W"))] {
+        for (id, workspace) in [("pj-P", None), ("pj-Q", Some("W"))] {
             attempt(&f, id, || {
                 f.store.with_principal("test").register_at(
                     RegisterRequest {
@@ -470,16 +470,16 @@ mod tests {
         assert_eq!(
             facts(&f)[0],
             PlacementFact {
-                fact_id: "e:P:P".into(),
+                fact_id: "e:pj-P:pj-P".into(),
                 supersedes: None,
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 workspace_id: None,
                 effective_from_ms: 20,
                 recorded_at_ms: 20
             }
         );
         let req = AssignWorkspaceRequest {
-            project_id: "P".into(),
+            project_id: "pj-P".into(),
             workspace_id: "W".into(),
             ..Default::default()
         };
@@ -494,7 +494,7 @@ mod tests {
         attempt(&f, "rename", || {
             f.store.with_principal("test").register_at(
                 RegisterRequest {
-                    project_id: Some("P".into()),
+                    project_id: Some("pj-P".into()),
                     name: "Renamed".into(),
                     ..Default::default()
                 },
@@ -521,9 +521,9 @@ mod tests {
         attempt(&f, "remove-project", || {
             f.store.with_principal("test").remove_at(
                 RemoveRequest {
-                    project_id: Some("P".into()),
+                    project_id: Some("pj-P".into()),
                     workspace_id: None,
-                    successor_project_id: Some("Q".into()),
+                    successor_project_id: Some("pj-Q".into()),
                     request_key: None,
                     actor: None,
                 },
@@ -642,7 +642,7 @@ mod tests {
                 f.store.with_principal("test").upgrade_implicit_at(
                     crate::UpgradeImplicitRequest {
                         implicit_id: crate::implicit_project_id(&root),
-                        project_id: Some("upgraded".into()),
+                        project_id: Some("pj-upgraded".into()),
                         name: "Upgrade".into(),
                         root: Some(root.clone()),
                         workspace_id: Some("W".into()),
@@ -684,7 +684,7 @@ mod tests {
             }
             let rows = facts(&f);
             assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0].project_id, "upgraded");
+            assert_eq!(rows[0].project_id, "pj-upgraded");
             assert_eq!(rows[0].workspace_id.as_deref(), Some("W"));
             assert_eq!(rows[0].recorded_at_ms, 20);
             assert_eq!(rows[1].recorded_at_ms, 30);
@@ -708,8 +708,8 @@ mod tests {
             attempt(&f, "register", || {
                 f.store.with_principal("test").register_at(
                     RegisterRequest {
-                        project_id: Some("P".into()),
-                        name: "P".into(),
+                        project_id: Some("pj-P".into()),
+                        name: "pj-P".into(),
                         ..Default::default()
                     },
                     20,
@@ -743,7 +743,7 @@ mod tests {
             .with_conn_fenced(|tx| {
                 for pos in 1..=1025 {
                     tx.execute(
-                        "INSERT INTO placement_fact VALUES(?1,?2,'P',NULL,10,10,NULL)",
+                        "INSERT INTO placement_fact VALUES(?1,?2,'pj-P',NULL,10,10,NULL)",
                         params![format!("fact-{pos}"), pos],
                     )?;
                 }
@@ -800,7 +800,7 @@ mod tests {
             .db
             .with_conn_fenced(|tx| {
                 tx.execute(
-                    "INSERT INTO placement_fact VALUES('already',1,'P',NULL,1,1,NULL)",
+                    "INSERT INTO placement_fact VALUES('already',1,'pj-P',NULL,1,1,NULL)",
                     [],
                 )?;
                 Ok(())
@@ -822,8 +822,8 @@ mod tests {
             .unwrap();
         f.store
             .register(RegisterRequest {
-                project_id: Some("P".into()),
-                name: "P".into(),
+                project_id: Some("pj-P".into()),
+                name: "pj-P".into(),
                 ..Default::default()
             })
             .unwrap();

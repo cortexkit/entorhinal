@@ -226,7 +226,7 @@ fn assign(f: &Fixture) {
     placement_commit(&store, "assign", || {
         store.with_principal("test").assign_workspace_at(
             entorhinal_core::AssignWorkspaceRequest {
-                project_id: "served-project".into(),
+                project_id: "pj-vector-served-project".into(),
                 workspace_id: "other".into(),
                 ..Default::default()
             },
@@ -401,9 +401,9 @@ async fn bus_changes_placement_remote_apply_wakes_publisher() {
     published.take(KEYS).await;
     published.idle().await;
     let fact = entorhinal_core::placement::PlacementFact {
-        fact_id: "e:remote:served-project".into(),
+        fact_id: "e:remote:pj-vector-served-project".into(),
         supersedes: None,
-        project_id: "served-project".into(),
+        project_id: "pj-vector-served-project".into(),
         workspace_id: None,
         effective_from_ms: 900,
         recorded_at_ms: 900,
@@ -568,7 +568,7 @@ async fn bus_changes_startup_write_kinds_and_unchanged_wakes() {
     f.success(
         DIRECT,
         "assign_workspace",
-        json!({"projectId":"served-project","workspaceId":"other","requestKey":"placement"}),
+        json!({"projectId":"pj-vector-served-project","workspaceId":"other","requestKey":"placement"}),
     )
     .await;
     let assigned = published.take(&["registry"]).await;
@@ -699,7 +699,7 @@ async fn bus_changes_pending_put_releases_store_and_serializes_newer_values() {
     f.success(
         DIRECT,
         "assign_workspace",
-        json!({"projectId":"served-project","workspaceId":"newer","requestKey":"newer"}),
+        json!({"projectId":"pj-vector-served-project","workspaceId":"newer","requestKey":"newer"}),
     )
     .await;
     published.control.release.notify_one();
