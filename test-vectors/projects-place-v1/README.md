@@ -56,7 +56,7 @@ still require a presence prompt before it can commit. The list reads and
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
 | Add a project from a folder | `register` | Direct only; prompts | In a workspace and unplaced, including a plain folder that stays unapproved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, non-Direct, and prompt outcomes below |
-| New personal project | `register` with `roots: []` | Direct only; `ck` prompts, trusted Alfonso Desktop does not | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json) |
+| New personal project | `register` with `roots: []` | Direct only; `ck` prompts, trusted Alfonso Desktop does not | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json) |
 | Add a folder to the selected project | `add_root` | Direct only; prompts after preflight | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
 | Remove a folder from the selected project | `remove_root` | Direct or reserved executive; no prompt | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
 | Create a workspace | `register`, then `assign_workspace` | Direct; `register` prompts, assignment without live agent name claims does not | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
@@ -154,7 +154,12 @@ ID also conflicts. A rooted project with the same name but a different ID
 can coexist. The sharing sample records refusal both when a member has not
 advertised `project.rootless` and when a second machine already has the
 project with the derived ID. Use the existing project rather than retrying
-registration in that case.
+registration in that case. A caller-chosen `projectId` with a `requestKey`
+creates the same rootless project: repeating the same body and key replays
+the stored reply, repeating with a new key is a `noop`, sending the same ID
+with a new name renames it, and sending it with a folder refuses
+`project_rootless`. The [explicit-ID sample](rootless-explicit-id.json)
+records that sequence for `pj-hiring-plan`.
 
 `register` can also receive a `domain` and confirms the kind in the same
 prompt. The default-pack samples call `project.set_default_pack` by project

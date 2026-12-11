@@ -1312,6 +1312,89 @@ async fn rootless_fleet_matches_published_file() {
 }
 
 #[tokio::test]
+async fn rootless_explicit_id_matches_published_file() {
+    let mut f = Place::new("rootless-explicit-id").await;
+    f.store()
+        .with_principal("direct")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: WORKSPACE.into(),
+                name: "Studio".into(),
+            },
+            700,
+        )
+        .unwrap();
+    let create = json!({"projectId":"pj-hiring-plan","name":"Hiring plan","roots":[],"workspaceId":WORKSPACE,"requestKey":"desk-new-alfonso-1"});
+    let created = f
+        .record(
+            "create-rootless-with-explicit-id",
+            DIRECT,
+            "register",
+            create.clone(),
+            None,
+        )
+        .await;
+    assert_eq!(created["result"]["projectId"], "pj-hiring-plan");
+    assert_eq!(created["result"]["rootless"], true);
+    assert_eq!(created["result"]["noop"], false);
+    assert_eq!(created["result"]["roots"], json!([]));
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 1);
+
+    let repeated = f
+        .record(
+            "repeat-same-request-key",
+            DIRECT,
+            "register",
+            create.clone(),
+            None,
+        )
+        .await;
+    assert_eq!(repeated, created);
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), 1);
+
+    let mut retry = create.clone();
+    retry["requestKey"] = json!("desk-new-alfonso-2");
+    let noop = f
+        .record(
+            "repeat-with-new-request-key",
+            DIRECT,
+            "register",
+            retry,
+            None,
+        )
+        .await;
+    assert_eq!(noop["result"]["projectId"], "pj-hiring-plan");
+    assert_eq!(noop["result"]["rootless"], true);
+    assert_eq!(noop["result"]["noop"], true);
+
+    let rename = json!({"projectId":"pj-hiring-plan","name":"Hiring plan revised","roots":[],"workspaceId":WORKSPACE,"requestKey":"desk-rename-1"});
+    let renamed = f
+        .record(
+            "rename-rootless-with-explicit-id",
+            DIRECT,
+            "register",
+            rename,
+            None,
+        )
+        .await;
+    assert_eq!(renamed["result"]["projectId"], "pj-hiring-plan");
+    assert_eq!(renamed["result"]["name"], "Hiring plan revised");
+    assert_eq!(renamed["result"]["rootless"], true);
+    assert_eq!(renamed["result"]["noop"], false);
+
+    let root = f.folder("hiring-checkout", true);
+    f.record(
+        "register-folder-refuses-rootless-with-explicit-id",
+        DIRECT,
+        "register",
+        json!({"projectId":"pj-hiring-plan","name":"Hiring plan revised","roots":[root],"requestKey":"desk-folder-1"}),
+        Some("project_rootless"),
+    )
+    .await;
+    f.publish("rootless-explicit-id.json");
+}
+
+#[tokio::test]
 async fn folder_writes_match_published_file() {
     let mut f = Place::new("folder-writes").await;
     let original = f.folder("z-atlas", true);
