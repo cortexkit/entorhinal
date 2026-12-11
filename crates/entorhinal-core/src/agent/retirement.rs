@@ -416,12 +416,12 @@ mod tests {
     #[test]
     fn retirement_batch_summary_escapes_and_counts_omitted_agents() {
         let f = fixture(true);
-        placed(&f, "oc2-test", "lab");
-        let mut ids = vec![create(&f, "Ada \"A\"", "head", Some("oc2-test"), None)];
+        placed(&f, "pj-oc2-test", "lab");
+        let mut ids = vec![create(&f, "Ada \"A\"", "head", Some("pj-oc2-test"), None)];
         let one = f.store.plan_retirement(request(&ids, "summary")).unwrap();
         assert!(one
             .summary()
-            .contains(r#""Ada \"A\"" (head, project "oc2-test")"#));
+            .contains(r#""Ada \"A\"" (head, project "pj-oc2-test")"#));
         for i in 1..20 {
             ids.push(create(
                 &f,

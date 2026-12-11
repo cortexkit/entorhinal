@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::{
     agent::{normalize_agent_name, AgentChangeEntry},
-    mutations::{append, domain},
+    mutations::{append, domain, validate_project_id_prefix},
     shared_entry::{
         canonical_bytes, decode_error, ProjectEntry, SharedRow, SharedState, TableChanges,
     },
@@ -148,6 +148,24 @@ impl RegistryStore {
         author: &str,
         saved: &Value,
     ) -> Result<Value, RegistryError> {
+        if saved["op"] == "project.shared" {
+            // A saved plan may predate the prefix rule. Check it before a new
+            // publish attempt, not while applying a record already in the log.
+            for (table, fields) in [
+                ("project", &["project_id"][..]),
+                ("project_alias", &["old_id", "project_id"][..]),
+            ] {
+                if let Some(rows) = saved["tables"][table]["upsert"].as_array() {
+                    for row in rows {
+                        for field in fields {
+                            if let Some(id) = row[*field].as_str() {
+                                validate_project_id_prefix(id)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut body = self.number_hub_join_claims(saved)?;
         let folder = self.store_folder().to_path_buf();
         self.db
@@ -407,6 +425,7 @@ impl JoinPlan {
             let placement_changed = matched && placement(a, old) != placement(b, new);
             let name = text(row, "name");
             if !matched {
+                validate_project_id_prefix(old)?;
                 writes.push(table_write("project", row.clone()));
                 if let Some(p) = a
                     .rows("project_workspace")
@@ -417,6 +436,8 @@ impl JoinPlan {
                 }
             }
             if old != new {
+                validate_project_id_prefix(old)?;
+                validate_project_id_prefix(new)?;
                 ids.push(json!({"kind":"project","old_id":old,"new_id":new}));
                 writes.push(table_write(
                     "project_alias",
@@ -458,6 +479,10 @@ impl JoinPlan {
                     })
                 };
                 if !duplicate {
+                    if table == "project_alias" {
+                        validate_project_id_prefix(text(&row, "old_id"))?;
+                        validate_project_id_prefix(text(&row, "project_id"))?;
+                    }
                     writes.push(table_write(table, row));
                 }
             }

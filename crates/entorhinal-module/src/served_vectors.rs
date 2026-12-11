@@ -125,12 +125,34 @@ impl Fixture {
         // Without a local path, its fleet placement is portable across machines.
         seed_project_without_local_checkout(
             &fixture.handler,
-            "served-project",
+            "pj-vector-served-project",
             "Served project",
             Some("served-workspace"),
         );
         fixture.settle_startup_jobs().await;
         fixture
+    }
+
+    async fn with_historical_project(label: &str, confirmer: Arc<Approve>) -> Self {
+        let fixture = Self::empty(label, confirmer);
+        fixture.settle_startup_jobs().await;
+        fixture.seed_historical_project(json!({"projectId":"served-project","name":"Served project","workspaceId":"served-workspace"}));
+        fixture
+    }
+
+    // Some published replies hash project IDs. Replay the original fixture IDs
+    // so those hashes come from the handler rather than being rewritten.
+    fn seed_historical_project(&self, params: Value) {
+        self.handler
+            .with_store(|store| {
+                store.apply_entry("register", &params.to_string(), "fixture", None, |_| Ok(()))?;
+                store.rebuild()?;
+                store
+                    .with_principal("entorhinal")
+                    .bind_unbound_roots("entorhinal")?;
+                Ok(())
+            })
+            .unwrap();
     }
 
     // Installing a store starts blocking catalog jobs that hold a store handle.
@@ -640,7 +662,7 @@ pub(crate) fn seed_agent(
     source.execute(
         "INSERT INTO agent(agent_id,name,tag,role,project_id,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms,avatar_genome,avatar_type,avatar_version)
          VALUES(?1,?2,'',?3,?4,10,10,?5,?6,?7,?8,?9)",
-        params![id,name,if head { "head" } else { "assistant" },head.then_some("served-project"),retired.then_some("deleted"),retired.then_some(10),avatar.and_then(|v| v["genome"].as_str()),avatar.and_then(|v| v["type"].as_str()),avatar.and_then(|v| v["version"].as_i64())],
+        params![id,name,if head { "head" } else { "assistant" },head.then_some("pj-vector-served-project"),retired.then_some("deleted"),retired.then_some(10),avatar.and_then(|v| v["genome"].as_str()),avatar.and_then(|v| v["type"].as_str()),avatar.and_then(|v| v["version"].as_i64())],
     ).unwrap();
     source.execute(
         "INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms,released_at_ms)
@@ -676,6 +698,12 @@ fn assert_avatar_reply(actual: &Value, expected: &Value) {
     );
 }
 
+fn normalize_fixture_ids(served: String) -> String {
+    // Published samples predate the `pj-` rule. Record with valid fixture IDs
+    // but keep the historical spellings in the byte comparison.
+    served.replace("pj-vector-", "")
+}
+
 pub(crate) fn published_file(directory: &str, name: &str, records: Vec<String>) {
     if agent_identity_vector(directory, name) {
         let records: Vec<Value> = records
@@ -688,7 +716,7 @@ pub(crate) fn published_file(directory: &str, name: &str, records: Vec<String>) 
         .join("../../test-vectors")
         .join(directory)
         .join(name);
-    let served = format!("[\n{}\n]\n", records.join(",\n"));
+    let served = normalize_fixture_ids(format!("[\n{}\n]\n", records.join(",\n")));
     if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1") {
         if std::fs::read(&path).is_ok_and(|old| old == served.as_bytes()) {
             return;
@@ -1557,7 +1585,7 @@ async fn served_records_match_published_files() {
     );
     assert_eq!(
         agents[0]["project"],
-        json!({"id":"served-project","name":"Served project"})
+        json!({"id":"pj-vector-served-project","name":"Served project"})
     );
     assert_eq!(
         agents[0]["workspace"],
@@ -1678,7 +1706,7 @@ async fn agent_resolve_records_match_published_file() {
         .with_principal("reserved:prefrontal")
         .agent_mutation_with_id(
             "agent.create",
-            json!({"role":"hiree","name":"Neri","tag":"Research helper","project_id":"served-project","supervisor_agent_id":HEAD,"request_key":"resolve-hiree"}),
+            json!({"role":"hiree","name":"Neri","tag":"Research helper","project_id":"pj-vector-served-project","supervisor_agent_id":HEAD,"request_key":"resolve-hiree"}),
             700,
             Some(HIREE),
         )
@@ -3844,7 +3872,7 @@ async fn session_lookup_cases_match_published_file() {
             .handler
             .seed_project(
                 json!({
-                    "projectId":"served-project","name":"Lookup project","roots":[root],
+                    "projectId":"pj-vector-served-project","name":"Lookup project","roots":[root],
                     "workspaceId":"served-workspace"
                 }),
                 "direct",
@@ -4107,7 +4135,7 @@ async fn session_lookup_cases_match_published_file() {
     assert_eq!(
         full["result"]["agents"][0]["project"],
         json!({
-            "id":"served-project","name":"Lookup project","canonicalRoot":root
+            "id":"pj-vector-served-project","name":"Lookup project","canonicalRoot":root
         })
     );
     assert_eq!(
@@ -4207,7 +4235,7 @@ async fn sessions_head_runners_match_published_file() {
         .handler
         .seed_project(
             json!({
-                "projectId":"served-project", "name":"Orchard", "roots":[root],
+                "projectId":"pj-vector-served-project", "name":"Orchard", "roots":[root],
                 "workspaceId":"served-workspace"
             }),
             "reserved:prefrontal",
@@ -5617,33 +5645,33 @@ async fn served_changes_match_published_file() {
         summaries: std::sync::Mutex::new(vec![]),
     });
     let fixture = Fixture::with_confirmer("served-changes", confirmer.clone()).await;
-    fixture.handler.seed_project(json!({"projectId":"hiree-project","name":"Hiree project","roots":[],"workspaceId":"served-workspace"}), "direct").unwrap();
-    fixture.handler.seed_project(json!({"projectId":"clear-project","name":"Clear project","roots":[],"workspaceId":"served-workspace"}), "direct").unwrap();
+    fixture.handler.seed_project(json!({"projectId":"pj-vector-hiree-project","name":"Hiree project","roots":[],"workspaceId":"served-workspace"}), "direct").unwrap();
+    fixture.handler.seed_project(json!({"projectId":"pj-vector-clear-project","name":"Clear project","roots":[],"workspaceId":"served-workspace"}), "direct").unwrap();
     let source = fixture.snapshot();
     seed_agent(&source, HEAD, "Off placement", None, false, true);
     seed_agent(&source, NO_AVATAR, "Stored workspace", None, false, false);
     seed_agent(&source, ASSISTANT, "Live hiree", None, false, false);
     source
         .execute(
-            "UPDATE agent SET workspace_id='served-project' WHERE agent_id=?1",
+            "UPDATE agent SET workspace_id='pj-vector-served-project' WHERE agent_id=?1",
             [HEAD],
         )
         .unwrap();
     source
         .execute(
-            "UPDATE agent_name_claim SET namespace_key='served-project' WHERE agent_id=?1",
+            "UPDATE agent_name_claim SET namespace_key='pj-vector-served-project' WHERE agent_id=?1",
             [HEAD],
         )
         .unwrap();
     source
         .execute(
-            "UPDATE agent SET role='head',project_id='clear-project',workspace_id='served-workspace' WHERE agent_id=?1",
+            "UPDATE agent SET role='head',project_id='pj-vector-clear-project',workspace_id='served-workspace' WHERE agent_id=?1",
             [NO_AVATAR],
         )
         .unwrap();
     source
         .execute(
-            "UPDATE agent SET role='hiree',project_id='hiree-project' WHERE agent_id=?1",
+            "UPDATE agent SET role='hiree',project_id='pj-vector-hiree-project' WHERE agent_id=?1",
             [ASSISTANT],
         )
         .unwrap();
@@ -5728,7 +5756,7 @@ async fn served_changes_match_published_file() {
             .await,
     );
     assert_eq!(executive["code"], "direct_caller_required");
-    fixture.success(DIRECT, "assign_workspace", json!({"projectId":"hiree-project","workspaceId":"destination","requestKey":"served-carry"})).await;
+    fixture.success(DIRECT, "assign_workspace", json!({"projectId":"pj-vector-hiree-project","workspaceId":"destination","requestKey":"served-carry"})).await;
     let (record, reply) = fixture
         .record(
             "agent.changes",
@@ -5747,12 +5775,12 @@ async fn served_changes_match_published_file() {
         *confirmer.summaries.lock().unwrap(),
         vec![
             "repair agent workspaces: clear 2 stored workspaces, move 1 name claims",
-            "move \"hiree-project\" to \"destination\": \"Live hiree\""
+            "move \"pj-vector-hiree-project\" to \"destination\": \"Live hiree\""
         ]
     );
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../test-vectors/agent-identity-changes-v1/agent-changes.json");
-    let served = format!("[\n{record}\n]\n");
+    let served = normalize_fixture_ids(format!("[\n{record}\n]\n"));
     if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1") {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &served).unwrap();
@@ -6421,7 +6449,13 @@ async fn role_claims_v1_local_lease_read_and_fence_match_published_file() {
 
 #[tokio::test]
 async fn memory_context_v1_records_match_published_files() {
-    let fixture = Fixture::new("served-memory-context").await;
+    let fixture = Fixture::with_historical_project(
+        "served-memory-context",
+        Arc::new(Approve {
+            summaries: Default::default(),
+        }),
+    )
+    .await;
     let root = crate::tests::canonical_test_path(&fixture.dir).join("project");
     std::fs::create_dir_all(root.join(".git/worktrees/context")).unwrap();
     let worktree = crate::tests::canonical_test_path(&fixture.dir).join("worktree");
@@ -6435,16 +6469,12 @@ async fn memory_context_v1_records_match_published_files() {
         ),
     )
     .unwrap();
-    fixture.handler.seed_project(json!({"projectId":"served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace","domain":"@example/software"}), "reserved:prefrontal").unwrap();
+    fixture.seed_historical_project(json!({"projectId":"served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace","domain":"@example/software"}));
     let bare = crate::tests::canonical_test_path(&fixture.dir).join("bare");
     std::fs::create_dir_all(&bare).unwrap();
-    fixture
-        .handler
-        .seed_project(
-            json!({"projectId":"agentless","name":"Agentless","roots":[bare]}),
-            "reserved:prefrontal",
-        )
-        .unwrap();
+    fixture.seed_historical_project(
+        json!({"projectId":"agentless","name":"Agentless","roots":[bare]}),
+    );
     let missing = crate::tests::canonical_test_path(&fixture.dir).join("unregistered");
     std::fs::create_dir_all(&missing).unwrap();
     let mut records = Vec::new();
@@ -6581,7 +6611,7 @@ async fn memory_pack_v1_records_match_published_files() {
     let root = crate::tests::canonical_test_path(&fixture.dir).join("project");
     std::fs::create_dir_all(&root).unwrap();
     fixture.handler.seed_project(
-        json!({"projectId":"served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
+        json!({"projectId":"pj-vector-served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
         "reserved:prefrontal",
     ).unwrap();
     let source = fixture.snapshot();
@@ -6597,7 +6627,7 @@ async fn memory_pack_v1_records_match_published_files() {
     let (record, reply) = fixture.record("context.session", head.clone()).await;
     assert_eq!(
         reply["result"]["project_pack"],
-        json!({"project_id":"served-project","state":"unset"})
+        json!({"project_id":"pj-vector-served-project","state":"unset"})
     );
     published_file("memory-pack-v1", "project-pack-unset.json", vec![record]);
 
@@ -6611,14 +6641,14 @@ async fn memory_pack_v1_records_match_published_files() {
     store
         .with_principal("operator")
         .set_project_pack_for_test(json!({"op":"project_pack.set",
-        "project_id":"served-project","pack":pack,"set_at_ms":700,"set_by":"operator"}))
+        "project_id":"pj-vector-served-project","pack":pack,"set_at_ms":700,"set_by":"operator"}))
         .unwrap();
     let (record, reply) = fixture.record("context.session", head.clone()).await;
     let mut context_pack = pack.clone();
     context_pack["publisher"] = json!({"scope":"@example"});
     assert_eq!(
         reply["result"]["project_pack"],
-        json!({"project_id":"served-project","state":"set","pack":context_pack,"local":false,"status":null})
+        json!({"project_id":"pj-vector-served-project","state":"set","pack":context_pack,"local":false,"status":null})
     );
     published_file(
         "memory-pack-v1",
@@ -6635,7 +6665,7 @@ async fn memory_pack_v1_records_match_published_files() {
     let (record, reply) = fixture.record("context.session", head.clone()).await;
     assert_eq!(
         reply["result"]["project_pack"],
-        json!({"project_id":"served-project","state":"set","pack":context_pack,"local":true,"status":null})
+        json!({"project_id":"pj-vector-served-project","state":"set","pack":context_pack,"local":true,"status":null})
     );
     published_file(
         "memory-pack-v1",
@@ -6765,7 +6795,7 @@ async fn memory_context_v1_populated_records_match_published_file() {
     let root = crate::tests::canonical_test_path(&fixture.dir).join("project");
     std::fs::create_dir_all(&root).unwrap();
     fixture.handler.seed_project(
-            json!({"projectId":"served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
+            json!({"projectId":"pj-vector-served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
             "reserved:prefrontal",
         ).unwrap();
     let source = fixture.snapshot();
@@ -7349,7 +7379,7 @@ async fn served_vectors_placement_facts_v1() {
         .with_principal("test")
         .register_at(
             entorhinal_core::RegisterRequest {
-                project_id: Some("served-project".into()),
+                project_id: Some("pj-vector-served-project".into()),
                 name: "Served project".into(),
                 workspace_id: Some("served-workspace".into()),
                 ..Default::default()
@@ -7361,7 +7391,7 @@ async fn served_vectors_placement_facts_v1() {
         .with_principal("test")
         .register_at(
             entorhinal_core::RegisterRequest {
-                project_id: Some("second-project".into()),
+                project_id: Some("pj-vector-second-project".into()),
                 name: "Second".into(),
                 ..Default::default()
             },
@@ -7431,7 +7461,7 @@ async fn served_vectors_placement_facts_v1() {
     commit("register-null", &|| {
         store.with_principal("test").register_at(
             entorhinal_core::RegisterRequest {
-                project_id: Some("null-project".into()),
+                project_id: Some("pj-vector-null-project".into()),
                 name: "Null".into(),
                 ..Default::default()
             },
@@ -7451,7 +7481,7 @@ async fn served_vectors_placement_facts_v1() {
     commit("assign", &|| {
         store.with_principal("test").assign_workspace_at(
             entorhinal_core::AssignWorkspaceRequest {
-                project_id: "null-project".into(),
+                project_id: "pj-vector-null-project".into(),
                 workspace_id: "served-workspace".into(),
                 ..Default::default()
             },
@@ -7469,7 +7499,7 @@ async fn served_vectors_placement_facts_v1() {
     commit("same-workspace", &|| {
         store.with_principal("test").assign_workspace_at(
             entorhinal_core::AssignWorkspaceRequest {
-                project_id: "null-project".into(),
+                project_id: "pj-vector-null-project".into(),
                 workspace_id: "served-workspace".into(),
                 ..Default::default()
             },
@@ -7484,7 +7514,7 @@ async fn served_vectors_placement_facts_v1() {
     commit("remove", &|| {
         store.with_principal("test").remove_at(
             entorhinal_core::RemoveRequest {
-                project_id: Some("null-project".into()),
+                project_id: Some("pj-vector-null-project".into()),
                 workspace_id: None,
                 successor_project_id: None,
                 request_key: None,
@@ -7515,7 +7545,7 @@ async fn served_vectors_placement_facts_v1() {
         let (id, body) = publisher.event().await;
         assert_eq!(id, fact.fact_id);
         assert_eq!(body, serde_json::to_vec(fact).unwrap());
-        if index == 0 || id == "e:assign:null-project" {
+        if index == 0 || id == "e:assign:pj-vector-null-project" {
             let body = String::from_utf8(body).unwrap();
             assert!(records.iter().any(|record| record.contains(&body)));
             events.push(format!(

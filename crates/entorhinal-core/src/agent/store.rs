@@ -1418,12 +1418,12 @@ mod tests {
     #[test]
     fn creates_mint_from_store_source_and_claim_role_namespaces() {
         let f = fixture("agent-roles");
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         let a = assistant(&f, "Shared", "a");
         let created = call(
             &f,
             "agent.create",
-            json!({"role":"head","project_id":"P","name":"Shared","tag":"head","request_key":"h"}),
+            json!({"role":"head","project_id":"pj-P","name":"Shared","tag":"head","request_key":"h"}),
             20,
         );
         // The reply echoes the stored row: a head stores no workspace.
@@ -1434,7 +1434,7 @@ mod tests {
         assert_ne!(a, h);
         assert!(valid_agent_id(&a) && a.len() == 22);
         for (role, name, key, project_id, workspace_id) in [
-            ("hiree", "Hire", "hire", Some("P"), None),
+            ("hiree", "Hire", "hire", Some("pj-P"), None),
             ("workspace_head", "Team", "team", None, Some("W")),
         ] {
             let id = call(&f,"agent.create",json!({"role":role,"name":name,"tag":role,"project_id":project_id,"workspace_id":workspace_id,"request_key":key}),30)["agent"]["agent_id"].as_str().unwrap().to_owned();
@@ -1584,7 +1584,7 @@ mod tests {
     #[test]
     fn create_check_order_and_every_refusal_leave_rows_claims_and_journal_unchanged() {
         let f = fixture("create-order");
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         assistant(&f, "Taken", "taken");
         let base = json!({"role":"assistant","name":"Taken","tag":"ok","request_key":"bad"});
         let mut p = base.clone();
@@ -1609,7 +1609,7 @@ mod tests {
             );
         }
         let mut p = base.clone();
-        p["project_id"] = json!("P");
+        p["project_id"] = json!("pj-P");
         p["name"] = json!("");
         refuse(&f, "agent.create", p, "invalid_role_shape");
         let mut p = base.clone();
@@ -1624,14 +1624,14 @@ mod tests {
         refuse(&f, "agent.create", p, "invalid_supervisor");
         refuse(&f, "agent.create", base, "name_conflict");
         for (role, project_id, workspace_id) in [
-            ("assistant", Some("P"), None),
+            ("assistant", Some("pj-P"), None),
             ("assistant", None, Some("W")),
-            ("workspace_head", Some("P"), Some("W")),
+            ("workspace_head", Some("pj-P"), Some("W")),
             ("workspace_head", None, None),
             ("head", None, None),
-            ("head", Some("P"), Some("W")),
+            ("head", Some("pj-P"), Some("W")),
             ("hiree", None, None),
-            ("hiree", Some("P"), Some("W")),
+            ("hiree", Some("pj-P"), Some("W")),
         ] {
             refuse(
                 &f,
@@ -1657,7 +1657,7 @@ mod tests {
         let id = call(
             &f,
             "agent.create",
-            json!({"role":"head","project_id":"P","name":"Head","tag":"ok","request_key":"head"}),
+            json!({"role":"head","project_id":"pj-P","name":"Head","tag":"ok","request_key":"head"}),
             20,
         )["agent"]["agent_id"]
             .as_str()
@@ -1666,13 +1666,13 @@ mod tests {
         refuse(
             &f,
             "agent.create",
-            json!({"role":"head","project_id":"P","name":"Head","tag":"ok","request_key":"bad"}),
+            json!({"role":"head","project_id":"pj-P","name":"Head","tag":"ok","request_key":"bad"}),
             "name_conflict",
         );
         let error = refuse(
             &f,
             "agent.create",
-            json!({"role":"head","project_id":"P","name":"Other","tag":"ok","request_key":"bad"}),
+            json!({"role":"head","project_id":"pj-P","name":"Other","tag":"ok","request_key":"bad"}),
             "agent_project_taken",
         );
         assert_eq!(
@@ -1684,30 +1684,32 @@ mod tests {
     #[test]
     fn alias_resolution_and_missing_or_failed_placement_precede_claiming() {
         let f = fixture("placement");
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         f.store
             .apply_entry("fixture", "{}", "test", None, |tx| {
-                tx.execute("INSERT INTO project_alias VALUES('old','P',0)", [])?;
+                tx.execute("INSERT INTO project_alias VALUES('old','pj-P',0)", [])?;
                 Ok(())
             })
             .unwrap();
         let id = call(&f,"agent.create",json!({"role":"head","project_id":" old ","name":"Head","tag":"ok","request_key":"head"}),20)["agent"]["agent_id"].as_str().unwrap().to_owned();
-        assert_eq!(row(&f, &id).project_id.as_deref(), Some("P"));
-        placed(&f, "Q", "V");
+        assert_eq!(row(&f, &id).project_id.as_deref(), Some("pj-P"));
+        placed(&f, "pj-Q", "V");
         f.store
             .db
-            .with_conn_fenced(|tx| tx.execute("INSERT INTO project_alias VALUES('P','Q',0)", []))
+            .with_conn_fenced(|tx| {
+                tx.execute("INSERT INTO project_alias VALUES('pj-P','pj-Q',0)", [])
+            })
             .unwrap();
         let current = call(
             &f,
             "agent.create",
-            json!({"role":"hiree","project_id":"P","name":"Hire","tag":"ok","request_key":"hire"}),
+            json!({"role":"hiree","project_id":"pj-P","name":"Hire","tag":"ok","request_key":"hire"}),
             25,
         )["agent"]["agent_id"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert_eq!(row(&f, &current).project_id.as_deref(), Some("P"));
+        assert_eq!(row(&f, &current).project_id.as_deref(), Some("pj-P"));
         // The current project's placement (W), not the alias target's (V),
         // keys the claim; the row itself stores no workspace.
         assert_eq!(row(&f, &current).workspace_id, None);
@@ -1718,9 +1720,9 @@ mod tests {
         );
         f.store
             .register(RegisterRequest {
-                project_id: Some("unplaced".into()),
-                name: "unplaced".into(),
-                roots: vec![f.dir("unplaced")],
+                project_id: Some("pj-unplaced".into()),
+                name: "pj-unplaced".into(),
+                roots: vec![f.dir("pj-unplaced")],
                 ..Default::default()
             })
             .unwrap();
@@ -1728,7 +1730,7 @@ mod tests {
             refuse(
                 &f,
                 "agent.create",
-                json!({"role":role,"project_id":"unplaced","name":"Good","tag":"ok","supervisor_agent_id":"bad","request_key":"unplaced"}),
+                json!({"role":role,"project_id":"pj-unplaced","name":"Good","tag":"ok","supervisor_agent_id":"bad","request_key":"pj-unplaced"}),
                 "unresolved_workspace",
             );
         }
@@ -1739,7 +1741,7 @@ mod tests {
         refuse(
             &f,
             "agent.create",
-            json!({"role":"hiree","project_id":"P","name":"Good","tag":"ok","request_key":"gap"}),
+            json!({"role":"hiree","project_id":"pj-P","name":"Good","tag":"ok","request_key":"gap"}),
             "activation_gap",
         );
         refuse(
@@ -1753,19 +1755,19 @@ mod tests {
     #[test]
     fn supervisors_are_optional_and_only_the_hirees_live_project_head_is_valid() {
         let f = fixture("supervisors");
-        placed(&f, "P", "W");
-        placed(&f, "Q", "V");
+        placed(&f, "pj-P", "W");
+        placed(&f, "pj-Q", "V");
         let make_head = |project, name, key| {
             call(&f,"agent.create",json!({"role":"head","project_id":project,"name":name,"tag":"ok","request_key":key}),20)["agent"]["agent_id"].as_str().unwrap().to_owned()
         };
-        let head = make_head("P", "Head", "head");
-        let other = make_head("Q", "Other", "other");
+        let head = make_head("pj-P", "Head", "head");
+        let other = make_head("pj-Q", "Other", "other");
         let a = assistant(&f, "Assistant", "assistant");
         for (role, project_id, workspace_id) in [
             ("assistant", None, None),
             ("workspace_head", None, Some("W")),
-            ("head", Some("P"), None),
-            ("hiree", Some("P"), None),
+            ("head", Some("pj-P"), None),
+            ("hiree", Some("pj-P"), None),
         ] {
             for supervisor in ["AGENT_0000000000000001", "agent_1", "0000000000000001"] {
                 refuse(
@@ -1788,15 +1790,15 @@ mod tests {
             refuse(
                 &f,
                 "agent.create",
-                json!({"role":"hiree","project_id":"P","name":"Good","tag":"ok","supervisor_agent_id":supervisor,"request_key":"bad"}),
+                json!({"role":"hiree","project_id":"pj-P","name":"Good","tag":"ok","supervisor_agent_id":supervisor,"request_key":"bad"}),
                 "invalid_supervisor",
             );
         }
         for (key, supervisor) in [("none", None), ("some", Some(head.as_str()))] {
-            let id = call(&f,"agent.create",json!({"role":"hiree","project_id":"P","name":key,"tag":"ok","supervisor_agent_id":supervisor,"request_key":key}),30)["agent"]["agent_id"].as_str().unwrap().to_owned();
+            let id = call(&f,"agent.create",json!({"role":"hiree","project_id":"pj-P","name":key,"tag":"ok","supervisor_agent_id":supervisor,"request_key":key}),30)["agent"]["agent_id"].as_str().unwrap().to_owned();
             assert_eq!(row(&f, &id).supervisor_agent_id.as_deref(), supervisor);
         }
-        let id = call(&f,"agent.create",json!({"role":"hiree","project_id":"P","name":"omitted","tag":"ok","request_key":"omitted"}),30)["agent"]["agent_id"].as_str().unwrap().to_owned();
+        let id = call(&f,"agent.create",json!({"role":"hiree","project_id":"pj-P","name":"omitted","tag":"ok","request_key":"omitted"}),30)["agent"]["agent_id"].as_str().unwrap().to_owned();
         assert_eq!(row(&f, &id).supervisor_agent_id, None);
         call(
             &f,
@@ -1807,7 +1809,7 @@ mod tests {
         refuse(
             &f,
             "agent.create",
-            json!({"role":"hiree","project_id":"P","name":"Good","tag":"ok","supervisor_agent_id":head,"request_key":"bad"}),
+            json!({"role":"hiree","project_id":"pj-P","name":"Good","tag":"ok","supervisor_agent_id":head,"request_key":"bad"}),
             "invalid_supervisor",
         );
     }
@@ -1835,7 +1837,7 @@ mod tests {
     #[test]
     fn agent_supervisor_cycle_refuses_indirect_link() {
         let f = fixture("supervisor-cycle");
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         let root = workspace_head(&f, "Root", "W", None);
         let middle = workspace_head(&f, "Middle", "W", Some(&root));
         let leaf = workspace_head(&f, "Leaf", "W", Some(&middle));
@@ -1863,7 +1865,7 @@ mod tests {
     #[test]
     fn agent_supervisor_retire_and_merge_refuse_live_reports() {
         let f = fixture("supervisor-reports");
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         let root = workspace_head(&f, "Root", "W", None);
         let report = workspace_head(&f, "Report", "W", Some(&root));
         let retire = json!({"agent_id":root,"request_key":"retire-root"});
@@ -1887,15 +1889,15 @@ mod tests {
     #[test]
     fn agent_supervisor_project_placement_checks_the_current_workspace() {
         let f = fixture("supervisor-placement");
-        placed(&f, "P", "W");
-        placed(&f, "Q", "Other");
+        placed(&f, "pj-P", "W");
+        placed(&f, "pj-Q", "Other");
         let manager = workspace_head(&f, "Manager", "W", None);
         let other = workspace_head(&f, "Other manager", "Other", None);
         let head = call(
             &f,
             "agent.create",
             json!({
-                "role":"head", "name":"Project head", "tag":"Project lead", "project_id":"P",
+                "role":"head", "name":"Project head", "tag":"Project lead", "project_id":"pj-P",
                 "supervisor_agent_id":manager, "request_key":"head",
             }),
             20,
@@ -1915,7 +1917,7 @@ mod tests {
         let place = |workspace: &str, key: &str| {
             f.store.assign_workspace(
                 serde_json::from_value(json!({
-                    "projectId":"P", "workspaceId":workspace, "requestKey":key,
+                    "projectId":"pj-P", "workspaceId":workspace, "requestKey":key,
                 }))
                 .unwrap(),
             )
@@ -1989,14 +1991,14 @@ mod tests {
     #[test]
     fn imported_head_keeps_w1_claim_after_w1_removal_and_rebuild_and_uses_its_generation() {
         let f = fixture("imported-rename");
-        placed(&f, "P", "W2");
-        placed(&f, "spare", "W1");
+        placed(&f, "pj-P", "W2");
+        placed(&f, "pj-spare", "W1");
         let template = assistant(&f, "Template", "template");
         let mut imported = row(&f, &template);
         imported.agent_id = "agent_16013c86".into();
         imported.name = "Imported".into();
         imported.role = "head".into();
-        imported.project_id = Some("P".into());
+        imported.project_id = Some("pj-P".into());
         imported.workspace_id = Some("W1".into());
         imported.agent_generation = 1_000_000;
         import_fixture(&f, imported, "W1");
@@ -2009,7 +2011,7 @@ mod tests {
         let error = refuse(
             &f,
             "agent.create",
-            json!({"role":"head","project_id":"P","name":"Other","tag":"ok","request_key":"second-head"}),
+            json!({"role":"head","project_id":"pj-P","name":"Other","tag":"ok","request_key":"second-head"}),
             "agent_project_taken",
         );
         assert_eq!(
@@ -2044,13 +2046,13 @@ mod tests {
         f.store
             .db
             .with_conn_fenced(|tx| {
-                tx.execute("DELETE FROM project_workspace WHERE project_id='P'", [])
+                tx.execute("DELETE FROM project_workspace WHERE project_id='pj-P'", [])
             })
             .unwrap();
         refuse(
             &f,
             "agent.rename",
-            json!({"agent_id":"agent_16013c86","name":"Blocked","request_key":"unplaced"}),
+            json!({"agent_id":"agent_16013c86","name":"Blocked","request_key":"pj-unplaced"}),
             "unresolved_workspace",
         );
     }
@@ -2310,7 +2312,7 @@ mod tests {
         for project_first in [true, false] {
             let f = fixture("shared-project-agent-key");
             let request = crate::RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Project".into(),
                 request_key: Some("shared-key".into()),
                 ..Default::default()

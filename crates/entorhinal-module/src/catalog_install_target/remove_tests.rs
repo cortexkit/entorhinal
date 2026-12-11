@@ -66,7 +66,9 @@ async fn catalog_remove_from_all_uses_sorted_rows_and_resets_to_signed_default_o
         let confirmer = Arc::new(Approve {
             summaries: Default::default(),
         });
-        let mut f = Fixture::with_confirmer("catalog-remove-packs", confirmer.clone()).await;
+        // The published plan digest covers the old project IDs.
+        let mut f =
+            Fixture::with_historical_project("catalog-remove-packs", confirmer.clone()).await;
         let fake = FakeRegistry::start().await;
         crate::catalog_agent::tests::configure_fleet_target(&mut f.handler, &fake);
         let db = defaults::trust_fixture(&mut f, &fake);
@@ -139,7 +141,10 @@ async fn catalog_remove_from_all_uses_sorted_rows_and_resets_to_signed_default_o
                 assert_eq!(refused["code"], "kind_not_allowed", "{refused}");
             }
         }
-        defaults::add_project(&f, "a-project", "Earlier project");
+        f.seed_historical_project(json!({
+            "projectId":"a-project","name":"Earlier project",
+            "workspaceId":"served-workspace","rootless":true
+        }));
         for project in ["served-project", "a-project"] {
             defaults::domain(&f, project, DOMAIN).await;
             f.success(DIRECT, PACK_SET, json!({"project_id":project,"name":PACKAGE,"version":"1.0.0","request_key":format!("pack:{project}")})).await;

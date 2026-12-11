@@ -5,6 +5,68 @@ use crate::{
 use serde_json::json;
 
 #[test]
+fn project_id_namespace_hub_join_refuses_new_project_rows_and_aliases() {
+    for (local_id, fleet_id, alias) in [
+        ("agent:atlas", None, None),
+        ("agent:atlas", Some("pj-atlas"), None),
+        ("pj-atlas", Some("agent:atlas"), None),
+        ("pj-atlas", None, Some("agent:old-atlas")),
+    ] {
+        let local = Fixture::new("join-prefix-local");
+        let fleet = Fixture::new("join-prefix-fleet");
+        let seed = |f: &Fixture, id: &str| {
+            f.store.db.with_conn_fenced(|tx| {
+                tx.execute("INSERT INTO project(project_id,name,implicit,created_at,updated_at) VALUES(?1,'Atlas',0,1,1)", [id])?;
+                tx.execute("INSERT INTO project_root_key(project_id,kind,root_key,created_at) VALUES(?1,'remote','owner/atlas',1)", [id])?;
+                Ok(())
+            }).unwrap();
+        };
+        seed(&local, local_id);
+        if let Some(id) = fleet_id {
+            seed(&fleet, id);
+        }
+        if let Some(alias) = alias {
+            local
+                .store
+                .db
+                .with_conn_fenced(|tx| {
+                    tx.execute(
+                        "INSERT INTO project_alias(old_id,project_id,created_at) VALUES(?1,?2,1)",
+                        [alias, local_id],
+                    )
+                })
+                .unwrap();
+        }
+        let result = JoinPlan::build(
+            "hub-a",
+            local.store.capture_hub_join(true).unwrap(),
+            fleet.store.capture_hub_join(false).unwrap(),
+            "box-a",
+            "Workshop",
+            200,
+        );
+        assert!(
+            matches!(&result, Err(RegistryError::Domain { code, .. }) if code == "reserved_project_id_namespace"),
+            "join must refuse to publish these project IDs: {local_id}, {fleet_id:?}, {alias:?}"
+        );
+    }
+}
+
+#[test]
+fn project_id_namespace_hub_join_refuses_a_saved_project_write_before_publish() {
+    let f = Fixture::new("join-prefix-saved");
+    let saved = json!({"op":"project.shared","tables":{"project":{"upsert":[{
+        "project_id":"agent:atlas","name":"Atlas","implicit":0,"seed_identity":null,
+        "created_at":10,"updated_at":10,"domain":null
+    }],"delete":[]}}});
+    let result = f.store.prepare_hub_join_record(0, &"ab".repeat(16), &saved);
+    assert!(
+        matches!(&result, Err(RegistryError::Domain { code, .. }) if code == "reserved_project_id_namespace"),
+        "a saved record must be checked before a new publish attempt: {result:?}"
+    );
+}
+
+#[test]
 fn hub_join_history_reads_completed_rows_in_sequence_order() {
     let fixture = Fixture::new("hub-join-history");
     let store = &fixture.store;

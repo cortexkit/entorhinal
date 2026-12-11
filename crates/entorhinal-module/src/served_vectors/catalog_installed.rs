@@ -10,8 +10,8 @@ use entorhinal_core::{
 };
 
 const DIRECTORY: &str = "catalog-installed-v1";
-const PROJECT: &str = "served-project";
-const OTHER_PROJECT: &str = "another-project";
+const PROJECT: &str = "pj-vector-served-project";
+const OTHER_PROJECT: &str = "pj-vector-another-project";
 const PACK: &str = "@example/memory";
 const FLOW: &str = "@cortexkit/flow";
 const LIBRARY: &str = "@example/base";

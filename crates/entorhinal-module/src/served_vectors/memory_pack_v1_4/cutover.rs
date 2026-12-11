@@ -34,9 +34,9 @@ async fn catalog_cutover_reconciles_verified_pack_and_keeps_conflicting_legacy_r
     set(PROJECT, pack.clone());
 
     for (project, name, version) in [
-        ("legacy-conflict-one", "@cortexkit/conflict", "1.0.0"),
-        ("legacy-conflict-two", "@cortexkit/conflict", "2.0.0"),
-        ("legacy-unavailable", "@cortexkit/unavailable", "1.0.0"),
+        ("pj-legacy-conflict-one", "@cortexkit/conflict", "1.0.0"),
+        ("pj-legacy-conflict-two", "@cortexkit/conflict", "2.0.0"),
+        ("pj-legacy-unavailable", "@cortexkit/unavailable", "1.0.0"),
     ] {
         f.handler.seed_project(json!({"projectId":project,"name":project,"roots":[],"workspaceId":"served-workspace"}),"direct").unwrap();
         let mut legacy = pack.clone();

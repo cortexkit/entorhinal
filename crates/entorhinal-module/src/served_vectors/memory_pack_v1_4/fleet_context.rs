@@ -125,15 +125,29 @@ async fn capture_pack_context(
 
 #[tokio::test]
 async fn fleet_context_and_name_only_pack_wire() {
-    let mut f = fixture("fleet-context-xurl").await;
-    let root = crate::tests::canonical_test_path(&f.dir).join("xurl");
-    std::fs::create_dir_all(&root).unwrap();
-    f.handler
-        .seed_project(
-            json!({"projectId":XURL,"name":"xurl","roots":[root],"workspaceId":"served-workspace"}),
-            "reserved:prefrontal",
+    // The published members_digest hashes both historical project IDs.
+    let mut f = Fixture::with_historical_project(
+        "fleet-context-xurl",
+        Arc::new(Approve {
+            summaries: Default::default(),
+        }),
+    )
+    .await;
+    let source = f.snapshot();
+    seed_agent(&source, HEAD, "Mira", None, false, true);
+    source
+        .execute(
+            "UPDATE agent SET project_id='served-project' WHERE agent_id=?1",
+            [HEAD],
         )
         .unwrap();
+    drop(source);
+    assert!(matches!(f.import().await, HandlerOutcome::Response(_)));
+    let root = crate::tests::canonical_test_path(&f.dir).join("xurl");
+    std::fs::create_dir_all(&root).unwrap();
+    f.seed_historical_project(
+        json!({"projectId":XURL,"name":"xurl","roots":[root],"workspaceId":"served-workspace"}),
+    );
     let fake = FakeRegistry::start().await;
     let store = cortexkit::trust_fixture(&mut f, &fake);
     let mut project_manifest = manifest(SWE, "project");

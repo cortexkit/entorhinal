@@ -6,7 +6,7 @@ use std::time::Duration;
 
 const SWE: &str = "@cortexkit/memory-swe";
 const BASE: &str = "@cortexkit/memory-base";
-const PROJECT: &str = "served-project";
+const PROJECT: &str = "pj-vector-served-project";
 
 mod cutover;
 mod fleet_context;
@@ -41,12 +41,12 @@ fn certified() -> Value {
     json!({"scope":"@cortexkit","first_party":true})
 }
 
-async fn set_legacy_pack(f: &Fixture, name: &str) -> Value {
+async fn set_legacy_pack(f: &Fixture, project: &str, name: &str) -> Value {
     let pack = f.handler.resolve_project_pack(name, None).await.unwrap();
     f.handler
         .with_store(|store| {
             store.with_principal("test").set_project_pack_for_test(json!({
-        "op":"project_pack.set","project_id":PROJECT,"pack":pack,"set_at_ms":700,"set_by":"direct",
+        "op":"project_pack.set","project_id":project,"pack":pack,"set_at_ms":700,"set_by":"direct",
     }))
         })
         .unwrap();
@@ -55,13 +55,17 @@ async fn set_legacy_pack(f: &Fixture, name: &str) -> Value {
 
 #[tokio::test]
 async fn memory_context_v1_project_pack_for_agentless_project() {
-    let mut f = Fixture::new("context-project-pack").await;
+    const PROJECT: &str = "served-project";
+    let mut f = Fixture::with_historical_project(
+        "context-project-pack",
+        Arc::new(Approve {
+            summaries: Default::default(),
+        }),
+    )
+    .await;
     let root = crate::tests::canonical_test_path(&f.dir).join("project");
     std::fs::create_dir_all(&root).unwrap();
-    f.handler.seed_project(
-        json!({"projectId":PROJECT,"name":"Served project","roots":[root],"workspaceId":"served-workspace"}),
-        "reserved:prefrontal",
-    ).unwrap();
+    f.seed_historical_project(json!({"projectId":PROJECT,"name":"Served project","roots":[root],"workspaceId":"served-workspace"}));
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     assert_eq!(
         reply["result"]["project_pack"],
@@ -70,7 +74,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
     publish_project_pack("context-project-pack-unset.json", record, &root);
 
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
-    assert_eq!(set_legacy_pack(&f, SWE).await, pack);
+    assert_eq!(set_legacy_pack(&f, PROJECT, SWE).await, pack);
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     let mut pack = pack;
     pack["publisher"] = certified();
@@ -89,7 +93,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
 
     let (fake, pack) = example::registry().await;
     example::connect(&mut f.handler, &fake);
-    assert_eq!(set_legacy_pack(&f, example::PACK).await, pack);
+    assert_eq!(set_legacy_pack(&f, PROJECT, example::PACK).await, pack);
     let (record, reply) = f.record("context.project", json!({"folder":root})).await;
     let mut pack = pack;
     pack["publisher"] = json!({"scope":"@example"});
@@ -141,7 +145,7 @@ fn publish_project_pack(name: &str, record: String, root: &Path) {
 async fn memory_pack_v1_4_certified_closure_and_exact_publisher() {
     let mut f = fixture("project-pack-certified-closure").await;
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
-    assert_eq!(set_legacy_pack(&f, SWE).await, pack);
+    assert_eq!(set_legacy_pack(&f, PROJECT, SWE).await, pack);
     let (record, reply) = f.record("context.session", json!({"agent_id":HEAD})).await;
     let mut expected_pack = pack;
     expected_pack["publisher"] = certified();
@@ -225,13 +229,13 @@ async fn memory_pack_v1_4_backfills_local_legacy_record() {
     assert_eq!(initial["pack"]["publisher"], json!({"scope":"@cortexkit"}));
     // Keep this assignment legacy so the background job must backfill its
     // local resolution rather than read the computer's active install graph.
-    f.handler.seed_project(json!({"projectId":"version-conflict","name":"Version conflict","roots":[],"workspaceId":"served-workspace"}),"direct").unwrap();
+    f.handler.seed_project(json!({"projectId":"pj-version-conflict","name":"Version conflict","roots":[],"workspaceId":"served-workspace"}),"direct").unwrap();
     let mut conflicting = pack.clone();
     conflicting["version"] = json!("9.0.0");
     conflicting["manifest_sha256"] = json!("a".repeat(64));
     conflicting["archive_sha256"] = json!("b".repeat(64));
     store.with_principal("test").set_project_pack_for_test(json!({
-        "op":"project_pack.set","project_id":"version-conflict","pack":conflicting,"set_at_ms":701,"set_by":"test",
+        "op":"project_pack.set","project_id":"pj-version-conflict","pack":conflicting,"set_at_ms":701,"set_by":"test",
     })).unwrap();
     let generation = store.generation().unwrap();
 
@@ -287,7 +291,7 @@ async fn memory_pack_v1_4_third_party_and_ignored_legacy_agent_pin() {
     let mut f = fixture("project-pack-third-party").await;
     let (fake, pack) = example::registry().await;
     example::connect(&mut f.handler, &fake);
-    assert_eq!(set_legacy_pack(&f, example::PACK).await, pack);
+    assert_eq!(set_legacy_pack(&f, PROJECT, example::PACK).await, pack);
     f.handler
         .with_store(|store| {
             journal_legacy_pins(

@@ -6,7 +6,7 @@ use crate::{
     RegisterRequest, RegistryStore, RemoveRequest,
 };
 
-const PROJECT: &str = "pack-project";
+const PROJECT: &str = "pj-pack-project";
 
 #[test]
 fn project_pack_preview_clear_prompt_keeps_the_full_fallback_name_within_the_limit() {
@@ -39,7 +39,7 @@ fn project_pack_preview_clear_prompt_tries_the_project_id_before_omitting_it() {
     let long = "🦊".repeat(200);
     assert_eq!(
         clear_prompt(&long, PROJECT, None).unwrap(),
-        "Clear the memory pack for project pack-project? Memories stay. Magic Context can't count affected memories right now."
+        "Clear the memory pack for project pj-pack-project? Memories stay. Magic Context can't count affected memories right now."
     );
     assert_eq!(
         clear_prompt(&long, &long, None).unwrap(),

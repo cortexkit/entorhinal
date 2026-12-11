@@ -598,7 +598,7 @@ mod tests {
 
     fn move_request(root: &str) -> crate::MoveRootToNewProjectRequest {
         crate::MoveRootToNewProjectRequest {
-            from_project_id: "P".into(),
+            from_project_id: "pj-P".into(),
             root: root.into(),
             name: "Separated".into(),
             actor: Some("operator".into()),
@@ -612,17 +612,17 @@ mod tests {
         enable(&f);
         let kept = repo(&f, "kept", "move/kept");
         let root = repo(&f, "moved", "move/separated");
-        register(&f, "P", kept.clone());
+        register(&f, "pj-P", kept.clone());
         f.store
             .add_root(AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: root.clone(),
                 ..Default::default()
             })
             .unwrap();
         f.store
             .assign_workspace(crate::AssignWorkspaceRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 workspace_id: "W".into(),
                 ..Default::default()
             })
@@ -641,7 +641,7 @@ mod tests {
             id,
             crate::mutations::mint("register1", "Separated", std::slice::from_ref(&root))
         );
-        assert_eq!(moved["fromProjectId"], "P");
+        assert_eq!(moved["fromProjectId"], "pj-P");
         assert_eq!(moved["name"], "Separated");
         assert_eq!(moved["root"], root);
         assert_eq!(
@@ -649,21 +649,21 @@ mod tests {
             json!({"kind":"remote","rootKey":"move/separated"})
         );
         assert_eq!(moved["generation"], head + 4);
-        assert_eq!(f.store.resolve(&kept).unwrap().project_id, "P");
-        assert_eq!(f.store.root_count("P").unwrap(), 1);
+        assert_eq!(f.store.resolve(&kept).unwrap().project_id, "pj-P");
+        assert_eq!(f.store.root_count("pj-P").unwrap(), 1);
         let resolved = f.store.resolve(&root).unwrap();
         assert_eq!(resolved.project_id, id);
         assert!(resolved.workspace_id.is_none());
         let record = &resolved.root_fields.unwrap().root_records[0];
         assert_eq!(record.approval.state, "unapproved");
         assert!(record.registration_epoch.is_none());
-        assert!(lookup(&f, "P", "remote", "move/separated").is_empty());
+        assert!(lookup(&f, "pj-P", "remote", "move/separated").is_empty());
         assert_eq!(
             lookup(&f, id, "remote", "move/separated"),
             vec![root.clone()]
         );
         f.store.read(|conn| {
-            assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_root_key WHERE project_id='P' AND root_key='move/separated'", [], |r| r.get::<_, i64>(0))?, 0);
+            assert_eq!(conn.query_row("SELECT COUNT(*) FROM project_root_key WHERE project_id='pj-P' AND root_key='move/separated'", [], |r| r.get::<_, i64>(0))?, 0);
             Ok(())
         }).unwrap();
         let journal = f.store.journal_tail(head, 100).unwrap();
@@ -682,7 +682,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_str::<Value>(&journal.entries[1].payload_json).unwrap(),
-            json!({"project_id":"P","kind":"remote","root_key":"move/separated"})
+            json!({"project_id":"pj-P","kind":"remote","root_key":"move/separated"})
         );
         assert!(!crate::agent::IDENTITY_CHANGE_OPS.contains(&"root_key.release"));
         let changes_after = f.store.agent_changes(head, Some(100)).unwrap();
@@ -709,8 +709,8 @@ mod tests {
             let root = repo(&f, "only", "move/same");
             let foreign = repo(&f, "foreign", "move/foreign");
             let missing = f.dir("unregistered");
-            register(&f, "P", root.clone());
-            register(&f, "Q", foreign.clone());
+            register(&f, "pj-P", root.clone());
+            register(&f, "pj-Q", foreign.clone());
             for (path, expected) in [
                 (&root, "last_root"),
                 (&missing, "not_found"),
@@ -731,7 +731,7 @@ mod tests {
                 let clone = repo(&f, "clone", "move/same");
                 f.store
                     .add_root(AddRootRequest {
-                        project_id: "P".into(),
+                        project_id: "pj-P".into(),
                         root: clone.clone(),
                         ..Default::default()
                     })
@@ -757,11 +757,11 @@ mod tests {
             if enabled {
                 enable(&f);
             }
-            register(&f, "P", f.dir("kept"));
+            register(&f, "pj-P", f.dir("kept"));
             let root = f.dir("moved");
             f.store
                 .add_root(AddRootRequest {
-                    project_id: "P".into(),
+                    project_id: "pj-P".into(),
                     root: root.clone(),
                     label: Some("operator-key".into()),
                     ..Default::default()
@@ -806,10 +806,10 @@ mod tests {
         );
         assert_eq!(disabled, cells(&f));
         enable(&f);
-        register(&f, "remote-project", original);
+        register(&f, "pj-remote-project", original);
         f.store
             .register(RegisterRequest {
-                project_id: Some("label-project".into()),
+                project_id: Some("pj-label-project".into()),
                 name: "Label".into(),
                 roots: vec![labelled],
                 label: Some("preview/remote".into()),
@@ -817,10 +817,10 @@ mod tests {
             })
             .unwrap();
         for (path, project, kind, label) in [
-            (clone, "remote-project", "remote", None),
+            (clone, "pj-remote-project", "remote", None),
             (
                 label_clone,
-                "label-project",
+                "pj-label-project",
                 "label",
                 Some("preview/remote"),
             ),
@@ -944,20 +944,20 @@ mod tests {
     fn insert(f: &Fixture, op: &str, root: &str) -> Result<Vec<u8>, RegistryError> {
         match op {
             "register" => f.store.register(RegisterRequest {
-                project_id: Some("new".into()),
-                name: "new".into(),
+                project_id: Some("pj-new".into()),
+                name: "pj-new".into(),
                 roots: vec![root.into()],
                 request_key: Some("write".into()),
                 ..Default::default()
             }),
             "add_root" => f.store.add_root(AddRootRequest {
-                project_id: "new".into(),
+                project_id: "pj-new".into(),
                 root: root.into(),
                 ..Default::default()
             }),
             "upgrade_implicit" => f.store.upgrade_implicit(UpgradeImplicitRequest {
-                project_id: Some("new".into()),
-                name: "new".into(),
+                project_id: Some("pj-new".into()),
+                name: "pj-new".into(),
                 implicit_id: crate::implicit_project_id(root),
                 roots: vec![root.into()],
                 request_key: Some("write".into()),
@@ -989,7 +989,7 @@ mod tests {
         let f = Fixture::new(op);
         enable(&f);
         if op == "add_root" {
-            register(&f, "new", f.dir("original"));
+            register(&f, "pj-new", f.dir("original"));
         }
         let root = repo(&f, "checkout", "owned/new");
         let reply = insert(&f, op, &root).unwrap();
@@ -1004,18 +1004,18 @@ mod tests {
 
         let owner = Fixture::new(&format!("{op}-owner"));
         enable(&owner);
-        register(&owner, "owner", repo(&owner, "original", "taken/key"));
+        register(&owner, "pj-owner", repo(&owner, "original", "taken/key"));
         let loser = Fixture::new(&format!("{op}-loser"));
         enable(&loser);
         share(&owner, &loser);
         if op == "add_root" {
-            register(&loser, "new", loser.dir("local"));
+            register(&loser, "pj-new", loser.dir("local"));
         }
         let conflicting = repo(&loser, "conflicting", "taken/key");
         let before = cells(&loser);
         let error = insert(&loser, op, &conflicting).unwrap_err();
         assert!(
-            error.to_string().contains("owner")
+            error.to_string().contains("pj-owner")
                 && error.to_string().contains("taken/key")
                 && error.to_string().contains("attach_root")
         );
@@ -1074,12 +1074,12 @@ mod tests {
         let mut f = Fixture::new("refresh-root-key");
         f.store.set_root_records(true);
         enable(&f);
-        register(&f, "P", f.dir("original"));
+        register(&f, "pj-P", f.dir("original"));
         let root = f.dir("checkout");
         git(&root, &["init", "--quiet"]);
         f.store
             .add_root(AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: root.clone(),
                 ..Default::default()
             })
@@ -1114,9 +1114,9 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(reply["noop"], false);
-        assert_eq!(reply["projectId"], "P");
+        assert_eq!(reply["projectId"], "pj-P");
         assert_eq!(reply["rootKey"], json!({"kind":"remote","rootKey":"o/r"}));
-        assert_eq!(lookup(&f, "P", "remote", "o/r"), vec![root.clone()]);
+        assert_eq!(lookup(&f, "pj-P", "remote", "o/r"), vec![root.clone()]);
         assert_eq!(f.store.generation().unwrap(), generation + 1);
         assert_eq!(
             assignment_rows(&f),
@@ -1154,7 +1154,7 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(reply["noop"], true);
-        assert_eq!(reply["projectId"], "P");
+        assert_eq!(reply["projectId"], "pj-P");
         assert_eq!(reply["rootKey"]["rootKey"], "o/r");
         assert_eq!(after, cells(&f));
         assert!(f.store.verify().unwrap().ok);
@@ -1167,7 +1167,7 @@ mod tests {
         let f = Fixture::new("refresh-refusals");
         let root = f.dir("root");
         git(&root, &["init", "--quiet"]);
-        register(&f, "P", root.clone());
+        register(&f, "pj-P", root.clone());
         let refuse = |root: &str, expected: &str| {
             let before = cells(&f);
             code(
@@ -1187,7 +1187,7 @@ mod tests {
             &["remote", "add", "origin", "https://example.com/o/r.git"],
         );
         refuse(&root, "root_key_unavailable");
-        register(&f, "owner", repo(&f, "owner", "taken/key"));
+        register(&f, "pj-owner", repo(&f, "pj-owner", "taken/key"));
         git(
             &root,
             &[
@@ -1203,8 +1203,8 @@ mod tests {
         fs::create_dir(&config).unwrap();
         refuse(&root, "remotes_unreadable");
 
-        let keyed = repo(&f, "keyed", "original/key");
-        register(&f, "keyed", keyed.clone());
+        let keyed = repo(&f, "pj-keyed", "original/key");
+        register(&f, "pj-keyed", keyed.clone());
         git(
             &keyed,
             &[
@@ -1228,12 +1228,12 @@ mod tests {
             if enabled {
                 enable(&f);
             }
-            register(&f, "P", f.dir("original"));
+            register(&f, "pj-P", f.dir("original"));
             let root = repo(&f, "added", "o/r");
             let add = || {
                 f.store
                     .add_root(AddRootRequest {
-                        project_id: "P".into(),
+                        project_id: "pj-P".into(),
                         root: root.clone(),
                         ..Default::default()
                     })
@@ -1277,10 +1277,10 @@ mod tests {
         enable(&f);
         let z = repo(&f, "z-clone", "equal/text");
         let a = repo(&f, "a-clone", "equal/text");
-        register(&f, "P", z.clone());
+        register(&f, "pj-P", z.clone());
         f.store
             .add_root(AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: a.clone(),
                 ..Default::default()
             })
@@ -1288,7 +1288,7 @@ mod tests {
         let labeled = f.dir("label");
         f.store
             .add_root(AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: labeled.clone(),
                 label: Some("equal/text".into()),
                 ..Default::default()
@@ -1297,43 +1297,46 @@ mod tests {
         let unlabeled = f.dir("local-only");
         f.store
             .add_root(AddRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: unlabeled.clone(),
                 ..Default::default()
             })
             .unwrap();
         f.store
             .register(RegisterRequest {
-                project_id: Some("Q".into()),
-                name: "Q".into(),
+                project_id: Some("pj-Q".into()),
+                name: "pj-Q".into(),
                 roots: vec![f.dir("other-label")],
                 label: Some("equal/text".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(
-            lookup(&f, "P", "remote", "equal/text"),
+            lookup(&f, "pj-P", "remote", "equal/text"),
             vec![a.clone(), z.clone()]
         );
         assert_eq!(
-            lookup(&f, "P", "label", "equal/text"),
+            lookup(&f, "pj-P", "label", "equal/text"),
             vec![labeled.clone()]
         );
-        assert_eq!(lookup(&f, "P", "remote", "missing"), Vec::<String>::new());
+        assert_eq!(
+            lookup(&f, "pj-P", "remote", "missing"),
+            Vec::<String>::new()
+        );
         assert!(f
             .store
             .read(|conn| mapped_key(conn, &unlabeled))
             .unwrap()
             .is_none());
         rebuild_without_config(&f, &[&a, &z]);
-        assert_eq!(lookup(&f, "P", "remote", "equal/text"), vec![a, z]);
-        assert_eq!(lookup(&f, "P", "label", "equal/text"), vec![labeled]);
+        assert_eq!(lookup(&f, "pj-P", "remote", "equal/text"), vec![a, z]);
+        assert_eq!(lookup(&f, "pj-P", "label", "equal/text"), vec![labeled]);
     }
 
     #[test]
     fn local_key_columns_require_a_valid_kind_and_paired_text() {
         let f = Fixture::new("paired-key-columns");
-        register(&f, "P", f.dir("root"));
+        register(&f, "pj-P", f.dir("root"));
         let before = cells(&f);
         for sql in [
             "UPDATE project_root SET root_key='only-text'",
@@ -1355,11 +1358,11 @@ mod tests {
     fn attach_uses_existing_keys_never_mints_and_starts_unapproved() {
         let a = Fixture::new("attach-source");
         enable(&a);
-        register(&a, "P", repo(&a, "root", "attach/key"));
+        register(&a, "pj-P", repo(&a, "root", "attach/key"));
         a.store
             .register(RegisterRequest {
-                project_id: Some("P".into()),
-                name: "P".into(),
+                project_id: Some("pj-P".into()),
+                name: "pj-P".into(),
                 roots: vec![a.dir("label")],
                 label: Some("operator-label".into()),
                 ..Default::default()
@@ -1389,7 +1392,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(result(&reply)["projectId"], "P");
+        assert_eq!(result(&reply)["projectId"], "pj-P");
         assert_eq!(
             result(&reply)["rootKey"],
             json!({"kind":"remote","rootKey":"attach/key"})
@@ -1405,17 +1408,23 @@ mod tests {
         assert_eq!(records[0].approval.state, "unapproved");
         assert!(records[0].registration_epoch.is_some());
         assert_assignment(&b, &clone, "attach/key");
-        assert_eq!(lookup(&b, "P", "remote", "attach/key"), vec![clone.clone()]);
+        assert_eq!(
+            lookup(&b, "pj-P", "remote", "attach/key"),
+            vec![clone.clone()]
+        );
         let label_root = b.dir("label-checkout");
         b.store
             .attach_root(AttachRootRequest {
                 path: label_root.clone(),
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 label: Some("operator-label".into()),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(lookup(&b, "P", "label", "operator-label"), vec![label_root]);
+        assert_eq!(
+            lookup(&b, "pj-P", "label", "operator-label"),
+            vec![label_root]
+        );
         let unknown = repo(&b, "unknown", "not/registered");
         let no_key = b.dir("no-key");
         for req in [
@@ -1429,7 +1438,7 @@ mod tests {
             },
             AttachRootRequest {
                 path: no_key,
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 label: Some("missing".into()),
                 ..Default::default()
             },
@@ -1457,12 +1466,12 @@ mod tests {
     fn never_enabled_key_ops_refuse_all_inputs_without_journal_or_projection_writes() {
         let f = Fixture::new("disabled-root-keys");
         let remote = repo(&f, "remote", "disabled/key");
-        register(&f, "P", remote.clone());
+        register(&f, "pj-P", remote.clone());
         let label = f.dir("label");
         f.store
             .register(RegisterRequest {
-                project_id: Some("Q".into()),
-                name: "Q".into(),
+                project_id: Some("pj-Q".into()),
+                name: "pj-Q".into(),
                 roots: vec![label.clone()],
                 label: Some("operator".into()),
                 ..Default::default()
@@ -1470,8 +1479,8 @@ mod tests {
             .unwrap();
         let before = cells(&f);
         for (path, project, kind, root_key) in [
-            (&remote, "P", "remote", "disabled/key"),
-            (&label, "Q", "label", "operator"),
+            (&remote, "pj-P", "remote", "disabled/key"),
+            (&label, "pj-Q", "label", "operator"),
             (
                 &f.root.join("missing").to_string_lossy().into_owned(),
                 "missing",
@@ -1569,27 +1578,27 @@ mod tests {
                 enable(&f);
             }
             let root = repo(&f, "root", "last/key");
-            register(&f, "P", root.clone());
+            register(&f, "pj-P", root.clone());
             let before = cells(&f);
             let removal = f.store.remove_root(RemoveRootRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 root: root.clone(),
                 ..Default::default()
             });
             if enabled {
                 removal.unwrap();
-                assert!(lookup(&f, "P", "remote", "last/key").is_empty());
+                assert!(lookup(&f, "pj-P", "remote", "last/key").is_empty());
                 assert_eq!(
                     f.store
                         .read(|conn| conn.query_row(
-                            "SELECT COUNT(*) FROM project_root_key WHERE project_id='P'",
+                            "SELECT COUNT(*) FROM project_root_key WHERE project_id='pj-P'",
                             [],
                             |r| r.get::<_, i64>(0)
                         ))
                         .unwrap(),
                     1
                 );
-                assert_eq!(f.store.resolve_project_id("P").unwrap().via, "current");
+                assert_eq!(f.store.resolve_project_id("pj-P").unwrap().via, "current");
                 assert!(f.store.verify().unwrap().ok);
                 let after = cells(&f);
                 assert!(f.store.rebuild().unwrap().replay.ok);
@@ -1615,7 +1624,7 @@ mod tests {
                 "https://github.com/changed/key.git",
             ],
         );
-        register(&f, "P", root.clone());
+        register(&f, "pj-P", root.clone());
         assert!(f.store.verify().unwrap().ok);
         f.store
             .set_owned_remotes(SetOwnedRemotesRequest {
@@ -1625,10 +1634,10 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            lookup(&f, "P", "remote", "original/key"),
+            lookup(&f, "pj-P", "remote", "original/key"),
             vec![root.clone()]
         );
-        assert!(lookup(&f, "P", "remote", "changed/key").is_empty());
+        assert!(lookup(&f, "pj-P", "remote", "changed/key").is_empty());
         let records = f
             .store
             .trust(&root)
@@ -1660,7 +1669,7 @@ mod tests {
             &root,
             &["remote", "add", "other", "https://github.com/a/a.git"],
         );
-        register(&a, "P", root.clone());
+        register(&a, "pj-P", root.clone());
         a.store
             .set_owned_remotes(SetOwnedRemotesRequest {
                 root: root.clone(),
@@ -1673,7 +1682,7 @@ mod tests {
         // remotes. A shared snapshot carries only its chosen key, not the
         // checkout's secondary remotes or any of its local paths.
         a.store.apply_entry("root_key.backfill", &json!({"mappings":[{"canonical_root":root,"kind":"remote","root_key":"a/a"}]}).to_string(), "test", None, |tx| {
-            tx.execute("INSERT INTO project_root_key VALUES('P','remote','a/a',1)", [])?;
+            tx.execute("INSERT INTO project_root_key VALUES('pj-P','remote','a/a',1)", [])?;
             crate::shared_entry::replay_root_keys(tx, json!({"mappings":[{"canonical_root":root,"kind":"remote","root_key":"a/a"}]}))?;
             Ok(())
         }).unwrap();
@@ -1693,8 +1702,8 @@ mod tests {
         enable(&b);
         share(&a, &b);
         let secondary = repo(&b, "root", "z/z");
-        register(&b, "Q", secondary.clone());
-        assert_eq!(lookup(&b, "Q", "remote", "z/z"), vec![secondary]);
+        register(&b, "pj-Q", secondary.clone());
+        assert_eq!(lookup(&b, "pj-Q", "remote", "z/z"), vec![secondary]);
         assert_eq!(
             b.store
                 .read(
@@ -1712,11 +1721,11 @@ mod tests {
         enable(&f);
         let source = repo(&f, "source", "source/key");
         let target = repo(&f, "target", "target/key");
-        register(&f, "P", source.clone());
-        register(&f, "Q", target.clone());
+        register(&f, "pj-P", source.clone());
+        register(&f, "pj-Q", target.clone());
         let source_label = f.dir("source-label");
         let target_label = f.dir("target-label");
-        for (project, root) in [("P", &source_label), ("Q", &target_label)] {
+        for (project, root) in [("pj-P", &source_label), ("pj-Q", &target_label)] {
             f.store
                 .add_root(AddRootRequest {
                     project_id: project.into(),
@@ -1728,34 +1737,34 @@ mod tests {
         }
         f.store
             .remove(RemoveRequest {
-                project_id: Some("P".into()),
-                successor_project_id: Some("Q".into()),
+                project_id: Some("pj-P".into()),
+                successor_project_id: Some("pj-Q".into()),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(
-            lookup(&f, "Q", "remote", "source/key"),
+            lookup(&f, "pj-Q", "remote", "source/key"),
             vec![source.clone()]
         );
         assert_eq!(
-            lookup(&f, "Q", "remote", "target/key"),
+            lookup(&f, "pj-Q", "remote", "target/key"),
             vec![target.clone()]
         );
         assert_eq!(
-            lookup(&f, "Q", "label", "same-label"),
+            lookup(&f, "pj-Q", "label", "same-label"),
             vec![source_label, target_label]
         );
         assert_eq!(
             f.store
                 .read(|conn| conn.query_row(
-                    "SELECT COUNT(*) FROM project_root_key WHERE project_id='Q' AND kind='label'",
+                    "SELECT COUNT(*) FROM project_root_key WHERE project_id='pj-Q' AND kind='label'",
                     [],
                     |r| r.get::<_, i64>(0)
                 ))
                 .unwrap(),
             1
         );
-        assert!(lookup(&f, "P", "remote", "source/key").is_empty());
+        assert!(lookup(&f, "pj-P", "remote", "source/key").is_empty());
         rebuild_without_config(&f, &[&source, &target]);
     }
 }

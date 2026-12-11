@@ -193,7 +193,7 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         b.publish_node().await;
         let b_transport = LinkTransport(world.broker.clone(),b.machine.handler.health.clone(),B);
         advertise(&world,B,b_transport.kv_entry(&hub_moves::node_key(B),deadline).await.unwrap().unwrap()).await;
-        for id in ["offline-project","cleared-project"] {
+        for id in ["pj-offline-project","pj-cleared-project"] {
             let root = a.machine.repo(id, &[]);
             let result = a.call(DIRECT,"register",json!({"projectId":id,"name":id,"roots":[root],"domain":DOMAIN})).await;
             assert!(matches!(result,HandlerOutcome::Response(_)),"{}",refusal(result));
@@ -208,15 +208,15 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
             premature = &mut follow => panic!("default follow-up did not reach hub: {premature:?}"),
             reached = entered => reached.unwrap(),
         }
-        let clear = a.call(DIRECT,"project.clear_pack",json!({"project_id":"cleared-project","request_key":"clear-before-default"})).await;
+        let clear = a.call(DIRECT,"project.clear_pack",json!({"project_id":"pj-cleared-project","request_key":"clear-before-default"})).await;
         assert!(matches!(clear,HandlerOutcome::Response(_)),"{}",refusal(clear));
         resume.send(()).unwrap();
         follow.await.unwrap();
         a.catch_up_catalog_log().await;
         for (machine, baseline) in [&a,&b].into_iter().zip(before) {
             let store = machine.machine.store();
-            assert_eq!(store.project_pack("offline-project").unwrap()["pack"]["name"],PACK);
-            assert_eq!(store.project_pack("cleared-project").unwrap()["state"],"unset");
+            assert_eq!(store.project_pack("pj-offline-project").unwrap()["pack"]["name"],PACK);
+            assert_eq!(store.project_pack("pj-cleared-project").unwrap()["state"],"unset");
             // This stand-in seeds local agents before creating the signed log.
             // The follow-up must not add any discrepancies to that baseline.
             assert_eq!(store.verify().unwrap().replay,baseline);
@@ -246,21 +246,21 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
             source:entorhinal_core::catalog_pin_source::PinSource::Catalog(entorhinal_core::catalog_pin_source::CatalogDigests {manifest_sha256:"a".repeat(64),archive_sha256:"b".repeat(64),publisher_fingerprint:"c".repeat(64)}),installed_by:InstalledBy::Person,card_id:None,set_at_ms:700 };
         let pack = json!({"name":PACK,"version":"1.2.0","manifest_sha256":pin.source.catalog().unwrap().manifest_sha256,"archive_sha256":pin.source.catalog().unwrap().archive_sha256,"publisher_fingerprint":pin.source.catalog().unwrap().publisher_fingerprint});
         let root = a.machine.repo("xurl", &[]);
-        assert!(matches!(a.call(DIRECT,"register",json!({"projectId":"xurl","name":"xurl","roots":[root]})).await, HandlerOutcome::Response(_)));
-        a.append_catalog_fixture("legacy-assignment", json!({"op":"project_pack.set","project_id":"xurl","pack":pack,"set_at_ms":700,"set_by":"direct"})).await;
+        assert!(matches!(a.call(DIRECT,"register",json!({"projectId":"pj-xurl","name":"xurl","roots":[root]})).await, HandlerOutcome::Response(_)));
+        a.append_catalog_fixture("legacy-assignment", json!({"op":"project_pack.set","project_id":"pj-xurl","pack":pack,"set_at_ms":700,"set_by":"direct"})).await;
         world.peers.0.send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
         a.refresh_catalog_roster().await;
         b.publish_node().await;
         b.catch_up_catalog_log().await;
 
         let body = json!({"op":CUTOVER,"selection":InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into()},
-            "packs":{"xurl":pack},"statement":[1,{(DOMAIN):PACK}]});
+            "packs":{"pj-xurl":pack},"statement":[1,{(DOMAIN):PACK}]});
         let error = a.try_append_catalog_fixture("cutover-before-peer-upgrade", body.clone()).await.unwrap_err();
         assert_eq!(error.code,"peer_build_too_old");
         assert_eq!(error.detail.unwrap()["op"], CUTOVER);
         for machine in [&a,&b] {
             let store = machine.machine.store();
-            assert_eq!(store.project_pack("xurl").unwrap()["pack"], pack);
+            assert_eq!(store.project_pack("pj-xurl").unwrap()["pack"], pack);
             assert_eq!(store.catalog_legacy_pack_count().unwrap(),1);
         }
         let before = [&a,&b].map(|machine| machine.machine.store().verify().unwrap().replay);
@@ -271,10 +271,10 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
         for (machine, baseline) in [&a,&b].into_iter().zip(before) {
             let store = machine.machine.store();
             assert_eq!(store.catalog_legacy_pack_count().unwrap(),0);
-            assert_eq!(store.project_pack("xurl").unwrap()["pack"],pack);
+            assert_eq!(store.project_pack("pj-xurl").unwrap()["pack"],pack);
             assert_eq!(store.catalog_used_by(PACK, Membership::Local(None)).unwrap()["users"], json!([
                 {"user":{"kind":"kind","id":DOMAIN},"owner":"entorhinal","detach":"refuse"},
-                {"user":{"kind":"project","id":"xurl"},"owner":"entorhinal","detach":"auto"},
+                {"user":{"kind":"project","id":"pj-xurl"},"owner":"entorhinal","detach":"auto"},
             ]));
             assert_eq!(store.verify().unwrap().replay, baseline);
         }

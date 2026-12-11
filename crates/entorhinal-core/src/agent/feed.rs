@@ -167,8 +167,8 @@ mod tests {
         import_core(&f,"INSERT INTO agent(agent_id,name,tag,role,created_at_ms,updated_at_ms,terminal_reason,terminal_at_ms) VALUES('agent_16013c86','Deleted','old','assistant',1,2,'deleted',3);");
         let a = create(&f, "First", "assistant", None, None);
         let b = create(&f, "Second", "assistant", None, None);
-        placed(&f, "P", "W");
-        create(&f, "Hire", "hiree", Some("P"), None);
+        placed(&f, "pj-P", "W");
+        create(&f, "Hire", "hiree", Some("pj-P"), None);
         for (op, body) in [
             ("agent.rename", json!({"agent_id":a,"name":"Renamed"})),
             ("agent.update_tag", json!({"agent_id":a,"tag":"changed"})),
@@ -714,16 +714,16 @@ mod tests {
     #[test]
     fn set_namespace_entries_replay_rebuild_and_serve_on_the_changes_page() {
         let f = fixture(false);
-        placed(&f, "P", "W1");
-        placed(&f, "Q", "W2");
+        placed(&f, "pj-P", "W1");
+        placed(&f, "pj-Q", "W2");
         // The shape core's agent rows were imported in: Ada's name is claimed
         // under its own project id, and that id was also copied into its
         // stored workspace. Grace's claim already sits at its placement (W2),
         // but the row still stores the workspace.
         let ada = "agent_0000000000000011";
         let grace = "agent_0000000000000012";
-        import_core(&f, &format!("INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ada}','Ada','tag','head','P','P',1,2),('{grace}','Grace','tag','head','Q','W2',1,2);
-            INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ada}','workspace','P','ada','Ada',3),('{grace}','workspace','W2','grace','Grace',3);"));
+        import_core(&f, &format!("INSERT INTO agent(agent_id,name,tag,role,project_id,workspace_id,created_at_ms,updated_at_ms) VALUES('{ada}','Ada','tag','head','pj-P','pj-P',1,2),('{grace}','Grace','tag','head','pj-Q','W2',1,2);
+            INSERT INTO agent_name_claim(agent_id,namespace_kind,namespace_key,normalized_name,display_name,claimed_at_ms) VALUES('{ada}','workspace','pj-P','ada','Ada',3),('{grace}','workspace','W2','grace','Grace',3);"));
         // The op is a journal op only, never a request method.
         assert_eq!(
             f.store
@@ -754,7 +754,7 @@ mod tests {
         let claims = f.store.agent_claims(ada).unwrap();
         assert_eq!(claims, moved.claims);
         assert_eq!(claims[0].claim_id, original[0].claim_id);
-        assert_eq!(claims[0].namespace_key, "P");
+        assert_eq!(claims[0].namespace_key, "pj-P");
         assert_eq!(claims[0].released_at_ms, Some(200));
         assert_eq!(
             (
@@ -804,7 +804,7 @@ mod tests {
     fn identity_feed_queries_use_the_identity_journal_index() {
         let f = fixture(true);
         let a = create(&f, "A", "assistant", None, None);
-        for project in ["P1", "P2", "P3"] {
+        for project in ["pj-P1", "pj-P2", "pj-P3"] {
             placed(&f, project, "W");
         }
         let plan = |sql: String, params: &[i64]| {

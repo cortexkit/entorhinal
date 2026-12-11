@@ -4663,7 +4663,7 @@ mod tests {
         store.set_root_records(true);
         store
             .register(RegisterRequest {
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "P".into(),
                 roots: vec![root.clone()],
                 ..Default::default()
@@ -4680,8 +4680,8 @@ mod tests {
         let (dir, handler, root) = ownership_handler(label);
         handler.with_store(|s| s.apply_entry("identity_log.enable", "{}", "test", None, |tx| {
             tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
-            tx.execute("INSERT INTO project_root_key(project_id,kind,root_key,created_at) VALUES('p','remote','ualtinok/opencode',1),('p','label','local',1)", [])?;
-            tx.execute("UPDATE project_root SET root_key_kind='remote',root_key='ualtinok/opencode' WHERE project_id='p'", [])?;
+            tx.execute("INSERT INTO project_root_key(project_id,kind,root_key,created_at) VALUES('pj-p','remote','ualtinok/opencode',1),('pj-p','label','local',1)", [])?;
+            tx.execute("UPDATE project_root SET root_key_kind='remote',root_key='ualtinok/opencode' WHERE project_id='pj-p'", [])?;
             Ok(())
         })).unwrap();
         (dir, handler, root)
@@ -4719,7 +4719,7 @@ mod tests {
     #[test]
     fn the_handler_refuses_a_write_from_the_retired_prefrontal_name() {
         let (dir, handler, _) = log_surface_handler("retired-prefrontal-admission");
-        let params = json!({"projectId":"p","workspaceId":"team","workspaceName":"Team"});
+        let params = json!({"projectId":"pj-p","workspaceId":"team","workspaceName":"Team"});
         let request = || WireRequest {
             method: "assign_workspace".into(),
             params: params.clone(),
@@ -4772,7 +4772,7 @@ mod tests {
                 .await,
             )
             .unwrap();
-            assert_eq!(reply["result"]["projectId"], "p");
+            assert_eq!(reply["result"]["projectId"], "pj-p");
             assert_eq!(
                 reply["result"]["rootKey"],
                 json!({"kind":"remote","rootKey":"ualtinok/opencode"})
@@ -4887,13 +4887,13 @@ mod tests {
             for (method, params, expected) in [
                 (
                     "resolve_root_key",
-                    json!({"projectId":"p","kind":"remote","rootKey":"ualtinok/opencode"}),
+                    json!({"projectId":"pj-p","kind":"remote","rootKey":"ualtinok/opencode"}),
                     json!({"roots":[original]}),
                 ),
                 (
                     "preview_attach_root",
                     json!({"path":path}),
-                    json!({"projectId":"p","root":path,"rootKey":{"kind":"remote","rootKey":"ualtinok/opencode"}}),
+                    json!({"projectId":"pj-p","root":path,"rootKey":{"kind":"remote","rootKey":"ualtinok/opencode"}}),
                 ),
                 (
                     "identity_log.status",
@@ -5093,7 +5093,7 @@ mod tests {
             .unwrap();
             assert_eq!(
                 reply,
-                json!({"result":{"status":"found","projectId":"p","root":root,"generation":1,"incarnation":"ownership-incarnation"}})
+                json!({"result":{"status":"found","projectId":"pj-p","root":root,"generation":1,"incarnation":"ownership-incarnation"}})
             );
         }
         let manifest = serde_json::to_value(manifest()).unwrap();
@@ -5131,13 +5131,14 @@ mod tests {
             key,
             RouteAdmission::from_bind(Some(Principal::Direct), None),
         );
-        let first_params = json!({"projectId":"first", "name":"First", "requestKey":"first-key"});
+        let first_params =
+            json!({"projectId":"pj-first", "name":"First", "requestKey":"first-key"});
         let first = served_on(&handler, key, "register", first_params.clone()).await;
         let second = served_on(
             &handler,
             key,
             "register",
-            json!({"projectId":"second", "name":"Second", "requestKey":"second-key"}),
+            json!({"projectId":"pj-second", "name":"Second", "requestKey":"second-key"}),
         )
         .await;
         let generation = |bytes: &[u8]| {
@@ -5185,13 +5186,13 @@ mod tests {
                 &handler,
                 key,
                 "register",
-                json!({"projectId":"project", "name":"Project", "roots":[root,second], "actor":"request actor", "requestKey":"register-key"}),
+                json!({"projectId":"pj-project", "name":"Project", "roots":[root,second], "actor":"request actor", "requestKey":"register-key"}),
             ).await;
             served_on(
                 &handler,
                 key,
                 "add_root",
-                json!({"projectId":"project", "root":third, "actor":null}),
+                json!({"projectId":"pj-project", "root":third, "actor":null}),
             )
             .await;
             served_on(
@@ -5210,7 +5211,7 @@ mod tests {
                 &handler,
                 key,
                 "attach_derived_parent",
-                json!({"projectId":"project", "root":root, "incarnation":record.incarnation.unwrap().value, "registrationEpoch":record.registration_epoch.unwrap(), "container":container}),
+                json!({"projectId":"pj-project", "root":root, "incarnation":record.incarnation.unwrap().value, "registrationEpoch":record.registration_epoch.unwrap(), "container":container}),
             );
             execute_on(&handler, key, "unapprove_root", json!({"root":root}));
             served_on(&handler, key, "approve_root", json!({"root":root})).await;
@@ -5224,7 +5225,7 @@ mod tests {
                 &handler,
                 key,
                 "assign_workspace",
-                json!({"projectId":"project", "workspaceId":"team", "workspaceName":"Team"}),
+                json!({"projectId":"pj-project", "workspaceId":"team", "workspaceName":"Team"}),
             );
             served_on(
                 &handler,
@@ -5237,13 +5238,13 @@ mod tests {
                 &handler,
                 key,
                 "upgrade_implicit",
-                json!({"projectId":"project", "implicitId":entorhinal_core::implicit_project_id(&root), "name":"Renamed", "roots":[root]}),
+                json!({"projectId":"pj-project", "implicitId":entorhinal_core::implicit_project_id(&root), "name":"Renamed", "roots":[root]}),
             );
             execute_on(
                 &handler,
                 key,
                 "remove_root",
-                json!({"projectId":"project", "root":third}),
+                json!({"projectId":"pj-project", "root":third}),
             );
             let seed = journal_repo(&dir, "seed");
             execute_on(
@@ -5318,7 +5319,7 @@ mod tests {
 
             let before_removals = handler.with_store(|s| s.generation()).unwrap();
             execute_on(&handler, key, "remove", json!({"workspaceId":"team"}));
-            execute_on(&handler, key, "remove", json!({"projectId":"project"}));
+            execute_on(&handler, key, "remove", json!({"projectId":"pj-project"}));
             let removals = handler
                 .with_store(|s| s.journal_tail(before_removals, 100))
                 .unwrap()
@@ -5395,7 +5396,7 @@ mod tests {
                 .await
                 .unwrap();
             let reply: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(reply["result"]["projectId"], "p");
+            assert_eq!(reply["result"]["projectId"], "pj-p");
             assert_eq!(reply["result"]["canonicalRoot"], root);
             assert_eq!(reply["result"]["oldIdentity"], "replaced");
             assert_eq!(reply["result"]["identity"], "bound");
@@ -5513,7 +5514,7 @@ mod tests {
         store
             .with_principal("reserved:prefrontal-core")
             .register(RegisterRequest {
-                project_id: Some("project".into()),
+                project_id: Some("pj-project".into()),
                 name: "Project".into(),
                 roots: vec![root],
                 ..Default::default()
@@ -5536,7 +5537,7 @@ mod tests {
             &handler,
             key,
             "add_root",
-            json!({"projectId":"project", "root":added}),
+            json!({"projectId":"pj-project", "root":added}),
         )
         .await;
         let rows = handler

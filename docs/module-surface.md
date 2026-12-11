@@ -207,6 +207,12 @@ confirmation. Domain changes
 have the additional confirmation rule below. [projects-and-roots.md](projects-and-roots.md) covers the
 concepts.
 
+An explicit `projectId` supplied to `register` must start with `pj-`, for
+example `pj-my-app`. Other prefixes are reserved for consumers. A different
+prefix returns `reserved_project_id_namespace` before prompting. The
+`pj-implicit<digits>-` namespace remains reserved for path-derived IDs.
+Omitting `projectId` lets the registry choose the ID.
+
 `register`, `assign_workspace`, `upgrade_implicit`, `seed_import`, and the
 workspace-root writes trim supplied workspace IDs. An ID that is empty after
 trimming or longer than 512 UTF-8 bytes refuses with `invalid_workspace_id`

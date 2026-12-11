@@ -303,7 +303,7 @@ async fn catalog_poll_publisher_revocation_hourly_degrades_and_blocks_ready() {
     };
     store
         .register(entorhinal_core::RegisterRequest {
-            project_id: Some("poll-project".into()),
+            project_id: Some("pj-poll-project".into()),
             name: "Poll project".into(),
             ..Default::default()
         })
@@ -311,7 +311,7 @@ async fn catalog_poll_publisher_revocation_hourly_degrades_and_blocks_ready() {
     store
         .with_principal("test")
         .set_project_pack_for_test(json!({
-            "op":"project_pack.set", "project_id":"poll-project", "set_at_ms":1, "set_by":"test",
+            "op":"project_pack.set", "project_id":"pj-poll-project", "set_at_ms":1, "set_by":"test",
             "pack":entorhinal_core::project_pack::PackIdentity::from_pin(&legacy),
         }))
         .unwrap();
@@ -357,7 +357,7 @@ async fn catalog_poll_publisher_revocation_hourly_degrades_and_blocks_ready() {
     ));
     assert!(watches.catalog_generation() > marker);
     assert_eq!(
-        store.project_pack("poll-project").unwrap()["status"],
+        store.project_pack("pj-poll-project").unwrap()["status"],
         json!({"state":"revoked","blocked":true})
     );
     assert_eq!(

@@ -266,7 +266,7 @@ mod tests {
         let a_root = crate::RegistryStore::canonical_mutation_root(a.to_str().unwrap()).unwrap();
         f.store
             .register(RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Project".into(),
                 workspace_id: Some("W2".into()),
                 roots: vec![
@@ -276,8 +276,8 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        placed(&f, "Spare", "W1");
-        let head = create(&f, "Head", "head", Some("P"), None);
+        placed(&f, "pj-Spare", "W1");
+        let head = create(&f, "Head", "head", Some("pj-P"), None);
         let w = create(&f, "Workspace", "workspace_head", None, Some("W1"));
         let assistant = create(&f, "Assistant", "assistant", None, None);
         let retired = create(&f, "Retired", "assistant", None, None);
@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(
             fleet(&f, None),
             json!({"incarnation":INCARNATION,"generation":generation,"logPosition":0,"token":format!("{INCARNATION}:{generation}"),"unchanged":false,"agents":[
-            {"agentId":head,"displayName":"Head","tag":"tag","labels":[],"role":"head","project":{"id":"P","name":"Project","canonicalRoot":a_root},"workspace":{"id":"W2","name":"W2"},"avatar":{"fingerprint":"b4c04a5d931e65a48e022b8943678d55","type":"creature.classic","version":2}},
+            {"agentId":head,"displayName":"Head","tag":"tag","labels":[],"role":"head","project":{"id":"pj-P","name":"Project","canonicalRoot":a_root},"workspace":{"id":"W2","name":"W2"},"avatar":{"fingerprint":"b4c04a5d931e65a48e022b8943678d55","type":"creature.classic","version":2}},
             {"agentId":w,"displayName":"Workspace","tag":"tag","labels":[],"role":"workspace_head","workspace":{"id":"W1","name":"W1"}},
             {"agentId":assistant,"displayName":"Assistant","tag":"tag","labels":[],"role":"assistant"}]})
         );
@@ -376,7 +376,7 @@ mod tests {
     #[test]
     fn fleet_tokens_invalidate_on_every_identity_edit_project_append_and_restart() {
         let f = fixture(true);
-        placed(&f, "P", "W");
+        placed(&f, "pj-P", "W");
         let mut token = fleet(&f, None)["token"].as_str().unwrap().to_owned();
         assert_eq!(
             fleet(&f, Some(&token)),
@@ -390,7 +390,7 @@ mod tests {
         ] {
             assert_eq!(fleet(&f, Some(bad))["unchanged"], false);
         }
-        let a = create(&f, "Head", "head", Some("P"), None);
+        let a = create(&f, "Head", "head", Some("pj-P"), None);
         token = invalidated(&f, &token);
         let b = create(&f, "Assistant", "assistant", None, None);
         token = invalidated(&f, &token);
@@ -409,7 +409,7 @@ mod tests {
         }
         f.store
             .register(RegisterRequest {
-                project_id: Some("P".into()),
+                project_id: Some("pj-P".into()),
                 name: "Renamed Project".into(),
                 ..Default::default()
             })
@@ -417,7 +417,7 @@ mod tests {
         token = invalidated(&f, &token);
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "P".into(),
+                project_id: "pj-P".into(),
                 workspace_id: "Other".into(),
                 ..Default::default()
             })

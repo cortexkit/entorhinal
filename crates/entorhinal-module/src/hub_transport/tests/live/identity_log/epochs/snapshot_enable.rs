@@ -330,7 +330,7 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
     let root = root.canonicalize().unwrap();
     let req = body(
         "register",
-        json!({"projectId":"new-project","name":"New project","roots":[root],"requestKey":"hub-register"}),
+        json!({"projectId":"pj-new-project","name":"New project","roots":[root],"requestKey":"hub-register"}),
     );
     let rename = body(
         "agent.rename",
@@ -366,7 +366,7 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
     .await;
     result(a.handle_active_request(&placement, ROUTE).await);
     let reply = result(a.handle_active_request(&req, ROUTE).await);
-    assert_eq!(reply["projectId"], "new-project");
+    assert_eq!(reply["projectId"], "pj-new-project");
     within(async {
         while !follower
             .sql
@@ -375,15 +375,22 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
             .unwrap()
             .projects
             .iter()
-            .any(|project| project.project_id == "new-project")
+            .any(|project| project.project_id == "pj-new-project")
         {
             sleep(Duration::from_millis(10)).await;
         }
     })
     .await;
-    assert_eq!(log.sql.test_store().root_count("new-project").unwrap(), 1);
     assert_eq!(
-        follower.sql.test_store().root_count("new-project").unwrap(),
+        log.sql.test_store().root_count("pj-new-project").unwrap(),
+        1
+    );
+    assert_eq!(
+        follower
+            .sql
+            .test_store()
+            .root_count("pj-new-project")
+            .unwrap(),
         0
     );
     assert_eq!(result(a.handle_active_request(&req, ROUTE).await), reply);
@@ -444,7 +451,7 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
         .unwrap()
         .facts
         .iter()
-        .any(|fact| fact.project_id == "new-project"));
+        .any(|fact| fact.project_id == "pj-new-project"));
     assert!(log.sql.test_store().verify().unwrap().ok);
 }
 
@@ -646,9 +653,9 @@ async fn hub_snapshot_registration_binding_recovers_after_publish_and_reports_re
     let (checkouts, _) = crate::tests::scratch_descriptor("hub-checkouts");
     let checkouts = crate::tests::canonical_test_path(checkouts);
     for (project, replaced, conflict) in [
-        ("recover", false, false),
-        ("replaced", true, false),
-        ("conflict", false, true),
+        ("pj-recover", false, false),
+        ("pj-replaced", true, false),
+        ("pj-conflict", false, true),
     ] {
         within(async {
             while !handler.residence().unwrap().ready() {
@@ -684,7 +691,7 @@ async fn hub_snapshot_registration_binding_recovers_after_publish_and_reports_re
         }
         if conflict {
             let request = serde_json::from_value(
-                json!({"projectId":"recover","name":"recover","roots":[root]}),
+                json!({"projectId":"pj-recover","name":"pj-recover","roots":[root]}),
             )
             .unwrap();
             log.sql

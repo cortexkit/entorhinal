@@ -315,7 +315,7 @@ mod tests {
         f.store()
             .register(
                 serde_json::from_value(
-                    json!({"projectId":"P","name":"P","roots":[root],"workspaceId":"W"}),
+                    json!({"projectId":"pj-P","name":"pj-P","roots":[root],"workspaceId":"W"}),
                 )
                 .unwrap(),
             )
@@ -342,7 +342,7 @@ mod tests {
             serde_json::from_slice(&f.handler.resolve(json!({"canonicalRoot":root})).unwrap())
                 .unwrap();
         let record = &resolved["result"]["rootRecords"][0];
-        f.call("attach_derived_parent", json!({"projectId":"P","root":root,"incarnation":record["incarnation"]["value"],"registrationEpoch":record["registrationEpoch"],"container":container})).await.unwrap();
+        f.call("attach_derived_parent", json!({"projectId":"pj-P","root":root,"incarnation":record["incarnation"]["value"],"registrationEpoch":record["registrationEpoch"],"container":container})).await.unwrap();
         f.call_on(direct, "unapprove_root", json!({"root":root}))
             .await
             .unwrap();
@@ -370,7 +370,7 @@ mod tests {
         ))
         .unwrap();
         drop(lock);
-        f.call("remove_root", json!({"projectId":"P","root":root}))
+        f.call("remove_root", json!({"projectId":"pj-P","root":root}))
             .await
             .unwrap();
         assert_eq!(f.store().enumerate(None).unwrap().projects.len(), 1);
@@ -575,11 +575,11 @@ mod tests {
 
         async fn placed_head(f: &Fixture) -> String {
             f.handler.seed_project(
-                json!({"projectId":"P","name":"P","workspaceId":"W1","roots":[],"requestKey":"P"}),
+                json!({"projectId":"pj-P","name":"pj-P","workspaceId":"W1","roots":[],"requestKey":"pj-P"}),
                 "reserved:prefrontal",
             )
             .unwrap();
-            id(&f.call("agent.create", json!({"role":"head","name":"Head","tag":"ok","project_id":"P","request_key":"head"})).await.unwrap())
+            id(&f.call("agent.create", json!({"role":"head","name":"Head","tag":"ok","project_id":"pj-P","request_key":"head"})).await.unwrap())
         }
 
         #[tokio::test]
@@ -588,13 +588,16 @@ mod tests {
             let prompt = Prompt::new(Some(Ok(())));
             direct(&mut f, prompt.clone());
             f.handler
-                .seed_project(json!({"projectId":"P","name":"P"}), "reserved:prefrontal")
+                .seed_project(
+                    json!({"projectId":"pj-P","name":"pj-P"}),
+                    "reserved:prefrontal",
+                )
                 .unwrap();
             let before = image(&f);
             for (method, params) in [
                 (
                     "assign_workspace",
-                    json!({"projectId":"P","workspaceId":""}),
+                    json!({"projectId":"pj-P","workspaceId":""}),
                 ),
                 ("register", json!({"name":"New","workspaceId":"\u{2003}"})),
                 (
@@ -627,15 +630,15 @@ mod tests {
                 let mut f = Fixture::new("carry-confirmed");
                 let prompt = Prompt::new(Some(Ok(())));
                 direct(&mut f, prompt.clone());
-                write(&f, "register", json!({"projectId":"empty","name":"Empty","roots":[],"workspaceId":"W1","requestKey":"empty"})).await.unwrap();
+                write(&f, "register", json!({"projectId":"pj-empty","name":"Empty","roots":[],"workspaceId":"W1","requestKey":"pj-empty"})).await.unwrap();
                 assert_eq!(prompt.count(), 1);
                 prompt.calls.lock().unwrap().clear();
                 placed_head(&f).await;
-                let params = json!({"projectId":"P","workspaceId":"W2","requestKey":"carry"});
+                let params = json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"carry"});
                 let committed = write(&f, "assign_workspace", params.clone()).await.unwrap();
                 assert_eq!(
                     *prompt.calls.lock().unwrap(),
-                    vec![("move \"P\" to \"W2\": \"Head\"".into(), DIRECT)]
+                    vec![("move \"pj-P\" to \"W2\": \"Head\"".into(), DIRECT)]
                 );
                 assert!(
                     serde_json::from_slice::<Value>(&committed).unwrap()["result"]
@@ -669,16 +672,16 @@ mod tests {
             direct(&mut f, prompt.clone());
             let moving = placed_head(&f).await;
             f.handler.seed_project(
-                json!({"projectId":"Q","name":"Q","workspaceId":"W2","roots":[],"requestKey":"Q"}),
+                json!({"projectId":"pj-Q","name":"pj-Q","workspaceId":"W2","roots":[],"requestKey":"pj-Q"}),
                 "reserved:prefrontal",
             )
             .unwrap();
-            let holder = id(&f.call("agent.create", json!({"role":"head","name":"Head","tag":"ok","project_id":"Q","request_key":"holder"})).await.unwrap());
+            let holder = id(&f.call("agent.create", json!({"role":"head","name":"Head","tag":"ok","project_id":"pj-Q","request_key":"holder"})).await.unwrap());
             let before = image(&f);
             let error = write(
                 &f,
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2","requestKey":"taken"}),
+                json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"taken"}),
             )
             .await
             .unwrap_err();
@@ -700,7 +703,7 @@ mod tests {
                 .code,
                 "not_found"
             );
-            let params = json!({"projectId":"P","workspaceId":"W3","requestKey":"sync"});
+            let params = json!({"projectId":"pj-P","workspaceId":"W3","requestKey":"sync"});
             let body =
                 serde_json::to_vec(&json!({"method":"assign_workspace","params":params})).unwrap();
             assert!(
@@ -713,7 +716,7 @@ mod tests {
             ));
             f.call(
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W1","requestKey":"executive"}),
+                json!({"projectId":"pj-P","workspaceId":"W1","requestKey":"executive"}),
             )
             .await
             .unwrap();
@@ -728,7 +731,7 @@ mod tests {
             let prompt = Prompt::new(Some(Ok(())));
             direct(&mut f, prompt.clone());
             let head = placed_head(&f).await;
-            let params = json!({"projectId":"P","workspaceId":null,"requestKey":"unplace"});
+            let params = json!({"projectId":"pj-P","workspaceId":null,"requestKey":"unplace"});
             let before = image(&f);
             let err = write(&f, "assign_workspace", params.clone())
                 .await
@@ -736,12 +739,12 @@ mod tests {
             assert_eq!(err.code, "workspace_required");
             assert_eq!(
                 err.detail,
-                Some(json!({"project_id":"P","agent_ids":[head]}))
+                Some(json!({"project_id":"pj-P","agent_ids":[head]}))
             );
             assert_eq!(image(&f), before);
             assert_eq!(prompt.count(), 0);
             assert_eq!(
-                write(&f, "assign_workspace", json!({"projectId":"P"}))
+                write(&f, "assign_workspace", json!({"projectId":"pj-P"}))
                     .await
                     .unwrap_err()
                     .code,
@@ -762,10 +765,10 @@ mod tests {
             let committed = write(&f, "assign_workspace", params.clone()).await.unwrap();
             assert_eq!(
                 *prompt.calls.lock().unwrap(),
-                vec![("take \"P\" out of \"W1\"".into(), DIRECT)]
+                vec![("take \"pj-P\" out of \"W1\"".into(), DIRECT)]
             );
             let reply: Value = serde_json::from_slice(&committed).unwrap();
-            assert_eq!(reply["result"]["projectId"], "P");
+            assert_eq!(reply["result"]["projectId"], "pj-P");
             assert_eq!(reply["result"].get("workspaceId"), Some(&Value::Null));
             assert_eq!(reply["result"]["noop"], false);
             assert_eq!(f.store().agent_claims(&head).unwrap(), claims);
@@ -777,7 +780,7 @@ mod tests {
             let noop = write(
                 &f,
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":null}),
+                json!({"projectId":"pj-P","workspaceId":null}),
             )
             .await
             .unwrap();
@@ -808,20 +811,20 @@ mod tests {
             direct(&mut f, prompt.clone());
             f.handler
                 .seed_project(
-                    json!({"projectId":"P","name":"P","workspaceId":"W1"}),
+                    json!({"projectId":"pj-P","name":"P","workspaceId":"W1"}),
                     "reserved:prefrontal",
                 )
                 .unwrap();
             let mut waiting = Box::pin(write(
                 &f,
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":null,"requestKey":"stale"}),
+                json!({"projectId":"pj-P","workspaceId":null,"requestKey":"stale"}),
             ));
             pending(waiting.as_mut());
             assert_eq!(prompt.count(), 1);
             f.call(
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2"}),
+                json!({"projectId":"pj-P","workspaceId":"W2"}),
             )
             .await
             .unwrap();
@@ -840,7 +843,7 @@ mod tests {
             let mut waiting = Box::pin(write(
                 &f,
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2","requestKey":"stale"}),
+                json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"stale"}),
             ));
             pending(waiting.as_mut());
             assert_eq!(prompt.count(), 1);
@@ -865,13 +868,13 @@ mod tests {
             let mut waiting = Box::pin(write(
                 &f,
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W3","requestKey":"to-w3"}),
+                json!({"projectId":"pj-P","workspaceId":"W3","requestKey":"to-w3"}),
             ));
             pending(waiting.as_mut());
             assert_eq!(prompt.count(), 1);
             f.call(
                 "assign_workspace",
-                json!({"projectId":"P","workspaceId":"W2","requestKey":"to-w2"}),
+                json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"to-w2"}),
             )
             .await
             .unwrap();
@@ -889,7 +892,7 @@ mod tests {
             let mut waiting = Box::pin(write(
                 &f,
                 "register",
-                json!({"projectId":"P","name":"Project","roots":[]}),
+                json!({"projectId":"pj-P","name":"Project","roots":[]}),
             ));
             pending(waiting.as_mut());
             assert_eq!(prompt.count(), 1);
@@ -943,11 +946,14 @@ mod tests {
                     .await
                     .unwrap();
                 let target = id(&landed);
-                f.handler.seed_project(json!({"projectId":"P","name":"P","workspaceId":"W1","roots":[],"requestKey":"P"}), "reserved:prefrontal").unwrap();
+                f.handler.seed_project(json!({"projectId":"pj-P","name":"pj-P","workspaceId":"W1","roots":[],"requestKey":"pj-P"}), "reserved:prefrontal").unwrap();
                 f.handler
-                    .seed_project(register("unplaced", "unplaced"), "reserved:prefrontal")
+                    .seed_project(
+                        register("pj-unplaced", "pj-unplaced"),
+                        "reserved:prefrontal",
+                    )
                     .unwrap();
-                f.call("agent.create", json!({"role":"head","name":"Head","tag":"ok","project_id":"P","request_key":"head"})).await.unwrap();
+                f.call("agent.create", json!({"role":"head","name":"Head","tag":"ok","project_id":"pj-P","request_key":"head"})).await.unwrap();
                 let lock = f.handler.writer.lock().await;
                 let before = image(&f);
                 let body = ready(write(&f, "agent.create", json!({"role":"assistant","name":"different","tag":"changed","request_key":"landed"}))).unwrap();
@@ -971,12 +977,12 @@ mod tests {
                     ),
                     (
                         "agent.create",
-                        json!({"role":"head","name":"Another","tag":"ok","project_id":"P","request_key":"taken"}),
+                        json!({"role":"head","name":"Another","tag":"ok","project_id":"pj-P","request_key":"taken"}),
                         "agent_project_taken",
                     ),
                     (
                         "agent.create",
-                        json!({"role":"head","name":"Head","tag":"ok","project_id":"unplaced","request_key":"workspace"}),
+                        json!({"role":"head","name":"Head","tag":"ok","project_id":"pj-unplaced","request_key":"workspace"}),
                         "unresolved_workspace",
                     ),
                     (
@@ -991,7 +997,7 @@ mod tests {
                     ),
                     (
                         "agent.create",
-                        json!({"role":"hiree","name":"Hire","tag":"ok","project_id":"P","supervisor_agent_id":target,"request_key":"supervisor"}),
+                        json!({"role":"hiree","name":"Hire","tag":"ok","project_id":"pj-P","supervisor_agent_id":target,"request_key":"supervisor"}),
                         "invalid_supervisor",
                     ),
                     (
@@ -1083,10 +1089,10 @@ mod tests {
                 "operator_summary_too_long"
             );
             assert_eq!(prompt.count(), 1);
-            f.handler.seed_project(json!({"projectId":"P","name":"P","workspaceId":"W","roots":[],"requestKey":"project"}), "reserved:prefrontal").unwrap();
+            f.handler.seed_project(json!({"projectId":"pj-P","name":"pj-P","workspaceId":"W","roots":[],"requestKey":"project"}), "reserved:prefrontal").unwrap();
             f.call(
                 "agent.create",
-                json!({"role":"head","name":"H","tag":"ok","project_id":"P","request_key":"H"}),
+                json!({"role":"head","name":"H","tag":"ok","project_id":"pj-P","request_key":"H"}),
             )
             .await
             .unwrap();
@@ -1100,8 +1106,8 @@ mod tests {
                 .unwrap()
                 .agent_id
                 .clone();
-            write(&f, "agent.create", json!({"role":"hiree","name":"Hire","tag":"ok","project_id":"P","supervisor_agent_id":head,"request_key":"hire"})).await.unwrap();
-            assert_eq!(prompt.calls.lock().unwrap()[1].0, format!("create hiree agent \"Hire\" for project \"P\" in workspace \"W\" supervised by \"H\" ({head:?}) with tag \"ok\""));
+            write(&f, "agent.create", json!({"role":"hiree","name":"Hire","tag":"ok","project_id":"pj-P","supervisor_agent_id":head,"request_key":"hire"})).await.unwrap();
+            assert_eq!(prompt.calls.lock().unwrap()[1].0, format!("create hiree agent \"Hire\" for project \"pj-P\" in workspace \"W\" supervised by \"H\" ({head:?}) with tag \"ok\""));
             write(&f, "agent.create", json!({"role":"workspace_head","name":"WH","tag":"ok","workspace_id":"W","request_key":"WH"})).await.unwrap();
             assert_eq!(
                 prompt.calls.lock().unwrap()[2].0,
@@ -1236,8 +1242,8 @@ mod tests {
                 let prompt = Prompt::new(None);
                 direct(&mut f, prompt.clone());
                 let params = if change == "placement" {
-                    f.handler.seed_project(json!({"projectId":"P","name":"P","workspaceId":"W1","roots":[],"requestKey":"P"}), "reserved:prefrontal").unwrap();
-                    json!({"role":"head","name":"Ada","tag":"ok","project_id":"P","request_key":"direct"})
+                    f.handler.seed_project(json!({"projectId":"pj-P","name":"pj-P","workspaceId":"W1","roots":[],"requestKey":"pj-P"}), "reserved:prefrontal").unwrap();
+                    json!({"role":"head","name":"Ada","tag":"ok","project_id":"pj-P","request_key":"direct"})
                 } else {
                     new_request("direct")
                 };
@@ -1246,14 +1252,14 @@ mod tests {
                 assert_eq!(prompt.count(), 1);
                 // Assert completion order while the prompt is still unanswered.
                 f.handler
-                    .seed_project(register("other", "other"), "reserved:prefrontal")
+                    .seed_project(register("pj-other", "other"), "reserved:prefrontal")
                     .unwrap();
                 if change == "name" {
                     f.call("agent.create", new_request("core")).await.unwrap();
                 } else {
                     f.call(
                         "assign_workspace",
-                        json!({"projectId":"P","workspaceId":"W2","requestKey":"move"}),
+                        json!({"projectId":"pj-P","workspaceId":"W2","requestKey":"move"}),
                     )
                     .await
                     .unwrap();
@@ -1683,7 +1689,7 @@ mod tests {
                 for (method, params) in [
                     (
                         "register",
-                        json!({"projectId":"P","name":"Project","roots":[root],"workspaceId":"W"}),
+                        json!({"projectId":"pj-P","name":"Project","roots":[root],"workspaceId":"W"}),
                     ),
                     ("unapprove_root", json!({"root":root})),
                     ("approve_root", json!({"root":root})),
@@ -1692,9 +1698,9 @@ mod tests {
                     ("unapprove_project", json!({"canonicalRoot":root})),
                     (
                         "approve_projects",
-                        json!({"canonicalRoots":[root],"expected":[{"projectId":"P","root":root}]}),
+                        json!({"canonicalRoots":[root],"expected":[{"projectId":"pj-P","root":root}]}),
                     ),
-                    ("add_root", json!({"projectId":"P","root":added})),
+                    ("add_root", json!({"projectId":"pj-P","root":added})),
                     (
                         "set_workspace_root",
                         json!({"workspaceId":"W","root":workspace}),
@@ -1703,14 +1709,14 @@ mod tests {
                     ("approve_workspace_root", json!({"workspaceId":"W"})),
                     (
                         "attach_root",
-                        json!({"projectId":"P","path":attached,"label":"extra"}),
+                        json!({"projectId":"pj-P","path":attached,"label":"extra"}),
                     ),
                 ] {
                     if method == "attach_root" {
                         // Attach can only match a root key from a shared project.
                         state(&f, "enabled");
                         f.store().apply_entry("fixture.root_key", "{}", "test", None, |tx| {
-                            tx.execute("INSERT INTO project_root_key (project_id,kind,root_key,created_at) VALUES ('P','label','extra',1)", [])?;
+                            tx.execute("INSERT INTO project_root_key (project_id,kind,root_key,created_at) VALUES ('pj-P','label','extra',1)", [])?;
                             Ok(())
                         }).unwrap();
                     }

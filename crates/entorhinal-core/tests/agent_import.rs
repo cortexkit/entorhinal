@@ -326,7 +326,7 @@ fn invariant_merged_into_reports_smallest_source_and_missing_target() {
 #[test]
 fn invariant_binding_requires_destination_rows_not_aliases_or_stored_placement() {
     let f = Fixture::new();
-    f.register("actual", Some("W"), vec!["alias".into()]);
+    f.register("pj-actual", Some("W"), vec!["pj-alias".into()]);
     f.row(
         B,
         "Bob",
@@ -336,11 +336,13 @@ fn invariant_binding_requires_destination_rows_not_aliases_or_stored_placement()
         None,
         None,
     );
-    f.row(A, "Alice", "hiree", Some("alias"), Some("W"), None, None);
-    f.refusal(json!({"check":"binding", "agent_id":A, "project_id":"alias", "workspace_id":null}));
+    f.row(A, "Alice", "hiree", Some("pj-alias"), Some("W"), None, None);
+    f.refusal(
+        json!({"check":"binding", "agent_id":A, "project_id":"pj-alias", "workspace_id":null}),
+    );
     f.source
         .execute(
-            "UPDATE agent SET project_id='actual' WHERE agent_id=?1",
+            "UPDATE agent SET project_id='pj-actual' WHERE agent_id=?1",
             [A],
         )
         .unwrap();
@@ -362,8 +364,8 @@ fn invariant_check_order_and_same_key_repairs_are_pinned() {
     f.source
         .execute("DELETE FROM agent_name_claim WHERE agent_id=?1", [A])
         .unwrap();
-    f.row(B, "Bob", "head", Some("missing"), None, None, None);
-    f.row(C, "Carol", "head", Some("missing"), None, None, None);
+    f.row(B, "Bob", "head", Some("pj-missing"), None, None, None);
+    f.row(C, "Carol", "head", Some("pj-missing"), None, None, None);
     f.row(D, "Donna", "assistant", None, None, Some("merged"), Some(E));
     f.refusal(json!({"check":"agent_id", "agent_id":"bad"}));
     f.source
@@ -378,7 +380,7 @@ fn invariant_check_order_and_same_key_repairs_are_pinned() {
         .unwrap();
     f.refusal(json!({"check":"claim_mismatch", "agent_id":A}));
     f.claim(A, "Alice", None);
-    f.refusal(json!({"check":"live_head", "project_id":"missing", "agent_ids":[B,C]}));
+    f.refusal(json!({"check":"live_head", "project_id":"pj-missing", "agent_ids":[B,C]}));
     f.source
         .execute("UPDATE agent SET role='hiree' WHERE agent_id=?1", [C])
         .unwrap();
@@ -390,9 +392,9 @@ fn invariant_check_order_and_same_key_repairs_are_pinned() {
         )
         .unwrap();
     f.refusal(
-        json!({"check":"binding", "agent_id":B, "project_id":"missing", "workspace_id":null}),
+        json!({"check":"binding", "agent_id":B, "project_id":"pj-missing", "workspace_id":null}),
     );
-    f.register("missing", None, vec![]);
+    f.register("pj-missing", None, vec![]);
     let reply = f.import("retryable").unwrap();
     assert_eq!(reply["agents_imported"], 4);
     assert_eq!(reply["claims_imported"], 3);
@@ -468,12 +470,20 @@ fn project_state(conn: &Connection) -> Vec<(String, Vec<Vec<Value>>)> {
 #[test]
 fn carried_fields_and_allowed_legacy_shapes_survive_import_and_rebuild() {
     let f = Fixture::new();
-    f.register("unplaced", None, vec![]);
-    f.register("placed", Some("W2"), vec!["old-project".into()]);
+    f.register("pj-unplaced", None, vec![]);
+    f.register("pj-placed", Some("W2"), vec!["pj-old-project".into()]);
     let projects_before = project_state(&f.destination);
     f.assistant(A, "Alice");
-    f.row(B, "Bob", "hiree", Some("placed"), Some("W1"), None, None);
-    f.row(C, "Carol", "head", Some("placed"), Some("W1"), None, None);
+    f.row(B, "Bob", "hiree", Some("pj-placed"), Some("W1"), None, None);
+    f.row(
+        C,
+        "Carol",
+        "head",
+        Some("pj-placed"),
+        Some("W1"),
+        None,
+        None,
+    );
     f.row(D, "Donna", "workspace_head", None, Some("W2"), None, None);
     f.row(
         E,
@@ -493,7 +503,15 @@ fn carried_fields_and_allowed_legacy_shapes_survive_import_and_rebuild() {
         Some("deleted"),
         None,
     );
-    f.row(LEGACY, "Legacy", "head", Some("unplaced"), None, None, None);
+    f.row(
+        LEGACY,
+        "Legacy",
+        "head",
+        Some("pj-unplaced"),
+        None,
+        None,
+        None,
+    );
     f.claim(A, "Reusable", Some(505));
     f.claim(E, "Eve", Some(606));
     f.claim(F, "Fred", Some(707));
@@ -510,8 +528,24 @@ fn carried_fields_and_allowed_legacy_shapes_survive_import_and_rebuild() {
     f.source.execute("UPDATE agent SET avatar_genome=?1,avatar_type='creature.classic',avatar_version=NULL,github_identity_json=?2 WHERE agent_id=?3", params!["a".repeat(2048),github.to_string(),D]).unwrap();
     let mut expected = vec![
         expected_row(A, "Alice", "assistant", None, None, "live", None),
-        expected_row(B, "Bob", "hiree", Some("placed"), Some("W1"), "live", None),
-        expected_row(C, "Carol", "head", Some("placed"), Some("W1"), "live", None),
+        expected_row(
+            B,
+            "Bob",
+            "hiree",
+            Some("pj-placed"),
+            Some("W1"),
+            "live",
+            None,
+        ),
+        expected_row(
+            C,
+            "Carol",
+            "head",
+            Some("pj-placed"),
+            Some("W1"),
+            "live",
+            None,
+        ),
         expected_row(D, "Donna", "workspace_head", None, Some("W2"), "live", None),
         expected_row(
             E,
@@ -535,7 +569,7 @@ fn carried_fields_and_allowed_legacy_shapes_survive_import_and_rebuild() {
             LEGACY,
             "Legacy",
             "head",
-            Some("unplaced"),
+            Some("pj-unplaced"),
             None,
             "live",
             None,
@@ -815,14 +849,14 @@ fn decode_key_marker_and_restart_cache_checks_precede_source_access() {
     for body in [
         json!({"request_key":"k"}),
         json!({"snapshot_path":5,"request_key":"k"}),
-        json!({"snapshot_path":"missing","request_key":"k","persona_ref":"x"}),
+        json!({"snapshot_path":"pj-missing","request_key":"k","persona_ref":"x"}),
     ] {
         assert_eq!(f.call(body).unwrap_err().code, "invalid_request");
         f.empty(0);
     }
     for key in [Value::Null, json!("")] {
         assert_eq!(
-            f.call(json!({"snapshot_path":"missing","request_key":key}))
+            f.call(json!({"snapshot_path":"pj-missing","request_key":key}))
                 .unwrap_err()
                 .code,
             "request_key_required"
@@ -868,7 +902,7 @@ fn decode_key_marker_and_restart_cache_checks_precede_source_access() {
         .unwrap();
     assert_eq!(f.store().agent_row(A).unwrap().unwrap().name, "Other");
     assert_eq!(
-        f.call(json!({"snapshot_path":"missing","request_key":"rename"}))
+        f.call(json!({"snapshot_path":"pj-missing","request_key":"rename"}))
             .unwrap_err()
             .code,
         "request_key_reused_across_ops"

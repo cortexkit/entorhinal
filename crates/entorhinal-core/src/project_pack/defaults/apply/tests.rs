@@ -122,10 +122,10 @@ fn kind_defaults_high_water_survives_empty_snapshot_and_ignores_older_mapping() 
     statement(&writer.store, 1, request(3, None, &[]));
     let join = Fixture::new("kind-default-join");
     snapshot(&writer.store, &join.store);
-    project_with_domain(&join.store, "project-p", DOMAIN);
+    project_with_domain(&join.store, "pj-project-p", DOMAIN);
     let old = join
         .store
-        .project_defaults_inputs(&request(2, Some(Q), &["project-p"]), None)
+        .project_defaults_inputs(&request(2, Some(Q), &["pj-project-p"]), None)
         .unwrap();
     assert!(old.projects.is_empty());
     assert!(!old.changes_with(&old.selection));
@@ -142,32 +142,32 @@ fn kind_defaults_keep_kind_rows_without_projects_and_move_or_clear_with_statemen
     install_pack(&f.store, 2);
     assert_eq!(kind_rows(&f.store), [(DOMAIN.into(), P.into())]);
     statement(&f.store, 3, request(3, Some(P), &[]));
-    project_with_domain(&f.store, "project-p", DOMAIN);
+    project_with_domain(&f.store, "pj-project-p", DOMAIN);
     let old = f
         .store
-        .project_defaults_inputs(&request(2, Some(Q), &["project-p"]), None)
+        .project_defaults_inputs(&request(2, Some(Q), &["pj-project-p"]), None)
         .unwrap();
-    assert_eq!(old.projects["project-p"], P);
+    assert_eq!(old.projects["pj-project-p"], P);
     f.store
         .with_principal("entorhinal")
         .write_kind_defaults(&old, old.selection.clone(), None, None, 13)
         .unwrap();
     assert_eq!(
-        f.store.project_pack("project-p").unwrap()["pack"]["name"],
+        f.store.project_pack("pj-project-p").unwrap()["pack"]["name"],
         P
     );
     f.store
         .remove(crate::RemoveRequest {
-            project_id: Some("project-p".into()),
+            project_id: Some("pj-project-p".into()),
             ..Default::default()
         })
         .unwrap();
     assert_eq!(kind_rows(&f.store), [(DOMAIN.into(), P.into())]);
     statement(&f.store, 4, request(4, None, &[]));
-    project_with_domain(&f.store, "lagging", DOMAIN);
+    project_with_domain(&f.store, "pj-lagging", DOMAIN);
     assert!(f
         .store
-        .project_defaults_inputs(&request(3, Some(P), &["lagging"]), None)
+        .project_defaults_inputs(&request(3, Some(P), &["pj-lagging"]), None)
         .unwrap()
         .projects
         .is_empty());
@@ -178,7 +178,7 @@ fn kind_defaults_keep_kind_rows_without_projects_and_move_or_clear_with_statemen
 #[test]
 fn kind_defaults_delayed_follow_up_discards_explicit_changes_and_new_domain() {
     let f = Fixture::new("kind-default-replan");
-    let projects = ["changed", "cleared", "set", "unchanged"];
+    let projects = ["pj-changed", "pj-cleared", "pj-set", "pj-unchanged"];
     for id in projects {
         project_with_domain(&f.store, id, DOMAIN);
     }
@@ -195,25 +195,25 @@ fn kind_defaults_delayed_follow_up_discards_explicit_changes_and_new_domain() {
     );
     let writer = f.store.with_principal("direct");
     writer
-        .set_project_pack_for_test(json!(PackEntry::named("cleared", None, 13, "direct")))
+        .set_project_pack_for_test(json!(PackEntry::named("pj-cleared", None, 13, "direct")))
         .unwrap();
     writer
-        .set_project_pack_for_test(json!(PackEntry::named("set", Some(P), 13, "direct")))
+        .set_project_pack_for_test(json!(PackEntry::named("pj-set", Some(P), 13, "direct")))
         .unwrap();
-    set_domain(&f.store, "changed", "@cortexkit/other");
+    set_domain(&f.store, "pj-changed", "@cortexkit/other");
     let next = f.store.project_defaults_inputs(&delayed, None).unwrap();
     assert_eq!(
         next.projects,
-        BTreeMap::from([("unchanged".into(), P.into())])
+        BTreeMap::from([("pj-unchanged".into(), P.into())])
     );
     writer
         .write_kind_defaults(&next, next.selection.clone(), None, None, 14)
         .unwrap();
-    for id in ["changed", "cleared"] {
+    for id in ["pj-changed", "pj-cleared"] {
         assert_eq!(f.store.project_pack(id).unwrap()["state"], "unset");
     }
     let explicit = DefaultRequest {
-        project_id: "cleared".into(),
+        project_id: "pj-cleared".into(),
         request_key: "explicit".into(),
     };
     let inputs = f
@@ -223,7 +223,10 @@ fn kind_defaults_delayed_follow_up_discards_explicit_changes_and_new_domain() {
     writer
         .write_kind_defaults(&inputs, inputs.selection.clone(), Some(&explicit), None, 15)
         .unwrap();
-    assert_eq!(f.store.project_pack("cleared").unwrap()["pack"]["name"], P);
+    assert_eq!(
+        f.store.project_pack("pj-cleared").unwrap()["pack"]["name"],
+        P
+    );
     let error = writer
         .write_kind_defaults(
             &inputs,

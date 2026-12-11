@@ -17,7 +17,7 @@ fn populated() -> (TestStore, String, String) {
     f.store.set_root_records(true);
     f.store
         .register(RegisterRequest {
-            project_id: Some("P".into()),
+            project_id: Some("pj-P".into()),
             name: "Project".into(),
             workspace_id: Some("W".into()),
             roots: vec![root.clone()],
@@ -33,7 +33,7 @@ fn populated() -> (TestStore, String, String) {
         .store
         .agent_mutation(
             "agent.create",
-            json!({"role":"head","name":"Ada","tag":"head","project_id":"P","request_key":"head"}),
+            json!({"role":"head","name":"Ada","tag":"head","project_id":"pj-P","request_key":"head"}),
             1,
         )
         .unwrap();

@@ -601,7 +601,7 @@ mod tests {
         let root = f.dir("root");
         f.store
             .register(RegisterRequest {
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "P".into(),
                 workspace_id: Some("W".into()),
                 ..Default::default()
@@ -693,7 +693,7 @@ mod tests {
         assert!(cells(&f.store)["workspace_root"].is_empty());
         f.store
             .assign_workspace(AssignWorkspaceRequest {
-                project_id: "p".into(),
+                project_id: "pj-p".into(),
                 workspace_id: "W".into(),
                 ..Default::default()
             })
@@ -716,7 +716,7 @@ mod tests {
         let root = f.dir("workspace");
         f.store
             .register(RegisterRequest {
-                project_id: Some("p".into()),
+                project_id: Some("pj-p".into()),
                 name: "P".into(),
                 roots: vec![member.clone()],
                 workspace_id: Some("W".into()),
@@ -733,7 +733,7 @@ mod tests {
             .unwrap();
         let generation = f.store.generation().unwrap();
         let expected = format!(
-            r#"{{"projectId":"p","workspaceId":"W","workspaceRoot":{},"projectName":"P","via":"root","gone":false,"generation":{generation},"canonicalRoot":{}}}"#,
+            r#"{{"projectId":"pj-p","workspaceId":"W","workspaceRoot":{},"projectName":"P","via":"root","gone":false,"generation":{generation},"canonicalRoot":{}}}"#,
             serde_json::to_string(&root).unwrap(),
             serde_json::to_string(&member).unwrap(),
         ).into_bytes();

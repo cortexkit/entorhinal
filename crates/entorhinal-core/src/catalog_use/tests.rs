@@ -180,7 +180,7 @@ fn catalog_use_terminal_agents_and_removed_projects_are_pruned_on_replay() {
     let project = f
         .store
         .register(crate::RegisterRequest {
-            project_id: Some("fixture-project".into()),
+            project_id: Some("pj-fixture-project".into()),
             name: "Fixture project".into(),
             label: Some("Fixture project".into()),
             ..Default::default()

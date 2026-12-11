@@ -90,21 +90,21 @@ fn attach(
 }
 
 fn target() -> Value {
-    json!({"project_id":"served-project","name":PACK,"version":"1.0.0"})
+    json!({"project_id":"pj-vector-served-project","name":PACK,"version":"1.0.0"})
 }
 
 async fn set_domain(f: &Fixture, domain: &str) {
     f.success(
         CORE,
         "project.set_domain",
-        json!({"project_id":"served-project","domain":domain,"request_key":"preview-domain"}),
+        json!({"project_id":"pj-vector-served-project","domain":domain,"request_key":"preview-domain"}),
     )
     .await;
 }
 
 fn clear_call(domain: Option<&str>) -> Value {
     json!({"method":"memory.pack_change_preview","params":{
-        "schema":1,"project_id":"served-project","clear":{"domain":domain},
+        "schema":1,"project_id":"pj-vector-served-project","clear":{"domain":domain},
     }})
 }
 
@@ -164,7 +164,7 @@ async fn project_pack_preview_served_samples() {
     .await;
     assert_eq!(
         reply["result"],
-        json!({"project_id":"served-project","target_pack":target_pack,"current_pack":current["pack"],"affected":3})
+        json!({"project_id":"pj-vector-served-project","target_pack":target_pack,"current_pack":current["pack"],"affected":3})
     );
     {
         let calls = count.calls.lock().unwrap();
@@ -176,7 +176,7 @@ async fn project_pack_preview_served_samples() {
         assert_eq!(
             *calls,
             [json!({"method":"memory.pack_change_preview","params":{
-                "schema":1,"project_id":"served-project","manifests":[proposed,parent,base],
+                "schema":1,"project_id":"pj-vector-served-project","manifests":[proposed,parent,base],
             }})]
         );
     }
@@ -226,7 +226,7 @@ async fn project_pack_preview_served_samples() {
     assert_eq!(refused.calls.lock().unwrap().len(), 1);
 
     set_domain(&f, DOMAIN).await;
-    let clear = json!({"project_id":"served-project"});
+    let clear = json!({"project_id":"pj-vector-served-project"});
     let chosen = attach(&mut f, true, ReplyKind::Clear(DOMAIN_DEFAULT), None);
     let reply = record_on(
         &f,
@@ -239,7 +239,7 @@ async fn project_pack_preview_served_samples() {
     .await;
     assert_eq!(
         reply["result"],
-        json!({"project_id":"served-project","current_pack":current["pack"],"target_pack":null,
+        json!({"project_id":"pj-vector-served-project","current_pack":current["pack"],"target_pack":null,
             "affected":3,"default":{"state":"chosen","name":"@example/memory-clear",
             "version":"1.0.0","selected_by":"domain_default"}})
     );
@@ -257,7 +257,7 @@ async fn project_pack_preview_served_samples() {
     .await;
     assert_eq!(
         reply["result"],
-        json!({"project_id":"served-project","current_pack":current["pack"],"target_pack":null,
+        json!({"project_id":"pj-vector-served-project","current_pack":current["pack"],"target_pack":null,
         "count_unavailable":{"reason":"clear_not_counted"}})
     );
     assert_eq!(*old.calls.lock().unwrap(), [clear_call(Some(DOMAIN))]);
@@ -335,7 +335,7 @@ async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
             .with_store(|store| {
                 store.with_principal("test").set_project_pack_for_test(
                     json!({"op":"project_pack.set",
-                "project_id":"served-project","set_at_ms":699,"set_by":"test",
+                "project_id":"pj-vector-served-project","set_at_ms":699,"set_by":"test",
                 "pack":{"name":PACK,"version":"1.0.0","manifest_sha256":"1".repeat(64),
                     "archive_sha256":"2".repeat(64),"publisher_fingerprint":"3".repeat(64)}}),
                 )?;
@@ -487,8 +487,12 @@ async fn project_pack_preview_unreadable_manifest_refuses_before_prompt() {
     assert!(confirmer.summaries.lock().unwrap().is_empty());
     assert_eq!(mc.calls.lock().unwrap().len(), 2);
     assert_eq!(
-        f.success(DIRECT, GET, json!({"project_id":"served-project"}))
-            .await["state"],
+        f.success(
+            DIRECT,
+            GET,
+            json!({"project_id":"pj-vector-served-project"})
+        )
+        .await["state"],
         "unset"
     );
 }

@@ -4,7 +4,7 @@ use crate::{
     tests::{reserved, scratch_descriptor},
     unix_millis, MODULE_ID,
 };
-use entorhinal_core::{RegisterRequest, RegistryStore};
+use entorhinal_core::RegistryStore;
 use std::path::PathBuf;
 use std::sync::Arc;
 use subc_client_rs::{ModuleHandler, RouteBindRequest, RouteHandle};
@@ -52,14 +52,17 @@ impl Fixture {
         store
             .apply_entry("agent.cutover", "{}", "test", None, |_| Ok(()))
             .unwrap();
+        // The published catalog-hire samples refer to this historical ID.
         store
-            .register(RegisterRequest {
-                project_id: Some("P".into()),
-                name: "Project".into(),
-                workspace_id: Some("W".into()),
-                ..Default::default()
-            })
+            .apply_entry(
+                "register",
+                &json!({"projectId":"P","name":"Project","workspaceId":"W"}).to_string(),
+                "test",
+                None,
+                |_| Ok(()),
+            )
             .unwrap();
+        store.rebuild().unwrap();
         let agents = ["assistant", "workspace_head", "head", "hiree"]
             .into_iter()
             .map(|role| {

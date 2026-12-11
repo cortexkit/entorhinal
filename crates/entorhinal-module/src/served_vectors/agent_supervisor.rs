@@ -61,7 +61,7 @@ async fn agent_supervisor_served_vectors() {
     }
     store.with_principal("reserved:prefrontal").agent_mutation_with_id(
         "agent.create",
-        json!({"role":"head","name":"Engineering","tag":"Project lead","project_id":"served-project","request_key":"engineering","supervisor_agent_id":OWNER}),
+        json!({"role":"head","name":"Engineering","tag":"Project lead","project_id":"pj-vector-served-project","request_key":"engineering","supervisor_agent_id":OWNER}),
         700,
         Some(PROJECT_HEAD),
     ).unwrap();
