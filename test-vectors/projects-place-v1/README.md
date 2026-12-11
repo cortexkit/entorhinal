@@ -71,7 +71,7 @@ still require a presence prompt before it can commit. The list reads and
 | Change pack (clear) | `project.clear_pack` | Direct only; prompts before a change | Existing [confirmed clear reply](../memory-pack-v1/clear-pack-reply.json). An already-unset pack is a no-op. |
 | Rename an Alfonso | `agent.rename` | Direct with presence, or reserved executive without presence | Confirmed rename; unknown or retired agent, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
 | Retire an Alfonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired agent succeeds with the same `gone` value and a new generation. Unknown agent, stale approval, and unrelated reserved principal refused. |
-| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct with presence, or reserved executive without presence | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. |
+| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct with presence, or reserved executive without presence | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
 
 An explicit `projectId` must start with `pj-`. The
 [reserved prefix refusal](register-project-id-prefix.json) shows `register`

@@ -331,11 +331,56 @@ mod tests {
                 .as_deref(),
             Some("W1")
         );
-        call(
-            &f,
-            "agent.set_avatar",
-            json!({"agentId":head,"genome":"a".repeat(2048),"type":"creature.classic","version":null,"request_key":"avatar-no-version"}),
+        // A fresh write without a version is refused, so the fleet keeps the
+        // versioned avatar. A row recorded before versions existed still
+        // replays, and the fleet omits its version.
+        assert_eq!(
+            f.store
+                .agent_mutation(
+                    "agent.set_avatar",
+                    json!({"agentId":head,"genome":"a".repeat(2048),"type":"creature.classic","version":null,"request_key":"avatar-no-version"}),
+                    100,
+                )
+                .unwrap_err()
+                .code,
+            "invalid_request"
         );
+        assert_eq!(fleet(&f, None)["agents"][0]["avatar"]["version"], 2);
+        let mut recorded = f.store.agent_row(&head).unwrap().unwrap();
+        recorded.avatar = Some(crate::agent::StoredAgentAvatar {
+            genome: "a".repeat(2048),
+            avatar_type: "creature.classic".into(),
+            version: None,
+        });
+        recorded.agent_generation += 1;
+        recorded.updated_at_ms = 100;
+        f.store
+            .apply_entry(
+                "agent.set_avatar",
+                "{}",
+                "test",
+                Some("avatar-replay"),
+                |tx| {
+                    crate::agent::store::write_row(tx, &recorded)?;
+                    let mut entry = crate::agent::AgentChangeEntry::new(
+                        "agent.set_avatar",
+                        recorded.clone(),
+                        vec![],
+                    );
+                    entry.seq = tx.query_row("SELECT MAX(seq) FROM registry_journal", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?;
+                    tx.execute(
+                        "UPDATE registry_journal SET payload_json=?1 WHERE seq=?2",
+                        rusqlite::params![
+                            serde_json::json!({"entry": entry}).to_string(),
+                            entry.seq
+                        ],
+                    )?;
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert!(fleet(&f, None)["agents"][0]["avatar"]
             .get("version")
             .is_none());
@@ -398,8 +443,8 @@ mod tests {
             ("agent.rename",json!({"agent_id":a,"name":"New"})),
             ("agent.update_tag",json!({"agent_id":a,"tag":"new"})),
             ("agent.set_labels",json!({"agent_id":a,"labels":["new"]})),
-            ("agent.set_avatar",json!({"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic"})),
-            ("agent.set_avatar",json!({"agentId":a,"genome":"b".repeat(2048),"type":"creature.classic"})),
+            ("agent.set_avatar",json!({"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","version":2})),
+            ("agent.set_avatar",json!({"agentId":a,"genome":"b".repeat(2048),"type":"creature.classic","version":2})),
             ("agent.set_github_identity",json!({"agent_id":a,"github_identity":{"kind":"user_token","login":"login","credential_ref":"cred"}})),
             ("agent.merge",json!({"agent_id":b,"into_agent_id":a})),
             ("agent.dispose",json!({"agent_id":a})),

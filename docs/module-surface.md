@@ -587,11 +587,11 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.changes` | query | Identity changes after a cursor, optionally waiting up to 25 seconds for the next one. |
 | `agent.preview_repair_workspaces` | query | Preview what `agent.repair_workspaces` would change, including any refusal. |
 | `agent.preview_avatar_manifest` | query | Validate and preview an avatar manifest, whose genomes come from the avatar owner's export tool, listing each agent by name. Without `replace`, agents that already have an avatar are listed as skipped. |
-| `agent.create` | mutate | Create an agent. `reserved:prefrontal` can include `install: {review_id, review_digest, approval, selections?}` from `catalog.hire_prepare`. Use `approval: {ask_id}` for a hire ask or `approval: {app: true}` for desktop approval; legacy `install.ask_id` is accepted instead of `approval`. Desktop approval with picks requires computer confirmation. An explicit `agent_id` must match the review's `agent_id`. Success adds `install: {state: "installed", package, version, generation}`. An identical retry resumes a failed install or prefetch; see the [hire error table](catalog.md#create-with-install-errors). |
+| `agent.create` | mutate | Create an agent. `reserved:prefrontal` can include `install: {review_id, review_digest, approval, selections?}` from `catalog.hire_prepare`. Use `approval: {ask_id}` for a hire ask or `approval: {app: true}` for desktop approval; legacy `install.ask_id` is accepted instead of `approval`. Desktop approval with picks requires computer confirmation. An explicit `agent_id` must match the review's `agent_id`. Success adds `install: {state: "installed", package, version, generation}`. An identical retry resumes a failed install or prefetch; see the [hire error table](catalog.md#create-with-install-errors). An `avatar` object must include `type` and `version`; a missing or null `version` refuses `invalid_request`, naming the field. |
 | `agent.rename` | mutate | Rename an agent. |
 | `agent.update_tag` | mutate | Change an agent's tag. |
 | `agent.set_labels` | mutate | Replace an agent's labels. |
-| `agent.set_avatar` | mutate | Set an agent's avatar. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). |
+| `agent.set_avatar` | mutate | Set an agent's avatar. `version` is required: a missing or null `version` refuses `invalid_request`, naming the field. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). Avatars recorded before versions existed still replay and read back without a `version`. |
 | `agent.set_github_identity` | mutate | Bind or clear an agent's GitHub identity. |
 | `agent.set_supervisor {agent_id, supervisor_agent_id, request_key}` | mutate | Set or clear a head's supervisor; use explicit `null` to clear. The change feed records `agent.set_supervisor` with the full after-image. |
 | `agent.dispose` | mutate | Retire an agent; its id stays reserved. |
@@ -599,7 +599,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.merge` | mutate | Merge one agent into another and retire the source. |
 | `agent.import` | mutate | Import the executive's agent registry once. |
 | `agent.repair_workspaces` | mutate | Clear stored workspaces on heads and hirees and move their live name claims to their project's workspace. |
-| `agent.apply_avatar_manifest` | mutate | Seed or replace owner-minted avatars with one confirmation and resumable per-agent writes. |
+| `agent.apply_avatar_manifest` | mutate | Seed or replace owner-minted avatars with one confirmation and resumable per-agent writes. Each entry must include `avatar_version`; a missing or null version refuses `invalid_request`. |
 
 Tests: `agent_principal_matrix_precedes_decode_keys_and_cached_replies_before_and_after_cutover`,
 `every_agent_mutation_is_flow_refused_for_every_principal_before_and_after_cutover`,

@@ -178,7 +178,7 @@ mod tests {
             ),
             (
                 "agent.set_avatar",
-                json!({"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic"}),
+                json!({"agentId":a,"genome":"a".repeat(2048),"type":"creature.classic","version":2}),
             ),
             (
                 "agent.set_github_identity",
@@ -240,7 +240,7 @@ mod tests {
             if !row["avatar"].is_null() {
                 keys(&row["avatar"], &["genome", "type", "version"]);
                 assert!(row["avatar"]["type"].is_string());
-                assert!(row["avatar"]["version"].is_null());
+                assert!(row["avatar"]["version"].is_number());
             }
         }
         for claim in snapshot["claims"].as_array().unwrap().iter().chain(

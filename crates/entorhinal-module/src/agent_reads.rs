@@ -1050,7 +1050,7 @@ mod tests {
             ),
             (
                 "agent.set_avatar",
-                json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","seedOnly":false,"request_key":"avatar"}),
+                json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"seedOnly":false,"request_key":"avatar"}),
                 vec!["avatar", "applied"],
             ),
             (
@@ -1110,7 +1110,7 @@ mod tests {
             if method == "agent.avatar_read" {
                 keys(
                     &reply["avatars"][0],
-                    &["agentId", "fingerprint", "genome", "type"],
+                    &["agentId", "fingerprint", "genome", "type", "version"],
                 );
                 for field in [
                     "harness",
@@ -1126,7 +1126,7 @@ mod tests {
                 }
             }
             if method == "agent.set_avatar" {
-                keys(&reply["avatar"], &["genome", "type"]);
+                keys(&reply["avatar"], &["genome", "type", "version"]);
                 for field in ["agent_id", "avatar_type", "seed_only"] {
                     let mut bad = params.clone();
                     bad[field] = json!(null);
@@ -1743,7 +1743,7 @@ mod tests {
             ),
             (
                 "agent.set_avatar",
-                json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","seedOnly":false,"request_key":"avatar"}),
+                json!({"agentId":id,"genome":"a".repeat(2048),"type":"creature.classic","version":2,"seedOnly":false,"request_key":"avatar"}),
             ),
             (
                 "agent.set_github_identity",
