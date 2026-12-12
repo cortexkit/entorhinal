@@ -562,7 +562,7 @@ Cerebellum consumes abilities through `ck-catalog-consumer-ability/v1`. An
 installed ability is off for each Alfonso until enabled in Cerebellum.
 
 If the checks for newly added packages return card facts, picks, or connection needs, the
-first request returns the [app-install review shape](#installing-from-the-alfonso-app)
+first request returns the [computer install review shape](#installing-from-the-alfonso-app)
 without changing pins or prompting. The first requested addition is the review
 subject. Packages already in the locked closure do not supply review sections or
 picks, and remove-only edits use the ordinary summary prompt. To proceed, submit
@@ -686,29 +686,22 @@ feature on a shared fleet.
 
 ## Installing from the Alfonso app
 
-`catalog.app_install` installs a package for an Alfonso. Omit `version` to let
-the resolver select a version, or pass an exact version. Installs cannot replace
-or remove existing pins. Packages certified by the pinned CortexKit root need
-no publisher grant. Every other publisher in the resolved closure needs an
-install grant for that Alfonso that covers the package's capabilities.
+`catalog.app_install` and `catalog.trust_publisher` are retired. Both refuse
+with `operation_retired`: `catalog.app_install` names
+`catalog.install_target_set` as its replacement, and `catalog.trust_publisher`
+has no replacement. The current install flow does not use or create publisher
+grants.
 
-On `publisher_not_trusted`, show the returned publisher scope and fingerprint.
-If the person chooses to trust it, send `catalog.trust_publisher` with that
-fingerprint, the same `agent_id`, and the same `request_key` as the refused
-install. Trust always asks for the computer's confirmation, even in a trusted
-app, and is not admitted from the phone. The verified plan of the refused
-install must still be current and less than ten minutes old.
-Retry the install with its original arguments and key. If another publisher in
-the closure needs trust, repeat the trust step for that publisher. The grant is
-local to the computer and never authorizes an upgrade. Start with a new request
-key if the plan becomes stale; changing the arguments for a key is refused.
+The app installs with `catalog.install_target_set`. Send `request_key` and an
+`add` entry with `name` and an optional exact `version`. Omit `version` to let
+the resolver pick a version. Dependencies resolve automatically. The call is
+admitted from an operator-opened `Direct` route or from a paired phone. A
+paired phone confirms on the phone.
 
-Packages with no consumer facts, picks, or connection needs install in one call after operator
-confirmation. A trusted Alfonso Desktop press can satisfy ordinary confirmation
-without another prompt. A successful retry returns the original package, version,
-and generation without installing twice.
+Packages with no consumer facts, picks, or connection needs install in one call
+after the computer's confirmation.
 
-When a consumer supplies facts, picks, or connection needs, Install returns
+When a consumer supplies facts, picks, or connection needs, the call returns
 `{state: "review", review_id, review_digest, subject: {name, version, kind}, publisher,
 sections, picks?, needs?, presence}`. No pins change and no approval is recorded.
 `sections` is the same list of `{label, value}` rows as the install card, with
@@ -716,7 +709,7 @@ one row per consumer sorted by module ID. Each value is the consumer's exact
 `card_section` text. The app renders the rows and optional `picks` as supplied
 and adds no wording. Consumers' proof facts are not shown in the review. The
 SHA-256 `review_digest` binds the canonical review, including these rows, and the
-exact package closure. Retrying Install with the same key returns the saved review.
+exact package closure. Retrying the call with the same key returns the saved review.
 
 `needs` contains `{provider, consumer, connect_ref}` rows for the app's Connect
 buttons. There is one row per provider and consumer module ID, sorted by provider
@@ -725,29 +718,22 @@ lowercase hexadecimal `connect_ref` goes to each consumer and is reused for
 approval rechecks and replacement reviews under the same request key. Use a new
 request key to start with a new reference. Neither the rows nor the reference
 are part of `review_digest`: connecting is not approval, and approval does not
-require connecting first. Computer-wide install and hire reviews use the same
-shape and rules.
+require connecting first. Hire reviews use the same shape and rules.
 
-To approve, send the same install arguments and `request_key` with
+To approve, send the same edit and `request_key` with
 `approve: {review_digest, selections?}`. If there are picks, `selections` maps
 each section key to an array of distinct offered IDs under the same rules as
 install-card picks. Missing or invalid selections refuse with `pick_invalid`.
-Entorhinal resolves and checks the install again. If it changed, `review_changed`
+Entorhinal resolves and checks the edit again. If it changed, `review_changed`
 returns a new review in `detail`. Redraw it and ask the person to approve the new
 digest. A review expires ten minutes after the first offer, even if replaced;
 on `review_expired`, start again with a new key.
 
-`presence: true` means Approve requires a separate operator check even from
-trusted Alfonso Desktop. A review without picks uses normal install
-confirmation. `catalog.app_install` is admitted from Direct and from a
-production phone's route opened by Callosum. The daemon asks that phone for
-its own presence check (such as Face ID) instead of prompting on the computer.
-If the phone's check is unavailable, the request refuses with
-`operator_presence_unavailable` and does not install.
-Approval records the pins, generation and review approval together and returns
-`{state: "installed", package, version, generation}`. The generation reports
-`installed_by: "person"` and uses the `review-…` id as its `card_id`.
-Agent-requested installs still use their existing consent cards.
+A review with picks needs the computer's presence check, even from a trusted
+desktop. A review without picks uses the ordinary computer confirmation. After
+confirmation, the operation returns the ordinary `{generation, noop, pin_digest}`
+result. The generation reports `installed_by: "person"` and uses the `review-…`
+id as its `card_id`.
 
 ## Hiring with a catalog persona
 
@@ -756,16 +742,16 @@ request_key, agent_id?}` before showing the review in a hire ask or in the
 desktop app. A non-persona root refuses `kind_not_allowed` with
 `detail: {field: "spec.package", name, kind}`.
 Entorhinal resolves and fetches its closure, checks it with consumers using the
-new Alfonso's id, and returns the app-install review shape plus `agent_id`.
+new Alfonso's id, and returns the computer install review shape plus `agent_id`.
 It records the review without creating an agent or installing pins. If no id
 is supplied, Entorhinal draws a random one. An identical request replays the
 saved review while it is valid. For a fresh review, use a new key and pass the
 same `agent_id` so consumer facts refer to the same Alfonso. An id already
 used by any Alfonso, including a retired one, refuses `agent_id_taken`.
 
-A package from an outside publisher without covering trust refuses
-`publisher_not_trusted` before a review is issued. The hire ask cannot grant
-publisher trust. Root-certified CortexKit packages do not need a grant.
+The hire ask itself grants no publisher trust. A third-party package still needs
+the computer's approval, which is recorded when the person approves on that
+computer. Root-certified CortexKit packages need no approval.
 
 Only `reserved:prefrontal` can call `agent.create` with an install. Send the
 usual create fields for that project and
@@ -813,7 +799,7 @@ remains created without the persona's pins; Prefrontal can see that from
 |---|---|---|
 | Final: nothing created | `caller_forbidden`, `flow_scope_not_admitted` | The route cannot start this hire. |
 | Final: nothing created | `invalid_request`, `invalid_request_key`, `request_key_required`, `invalid_name`, `invalid_tag`, `invalid_role_shape`, `name_conflict`, `not_found`, `unresolved_workspace`, `invalid_supervisor`, `agent_project_taken`, `agent_id_taken` | The request, name, agent id, or placement failed validation. |
-| Final: nothing created | `review_changed`, `review_expired`, `pick_invalid`, `publisher_not_trusted`, `operator_declined` | The review, selections, publisher trust, or person's approval does not authorize creation. |
+| Final: nothing created | `review_changed`, `review_expired`, `pick_invalid`, `operator_declined` | The review, selections, or person's approval does not authorize creation. |
 | Final: nothing created | `consumer_refused`, `consumer_contract_violation`, `card_facts_too_large`, `card_picks_too_large` | A consumer refused the closure or could not supply a valid review. |
 | Final: nothing created | `resolution_failed`, `resolution_limit`, `package_not_found`, `no_matching_version`, `version_unknown`, `range_invalid`, `version_invalid`, `range_conflict`, `dependency_cycle`, `body_ref_missing`, `kind_mismatch`, `kind_not_allowed`, `delegate_missing`, `delegate_ambiguous`, `version_revoked`, `version_tombstoned` | The shared resolver or verifier refused the recomputed closure before creation. |
 | Final: nothing created | `name_invalid`, `name_not_canonical`, `name_kind_mismatch`, `signature_invalid`, `key_unknown`, `key_revoked`, `key_not_valid`, `record_mismatch`, `archive_invalid`, `archive_too_large`, `manifest_too_large`, `path_invalid`, `path_too_long`, `path_not_ustar`, `manifest_invalid`, `capability_name_mismatch`, `files_mismatch`, `flow_id_mismatch`, `digest_mismatch`, `json_too_large`, `status_invalid`, `status_terminal`, `feed_rollback`, `statement_invalid`, `key_conflict`, `key_reused` | The shared verifier refused registry content before creation. `record_invalid` is listed below because it also comes from the hub writer. |
@@ -828,24 +814,28 @@ request; do not assume nothing was created.
 
 ## Removing a package
 
-Run `ck packages remove <agent> <@scope/name>` on the computer holding the
-agent. The CLI lists the exact packages and versions to be dropped before
-the computer's own check (Touch ID, Windows Hello or the password). The write refuses `operator_approval_stale` if the
-preview changed; rerun the command to review the new list.
+`catalog.agent_remove_preview` and `catalog.agent_remove` are retired. Both
+refuse with `operation_retired`. Removal now goes through
+`catalog.remove_from_all_preview` and `catalog.remove_from_all`.
 
-A removal also drops dependencies that no remaining root needs (a root is a
-package installed in its own right, not only as another package's
-dependency). If a surviving
-pin directly requires the package, the preview refuses `package_required` and
-returns the sorted package names in `detail.required_by`. An unpinned package
-refuses `package_not_installed`. Every retained pin keeps its exact version and
-digests; the registry does not resolve or upgrade replacements.
+Send `catalog.remove_from_all_preview` with `package` from a `Direct` route
+(the preview also admits reserved routes). It returns a plan with `uses`,
+`project_resets`, `leaving`, and `plan_digest`. A name that is not an
+installed root refuses `not_a_root`. If a surviving root requires the
+package, the preview refuses `package_required` and returns the requiring
+package names in `detail.required_by`.
 
-Removal does not use or create a publisher grant. The remaining packages are
-prefetched for a replacement local generation, which Prefrontal activates as
-usual. Removing the last package produces an empty generation. The agent tools
-do not offer removal; the separate `ck packages remove --computer <name>` form
-still changes the computer-wide install target.
+To remove, send `catalog.remove_from_all` with the same `package`, the
+`plan_digest`, and a `request_key`. The computer asks for presence
+confirmation before committing. The write refuses `operator_approval_stale`
+if the plan changed; fetch a fresh preview and confirm again. A removal whose
+leaving packages are still in use refuses `package_in_use` with the users in
+`detail`. A removal is a replacement generation: consumers remove their old
+work and acknowledge even when the new closure is empty. See the [served
+samples](../test-vectors/catalog-remove-v1/).
+
+Removal does not use or create a publisher grant. A `catalog.install_target_set`
+edit with `remove` entries still changes the computer-wide install target.
 
 ## Agent tools and consumer protocol
 
@@ -1020,22 +1010,31 @@ are ignored and logged once per distinct name, never accepted as tokens. Missing
 capabilities still fail the resolver's normal eligibility path, naming the package
 and token. No new consumer operation or ad hoc spelling conversion is introduced.
 
-### Core activation operations
+### Computer install generations and acknowledgement
 
-`catalog.agent_generation {agent_id}` and
-`catalog.ack_activation {agent_id, generation_id}` accept calls only from the
-`reserved:prefrontal` route, never from Direct or a flow-scoped route. The read returns
-`{active, ready}` with closure digests and `pin_digest`; ready includes only newer
-generations. Acknowledgement is idempotent and refuses a generation that is not
-ready or whose held status blocks activation. Both operations use local state
-only: no registry, daemon discovery or consumer request runs on this path. Core
-retains its last active generation when Entorhinal is unavailable at session start.
+`catalog.agent_generation` and the agent-scoped form of
+`catalog.ack_activation` (`{agent_id, generation_id}`, or `"target": "agent"`)
+are retired. Both refuse with `operation_retired`. Generation reads use
+`catalog.install_generation {}`, and acknowledgement uses
+`catalog.ack_activation {target: "install", generation}`.
 
-Both generation surfaces (`catalog.agent_generation` and a successful
-`catalog.ack_activation`) use one generation serializer. An agent install
-authorized by a card sets `installed_by: "agent_request"` and the approved
-`card_id` on the generation. An install covered by a publisher grant sets
-`installed_by: "grant"` and omits `card_id`. Each
+`catalog.install_generation` is open to reserved catalog consumers. It returns
+`{active, ready}` filtered to the caller's declared consumer kinds. A generation
+is one installed set of the computer's pinned packages, where a pin fixes a
+package's exact version and digests. `ready` generations wait for every
+required consumer to acknowledge them; `active` is the set in use, and
+`degraded` is an active set that hit an error such as a revoked pin. Root
+entries carry `installed_by` and, when there is a card, `card_id`; dependency
+entries carry `dependency_of`. An approved computer review adds its `review_id`
+as the generation's `card_id`.
+
+Acknowledgement is idempotent and refuses a generation that is not ready or
+whose held status blocks activation. Both operations use local state only.
+
+Generations use one serializer. A root installed through the computer flow
+reports `installed_by: "person"`; an agent-proposed install reports
+`installed_by: "agent_request"`. An approved computer review adds its `review_id`
+as the generation's `card_id`. Each
 closure entry adds `publisher: {fingerprint, scope, first_party}` while retaining
 `publisher_fingerprint`. `scope` is the installed package scope (for example,
 `@cortexkit`); `first_party` is the root-certificate result recorded for that local
@@ -1047,18 +1046,17 @@ whose held status is not `available` or whose fast-lane confirmation is stale.
 Stale entries add `stale_since_ms` without changing the last verified `state`.
 The field is **absent**, not an empty list, when there is no status news. Pin identities and digests do not change.
 
-For a **withdrawn** pin, core sees the same `active` (or `ready`) generation, its
+For a **withdrawn** pin, the read shows the same `active` (or `ready`) generation, its
 nonblocking `pinned_status` notice, and no new error. Existing pins remain usable;
 withdrawal does not degrade a generation or block acknowledgement. For an applicable
-**revoked** pin, core sees its active generation become `degraded`, with
+**revoked** pin, the active generation becomes `degraded`, with
 `error: {code: "pinned_revoked", name, version, reason}` and the revoked pin in
 `pinned_status`. Tombstones have the same blocking effect with `pinned_tombstoned`.
-Core can show the blocking notice and omit the affected skill on its next render;
-Entorhinal does not rewrite a running session's rendered files. A ready generation
+A ready generation
 remains ready but cannot be activated: acknowledgement refuses `activation_blocked`
 with `detail: {name, version, reason}`. Even a retry of an old successful ack cannot
 replay past newly learned blocking status. Prepare fails with `version_revoked` or
-`version_tombstoned`, naming the blocked version, rather than silently reusing it.
+and consumer generation reads never need HTTP.
 
 The revocation test uses only registry-attested `published_at`: at or after
 `compromise_from` is blocked, strictly earlier remains usable, and an unknown
@@ -1068,8 +1066,10 @@ whether the status came from a background feed or version verification during
 prepare. Failed effects roll back status, feed cursor and ETag together. Health
 and core generation reads never need HTTP.
 
-The byte-exact reserved-core examples are in
-[`test-vectors/catalog-generation-v1`](../test-vectors/catalog-generation-v1/README.md).
+Byte-exact install examples are in
+[`test-vectors/catalog-install-target-v1`](../test-vectors/catalog-install-target-v1/README.md).
+Its `status.json` covers withdrawn and revoked pins, the degraded generation, and
+the blocked acknowledgement.
 
 ### Background status polling
 
