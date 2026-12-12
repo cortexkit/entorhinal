@@ -258,7 +258,9 @@ impl Leases {
             .unwrap();
         *client.view.lock().unwrap() = View {
             gen,
-            until_ms: Some(self.now() + 1000),
+            // A full lease, so a slow test machine can't let it lapse on the
+            // real clock between taking it and the read that checks it.
+            until_ms: Some(self.now() + LEASE_MS),
             handback: false,
         };
         registration.holding(true);
