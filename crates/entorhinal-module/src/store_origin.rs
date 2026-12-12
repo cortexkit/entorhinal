@@ -121,9 +121,7 @@ impl ProjectsHandler {
         received: tokio::time::Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let admission = self.admission_for(key);
-        if !matches!(admission.principal, Some(Principal::Direct))
-            || admission.flow_id.is_some()
-            || admission.claim_scope().is_some()
+        if !matches!(admission.principal, Some(Principal::Direct)) || !admission.is_unscoped_local()
         {
             return Err(HandlerError::new(
                 "caller_forbidden",

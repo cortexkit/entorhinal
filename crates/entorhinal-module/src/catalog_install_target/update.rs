@@ -43,13 +43,13 @@ pub(super) fn root<'a>(
 }
 
 pub(crate) fn admit(admission: &RouteAdmission) -> Result<(), HandlerError> {
-    let operator = matches!(admission.principal, Some(Principal::Direct))
-        || matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
-            && admission
-                .bind_harness
-                .as_deref()
-                .is_some_and(|harness| harness.starts_with("fed-phone:"));
-    if operator && admission.flow_id.is_none() {
+    let local_operator = matches!(admission.principal, Some(Principal::Direct))
+        && admission.federated_facts().is_none();
+    let phone = admission
+        .paired_peer()
+        .is_some_and(|peer| peer.peer_class == subc_protocol::scope::FederatedPeerClass::Phone)
+        && admission.claim_scope().is_none();
+    if (local_operator || phone) && admission.flow_id.is_none() {
         Ok(())
     } else {
         Err(HandlerError::new(

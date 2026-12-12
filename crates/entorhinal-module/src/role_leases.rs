@@ -1321,8 +1321,7 @@ impl ProjectsHandler {
             return Err(HandlerError::new("invalid_request", "invalid role name"));
         }
         let admission = self.admission_for(key);
-        if admission.claim_scope().is_none()
-            && admission.flow_id.is_none()
+        if admission.is_unscoped_local()
             && matches!(admission.principal, Some(Principal::Reserved { module_id }) if consumer(role) == Some(module_id.as_str()))
         {
             return Ok(());

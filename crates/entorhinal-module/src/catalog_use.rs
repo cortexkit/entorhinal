@@ -187,7 +187,7 @@ impl ProjectsHandler {
                 .await;
         }
 
-        if admission.flow_id.is_some() || admission.claim_scope().is_some() {
+        if !admission.is_unscoped_local() {
             return Err(forbidden());
         }
         let Some(Principal::Reserved { module_id }) = admission.principal else {

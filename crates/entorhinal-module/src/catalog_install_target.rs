@@ -38,26 +38,25 @@ mod update;
 pub(super) use replan::HubInstall;
 
 pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bool, HandlerError> {
-    let phone = matches!(admission.principal.as_ref(), Some(subc_protocol::Principal::Reserved { module_id }) if module_id == "callosum")
-        && admission
-            .bind_harness
-            .as_deref()
-            .is_some_and(|harness| harness.starts_with("fed-phone:"));
+    let phone = admission
+        .paired_peer()
+        .is_some_and(|peer| peer.peer_class == subc_protocol::scope::FederatedPeerClass::Phone);
     if admission.flow_id.is_some() {
         return Err(HandlerError::new(
             "flow_scope_not_admitted",
             "install target edits are not accepted on a flow-scoped route",
         ));
     }
-    if admission.claim_scope().is_some()
-        || (!phone && !matches!(admission.principal, Some(subc_protocol::Principal::Direct)))
-    {
-        return Err(HandlerError::new(
+    let local = matches!(admission.principal, Some(subc_protocol::Principal::Direct))
+        && admission.is_unscoped_local();
+    if local || phone && admission.claim_scope().is_none() {
+        Ok(phone)
+    } else {
+        Err(HandlerError::new(
             "caller_forbidden",
             "computer install target changes require the operator's computer or paired phone",
-        ));
+        ))
     }
-    Ok(phone)
 }
 pub(super) use update::{admit as admit_preview, PREVIEW as UPDATE_PREVIEW};
 

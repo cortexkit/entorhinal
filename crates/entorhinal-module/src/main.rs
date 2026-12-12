@@ -37,7 +37,10 @@ use subc_protocol::{
         ManagementOperationKind, ManifestProvenance, ModuleManifest, OperationDelivery,
         ProviderRole,
     },
-    scope::{ScopeStamp, BIND_NO_PROJECT_CAPABILITY},
+    scope::{
+        FederatedAttributes, FederatedPeerClass, ParentState, ScopeKind, ScopeStamp,
+        BIND_NO_PROJECT_CAPABILITY,
+    },
     ModuleHelloAckBody, Principal, PROTOCOL_VERSION,
 };
 
@@ -809,6 +812,7 @@ struct ProjectsHandler {
 #[derive(Clone, Debug, Default)]
 struct RouteAdmission {
     principal: Option<Principal>,
+    #[cfg(test)]
     bind_harness: Option<String>,
     providers: Arc<sessions::RouteProviders>,
     /// The daemon's authority stamp, never a caller-supplied tool argument.
@@ -824,6 +828,7 @@ impl RouteAdmission {
     fn from_bind(principal: Option<Principal>, scope: Option<&ScopeStamp>) -> Self {
         Self {
             principal,
+            #[cfg(test)]
             bind_harness: None,
             providers: Arc::default(),
             scope: scope.cloned(),
@@ -833,11 +838,30 @@ impl RouteAdmission {
         }
     }
 
+    fn federated_facts(&self) -> Option<&FederatedAttributes> {
+        self.scope.as_ref()?.attributes.federated.as_ref()
+    }
+
+    fn paired_peer(&self) -> Option<&FederatedAttributes> {
+        // The daemon attests the federated scope; the bind harness is not authority.
+        if matches!(&self.principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
+        {
+            self.federated_facts()
+        } else {
+            None
+        }
+    }
+
+    /// Local-only operations require no scope, not merely an absent claim.
+    fn is_unscoped_local(&self) -> bool {
+        self.scope.is_none() && self.flow_id.is_none()
+    }
+
     /// An ordinary scope remains scoped. A federated device stamp alone gives
     /// pairing facts, not an agent or flow claim.
     fn claim_scope(&self) -> Option<&ScopeStamp> {
         self.scope.as_ref().filter(|scope| {
-            scope.kind != subc_protocol::scope::ScopeKind::Federated
+            scope.kind != ScopeKind::Federated
                 || scope
                     .attributes
                     .federated
@@ -847,11 +871,9 @@ impl RouteAdmission {
     }
 
     fn admit_peer_hub_move(&self, method: Option<&str>) -> Result<(), HandlerError> {
-        if matches!(&self.principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
-            && self
-                .bind_harness
-                .as_deref()
-                .is_some_and(|harness| harness.starts_with("fed-computer:"))
+        if self
+            .paired_peer()
+            .is_some_and(|peer| peer.peer_class == FederatedPeerClass::Computer)
             && method != Some(hub_move::STATUS)
         {
             return Err(HandlerError::new(
@@ -1513,10 +1535,22 @@ impl ModuleHandler for ProjectsHandler {
     }
 
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
+        if request.scope.as_ref().is_some_and(|scope| {
+            (scope.kind == ScopeKind::Federated || scope.attributes.federated.is_some())
+                && scope
+                    .parent_state
+                    .is_some_and(|state| state != ParentState::Linked)
+        }) {
+            return BindDecision::reject(
+                "scope_parent_not_linked",
+                "the federated scope's parent link is not live",
+            );
+        }
         let previous = self.route_admissions().insert(
             route_key(&request.handle),
             RouteAdmission {
                 handle: Some(request.handle),
+                #[cfg(test)]
                 bind_harness: Some(request.identity.harness.clone()),
                 call_mode: Some(request.call_mode.clone()),
                 ..RouteAdmission::from_bind(request.principal.clone(), request.scope.as_ref())
@@ -1889,8 +1923,7 @@ impl ProjectsHandler {
         if cortexkit_role_agent_data::REQUIRED_OPS.contains(&request.method.as_str()) {
             let admission = self.admission_for(key);
             if !matches!(admission.principal, Some(Principal::Reserved { ref module_id }) if module_id == "entorhinal")
-                || admission.claim_scope().is_some()
-                || admission.flow_id.is_some()
+                || !admission.is_unscoped_local()
             {
                 return HandlerError::new(
                     "caller_forbidden",
@@ -4069,15 +4102,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn federated_bind_refuses_unlinked_parents() {
+        let handler = ProjectsHandler::new().unwrap();
+        for (index, (state, admitted)) in [
+            (Some(ParentState::Pending), false),
+            (Some(ParentState::Ended), false),
+            (Some(ParentState::Linked), true),
+            (None, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let handle = RouteHandle::detached(7 + index as u16, 3);
+            let request = RouteBindRequest::new(
+                handle,
+                subc_protocol::RouteTarget::ManagementSurface {
+                    module_id: MODULE_ID.into(),
+                },
+                subc_protocol::BindIdentity::new("phone", "peer"),
+            )
+            .with_principal(reserved("callosum"))
+            .with_scope(phone_stamp(None).with_parent_state(state));
+            let decision = handler.on_bind(&request).await;
+            assert_eq!(
+                handler.route_admissions().contains_key(&route_key(&handle)),
+                admitted,
+                "{state:?}: {decision:?}"
+            );
+            if !admitted {
+                assert!(
+                    format!("{decision:?}").contains("scope_parent_not_linked"),
+                    "{decision:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn hub_move_admission_table_limits_callosum_to_computer_status() {
         let handler = ProjectsHandler::new().unwrap();
-        for (harness, paired_computer) in [
-            ("fed-computer:012345", true),
-            ("fed-phone:012345", false),
-            ("local", false),
+        for (harness, scope, paired_computer) in [
+            (
+                "fed-phone:012345",
+                Some(device_stamp(FederatedPeerClass::Computer)),
+                true,
+            ),
+            ("fed-computer:012345", Some(phone_stamp(None)), false),
+            ("fed-computer:012345", None, false),
+            ("callosum-self", None, false),
         ] {
             let handle = RouteHandle::detached(7, 3);
-            let request = RouteBindRequest::new(
+            let mut request = RouteBindRequest::new(
                 handle,
                 subc_protocol::RouteTarget::ToolProvider {
                     module_id: MODULE_ID.into(),
@@ -4085,6 +4160,9 @@ mod tests {
                 subc_protocol::BindIdentity::new(harness, "peer"),
             )
             .with_principal(reserved("callosum"));
+            if let Some(scope) = scope {
+                request = request.with_scope(scope);
+            }
             handler.on_bind(&request).await;
             let key = route_key(&handle);
             assert!(handler.admit(hub_move::STATUS, key).is_ok(), "{harness}");
@@ -4111,43 +4189,62 @@ mod tests {
     #[tokio::test]
     async fn catalog_install_target_admission_table_limits_callosum_to_phones() {
         let handler = ProjectsHandler::new().unwrap();
-        for (principal, harness, flow, refusal) in [
-            (Principal::Direct, "local", false, None),
-            (reserved("callosum"), "fed-phone:012345", false, None),
+        for (principal, harness, scope, refusal) in [
+            (Principal::Direct, "local", None, None),
             (
                 reserved("callosum"),
-                "fed-computer:012345",
-                false,
-                Some("caller_forbidden"),
+                "arbitrary-harness",
+                Some(phone_stamp(None)),
+                None,
             ),
             (
                 reserved("callosum"),
-                "local",
-                false,
-                Some("caller_forbidden"),
-            ),
-            (
-                reserved("callosum"),
-                "fed-phone",
-                false,
+                "fed-phone:012345",
+                Some(device_stamp(FederatedPeerClass::Computer)),
                 Some("caller_forbidden"),
             ),
             (
                 reserved("callosum"),
                 "fed-phone:012345",
-                true,
+                Some(device_stamp(FederatedPeerClass::App)),
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "fed-phone:012345",
+                None,
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "callosum-self",
+                None,
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "fed-phone:012345",
+                Some(flow_stamp(Some("catalog-flow"))),
                 Some("flow_scope_not_admitted"),
             ),
             (
                 Principal::Direct,
                 "local",
-                true,
+                Some(flow_stamp(Some("catalog-flow"))),
                 Some("flow_scope_not_admitted"),
             ),
             (
                 reserved("prefrontal"),
                 "fed-phone:012345",
-                false,
+                Some(phone_stamp(None)),
+                Some("caller_forbidden"),
+            ),
+            (
+                reserved("callosum"),
+                "fed-phone:012345",
+                Some(phone_stamp(Some(subc_protocol::scope::RemoteClaim::agent(
+                    "agent_0000000000000042",
+                )))),
                 Some("caller_forbidden"),
             ),
         ] {
@@ -4160,8 +4257,8 @@ mod tests {
                 subc_protocol::BindIdentity::new(harness, "peer"),
             )
             .with_principal(principal.clone());
-            if flow {
-                request = request.with_scope(flow_stamp(Some("catalog-flow")));
+            if let Some(scope) = scope {
+                request = request.with_scope(scope);
             }
             handler.on_bind(&request).await;
             let key = route_key(&handle);
@@ -4169,7 +4266,14 @@ mod tests {
             assert_eq!(
                 result.as_ref().err().map(|error| error.code.as_str()),
                 refusal,
-                "{principal:?} {harness} flow={flow}"
+                "{principal:?} {harness} {refusal:?}"
+            );
+            assert_eq!(
+                handler
+                    .admit(catalog_install_target::UPDATE_PREVIEW, key)
+                    .is_ok(),
+                refusal.is_none(),
+                "preview: {principal:?} {harness} {refusal:?}"
             );
         }
     }
@@ -4185,11 +4289,55 @@ mod tests {
             },
             subc_protocol::BindIdentity::new("fed-computer:012345", "peer"),
         )
-        .with_principal(reserved("callosum"));
+        .with_principal(reserved("callosum"))
+        .with_scope(device_stamp(FederatedPeerClass::Computer));
         handler.on_bind(&request).await;
         let key = route_key(&handle);
         for method in [hub_join::STATUS, hub_join::HISTORY] {
             let body = serde_json::to_vec(&json!({"method":method,"params":{}})).unwrap();
+            let outcome = handler.handle_served_request(&body, key).await;
+            assert!(
+                matches!(&outcome, HandlerOutcome::Error { code, .. } if code == "caller_forbidden"),
+                "{method}: {outcome:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_only_operations_require_unscoped_routes_even_with_no_federated_claim() {
+        let handler = ProjectsHandler::new().unwrap();
+        let handle = RouteHandle::detached(7, 3);
+        let key = route_key(&handle);
+        // Even a principal that would be permitted on a local route cannot
+        // use one of these operations under a paired device's scope.
+        for (principal, method, params) in [
+            (Principal::Direct, store_origin::ADOPT, json!({})),
+            (reserved("entorhinal"), "agent_data.describe", json!({})),
+            (reserved("basal"), catalog_use::SET, json!({})),
+            (
+                reserved("plexus"),
+                role_leases::ACK,
+                json!({"role":"connector_home","seq":1}),
+            ),
+        ] {
+            let mut scope = device_stamp(FederatedPeerClass::Computer);
+            scope
+                .attributes
+                .federated
+                .as_mut()
+                .unwrap()
+                .origin_principal = Some(principal.clone());
+            let request = RouteBindRequest::new(
+                handle,
+                subc_protocol::RouteTarget::ManagementSurface {
+                    module_id: MODULE_ID.into(),
+                },
+                subc_protocol::BindIdentity::new("peer", "test"),
+            )
+            .with_principal(principal)
+            .with_scope(scope);
+            handler.on_bind(&request).await;
+            let body = serde_json::to_vec(&json!({"method":method,"params":params})).unwrap();
             let outcome = handler.handle_served_request(&body, key).await;
             assert!(
                 matches!(&outcome, HandlerOutcome::Error { code, .. } if code == "caller_forbidden"),
@@ -4425,20 +4573,22 @@ mod tests {
         .expect("a stamp the daemon could send")
     }
 
-    pub(super) fn phone_stamp(claim: Option<subc_protocol::scope::RemoteClaim>) -> ScopeStamp {
-        use subc_protocol::scope::{
-            FederatedAttributes, FederatedPeerClass, ScopeAttributes, ScopeKind,
-        };
-
+    fn device_stamp(class: FederatedPeerClass) -> ScopeStamp {
         let facts = FederatedAttributes::new(
-            FederatedPeerClass::Phone,
+            class,
             "012345".into(),
             "fixture-pairing".into(),
-            "Paired phone".into(),
+            "Paired device".into(),
+        );
+        ScopeStamp::new(reserved("callosum"), "device", 1, ScopeKind::Federated).with_attributes(
+            subc_protocol::scope::ScopeAttributes::default().with_federated(Some(facts)),
         )
-        .with_remote_claim(claim);
-        ScopeStamp::new(reserved("callosum"), "phone", 1, ScopeKind::Federated)
-            .with_attributes(ScopeAttributes::default().with_federated(Some(facts)))
+    }
+
+    pub(super) fn phone_stamp(claim: Option<subc_protocol::scope::RemoteClaim>) -> ScopeStamp {
+        let mut stamp = device_stamp(FederatedPeerClass::Phone);
+        stamp.attributes.federated.as_mut().unwrap().remote_claim = claim;
+        stamp
     }
 
     #[test]

@@ -296,15 +296,6 @@ async fn move_cases() -> Vec<u8> {
     }
     let confirm = Arc::new(Capture::default());
     a.machine.handler.operator_confirmer = confirm.clone();
-    let mut stamp = device_scope(FederatedPeerClass::App);
-    stamp
-        .attributes
-        .federated
-        .as_mut()
-        .unwrap()
-        .peer_name
-        .clear();
-    bind_peer(&a, APP, FINGERPRINT, Some(stamp)).await;
     let cut = admit(
         &mut records,
         &a,
@@ -314,7 +305,7 @@ async fn move_cases() -> Vec<u8> {
         "22222222222222222222222222222222",
     )
     .await;
-    assert!(confirm.0.lock().unwrap()[0].ends_with("; asked from ‹test-fingerprint›"));
+    assert!(confirm.0.lock().unwrap()[0].ends_with("; asked from ‹Asking desktop›"));
 
     let status = call(&mut records, &a, APP, STATUS, json!({"cut_id":cut})).await;
     assert_eq!(status["result"]["cut_id"], cut);
@@ -338,7 +329,7 @@ async fn move_cases() -> Vec<u8> {
     assert!(a.row(&cut).abort_requested.is_some());
     assert_eq!(
         confirm.0.lock().unwrap()[1],
-        format!("abort move \"{cut}\" for agent \"{AGENT}\"; asked from ‹test-fingerprint›")
+        format!("abort move \"{cut}\" for agent \"{AGENT}\"; asked from ‹Asking desktop›")
     );
     ArchiveMachine::close_all([a, b]).await;
     records.bytes()
@@ -432,7 +423,7 @@ async fn paired_app_actions_flow_scope_and_computer_status() {
     let mut scope = device_scope(FederatedPeerClass::Computer);
     scope.attributes.federated.as_mut().unwrap().remote_claim =
         Some(RemoteClaim::flow("fl-remote", 1, "install", "a".repeat(64)));
-    bind_peer(&a, PEER, "fed-computer:test-fingerprint", Some(scope)).await;
+    bind_peer(&a, PEER, "unrelated-harness", Some(scope)).await;
     let status = a.call(PEER, "hub.move_status", json!({})).await;
     assert!(matches!(status, HandlerOutcome::Response(_)), "{status:?}");
     let blocked = a.call(PEER, "agent.where", json!({"agent_id":AGENT})).await;

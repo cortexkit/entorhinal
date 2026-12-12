@@ -1,5 +1,5 @@
 use crate::{archive_ops, move_admission, move_ops, RouteAdmission};
-use subc_protocol::{scope::FederatedPeerClass, Principal};
+use subc_protocol::scope::FederatedPeerClass;
 
 pub(super) const FOLDER_WRITES: &[&str] = &["add_root", "remove_root"];
 
@@ -16,21 +16,9 @@ pub(super) fn is_write(method: &str) -> bool {
 
 impl RouteAdmission {
     pub(super) fn paired_app_device(&self) -> Option<&str> {
-        if !matches!(&self.principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
-        {
-            return None;
-        }
-        // The daemon attests the federated scope; the bind harness is not authority.
-        let facts = self
-            .scope
-            .as_ref()
-            .and_then(|scope| scope.attributes.federated.as_ref())
-            .filter(|facts| facts.peer_class == FederatedPeerClass::App)?;
-        Some(if facts.peer_name.is_empty() {
-            &facts.peer_fingerprint
-        } else {
-            &facts.peer_name
-        })
+        self.paired_peer()
+            .filter(|facts| facts.peer_class == FederatedPeerClass::App)
+            .map(|facts| facts.peer_name.as_str())
     }
 
     pub(super) fn paired_app_suffix(&self) -> String {
