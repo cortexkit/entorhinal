@@ -232,25 +232,17 @@ fn avatar_layout_hex_chars(avatar_type: &str) -> Result<usize, AgentRegistryErro
     }
 }
 
-/// Require an explicit supported avatar type, a rendering version and a genome
-/// of its fixed byte length, reporting missing types, missing versions,
-/// unknown types and length mismatches as `invalid_request` rather than
-/// accepting an ambiguous or incomplete avatar. Guessing a version would draw
-/// a different creature, so a missing or null version is refused like a
-/// missing type. Replay and import restore recorded rows without calling
-/// this, so rows written before versions existed still apply.
+/// Require an explicit supported avatar type and a genome of its fixed byte
+/// length, reporting missing types, unknown types and length mismatches as
+/// `invalid_request` rather than accepting an ambiguous or incomplete avatar.
 /// Source: prefrontal 873870be8,
 /// crates/prefrontal-core-module/src/agent_registry_ops.rs:3276-3285.
 pub fn validate_agent_avatar(
     genome: &str,
     avatar_type: Option<&str>,
-    version: Option<i64>,
 ) -> Result<(), AgentRegistryError> {
     let avatar_type = avatar_type.ok_or_else(|| {
         AgentRegistryError::invalid_request("agent.set_avatar requires type with genome")
-    })?;
-    version.ok_or_else(|| {
-        AgentRegistryError::invalid_request("agent.set_avatar requires version with genome")
     })?;
     let expected_hex_chars = avatar_layout_hex_chars(avatar_type)?;
     // Check only length, not hex characters: core accepts 2048-character genomes
@@ -418,7 +410,7 @@ mod tests {
     #[test]
     fn avatar_2048_hex_bytes_pass() {
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(2048), Some("creature.classic"), Some(2)),
+            validate_agent_avatar(&"a".repeat(2048), Some("creature.classic")),
             Ok(())
         );
     }
@@ -430,11 +422,11 @@ mod tests {
     #[test]
     fn avatar_2048_non_hex_bytes_pass() {
         assert_eq!(
-            validate_agent_avatar(&"z".repeat(2048), Some("creature.classic"), Some(2)),
+            validate_agent_avatar(&"z".repeat(2048), Some("creature.classic")),
             Ok(())
         );
         assert_eq!(
-            validate_agent_avatar(&"é".repeat(1024), Some("creature.classic"), Some(2)),
+            validate_agent_avatar(&"é".repeat(1024), Some("creature.classic")),
             Ok(())
         );
     }
@@ -446,7 +438,7 @@ mod tests {
     #[test]
     fn avatar_2047_bytes_refuses_invalid_request() {
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(2047), Some("creature.classic"), Some(2))
+            validate_agent_avatar(&"a".repeat(2047), Some("creature.classic"))
                 .unwrap_err()
                 .code(),
             "invalid_request"
@@ -460,7 +452,7 @@ mod tests {
     #[test]
     fn avatar_2049_bytes_refuses_invalid_request() {
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(2049), Some("creature.classic"), Some(2))
+            validate_agent_avatar(&"a".repeat(2049), Some("creature.classic"))
                 .unwrap_err()
                 .code(),
             "invalid_request"
@@ -473,7 +465,7 @@ mod tests {
     #[test]
     fn avatar_lengths_are_per_type() {
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(32_768), Some("creature.wild"), Some(1)),
+            validate_agent_avatar(&"a".repeat(32_768), Some("creature.wild")),
             Ok(())
         );
         for (genome, avatar_type) in [
@@ -482,7 +474,7 @@ mod tests {
             ("a".repeat(32_769), "creature.wild"),
             ("a".repeat(32_768), "creature.classic"),
         ] {
-            let error = validate_agent_avatar(&genome, Some(avatar_type), Some(1)).unwrap_err();
+            let error = validate_agent_avatar(&genome, Some(avatar_type)).unwrap_err();
             assert_eq!(
                 error.code(),
                 "invalid_request",
@@ -490,7 +482,7 @@ mod tests {
                 genome.len()
             );
         }
-        let message = validate_agent_avatar(&"a".repeat(2048), Some("creature.wild"), Some(1))
+        let message = validate_agent_avatar(&"a".repeat(2048), Some("creature.wild"))
             .unwrap_err()
             .to_string();
         assert!(
@@ -513,12 +505,11 @@ mod tests {
             "creature.drawn-heads",
         ] {
             assert_eq!(
-                validate_agent_avatar(&"a".repeat(32_768), Some(avatar_type), Some(1)),
+                validate_agent_avatar(&"a".repeat(32_768), Some(avatar_type)),
                 Ok(()),
                 "{avatar_type}"
             );
-            let error =
-                validate_agent_avatar(&"a".repeat(2048), Some(avatar_type), Some(1)).unwrap_err();
+            let error = validate_agent_avatar(&"a".repeat(2048), Some(avatar_type)).unwrap_err();
             assert_eq!(error.code(), "invalid_request", "{avatar_type}");
         }
     }
@@ -530,29 +521,11 @@ mod tests {
     #[test]
     fn avatar_missing_type_refuses_invalid_request() {
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(2048), None, Some(2))
+            validate_agent_avatar(&"a".repeat(2048), None)
                 .unwrap_err()
                 .code(),
             "invalid_request"
         );
-    }
-
-    // Even a correctly typed and sized genome requires an explicit rendering
-    // version: guessing one would draw a different creature. A missing version
-    // refuses invalid_request and names the version field.
-    #[test]
-    fn avatar_missing_version_refuses_invalid_request() {
-        for (genome, avatar_type) in [
-            ("a".repeat(2048), "creature.classic"),
-            ("a".repeat(32_768), "creature.wild"),
-        ] {
-            let error = validate_agent_avatar(&genome, Some(avatar_type), None).unwrap_err();
-            assert_eq!(error.code(), "invalid_request");
-            assert!(
-                error.to_string().contains("version"),
-                "refusal must name the version field: {error}"
-            );
-        }
     }
 
     // An unknown type refuses invalid_request despite a correctly sized genome,
@@ -562,13 +535,13 @@ mod tests {
     #[test]
     fn avatar_unknown_type_refuses_invalid_request() {
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(2048), Some("unknown"), Some(2))
+            validate_agent_avatar(&"a".repeat(2048), Some("unknown"))
                 .unwrap_err()
                 .code(),
             "invalid_request"
         );
         assert_eq!(
-            validate_agent_avatar(&"a".repeat(32_768), Some("unknown"), Some(2))
+            validate_agent_avatar(&"a".repeat(32_768), Some("unknown"))
                 .unwrap_err()
                 .code(),
             "invalid_request"
