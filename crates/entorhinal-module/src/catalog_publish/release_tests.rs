@@ -256,6 +256,40 @@ async fn publish_release_partial_upload_resumes_and_records_served_vectors() {
 }
 
 #[tokio::test]
+async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
+    // Same recorded 422 body as the single-publish test: the registry owns
+    // the retired-kind switch, so the release reports the code with its full
+    // detail and writes no completion for the refused package.
+    let body = r#"{"error":{"code":"kind_retired","message":"The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.","detail":{"field":"kind","kind":"skill"}}}"#;
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f
+        .registry(vec![Response::Refused(body.to_string()), Response::Success])
+        .await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-hello");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let params = publish_params(&path, &preview);
+    let first = served(&f, PUBLISH_RELEASE, params.clone()).await.unwrap();
+    assert_eq!(statuses(&first), ["refused"]);
+    assert_eq!(
+        first["result"]["packages"][0],
+        json!({
+            "name": "@example/skill-hello", "version": "1.0.0", "status": "refused",
+            "code": "kind_retired", "field": "kind",
+            "detail": {"field": "kind", "kind": "skill"},
+            "message": "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.; repeat the identical publish to retry",
+        })
+    );
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+    // Nothing was recorded as completed, so the identical retry re-uploads.
+    let second = served(&f, PUBLISH_RELEASE, params).await.unwrap();
+    assert_eq!(statuses(&second), ["published"]);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn publish_release_truncates_prompt_between_whole_packages() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Success; 5]).await;

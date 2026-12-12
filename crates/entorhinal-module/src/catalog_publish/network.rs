@@ -149,11 +149,34 @@ impl RegistryClient {
                     Some("id_bound") => "id_bound",
                     Some("storage_limit") => "storage_limit",
                     Some("rate_limited") => "rate_limited",
-                    _ => "registry_http_error",
+                    Some(other) => {
+                        // The registry owns its refusal codes and they grow with
+                        // new amendments (for example Amendment 7 `kind_retired`).
+                        // Pass an unknown code through when it is a bounded
+                        // snake_case token with a plain message and a small
+                        // plain-text object detail; otherwise the reply is not
+                        // a refusal the operator can act on. The error type
+                        // holds a static code, so a vetted dynamic code is
+                        // copied to a static string once per refusal.
+                        if is_passthrough_code(other)
+                            && is_passthrough_message(error.and_then(|e| e.get("message")))
+                            && is_passthrough_detail(error.and_then(|e| e.get("detail")))
+                        {
+                            Box::leak(other.to_owned().into_boxed_str()) as &str
+                        } else {
+                            return Err(NetworkError::new(
+                                "registry_http_error",
+                                format!("HTTP {status}"),
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(NetworkError::new(
+                            "registry_http_error",
+                            format!("HTTP {status}"),
+                        ));
+                    }
                 };
-                if code == "registry_http_error" {
-                    return Err(NetworkError::new(code, format!("HTTP {status}")));
-                }
                 // Keep the registry's message and detail so the operator sees
                 // the same code and field the server refused with.
                 let message = error
@@ -195,4 +218,58 @@ impl RegistryClient {
             "too many publish redirects",
         ))
     }
+}
+
+fn is_passthrough_code(code: &str) -> bool {
+    // A bounded snake_case token the operator can match on.
+    if code.is_empty() || code.len() > 64 {
+        return false;
+    }
+    let mut bytes = code.bytes();
+    if !matches!(bytes.next(), Some(b'a'..=b'z')) {
+        return false;
+    }
+    bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+fn is_plain_text(value: &str, max_bytes: usize) -> bool {
+    // Plain operator-facing text: no control characters to copy into logs.
+    if value.is_empty() || value.len() > max_bytes {
+        return false;
+    }
+    !value.chars().any(|c| c.is_control())
+}
+
+fn is_passthrough_message(value: Option<&serde_json::Value>) -> bool {
+    value
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| is_plain_text(s, 2048))
+}
+
+fn is_passthrough_detail(value: Option<&serde_json::Value>) -> bool {
+    // A small object of plain-text strings, such as
+    // `{"field": "kind", "kind": "skill"}`. Larger or richer shapes stay a
+    // generic HTTP error so an oversized or malformed body cannot flow into
+    // the operator message or the release outcome.
+    let Some(detail) = value else {
+        return false;
+    };
+    let serde_json::Value::Object(map) = detail else {
+        return false;
+    };
+    if map.is_empty() {
+        return false;
+    }
+    for (key, item) in map {
+        if !is_passthrough_code(key) {
+            return false;
+        }
+        let Some(text) = item.as_str() else {
+            return false;
+        };
+        if !is_plain_text(text, 1024) {
+            return false;
+        }
+    }
+    serde_json::to_vec(detail).is_ok_and(|bytes| bytes.len() < 4096)
 }

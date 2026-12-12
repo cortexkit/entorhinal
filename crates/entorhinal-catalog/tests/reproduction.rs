@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "99bb3467e91f7329c2d9fce94fcc28db775840000801744f651b72b5b57c91de"
+        "5729b02b5ee083ccaa5d72bc82c3a70574ccce6b3eadf59114d1bb53dc17087f"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -213,7 +213,7 @@ fn reproduce_readme() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 17);
+    assert_eq!(checked, 19);
 }
 #[test]
 fn reproduce_card_picks_pin() {
@@ -325,6 +325,62 @@ fn reproduce_github_skills() {
 }
 
 #[test]
+fn reproduce_skill_retired() {
+    // Amendment 7 retires the skill kind for new publishes: the registry
+    // decides, so the client still accepts both manifests below. The skill
+    // manifest is otherwise valid; only the registry answers 422
+    // kind_retired after the switch.
+    let bytes = fs::read(dir().join("skill-retired.json")).unwrap();
+    assert_eq!(
+        c::sha256_hex(&bytes),
+        "eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f"
+    );
+    let vectors = jcs::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+    assert_eq!(vectors["schema"], "ck-catalog-v1/skill-retired");
+    let cases = a(&vectors["cases"]);
+    assert_eq!(cases.len(), 2);
+    assert_eq!(cases[0]["name"], "retired_skill_publish");
+    assert_eq!(
+        cases[0]["expect"],
+        json!({"status":422,"code":"kind_retired","detail":{"field":"kind","kind":"skill"}})
+    );
+    assert_eq!(cases[1]["name"], "persona_names_catalog_skill");
+    assert_eq!(cases[1]["expect"], json!({"ok":true}));
+    // The retired skill manifest is otherwise valid: the client does not
+    // refuse skill publishes, the registry does after its switch.
+    let publish_text = s(&cases[0]["manifest_text"]);
+    let publish_manifest = record::parse_manifest(publish_text.as_bytes()).unwrap();
+    assert_eq!(publish_manifest.kind, c::Kind::Skill);
+    assert_eq!(publish_manifest.name, "@example/skill-hello");
+    let members = a(&cases[0]["members"]);
+    assert_eq!(
+        members.iter().map(|m| s(&m["path"])).collect::<Vec<_>>(),
+        vec!["SKILL.md", "scripts/hello.sh"]
+    );
+    let files = publish_manifest.files.iter().collect::<Vec<_>>();
+    assert_eq!(files.len(), members.len());
+    for (file, member) in files.iter().zip(members) {
+        let content = s(&member["content"]);
+        assert_eq!(file.path, s(&member["path"]));
+        assert_eq!(file.bytes, content.len() as u64);
+        assert_eq!(file.sha256, c::sha256_hex(content.as_bytes()));
+    }
+    // A persona v2 manifest may still name a catalog skill with a matching
+    // requires.packages entry; the case does not resolve or fetch the skill.
+    let persona_text = s(&cases[1]["manifest_text"]);
+    let persona_manifest = record::parse_manifest(persona_text.as_bytes()).unwrap();
+    assert_eq!(persona_manifest.kind, c::Kind::Persona);
+    assert_eq!(
+        persona_manifest.body["skills"],
+        json!([{"skill":"@example/skill-notes","need":"mandatory"}])
+    );
+    assert_eq!(
+        persona_manifest.requires.packages,
+        std::collections::BTreeMap::from([("@example/skill-notes".to_string(), "^1".to_string())])
+    );
+}
+
+#[test]
 fn manifest_shape_refusals_name_the_member() {
     let vector = load("record.json");
     let text = s(&vector["packages"][s(&vector["valid"][0]["package"])]["manifest_text"]);
@@ -376,7 +432,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "885226d6fdc13fe8a58dab90a0b843ec3115548a8567d55f76ba1a7ef8fbb4c3"
+        "8b6c72c2010dafaa2d309a5a266414aef02008388a6de268357707fb8431acf5"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
@@ -401,6 +457,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-version-length"));
     assert!(text.contains("677f5a6eb0474e6fe6011db1798817e30e6b05d7"));
     assert!(text.contains("ck-catalog-v1-github-skills"));
+    assert!(text.contains("c527246fc64c3c967878c05fba2d539357b25fd"));
+    assert!(text.contains("ck-catalog-v1-skill-retired"));
 }
 #[test]
 fn reproduce_generator() {

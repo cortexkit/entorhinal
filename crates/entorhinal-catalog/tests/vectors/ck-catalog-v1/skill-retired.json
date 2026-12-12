@@ -1,0 +1,34 @@
+{
+  "schema": "ck-catalog-v1/skill-retired",
+  "cases": [
+    {
+      "name": "retired_skill_publish",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/skill-hello\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"skill\",\n  \"summary\": \"Synthetic skill that says hello\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/skill-hello\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {}\n  },\n  \"files\": [\n    {\n      \"path\": \"SKILL.md\",\n      \"sha256\": \"315c83a25cf7f8dbb521830e9b759336c50a92e1f3e7af075f5086eb58099273\",\n      \"bytes\": 92\n    },\n    {\n      \"path\": \"scripts/hello.sh\",\n      \"sha256\": \"f590776b449af73e55cb368f45ce28400a19d0c68cdb34485fdfc0602b6c2437\",\n      \"bytes\": 23\n    }\n  ],\n  \"body\": {\n    \"entry\": \"SKILL.md\",\n    \"audience\": \"user\",\n    \"scripts\": [\n      {\n        \"path\": \"scripts/hello.sh\",\n        \"runs_with\": \"bash\"\n      }\n    ]\n  }\n}\n",
+      "members": [
+        {
+          "path": "SKILL.md",
+          "content": "# Hello skill\n\nTest-vector skill. Symptom: none. Checks: run `scripts/hello.sh`. Fix: none.\n"
+        },
+        {
+          "path": "scripts/hello.sh",
+          "content": "#!/bin/bash\necho hello\n"
+        }
+      ],
+      "expect": {
+        "status": 422,
+        "code": "kind_retired",
+        "detail": {
+          "field": "kind",
+          "kind": "skill"
+        }
+      }
+    },
+    {
+      "name": "persona_names_catalog_skill",
+      "manifest_text": "{\n  \"schema\": \"ck-package/v1\",\n  \"name\": \"@example/persona-notes\",\n  \"version\": \"1.0.0\",\n  \"kind\": \"persona\",\n  \"summary\": \"Test-vector persona prompt\",\n  \"license\": \"MIT\",\n  \"source\": \"https://example.invalid/persona\",\n  \"requires\": {\n    \"capabilities\": [],\n    \"packages\": {\n      \"@example/skill-notes\": \"^1\"\n    }\n  },\n  \"files\": [\n    {\n      \"path\": \"PROMPT.md\",\n      \"sha256\": \"5d1b6abc6d34ff78374835fe406c80bc2b44c215520a6b779b1f138d2d32d685\",\n      \"bytes\": 29\n    }\n  ],\n  \"body\": {\n    \"prompt\": \"PROMPT.md\",\n    \"capabilities\": [],\n    \"flows\": [],\n    \"skills\": [\n      {\n        \"skill\": \"@example/skill-notes\",\n        \"need\": \"mandatory\"\n      }\n    ]\n  }\n}\n",
+      "expect": {
+        "ok": true
+      }
+    }
+  ]
+}

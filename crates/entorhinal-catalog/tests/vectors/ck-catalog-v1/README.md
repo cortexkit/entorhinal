@@ -9,6 +9,12 @@ feed, the signed key and status statements, the resolver, the signed
 these bytes and outcomes exactly, and each pins this directory at a named
 prefrontal commit.
 
+After the install-target cutover, Prefrontal no longer answers per-agent
+catalog CHECK requests or uses their single-head closure and flow or memory
+pin rules. The persona v2, record, and resolver vectors remain published
+evidence for the registry and Entorhinal. Prefrontal's runtime install target
+reads use `catalog-install-target-v1`.
+
 > **TEST-ONLY KEYS.** The Ed25519 seeds are public. Each locally generated
 > seed is SHA-256 of a fixed sentence printed next to it. Anything signed by
 > these keys proves nothing. No client, registry or trust store may ever
@@ -29,6 +35,8 @@ prefrontal commit.
 | `persona-v2.json` | Complete `ck.json` texts pin persona v2 body shape, capability tags, needs and deliveries, uniqueness, declared dependencies, and persona options. |
 | `role.json` | Amendment 1: complete `ck.json` texts pin the `@cortexkit` publisher restriction, the role's single worker contract, tool tags, listed prompt, and empty package dependencies. |
 | `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth shapes including the `api_key`-required `key_provider` (1-64 bytes of `a-z 0-9 _ - .`), action counts, listed files, and skill and flow dependencies. |
+| `github-skills.json` | GitHub skill references, persona v2 and plugin manifests, and folder listings with their content hashes and unsupported-source refusals. |
+| `skill-retired.json` | Amendment 7: an otherwise valid skill publish refused after the switch, and an accepted persona v2 manifest naming a catalog skill. |
 | `ability-package.json` | Amendment 3: complete `ck.json` texts pin valid ability packages, publish refusals, and the `ability` member of a browse entry. |
 | `card-proof.json` | Amendment 2: unsigned method-result samples pin flow `card_facts` pass-through, the 16 KiB limit, and the five `catalog.card_status` answer shapes. |
 | `card-picks.json` | The automation pack's install-card pick lists, approval and decline answers, refusals, approved status, and Basal's binding request. |
@@ -172,6 +180,47 @@ Layer redeclarations and tool conflicts across layers are consumer checks
 (`persona_layer_option_changed` and `persona_message_tool_conflict`), not
 publish checks in these manifest vectors.
 
+## Amendment 6 GitHub skills
+
+`github-skills.json` uses synthetic repositories. Its `references` and `bodies`
+cases record `manifest_invalid` refusals with `expect.detail.field`:
+
+| Cases | What they check |
+| --- | --- |
+| `valid_reference`, `repo_punctuation` | Lowercase GitHub names with full commit IDs and hashes; repository names can include `.`, `_` and `-`. |
+| `malformed_owner`, `uppercase_repo`, `dot_repo`, `dot_dot_repo`, `invalid_skill_folder` | Name refusals at `body.skills[].skill`. |
+| `missing_commit`, `short_commit`, `non_hex_commit`, `uppercase_commit` | Commit refusals at `body.skills[].commit`. |
+| `missing_content_sha256`, `malformed_content_sha256`, `uppercase_content_sha256` | Hash refusals at `body.skills[].content_sha256`. |
+| `unknown_reference_member`, `plugin_unknown_member` | Closed reference objects refuse the extra `hint` at `body.skills[].hint`. |
+| `persona_github_and_catalog`, `plugin_github_and_catalog` | Both sources can mix in one body. Only the catalog skill is in `requires.packages`. |
+| `persona_bad_name`, `plugin_bad_name` | Both body kinds refuse the malformed GitHub name at `body.skills[].skill`. |
+| `persona_missing_commit`, `plugin_missing_commit`, `persona_missing_hash`, `plugin_missing_hash` | Both body kinds require each GitHub pin member and name it when absent. |
+| `persona_catalog_commit`, `persona_catalog_hash` | A catalog skill refuses each GitHub pin member. |
+| `persona_duplicate_skill`, `plugin_duplicate_skill` | Two commits of the same GitHub skill are duplicates, refused at `body.skills`. |
+
+`content_hashes` supplies paths relative to the skill folder, Git modes, and
+`bytes_base64`. `single_file` pins a listing with only `SKILL.md`.
+`nested_executable_utf8` gives files out of order and pins a nested reference,
+an executable script, binary file bytes, and two non-ASCII names whose UTF-8
+order differs from their UTF-16 order. Both accepted cases record the exact
+listing, including its final newline, and its `content_sha256`.
+`symlink_entry`, `submodule_entry`, `control_byte_in_path` (LF) and
+`delete_byte_in_path` (DEL) are refused as `skill_source_unsupported`.
+
+## Amendment 7 retired skill kind
+
+`skill-retired.json` is generated here and covers two cases:
+
+| Case | What it checks |
+| --- | --- |
+| `retired_skill_publish` | The synthetic `ck.json` and its listed files are otherwise valid. After the switch, publishing the skill returns HTTP 422 with `code: "kind_retired"`, `detail.field: "kind"` and `detail.kind: "skill"`. |
+| `persona_names_catalog_skill` | Manifest validation still accepts a catalog skill reference in `body.skills` with a matching declaration in `requires.packages`. The case does not resolve or fetch the skill. |
+
+To build the skill archive, use `manifest_text` as `ck.json` and the UTF-8
+`content` of each member at its listed `path`. The vector specifies the expected
+reply. CLOUD records its handler's real reply against `retired_skill_publish`,
+following the pattern in `refusals/refusals.json`.
+
 ## Persona v1 inheritance
 
 A v1 persona's `extends` may name a canonical `@scope/name` listed in
@@ -306,9 +355,9 @@ In `card-picks.json`, `expect` shows the outcome for the accompanying `request` 
 
 ## How they were generated
 
-One script writes the local vectors and updates the checksum table with Bun
-and `node:crypto`. It checks the imported CLOUD vectors' pinned checksums but
-never rewrites their bytes:
+One script writes the local vectors and updates `SHA256SUMS` and the checksum
+table with Bun and `node:crypto`. It checks the imported CLOUD vectors' pinned
+checksums but never rewrites their bytes:
 
 ```sh
 bun test-vectors/ck-catalog-v1/generate.ts          # rewrite the files
@@ -353,7 +402,8 @@ bun test test-vectors/ck-catalog-v1/generate.test.ts
 
 ## Checksums
 
-The table below is rewritten by `generate.ts`; the check fails if it is stale.
+`generate.ts` rewrites the table below and `SHA256SUMS` from the same hashes;
+the check fails if either list is stale.
 
 <!-- sha256:begin (generated by generate.ts) -->
 | File | sha256 |
@@ -362,6 +412,8 @@ The table below is rewritten by `generate.ts`; the check fails if it is stale.
 | persona-v2.json | `1a027f4521fefc23fb9477b5899208dadddf0411973dc82da8087c67e446ed16` |
 | role.json | `16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae` |
 | plugin.json | `6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1` |
+| github-skills.json | `fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e` |
+| skill-retired.json | `eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f` |
 | ability-package.json | `298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95` |
 | card-proof.json | `9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1` |
 | card-picks.json | `73d6c552213fa486f7ba0a1555e5235fd59918f5b8f203c754c52a79075fb884` |

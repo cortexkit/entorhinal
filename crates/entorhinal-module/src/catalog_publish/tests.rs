@@ -834,6 +834,99 @@ async fn publish_role_refusals_preserve_code_and_field() {
     }
 }
 #[tokio::test]
+async fn publish_kind_retired_reports_detail_unchanged() {
+    // CLOUD's recorded reply for a skill publish after the Amendment 7
+    // switch (cortexkit-cloud test-vectors/catalog-refusals-v1/kind-retired.json,
+    // sha256 4f262a0c24c576544b56a94a2cbae180b77885a026c8dda47da72fb4c92dba7b).
+    // The bytes below are that reply's `body`.
+    let body = r#"{"error":{"code":"kind_retired","message":"The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash.","detail":{"field":"kind","kind":"skill"}}}"#;
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Refused(body.to_string())]).await;
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "kind_retired");
+    assert_eq!(
+        error.detail,
+        Some(json!({"field": "kind", "kind": "skill"}))
+    );
+    assert!(
+        error.message.starts_with(
+            "The skill kind is retired, and a skill is now named by its GitHub repository, commit and content hash."
+        ),
+        "{}",
+        error.message
+    );
+    assert!(
+        error
+            .message
+            .ends_with("; repeat the identical publish to retry"),
+        "{}",
+        error.message
+    );
+    // A refused publish writes nothing beyond the single refused upload.
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn publish_unknown_registry_code_passes_through() {
+    let body = json!({"error": {
+        "code": "custom_quota_exceeded",
+        "message": "Custom quota exceeded.",
+        "detail": {"field": "archive", "quota": "full"},
+    }})
+    .to_string();
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Refused(body)]).await;
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "custom_quota_exceeded");
+    assert_eq!(
+        error.detail,
+        Some(json!({"field": "archive", "quota": "full"}))
+    );
+    assert_eq!(
+        error.message,
+        "Custom quota exceeded.; repeat the identical publish to retry"
+    );
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn publish_malformed_or_oversized_registry_body_falls_back() {
+    let big = "x".repeat(5000);
+    let cases = vec![
+        // Code is not a bounded snake_case token.
+        json!({"error": {"code": "Bad-Code!", "message": "Bad.", "detail": {"field": "kind"}}}),
+        // Detail is not an object.
+        json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded.", "detail": "oops"}}),
+        // Detail carries a non-string member.
+        json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded.", "detail": {"field": 7}}}),
+        // Valid shape but missing detail.
+        json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded."}}),
+        // Oversized detail stays a generic HTTP error.
+        json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded.", "detail": {"field": "archive", "blob": big}}}),
+    ];
+    for body in cases {
+        let mut f = Fixture::new(FakeVault::new(), Ok(()));
+        let registry = f.registry(vec![Response::Refused(body.to_string())]).await;
+        let error = f.call().await.unwrap_err();
+        assert_eq!(error.code, "registry_http_error", "{body}");
+        assert!(
+            error.message.starts_with("HTTP 422"),
+            "{body}: {}",
+            error.message
+        );
+        assert!(
+            error
+                .message
+                .ends_with("; repeat the identical publish to retry"),
+            "{body}: {}",
+            error.message
+        );
+        assert_eq!(registry.uploads.lock().unwrap().len(), 1, "{body}");
+    }
+}
+
+#[tokio::test]
 async fn publish_reply_invalid_outcome_unknown() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
     let _registry = f.registry(vec![Response::Malformed]).await;

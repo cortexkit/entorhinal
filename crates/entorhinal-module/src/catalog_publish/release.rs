@@ -212,6 +212,12 @@ enum OutcomeStatus {
         #[serde(skip_serializing_if = "Option::is_none")]
         field: Option<String>,
         message: String,
+        // The registry's full refusal detail, kept so a new refusal such as
+        // `kind_retired` does not lose members like `kind`. It is omitted
+        // when the registry sent no detail or only the field already
+        // reported above, so existing refused outcomes keep their bytes.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<Value>,
     },
 }
 
@@ -220,15 +226,30 @@ impl From<Result<Publication, HandlerError>> for OutcomeStatus {
         match result {
             Ok(Publication::Published) => Self::Published,
             Ok(Publication::AlreadyPublished) => Self::AlreadyPublished,
-            Err(error) => Self::Refused {
-                code: error.code,
-                field: error
+            Err(error) => {
+                let field = error
                     .detail
                     .as_ref()
                     .and_then(|d| d["field"].as_str())
-                    .map(str::to_owned),
-                message: error.message,
-            },
+                    .map(str::to_owned);
+                // Keep the full detail only when it carries more than the
+                // field above; a field-only detail would duplicate the
+                // existing `field` member and change every recorded sample.
+                let detail = error.detail.clone().filter(|detail| {
+                    let Value::Object(map) = detail else {
+                        return true;
+                    };
+                    !(map.len() == 1
+                        && map.contains_key("field")
+                        && field.as_deref().is_some_and(|f| detail["field"] == f))
+                });
+                Self::Refused {
+                    code: error.code,
+                    field,
+                    message: error.message,
+                    detail,
+                }
+            }
         }
     }
 }
