@@ -1,9 +1,64 @@
 use super::*;
 use crate::catalog_install_target::{GENERATION, SET};
+use crate::fake_daemon::{DaemonCall, DaemonSnapshot, FakeDaemon, WireDaemon};
 use crate::served_vectors::refusal;
+use std::time::Duration;
+
+#[path = "consumer_role_recovery.rs"]
+mod consumer_role_recovery;
 
 fn add(name: &str, key: &str) -> Value {
     json!({"add":[{"name":name,"version":"1.0.0"}],"request_key":key})
+}
+
+fn consumer_snapshot(generation: u64, roles: Vec<Value>) -> DaemonSnapshot {
+    DaemonSnapshot::new(
+        generation,
+        vec![],
+        vec![json!({
+            "module_id":"basal","state":"running","ready":true,"roles":roles,"control_ops":[],
+            "capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}
+        })],
+    )
+}
+
+#[tokio::test]
+async fn catalog_target_missing_consumer_role_refuses_before_route_open() {
+    let mut f = Fixture::flow().await;
+    let daemon = FakeDaemon::new(consumer_snapshot(1, vec![]));
+    let scratch = cortexkit_test_support::ScratchDir::new("catalog-target-missing-role");
+    let path = scratch.path().join("subc.json");
+    let _wire = WireDaemon::start(daemon.clone(), &path).await;
+    let connector =
+        crate::log_client::SubcConnector::from_args(["--subc".into(), path.into_os_string()]);
+    f.tools.handler.catalog_agent.consumers =
+        Arc::new(catalog_consumer::SubcConsumers(Arc::new(connector)));
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(2),
+        f.op(Principal::Direct, SET, add(FLOW_NAME, "missing-role")),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "preparation kept waiting; daemon calls: {:?}",
+            daemon.calls()
+        )
+    });
+    let error = refusal(outcome);
+    assert_eq!(error["code"], "consumer_unavailable");
+    assert_eq!(
+        error["detail"],
+        json!({"module":"basal","reason":"role_not_provided"})
+    );
+    let calls = daemon.calls();
+    assert!(calls.contains(&DaemonCall::CatalogList), "{calls:?}");
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, DaemonCall::Open { .. })),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]

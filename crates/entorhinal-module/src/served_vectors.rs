@@ -6986,7 +6986,7 @@ fn catalog_consumer_vector_discovery_with_prefetch(
         consumers
             .iter()
             .map(|(module, capability)| {
-                json!({"module_id":module,"ready":true,"roles":[],"control_ops":[],"capabilities":{"provides":[capability],"requires":[]}})
+                json!({"module_id":module,"ready":true,"roles":[crate::catalog_agent::tests::consumer_role()],"control_ops":[],"capabilities":{"provides":[capability],"requires":[]}})
             })
             .collect(),
     );

@@ -318,7 +318,7 @@ fn member_consumer_for(capability: &str) -> (Fixture, DaemonSnapshot) {
             json!({"module_id":"plexus","enabled":true,"state":"running","live":true,"health":"ok"}),
         ],
         vec![
-            json!({"module_id":"plexus","ready":true,"roles":[],"control_ops":[],
+            json!({"module_id":"plexus","ready":true,"roles":[crate::catalog_agent::tests::consumer_role()],"control_ops":[],
             "capabilities":{"provides":[capability],"requires":[]}}),
         ],
     );

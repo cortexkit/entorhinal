@@ -889,9 +889,13 @@ that claims a package kind), a consumer must declare in its manifest's
 
 The service id has no identifier grammar and is compared by exact bytes. Entorhinal
 uses one `catalog_consumer::SERVICE` constant for routing and fake consumer roles.
-A kind capability without the role cannot open a route: preparation fails, or an
-approved generation stays held, with `consumer_unavailable`, the module id and
-the daemon's original route refusal code/detail. Missing roles never imply success.
+A running, ready consumer that declares a needed kind without the role refuses
+`consumer_unavailable` before route open, with detail `{module, reason: "role_not_provided"}`.
+An approved generation cannot become ready or activate while the required role
+is missing. With a live catalog watch, background retries wait for a catalog
+change or a local commit instead of polling for the missing role. If the daemon
+refuses a route that discovery does attempt, Entorhinal preserves the daemon's
+original route refusal code and detail.
 
 - `catalog_consumer.check {plan_id, packages, agent_id?, connect_ref?}` receives only that consumer's kinds,
   with exact pin identities, publisher fingerprint/trust and verified capabilities.

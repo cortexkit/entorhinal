@@ -151,6 +151,15 @@ impl FakeDaemon {
                 ProviderRole::InternalService { service_id: declared, .. } if declared == service_id
             )
         }) {
+            if service_id == crate::catalog_consumer::SERVICE {
+                return Err(TransportError::Refusal {
+                    code: subc_protocol::error_codes::TARGET_UNAVAILABLE.into(),
+                    detail: None,
+                    message: Some(format!(
+                        "module_id '{module_id}' does not provide the requested target"
+                    )),
+                });
+            }
             return Err(TransportError::Refusal {
                 code: "service_not_provided".into(),
                 detail: Some(json!({"module_id": module_id, "service_id": service_id})),
@@ -422,11 +431,16 @@ async fn serve_wire(
             };
             match result {
                 Ok(body) => (FrameType::Response, serde_json::to_vec(&body).unwrap()),
-                Err(TransportError::Refusal { code, detail, .. }) => (
+                Err(TransportError::Refusal {
+                    code,
+                    detail,
+                    message,
+                }) => (
                     FrameType::Error,
-                    serde_json::to_vec(
-                        &json!({"code": code, "message": "fake route refusal", "detail": detail}),
-                    )
+                    serde_json::to_vec(&json!({
+                        "code": code, "message": message.as_deref().unwrap_or("fake route refusal"),
+                        "detail": detail,
+                    }))
                     .unwrap(),
                 ),
                 Err(error) => panic!("unexpected fake transport error: {error:?}"),

@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 use subc_client_rs::{CatalogEntry, CatalogList, CatalogState};
-use subc_protocol::RouteTarget;
+use subc_protocol::{manifest::ProviderRole, RouteTarget};
 
 pub const SKILL: &str = "ck-catalog-consumer-skill/v1";
 pub const PERSONA: &str = "ck-catalog-consumer-persona/v1";
@@ -22,6 +22,7 @@ pub const ABILITY: &str = "ck-catalog-consumer-ability/v1";
 #[cfg(test)]
 pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE, ROLE, PLUGIN, ABILITY];
 pub const SERVICE: &str = "catalog-consumer";
+const ROLE_NOT_PROVIDED: &str = "role_not_provided";
 const CARD_FACTS_MAX_BYTES: usize = 16_384;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
@@ -73,6 +74,12 @@ fn unavailable(module: &str, reason: impl std::fmt::Debug) -> HandlerError {
         detail: Some(json!({"module_id":module,"reason":format!("{reason:?}")})),
     }
 }
+
+pub(super) fn is_missing_role(error: &HandlerError) -> bool {
+    error.code == "consumer_unavailable"
+        && error.detail.as_ref().and_then(|d| d["reason"].as_str()) == Some(ROLE_NOT_PROVIDED)
+}
+
 /// A consumer's explicit refusal, carrying its reasons. Both `check` and
 /// `prefetch` report it as `consumer_refused` with the same detail shape,
 /// so a refusal never looks like the consumer being unreachable.
@@ -137,7 +144,7 @@ impl InstalledCatalog {
         packages: &[PreparedPackage],
     ) -> Result<Vec<Consumer>, HandlerError> {
         let needed: Vec<_> = packages.iter().map(|package| package.pin.kind).collect();
-        let mut consumers = Vec::new();
+        let mut required = Vec::new();
         for entry in &self.0.modules {
             let kinds: Vec<_> = declared_kinds(entry)
                 .filter(|kind| needed.contains(kind))
@@ -152,6 +159,22 @@ impl InstalledCatalog {
             if !entry.ready {
                 return Err(unavailable(module, &entry.not_ready));
             }
+            // The daemon can report a missing role as target_unavailable without
+            // saying whether the target will come back. The SDK retries that answer.
+            if !entry.roles.iter().any(|role| {
+                matches!(role, ProviderRole::InternalService { service_id, .. } if service_id == SERVICE)
+            }) {
+                return Err(HandlerError {
+                    code: "consumer_unavailable".into(),
+                    message: format!("catalog consumer {module} does not provide the {SERVICE} role"),
+                    detail: Some(json!({"module": module, "reason": ROLE_NOT_PROVIDED})),
+                });
+            }
+            required.push((entry, kinds));
+        }
+        let mut consumers = Vec::new();
+        for (entry, kinds) in required {
+            let module = &entry.module_id;
             let route = daemon
                 .open(module)
                 .await

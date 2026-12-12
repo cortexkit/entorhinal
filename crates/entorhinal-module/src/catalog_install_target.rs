@@ -1890,6 +1890,7 @@ impl ProjectsHandler {
         let commits = self.commits.clone();
         let clock = self.clock;
         let mut catalog_changes = self.provider_resolver.catalog_changes();
+        let resolver = Arc::downgrade(&self.provider_resolver);
         tasks.install = Some(tokio::spawn(async move {
             let retry = Duration::from_secs(15);
             let mut tick = tokio::time::interval_at(Instant::now() + retry, retry);
@@ -1919,6 +1920,9 @@ impl ProjectsHandler {
                     .await;
                 let ready_changed = matches!(result, Ok(true));
                 let error = result.err();
+                let missing_role = error
+                    .as_ref()
+                    .is_some_and(catalog_consumer::is_missing_role);
                 let code = error
                     .as_ref()
                     .filter(|e| e.code != "source_hash_mismatch")
@@ -1933,15 +1937,29 @@ impl ProjectsHandler {
                 if let Some(error) = error.filter(|_| failure_changed) {
                     tracing::warn!(code = %error.code, message = %error.message, detail = ?error.detail, "computer install generation not ready");
                 }
-                tokio::select! {
-                    _ = tick.tick() => {},
-                    _ = wake => {},
-                    _ = async {
-                        match &mut catalog_changes {
-                            Some(changes) => { if changes.changed().await.is_err() { catalog_changes = None; } }
-                            None => std::future::pending().await,
+                loop {
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            if work.slot.strong_count() == 0 {
+                                return;
+                            }
+                            // A missing role cannot recover without a catalog change.
+                            // Keep periodic retries as a fallback if the watch goes down.
+                            if missing_role && catalog_changes.is_some()
+                                && resolver.upgrade().is_some_and(|r| r.cache_health().watch_live)
+                            {
+                                continue;
+                            }
                         }
-                    } => {},
+                        _ = &mut wake => {},
+                        _ = async {
+                            match &mut catalog_changes {
+                                Some(changes) => { if changes.changed().await.is_err() { catalog_changes = None; } }
+                                None => std::future::pending().await,
+                            }
+                        } => {},
+                    }
+                    break;
                 }
             }
         }));

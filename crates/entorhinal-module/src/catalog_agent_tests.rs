@@ -16,7 +16,7 @@ use tokio::time::Instant;
 const NAME: &str = "@example/hello-skill";
 const FLOW_NAME: &str = "@example/hello-flow";
 const URL: &str = "https://registry.example.invalid";
-fn consumer_role() -> Value {
+pub(crate) fn consumer_role() -> Value {
     json!({"role":"internal_service","service_id":catalog_consumer::SERVICE,"transport":"bulk","agent_facing":false,"operations":["catalog_consumer.check","catalog_consumer.prefetch"]})
 }
 struct TestCapabilities;
