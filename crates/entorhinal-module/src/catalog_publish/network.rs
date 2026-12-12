@@ -152,21 +152,15 @@ impl RegistryClient {
                     Some("id_bound") => Cow::Borrowed("id_bound"),
                     Some("storage_limit") => Cow::Borrowed("storage_limit"),
                     Some("rate_limited") => Cow::Borrowed("rate_limited"),
-                    Some(other) => {
-                        // New refusal codes arrive with amendments. Pass through a
-                        // bounded snake_case token with a plain message; a present
-                        // detail must be a small plain-text object.
+                    // New refusal codes arrive with amendments. Pass through a
+                    // bounded snake_case token with a plain message; a present
+                    // detail must be a small plain-text object.
+                    Some(other)
                         if is_passthrough_code(other)
                             && is_passthrough_message(error.and_then(|e| e.get("message")))
-                            && is_passthrough_detail(error.and_then(|e| e.get("detail")))
-                        {
-                            Cow::Owned(other.to_owned())
-                        } else {
-                            return Err(NetworkError::new(
-                                "registry_http_error",
-                                format!("HTTP {status}"),
-                            ));
-                        }
+                            && is_passthrough_detail(error.and_then(|e| e.get("detail"))) =>
+                    {
+                        Cow::Owned(other.to_owned())
                     }
                     _ => {
                         return Err(NetworkError::new(
