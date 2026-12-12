@@ -499,7 +499,7 @@ struct Envelope<T> {
     result: T,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ArchiveProtection {
     AccountKeys,
@@ -543,6 +543,8 @@ impl DoorClient {
             {
                 Ok(None)
             }
+            // A known operation that refuses the caller is not an older door.
+            // Do not bypass its refusal and begin freezing data.
             Err(error) => Err(map_transport(error)),
         }
     }
@@ -1179,6 +1181,59 @@ mod tests {
                 .collect();
             assert_eq!(listed, present, "a sample is missing from SHA256SUMS");
             assert_eq!(listed.len(), 89);
+        }
+
+        #[test]
+        fn engram_archive_protection_samples_match_their_checksums() {
+            let dir =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engram-archive-v1.1");
+            let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).unwrap();
+            assert_eq!(sums.lines().count(), 4);
+            for line in sums.lines() {
+                let (hash, name) = line.split_once("  ").unwrap();
+                let bytes = std::fs::read(dir.join(name)).unwrap();
+                assert_eq!(format!("{:x}", Sha256::digest(bytes)), hash, "{name}");
+            }
+        }
+
+        #[tokio::test]
+        async fn archive_protection_decodes_engrams_four_replies() {
+            use crate::fake_door::{Effect, FakeDoor};
+
+            let door = FakeDoor::new([1; 16]);
+            let client = door.client();
+            assert_eq!(
+                client.archive_protection().await.unwrap(),
+                Some(ArchiveProtection::AccountKeys)
+            );
+            door.script(
+                ARCHIVE_PROTECTION,
+                Effect::Reply(json!({"protection":"password_required"})),
+            );
+            assert_eq!(
+                client.archive_protection().await.unwrap(),
+                Some(ArchiveProtection::PasswordRequired)
+            );
+            for (code, retryable) in [("unavailable", true), ("caller_forbidden", false)] {
+                door.script(ARCHIVE_PROTECTION, Effect::Refuse(code.into()));
+                let refusal = client.archive_protection().await.unwrap_err();
+                assert_eq!(refusal.retryable(), retryable, "{refusal:?}");
+                assert_eq!(
+                    refusal,
+                    DoorError::Refused {
+                        code: code.into(),
+                        message: Some(code.into()),
+                        detail: None
+                    }
+                );
+            }
+            assert_eq!(door.protection_reads(), 4);
+            for params in [Value::Null, json!([]), json!({"extra":true})] {
+                assert!(
+                    matches!(door.handle("reserved:entorhinal", ARCHIVE_PROTECTION, params),
+                    Err(TransportError::Refusal { code, .. }) if code == "invalid_request")
+                );
+            }
         }
 
         #[test]

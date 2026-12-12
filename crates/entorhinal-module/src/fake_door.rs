@@ -12,6 +12,33 @@ use serde_json::{json, Value};
 use crate::door_client::*;
 use crate::log_client::{encode_hex, LogConnector, LogTransport, TransportError};
 
+const PROTECTION_ACCOUNT_KEYS: &str =
+    include_str!("../tests/fixtures/engram-archive-v1.1/protection-account-keys.json");
+const PROTECTION_PASSWORD_REQUIRED: &str =
+    include_str!("../tests/fixtures/engram-archive-v1.1/protection-password-required.json");
+const PROTECTION_UNAVAILABLE: &str =
+    include_str!("../tests/fixtures/engram-archive-v1.1/protection-unavailable.json");
+const PROTECTION_CALLER_FORBIDDEN: &str =
+    include_str!("../tests/fixtures/engram-archive-v1.1/protection-caller-forbidden.json");
+
+fn recorded_protection(sample: &str) -> Result<Vec<u8>, TransportError> {
+    // The pinned records wrap the wire body in a `reply` member. Extract that
+    // member's bytes rather than re-encoding a successful reply.
+    let (reply, _) = sample
+        .split_once("\n  \"reply\": ")
+        .and_then(|(_, reply)| reply.rsplit_once("\n}"))
+        .expect("a pinned archive protection reply");
+    let body: Value = serde_json::from_str(reply).expect("valid ENGRAM reply JSON");
+    if let Some(code) = body["code"].as_str() {
+        return Err(TransportError::Refusal {
+            code: code.into(),
+            detail: body.get("detail").cloned(),
+            message: body["message"].as_str().map(str::to_owned),
+        });
+    }
+    Ok(reply.as_bytes().to_vec())
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum Effect {
     Refuse(String),
@@ -206,9 +233,12 @@ impl FakeDoor {
     ) -> Result<Vec<u8>, TransportError> {
         // The move contract admits only the daemon-attested entorhinal principal.
         if caller != "reserved:entorhinal" {
+            if method == ARCHIVE_PROTECTION {
+                return recorded_protection(PROTECTION_CALLER_FORBIDDEN);
+            }
             return Err(refuse("caller_forbidden", None));
         }
-        if method == "archive.protection" {
+        if method == ARCHIVE_PROTECTION {
             if params != json!({}) {
                 return Err(refuse("invalid_request", None));
             }
@@ -219,9 +249,23 @@ impl FakeDoor {
                 .get_mut(&(self.author.clone(), method.into()))
                 .and_then(VecDeque::pop_front)
             {
+                Some(Effect::Refuse(code)) if code == "unavailable" => {
+                    return recorded_protection(PROTECTION_UNAVAILABLE);
+                }
+                Some(Effect::Refuse(code)) if code == "caller_forbidden" => {
+                    return recorded_protection(PROTECTION_CALLER_FORBIDDEN);
+                }
                 Some(Effect::Refuse(code)) => return Err(refuse(&code, None)),
+                Some(Effect::Reply(result))
+                    if result == json!({"protection":"password_required"}) =>
+                {
+                    return recorded_protection(PROTECTION_PASSWORD_REQUIRED);
+                }
+                Some(Effect::Reply(result)) if result == json!({"protection":"account_keys"}) => {
+                    return recorded_protection(PROTECTION_ACCOUNT_KEYS);
+                }
                 Some(Effect::Reply(result)) => result,
-                _ => json!({"protection":"account_keys"}),
+                _ => return recorded_protection(PROTECTION_ACCOUNT_KEYS),
             };
             return Ok(serde_json::to_vec(&json!({"result":result})).unwrap());
         }

@@ -1,0 +1,1 @@
+Protection reply records copied from ENGRAM commit 85405b93, tag engram-archive-v1.1. SHA256SUMS preserves the four corresponding entries from ENGRAM's published checksums. The older archive and restore records remain pinned separately in engram-archive-v1.

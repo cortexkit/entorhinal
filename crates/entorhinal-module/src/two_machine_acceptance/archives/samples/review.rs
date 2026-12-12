@@ -271,6 +271,67 @@ async fn archive_review_redacts_takeover_refusal_but_keeps_known_reason() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn archive_seal_unavailable_thaws_participants_and_allows_a_fresh_request() {
+    drive(Box::pin(async {
+        let world = World::new().await;
+        let a = world.machine(A, SOURCE);
+        claim_ready(&a, "held_here").await;
+        let mut records = Records::default();
+        let request = |key| json!({"agent_id":AGENT,"request_key":key});
+        let cut = admit(
+            &mut records,
+            &a,
+            RELAY,
+            ARCHIVE,
+            request("seal-outage"),
+            "11111111111111111111111111111111",
+        )
+        .await;
+        a.drive_to(&cut, MoveStep::Exported).await;
+        assert!(a
+            .participants
+            .values()
+            .any(|peer| !peer.frozen().is_empty()));
+
+        a.door.script(
+            "cut.seal",
+            Effect::ArchiveRefuse("unavailable".into(), None),
+        );
+        a.drive_to(&cut, MoveStep::Aborted).await;
+        assert_eq!(
+            status(&mut records, &a, ARCHIVE_STATUS, &cut, "failed").await,
+            json!({"kind":"failed","step":"sealing","code":"unavailable"})
+        );
+        assert!(a.participants.values().all(|peer| peer.frozen().is_empty()));
+        assert!(a.door.cut(&cut).is_none() && a.door.archive(&cut).is_none());
+        let calls = a.door.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|call| call.request.cut_id() == cut)
+                .map(|call| call.request.op())
+                .collect::<Vec<_>>(),
+            ["cut.seal"]
+        );
+        claim_ready(&a, "held_here").await;
+
+        let retry = admit(
+            &mut records,
+            &a,
+            RELAY,
+            ARCHIVE,
+            request("seal-outage-retry"),
+            "22222222222222222222222222222222",
+        )
+        .await;
+        assert_ne!(retry, cut);
+        a.drive_to(&retry, MoveStep::Done).await;
+        ArchiveMachine::close_all([a]).await;
+    }))
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn archive_review_retries_unavailable_status_after_seal() {
     drive(Box::pin(async {
         let world = World::new().await;
