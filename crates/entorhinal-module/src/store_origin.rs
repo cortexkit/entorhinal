@@ -123,7 +123,7 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         if !matches!(admission.principal, Some(Principal::Direct))
             || admission.flow_id.is_some()
-            || admission.scope.is_some()
+            || admission.claim_scope().is_some()
         {
             return Err(HandlerError::new(
                 "caller_forbidden",

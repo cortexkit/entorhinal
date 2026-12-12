@@ -292,7 +292,7 @@ impl ProjectsHandler {
             self.admit_store_write()?;
         }
         let admission = self.admission_for(key);
-        let scope = admission.scope.as_ref().ok_or_else(|| {
+        let scope = admission.claim_scope().ok_or_else(|| {
             HandlerError::new("caller_forbidden", "an agent scope stamp is required")
         })?;
         if scope.attributes.federated.is_some()

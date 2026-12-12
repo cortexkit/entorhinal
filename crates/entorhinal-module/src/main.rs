@@ -833,6 +833,19 @@ impl RouteAdmission {
         }
     }
 
+    /// An ordinary scope remains scoped. A federated device stamp alone gives
+    /// pairing facts, not an agent or flow claim.
+    fn claim_scope(&self) -> Option<&ScopeStamp> {
+        self.scope.as_ref().filter(|scope| {
+            scope.kind != subc_protocol::scope::ScopeKind::Federated
+                || scope
+                    .attributes
+                    .federated
+                    .as_ref()
+                    .is_none_or(|facts| facts.remote_claim.is_some())
+        })
+    }
+
     fn admit_peer_hub_move(&self, method: Option<&str>) -> Result<(), HandlerError> {
         if matches!(&self.principal, Some(Principal::Reserved { module_id }) if module_id == "callosum")
             && self
@@ -1876,7 +1889,7 @@ impl ProjectsHandler {
         if cortexkit_role_agent_data::REQUIRED_OPS.contains(&request.method.as_str()) {
             let admission = self.admission_for(key);
             if !matches!(admission.principal, Some(Principal::Reserved { ref module_id }) if module_id == "entorhinal")
-                || admission.scope.is_some()
+                || admission.claim_scope().is_some()
                 || admission.flow_id.is_some()
             {
                 return HandlerError::new(
@@ -4410,6 +4423,22 @@ mod tests {
             "owner_authorized": true,
         }))
         .expect("a stamp the daemon could send")
+    }
+
+    pub(super) fn phone_stamp(claim: Option<subc_protocol::scope::RemoteClaim>) -> ScopeStamp {
+        use subc_protocol::scope::{
+            FederatedAttributes, FederatedPeerClass, ScopeAttributes, ScopeKind,
+        };
+
+        let facts = FederatedAttributes::new(
+            FederatedPeerClass::Phone,
+            "012345".into(),
+            "fixture-pairing".into(),
+            "Paired phone".into(),
+        )
+        .with_remote_claim(claim);
+        ScopeStamp::new(reserved("callosum"), "phone", 1, ScopeKind::Federated)
+            .with_attributes(ScopeAttributes::default().with_federated(Some(facts)))
     }
 
     #[test]

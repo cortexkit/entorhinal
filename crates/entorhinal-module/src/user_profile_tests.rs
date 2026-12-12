@@ -61,9 +61,11 @@ impl Fixture {
             (CORE, reserved(crate::WRITER_MODULE)),
             (PHONE, reserved("callosum")),
         ] {
-            handler
-                .route_admissions()
-                .insert(key, RouteAdmission::from_bind(Some(principal), None));
+            let scope = (key == PHONE).then(|| crate::tests::phone_stamp(None));
+            handler.route_admissions().insert(
+                key,
+                RouteAdmission::from_bind(Some(principal), scope.as_ref()),
+            );
         }
         Self {
             handler,

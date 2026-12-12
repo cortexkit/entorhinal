@@ -127,8 +127,7 @@ impl ProjectsHandler {
 
         let mode = self.agent_requests.get();
         let stamp = admission
-            .scope
-            .as_ref()
+            .claim_scope()
             .expect("admit_agent_tool established a stamped agent scope for this call");
         let caller = stamp
             .attributes

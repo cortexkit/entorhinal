@@ -206,6 +206,7 @@ fn assert_connect_ref(value: &Value) -> &str {
 #[tokio::test]
 async fn catalog_install_target_binds_phone_confirmation_and_does_not_approve_publisher() {
     use crate::catalog_install_target::SET;
+    use subc_protocol::scope::RemoteClaim;
     let mut f = Fixture::new().await;
     let confirm = Arc::new(AppConfirmation::default());
     f.tools.handler.operator_confirmer = confirm.clone();
@@ -213,18 +214,22 @@ async fn catalog_install_target_binds_phone_confirmation_and_does_not_approve_pu
         json!({"ok":true,"card_section":"Verified skill"});
     let handler = &f.tools.handler;
     let handle = RouteHandle::detached(47, 6);
-    handler
-        .on_bind(
-            &RouteBindRequest::new(
-                handle,
-                RouteTarget::ToolProvider {
-                    module_id: crate::MODULE_ID.into(),
-                },
-                BindIdentity::new("fed-phone:012345", "peer"),
+    let bind_phone = |claim| async move {
+        handler
+            .on_bind(
+                &RouteBindRequest::new(
+                    handle,
+                    RouteTarget::ToolProvider {
+                        module_id: crate::MODULE_ID.into(),
+                    },
+                    BindIdentity::new("fed-phone:012345", "peer"),
+                )
+                .with_principal(crate::tests::reserved("callosum"))
+                .with_scope(crate::tests::phone_stamp(claim)),
             )
-            .with_principal(crate::tests::reserved("callosum")),
-        )
-        .await;
+            .await;
+    };
+    bind_phone(None).await;
     let key = crate::route_key(&handle);
     let install = |params| async move {
         handler
@@ -247,6 +252,22 @@ async fn catalog_install_target_binds_phone_confirmation_and_does_not_approve_pu
         .closure
         .is_empty());
 
+    for (claim, request_key) in [
+        (RemoteClaim::agent("agent_0000000000000042"), "remote-agent"),
+        (
+            RemoteClaim::flow("fl-remote", 1, "install", "a".repeat(64)),
+            "remote-flow",
+        ),
+    ] {
+        bind_phone(Some(claim)).await;
+        assert_eq!(
+            error_code(install(target_args(NAME, request_key)).await),
+            "caller_forbidden"
+        );
+    }
+    assert_eq!(confirm.calls.lock().unwrap().len(), 1);
+
+    bind_phone(None).await;
     *confirm.refusal.lock().unwrap() = None;
     assert_eq!(
         result(install(target_args(NAME, "phone-install")).await)["noop"],
@@ -307,7 +328,8 @@ async fn catalog_install_target_certified_named_confirmation_keeps_unrelated_pub
                 },
                 BindIdentity::new("fed-phone:123456", "peer"),
             )
-            .with_principal(crate::tests::reserved("callosum")),
+            .with_principal(crate::tests::reserved("callosum"))
+            .with_scope(crate::tests::phone_stamp(None)),
         )
         .await;
     let response = handler

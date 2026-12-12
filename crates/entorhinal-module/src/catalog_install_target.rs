@@ -49,7 +49,7 @@ pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bo
             "install target edits are not accepted on a flow-scoped route",
         ));
     }
-    if admission.scope.is_some()
+    if admission.claim_scope().is_some()
         || (!phone && !matches!(admission.principal, Some(subc_protocol::Principal::Direct)))
     {
         return Err(HandlerError::new(

@@ -267,8 +267,22 @@ async fn every_tool_admits_only_its_table_role_before_key_or_arguments() {
 
 #[tokio::test]
 async fn stamped_caller_is_required_and_body_identity_cannot_supply_it() {
+    use subc_protocol::scope::RemoteClaim;
+
     let f = Fixture::new();
-    let mut cases = vec![None];
+    let mut cases = vec![
+        None,
+        Some(crate::tests::phone_stamp(None)),
+        Some(crate::tests::phone_stamp(Some(RemoteClaim::agent(
+            &f.agents[0],
+        )))),
+        Some(crate::tests::phone_stamp(Some(RemoteClaim::flow(
+            "remote-flow",
+            1,
+            "install",
+            "a".repeat(64),
+        )))),
+    ];
     let mut missing = f.stamp(0);
     missing.attributes.agent_id = None;
     cases.push(Some(missing));

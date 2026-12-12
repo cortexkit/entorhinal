@@ -187,15 +187,16 @@ impl ProjectsHandler {
                 .await;
         }
 
+        if admission.flow_id.is_some() || admission.claim_scope().is_some() {
+            return Err(forbidden());
+        }
         let Some(Principal::Reserved { module_id }) = admission.principal else {
             return Err(forbidden());
         };
         if !matches!(
             module_id.as_str(),
             "basal" | "prefrontal" | "plexus" | "cerebellum"
-        ) || admission.flow_id.is_some()
-            || admission.scope.is_some()
-        {
+        ) {
             return Err(forbidden());
         }
         let (key, request) = decode(method, params)?;

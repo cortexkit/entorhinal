@@ -22,8 +22,7 @@ impl ProjectsHandler {
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let stamp = admission
-            .scope
-            .as_ref()
+            .claim_scope()
             .expect("tool admission requires a stamp");
         let caller = stamp.attributes.agent_id.as_ref().expect("admitted agent");
         let name = arguments["package"].as_str().expect("validated package");

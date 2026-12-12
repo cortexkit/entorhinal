@@ -313,7 +313,8 @@ async fn catalog_update_served_review_caps_and_refusals() {
                 },
                 subc_protocol::BindIdentity::new("fed-phone:012345", "peer"),
             )
-            .with_principal(crate::tests::reserved("callosum")),
+            .with_principal(crate::tests::reserved("callosum"))
+            .with_scope(crate::tests::phone_stamp(None)),
         )
         .await;
     let phone = handler
