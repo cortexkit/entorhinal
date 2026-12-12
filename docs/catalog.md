@@ -573,15 +573,41 @@ new request key. Invalid selections are refused before the prompt. After
 confirmation, the operation returns the ordinary `{generation, noop, pin_digest}`
 result. See the [served examples](../test-vectors/catalog-install-target-v1/reviews.json).
 
-The shared journal stores the exact role, plugin, and ability roots, their
-install provenance, and the exact dependency lock. Dependencies can be other
-kinds, but are never independent shared roots. Each computer verifies the locked identities and
-archives against its own registry and publisher trust before running consumer
-checks and prefetch. A receiving computer does not inherit approval of a
-third-party publisher: preparation waits with `publisher_trust_required` until
-the person approves those exact packages on that computer. To approve the
+The shared journal stores the exact roots, their install provenance, and the
+exact dependency lock. Each computer fetches and verifies locked catalog
+packages against its registry, including packages it will not apply. This keeps
+the verified dependency graph intact. A receiving computer does not inherit
+approval of a third-party publisher: preparation of an applicable package waits
+with `publisher_trust_required` until the person approves it on that computer. To approve the
 same selection without changing it, submit an install with the root's exact
 version on the receiving computer and confirm the prompt.
+
+If the daemon catalog has no installed, enabled module declaring a package's
+consumer kind, the package is skipped locally (`no_consumer`). This does not
+apply to skills: a skill that is still needed requires its consumer. Dependencies
+no longer reached from any applicable root are also skipped (`dependent_skipped`),
+including skills. A skill needed by another applicable root still prepares
+normally. Skipped packages need no consumer check, prefetch, acknowledgement,
+or local publisher approval, and are omitted from all consumer closures.
+When preparing a locked generation, Entorhinal also skips local capability and
+platform eligibility checks for those packages. Exact identities, dependencies,
+statuses and signatures are still verified. Install planning rules are unchanged.
+
+A module absent from `catalog.list` or in `disabled` state does not count as
+installed for this purpose. A declaring module in `starting`, `restarting`,
+`stopped`, `failed`, or an unknown state still counts as installed, so a package
+that needs it holds with `consumer_unavailable`. A `running` module must also be
+ready and routable. Entorhinal rechecks applicability when the daemon catalog
+changes, including when a module is installed, uninstalled, enabled or disabled.
+
+Run `ck packages status --computer [--json]` on this computer to see its active
+and ready generations and their skipped packages. This reads the Direct-only
+`catalog.install_status {}` operation; see the
+[served examples](../test-vectors/catalog-install-target-v1/skipped-generation-status.json).
+The shared selection and both move-readiness digests include skipped packages.
+Trust-waiting diagnostics exclude skips once there is a matching ready or active
+generation. Before such a generation exists, the diagnostics conservatively
+include all unapproved pins; this clears as the computer prepares the generation.
 
 When a hub is selected, all verified live computers must advertise
 `catalog.install_target_set` in their signed `node.<box>` record's `shared_ops`
@@ -614,6 +640,7 @@ Each required module acknowledges with `catalog.ack_activation {target:
 A removal is a replacement generation: consumers remove their old work and
 acknowledge even if the new filtered closure is empty. The generation and its
 consumer acknowledgements are local to the computer and are not agent-move data.
+Uninstalled or disabled consumers are not required to acknowledge replacements.
 
 ### GitHub skills in the install set
 
@@ -853,12 +880,13 @@ no authority.
   its section and readable through the machine-local `catalog.card_status {card_id}`
   proof query.
 
-Consumer discovery reads the daemon's supervisor list and catalog, then opens the
-enabled, ready modules' `catalog-consumer` internal service. Each of the four kind
-capabilities above declares exactly that kind; no marker means no ownership of
-that kind. All declaring consumers of a needed kind must participate. Missing,
-unready or unroutable consumers refuse `consumer_unavailable` with the module named
-(skills require prefrontal when no skill consumer is declared).
+Consumer discovery reads the installed module catalog, then opens the running,
+ready modules' `catalog-consumer` internal service. Each kind capability declares
+exactly that kind; no marker means no ownership of that kind. All installed,
+enabled consumers of a needed kind must participate. A consumer that is not
+running, ready or routable refuses `consumer_unavailable` with the module named.
+For absent or disabled modules, see the
+[computer-wide applicability rules](#computer-wide-roles-plugins-and-abilities).
 
 Alongside each kind capability (the `ck-catalog-consumer-<kind>/v1` declaration
 that claims a package kind), a consumer must declare in its manifest's

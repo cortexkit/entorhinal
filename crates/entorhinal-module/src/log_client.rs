@@ -180,17 +180,20 @@ impl SubcConnector {
 
     /// Keep discovery based on running registrations, even when the daemon includes stopped modules.
     pub(crate) async fn running_catalog(&self) -> Result<CatalogList, TransportError> {
-        let mut catalog = self
-            .consumer()
+        let mut catalog = self.installed_catalog().await?;
+        catalog.modules.retain(|entry| entry.is_running());
+        Ok(catalog)
+    }
+
+    pub(crate) async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+        self.consumer()
             .await?
             .catalog_list()
             .await
             .map_err(|error| {
                 warn_call_error("subc", "control", "catalog.list", &error);
                 service_call_error(error)
-            })?;
-        catalog.modules.retain(|entry| entry.is_running());
-        Ok(catalog)
+            })
     }
 
     pub(crate) async fn open_internal_service(

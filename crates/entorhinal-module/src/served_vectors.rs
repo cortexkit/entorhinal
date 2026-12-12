@@ -5947,10 +5947,7 @@ async fn catalog_install_generation_status_and_blob_samples() {
                     &selection.incarnation_digest(),
                     None,
                 ),
-                InstallGenerationGraph {
-                    dependency_of: Default::default(),
-                    requires: Default::default(),
-                },
+                InstallGenerationGraph::default(),
                 &prepared,
                 [WRITER_MODULE.into()].into(),
                 300,
@@ -6935,12 +6932,6 @@ struct CatalogConsumerVectorDiscovery {
 
 #[async_trait::async_trait]
 impl crate::catalog_consumer::ConsumerDiscovery for CatalogConsumerVectorDiscovery {
-    async fn supervisor_list(
-        &self,
-    ) -> Result<subc_client_rs::SupervisorListResponse, TransportError> {
-        Ok(self.snapshot.supervisor.clone())
-    }
-
     async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
         Ok(self.snapshot.catalog.clone())
     }

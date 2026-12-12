@@ -21,16 +21,29 @@ pub(crate) struct InstallReadiness {
 impl InstallReadiness {
     pub(crate) fn read(store: &RegistryStore) -> Result<Self, HandlerError> {
         let snapshot = store.catalog_install_generation_snapshot()?;
+        let selected_digest = snapshot.selection.digest().map_err(RegistryError::from)?;
+        let selected_incarnation = snapshot.selection.incarnation_digest();
+        let current = snapshot
+            .generations
+            .iter()
+            .filter(|(generation, facts)| {
+                generation.pin_digest == selected_digest
+                    && facts.incarnation_digest.as_deref() == Some(&selected_incarnation)
+            })
+            .max_by_key(|(generation, _)| generation.state == "ready");
         let digests = snapshot
             .generations
-            .into_iter()
+            .iter()
             .find(|(generation, _)| matches!(generation.state.as_str(), "active" | "degraded"))
             .map_or_else(Digests::default, |(generation, facts)| Digests {
-                pin_digest: Some(generation.pin_digest),
-                incarnation_digest: facts.incarnation_digest,
+                pin_digest: Some(generation.pin_digest.clone()),
+                incarnation_digest: facts.incarnation_digest.clone(),
             });
         let mut waiting = Vec::new();
         for pin in &snapshot.selection.closure {
+            if current.is_some_and(|(_, facts)| facts.skipped.contains_key(&pin.name)) {
+                continue;
+            }
             let scope = pin.name.split_once('/').map_or("", |(scope, _)| scope);
             if !crate::catalog_trust::uses_cortexkit_root(
                 scope,

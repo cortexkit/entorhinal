@@ -184,10 +184,7 @@ fn catalog_install_target_status_protects_active_and_locked_packages_without_age
                 &before.incarnation_digest(),
                 None,
             ),
-            InstallGenerationGraph {
-                dependency_of: BTreeMap::new(),
-                requires: BTreeMap::new(),
-            },
+            InstallGenerationGraph::default(),
             &detail,
             BTreeSet::new(),
             100,

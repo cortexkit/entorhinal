@@ -38,6 +38,14 @@ Run the `catalog_install_target_ability_platform_unsupported_served_vector` test
 to compare the capture with the handler. To regenerate it, set
 `ENTO_WRITE_SERVED_VECTORS=1` for that test and update `SHA256SUMS`.
 
+`skipped-generation-status.json` captures the Direct-only `catalog.install_status`
+reply before and after the flow consumer acknowledges a replacement generation.
+The computer has no ability consumer, so both replies record the same ability
+as `no_consumer`. Run
+`catalog_install_target_local_skips_activate_flow_without_ability_consumer`
+to compare the capture with the handler. Set `ENTO_WRITE_SERVED_VECTORS=1`
+for that test to regenerate only this file, then update `SHA256SUMS`.
+
 `status.json` captures `catalog.install_generation` and `catalog.ack_activation`
 for an install selection whose pinned package is later withdrawn and revoked.
 `ready` shows the offered generation, `ack_success` activates it, and

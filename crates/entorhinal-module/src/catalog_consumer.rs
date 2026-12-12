@@ -1,14 +1,15 @@
 //! Each consumer capability declares one package kind; none is a wildcard.
-use crate::log_client::{
-    service_call_error, warn_call_error, LogTransport, SubcConnector, TransportError,
-};
+use crate::log_client::{LogTransport, SubcConnector, TransportError};
 use crate::{HandlerError, WRITER_MODULE};
 use async_trait::async_trait;
 use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_agent::{CardPicks, ConsumerCheck, PreparedPackage};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, sync::Arc};
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use subc_client_rs::{CatalogEntry, CatalogList, CatalogState};
 use subc_protocol::RouteTarget;
 
 pub const SKILL: &str = "ck-catalog-consumer-skill/v1";
@@ -37,27 +38,21 @@ pub fn parse_kind(capability: &str) -> Option<Kind> {
 
 #[async_trait]
 pub(crate) trait ConsumerDiscovery: Send + Sync {
-    async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError>;
     /// Running registrations only.
     async fn catalog_list(&self) -> Result<CatalogList, TransportError>;
+    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+        self.catalog_list().await
+    }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError>;
 }
 pub struct SubcConsumers(pub Arc<SubcConnector>);
 #[async_trait]
 impl ConsumerDiscovery for SubcConsumers {
-    async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
-        self.0
-            .consumer()
-            .await?
-            .supervisor_list()
-            .await
-            .map_err(|error| {
-                warn_call_error("subc", "control", "supervisor.list", &error);
-                service_call_error(error)
-            })
-    }
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
         self.0.running_catalog().await
+    }
+    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+        self.0.installed_catalog().await
     }
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
         self.0
@@ -106,80 +101,105 @@ pub struct Consumer {
     kinds: Vec<Kind>,
     route: Arc<dyn LogTransport>,
 }
+pub(super) struct InstalledCatalog(CatalogList);
+
+impl InstalledCatalog {
+    pub(super) async fn read(daemon: &dyn ConsumerDiscovery) -> Result<Self, HandlerError> {
+        let mut catalog = daemon
+            .installed_catalog()
+            .await
+            .map_err(|e| unavailable("daemon", e))?;
+        catalog
+            .modules
+            .retain(|entry| entry.state != Some(CatalogState::Disabled));
+        catalog
+            .modules
+            .sort_by(|a, b| a.module_id.cmp(&b.module_id));
+        Ok(Self(catalog))
+    }
+
+    pub(super) fn consumer_ids(&self) -> BTreeSet<String> {
+        self.0
+            .modules
+            .iter()
+            .filter(|entry| declared_kinds(entry).next().is_some())
+            .map(|entry| entry.module_id.clone())
+            .collect()
+    }
+
+    pub(super) fn kinds(&self) -> Vec<Kind> {
+        self.0.modules.iter().flat_map(declared_kinds).collect()
+    }
+
+    pub(super) async fn discover(
+        &self,
+        daemon: &dyn ConsumerDiscovery,
+        packages: &[PreparedPackage],
+    ) -> Result<Vec<Consumer>, HandlerError> {
+        let needed: Vec<_> = packages.iter().map(|package| package.pin.kind).collect();
+        let mut consumers = Vec::new();
+        for entry in &self.0.modules {
+            let kinds: Vec<_> = declared_kinds(entry)
+                .filter(|kind| needed.contains(kind))
+                .collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            let module = &entry.module_id;
+            if !entry.is_running() {
+                return Err(unavailable(module, &entry.state));
+            }
+            if !entry.ready {
+                return Err(unavailable(module, &entry.not_ready));
+            }
+            let route = daemon
+                .open(module)
+                .await
+                .map_err(|e| route_unavailable(module, e))?;
+            let display_name = entry
+                .display_name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(module)
+                .to_owned();
+            consumers.push(Consumer {
+                module: module.clone(),
+                display_name,
+                kinds,
+                route,
+            });
+        }
+        for kind in needed {
+            if !consumers
+                .iter()
+                .any(|consumer| consumer.kinds.contains(&kind))
+            {
+                return Err(unavailable(
+                    WRITER_MODULE,
+                    format!("no consumer for {kind:?}"),
+                ));
+            }
+        }
+        Ok(consumers)
+    }
+}
+
+fn declared_kinds(entry: &CatalogEntry) -> impl Iterator<Item = Kind> + '_ {
+    entry
+        .capabilities
+        .iter()
+        .flat_map(|caps| &caps.provides)
+        .filter_map(|s| parse_kind(s))
+}
+
 pub async fn discover(
     daemon: &dyn ConsumerDiscovery,
     packages: &[PreparedPackage],
 ) -> Result<Vec<Consumer>, HandlerError> {
-    let configured = daemon
-        .supervisor_list()
+    InstalledCatalog::read(daemon)
+        .await?
+        .discover(daemon, packages)
         .await
-        .map_err(|e| unavailable("daemon", e))?;
-    let catalog = daemon
-        .catalog_list()
-        .await
-        .map_err(|e| unavailable("daemon", e))?;
-    let entries: BTreeMap<_, _> = catalog
-        .modules
-        .iter()
-        .map(|e| (e.module_id.as_str(), e))
-        .collect();
-    let mut consumers = Vec::new();
-    for module in configured.modules.iter().filter(|m| m.enabled) {
-        let Some(entry) = entries.get(module.module_id.as_str()) else {
-            return Err(unavailable(&module.module_id, &module.state));
-        };
-        let kinds: Vec<_> = entry
-            .capabilities
-            .as_ref()
-            .map(|caps| {
-                caps.provides
-                    .iter()
-                    .filter_map(|s| parse_kind(s))
-                    .filter(|k| packages.iter().any(|p| p.pin.kind == *k))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if kinds.is_empty() {
-            continue;
-        }
-        if !entry.ready {
-            return Err(unavailable(&module.module_id, &entry.not_ready));
-        }
-        let route = daemon
-            .open(&module.module_id)
-            .await
-            .map_err(|e| route_unavailable(&module.module_id, e))?;
-        // Name install-card rows with the module's plain display name from the
-        // daemon's catalog.list entry, not its inner id. No extra call is
-        // needed: discovery already holds the entry.
-        let display_name = entry
-            .display_name
-            .as_deref()
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(module.module_id.as_str())
-            .to_owned();
-        consumers.push(Consumer {
-            module: module.module_id.clone(),
-            display_name,
-            kinds,
-            route,
-        });
-    }
-    for package in packages {
-        if !consumers
-            .iter()
-            .any(|c| c.kinds.contains(&package.pin.kind))
-        {
-            // Core consumes installed skills and flows. Preparation fails until
-            // a consumer for each package's kind is present.
-            return Err(unavailable(
-                WRITER_MODULE,
-                format!("no consumer for {:?}", package.pin.kind),
-            ));
-        }
-    }
-    consumers.sort_by(|a, b| a.module.cmp(&b.module));
-    Ok(consumers)
 }
 fn subset<'a>(consumer: &Consumer, packages: &'a [PreparedPackage]) -> Vec<&'a PreparedPackage> {
     packages
@@ -366,15 +386,42 @@ async fn catalog_state_stopped_consumer_is_unavailable() {
         "module_id":"consumer","state":"stopped","enabled":true,"live":false,"health":"ok"
     });
     let entry = json!({
-        "module_id":"consumer","state":"stopped","ready":false,"roles":[],"control_ops":[]
+        "module_id":"consumer","state":"stopped","ready":false,"roles":[],"control_ops":[],
+        "capabilities":{"provides":[ABILITY],"requires":[]}
     });
     let daemon = FakeDaemon::new(DaemonSnapshot::new(1, vec![configured], vec![entry]));
     let _wire = WireDaemon::start(daemon, &connection_file).await;
 
-    let error = discover(&SubcConsumers(connector), &[])
-        .await
-        .err()
-        .expect("a stopped catalog entry must not account for an enabled consumer");
+    let daemon = SubcConsumers(connector);
+    let installed = InstalledCatalog::read(&daemon).await.unwrap();
+    assert_eq!(installed.kinds(), [Kind::Ability]);
+    let error = discover(
+        &daemon,
+        &[PreparedPackage {
+            pin: entorhinal_core::catalog_agent::CatalogPin {
+                name: "@example/ability-test".into(),
+                version: "1.0.0".into(),
+                kind: Kind::Ability,
+                role: None,
+                source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                    entorhinal_core::catalog_pin_source::CatalogDigests {
+                        manifest_sha256: "01".repeat(32),
+                        archive_sha256: "02".repeat(32),
+                        publisher_fingerprint: "03".repeat(32),
+                    },
+                ),
+                root: true,
+                range: Some("=1.0.0".into()),
+            },
+            trust: "trusted".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        }],
+    )
+    .await
+    .err()
+    .expect("a stopped catalog entry must not account for an enabled consumer");
     assert_eq!(error.code, "consumer_unavailable");
     assert_eq!(error.detail.unwrap()["module_id"], "consumer");
 }

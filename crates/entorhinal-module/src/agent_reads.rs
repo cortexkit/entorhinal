@@ -1885,6 +1885,7 @@ mod tests {
             crate::catalog_publish::PREVIEW_RELEASE,
             "catalog.read_member",
             "catalog.install_generation",
+            "catalog.install_status",
             "catalog.update_preview",
             "catalog.remove_from_all_preview",
             "catalog.used_by",

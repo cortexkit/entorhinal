@@ -1,7 +1,7 @@
 //! Computer-wide catalog selection, preparation and consumer activation.
 use crate::catalog_agent::{LocalCapabilities, TrustFactory};
 use crate::catalog_app_install::{operator_request, review_changed, Approve};
-use crate::catalog_consumer::{self, ConsumerDiscovery};
+use crate::catalog_consumer::{self, ConsumerDiscovery, InstalledCatalog};
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
@@ -14,8 +14,8 @@ use entorhinal_core::catalog_agent::{
 };
 use entorhinal_core::catalog_install_target::{
     InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstallEdit, InstallGenerationFacts,
-    InstallGenerationGraph, InstallPin, InstallSelection, InstallUpdate, InstalledBy,
-    LEGACY_INCARNATION,
+    InstallGenerationGraph, InstallPin, InstallSelection, InstallSkipReason, InstallUpdate,
+    InstalledBy, SkippedInstallPackage, LEGACY_INCARNATION,
 };
 use entorhinal_core::catalog_pin_source::PREFIX as GITHUB;
 use entorhinal_core::RegistryStore;
@@ -24,10 +24,12 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+use subc_protocol::Principal;
 use tokio::time::{timeout_at, Instant};
 
 pub(super) use entorhinal_core::catalog_install_target::SET_OP as SET;
 pub(super) const GENERATION: &str = "catalog.install_generation";
+pub(super) const INSTALL_STATUS: &str = "catalog.install_status";
 const BUDGET: Duration = Duration::from_secs(60);
 pub(super) mod defaults;
 pub(super) mod github;
@@ -490,12 +492,59 @@ fn requirements(
         .collect()
 }
 
+fn skipped_packages(
+    selection: &InstallSelection,
+    requires: &BTreeMap<String, Vec<String>>,
+    catalog: &InstalledCatalog,
+) -> BTreeMap<String, SkippedInstallPackage> {
+    let kinds = catalog.kinds();
+    let mut skipped: BTreeMap<_, _> = selection
+        .closure
+        .iter()
+        .filter(|pin| pin.kind != Kind::Skill && !kinds.contains(&pin.kind))
+        .map(|pin| {
+            (
+                pin.name.clone(),
+                SkippedInstallPackage {
+                    version: pin.version.clone(),
+                    reason: InstallSkipReason::NoConsumer,
+                },
+            )
+        })
+        .collect();
+    // A dependency is used only if an applicable root reaches it without
+    // passing through an inapplicable package.
+    let mut used = BTreeSet::new();
+    let mut queue: Vec<_> = selection.pins.iter().map(|pin| &pin.name).collect();
+    while let Some(name) = queue.pop() {
+        if !skipped.contains_key(name) && used.insert(name) {
+            queue.extend(requires.get(name).into_iter().flatten());
+        }
+    }
+    for pin in &selection.closure {
+        if !used.contains(&pin.name) {
+            skipped
+                .entry(pin.name.clone())
+                .or_insert_with(|| SkippedInstallPackage {
+                    version: pin.version.clone(),
+                    reason: InstallSkipReason::DependentSkipped,
+                });
+        }
+    }
+    skipped
+}
+
+struct LockedResolution<'a> {
+    selection: &'a InstallSelection,
+    skipped: &'a BTreeMap<String, SkippedInstallPackage>,
+}
+
 fn resolve(
     roots: &BTreeMap<String, String>,
     candidates: &Candidates,
     caps: &[String],
     statuses: &[Value],
-    locked: Option<&InstallSelection>,
+    locked: Option<LockedResolution<'_>>,
     held_versions: &BTreeMap<String, String>,
     platform: &str,
 ) -> Result<Vec<CatalogPin>, HandlerError> {
@@ -505,6 +554,13 @@ fn resolve(
     let mut registry = BTreeMap::<_, Vec<_>>::new();
     for ((name, version), (package, _)) in candidates {
         let manifest = &package.manifest;
+        let mut requires = manifest.requires.clone();
+        if locked
+            .as_ref()
+            .is_some_and(|locked| locked.skipped.contains_key(name))
+        {
+            requires.capabilities.clear();
+        }
         let state = match statuses
             .iter()
             .find(|r| r["name"] == *name && r["version"] == *version)
@@ -522,16 +578,17 @@ fn resolve(
                 kind: manifest.kind,
                 role: package_pin(package, false)?.role,
                 status: state,
-                requires: manifest.requires.clone(),
+                requires,
                 refs: entorhinal_core::catalog_resolution::persona_refs(manifest),
             });
     }
-    let (subjects, held) = locked.map_or_else(
+    let (subjects, held) = locked.as_ref().map_or_else(
         || (roots.keys().cloned().collect(), BTreeMap::new()),
         |locked| {
             (
                 vec![],
                 locked
+                    .selection
                     .closure
                     .iter()
                     .filter(|p| p.source.catalog().is_some())
@@ -547,6 +604,9 @@ fn resolve(
         .map(|(name, version)| {
             let package = &candidates[&(name.clone(), version.clone())].0;
             if package.manifest.kind == Kind::Ability
+                && !locked
+                    .as_ref()
+                    .is_some_and(|locked| locked.skipped.contains_key(name))
                 && !package.manifest.body["ability"]["platforms"]
                     .as_array()
                     .expect("verified ability lists its platforms")
@@ -949,7 +1009,7 @@ impl Work {
         let SelectionPlan {
             selection,
             candidates,
-            ..
+            requires,
         } = plan;
         if let Some(kind) = required_kind {
             let name = &change.add[0].name;
@@ -973,9 +1033,20 @@ impl Work {
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let packages = prepared_packages(&selection, &candidates);
+        let applicable: Vec<_> = if packages.is_empty() {
+            vec![]
+        } else {
+            let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
+            let skipped = skipped_packages(&selection, &requires, &catalog);
+            packages
+                .iter()
+                .filter(|pkg| !skipped.contains_key(&pkg.pin.name))
+                .cloned()
+                .collect()
+        };
         // Check the whole generation, but offer consumer facts and picks only
         // for the packages that this edit actually changes.
-        let added: Vec<_> = packages
+        let added: Vec<_> = applicable
             .iter()
             .filter(|pkg| {
                 (!change.add.is_empty() || change.update.is_some())
@@ -987,16 +1058,16 @@ impl Work {
             })
             .cloned()
             .collect();
-        let all_added = added.len() == packages.len();
-        let checks = if packages.is_empty() {
+        let all_added = added.len() == applicable.len();
+        let checks = if applicable.is_empty() {
             vec![]
         } else {
-            let consumers = catalog_consumer::discover(self.daemon.as_ref(), &packages).await?;
+            let consumers = catalog_consumer::discover(self.daemon.as_ref(), &applicable).await?;
             catalog_consumer::check_with_ref(
                 &consumers,
                 &format!("install-preview:{digest}"),
                 None,
-                &packages,
+                &applicable,
                 if all_added { connect_ref } else { None },
             )
             .await?
@@ -1264,27 +1335,30 @@ impl Work {
             return Ok(false);
         }
         let incarnation_digest = selection.incarnation_digest();
-        if recent
-            .iter()
-            .find(|(g, _)| g.state == "ready")
-            .or_else(|| recent.first())
-            .is_some_and(|(g, facts)| {
-                g.pin_digest == digest
-                    && facts.incarnation_digest.as_deref() == Some(&incarnation_digest)
-            })
-        {
-            return Ok(false);
-        }
-        let result = timeout_at(
-            deadline,
+        let result = timeout_at(deadline, async {
+            let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
+            if recent
+                .iter()
+                .find(|(g, _)| g.state == "ready")
+                .or_else(|| recent.first())
+                .is_some_and(|(g, facts)| {
+                    g.pin_digest == digest
+                        && facts.incarnation_digest.as_deref() == Some(&incarnation_digest)
+                        && skipped_packages(&selection, &facts.requires, &catalog) == facts.skipped
+                })
+            {
+                return Ok(false);
+            }
             self.prepare_generation(
                 selection,
                 (digest.clone(), incarnation_digest.clone()),
                 card.clone(),
                 generation,
                 now,
-            ),
-        )
+                catalog,
+            )
+            .await
+        })
         .await
         .unwrap_or_else(|_| Err(catalog_sql::expired("prepare computer install target")));
         if let Err(error) = &result {
@@ -1331,6 +1405,7 @@ impl Work {
         card: Option<String>,
         generation: impl FnOnce() -> Result<String, HandlerError>,
         now: i64,
+        catalog: InstalledCatalog,
     ) -> Result<bool, HandlerError> {
         let card = self
             .db(move |store| {
@@ -1362,20 +1437,12 @@ impl Work {
         let candidates = self
             .candidates(roots.keys().cloned().collect(), &versions, true)
             .await?;
-        let caps = if roots.is_empty() {
-            vec![]
-        } else {
-            self.caps().await?
-        };
-        let mut closure = resolve(
-            &roots,
-            &candidates,
-            &caps,
-            &self.statuses(&candidates).await?,
-            Some(&selection),
-            &BTreeMap::new(),
-            self.platform,
-        )?;
+        // Verify the exact named packages and reconstruct their graph before
+        // deciding which local runtime requirements need to be satisfied.
+        let mut closure = candidates
+            .values()
+            .map(|(package, _)| package_pin(package, roots.contains_key(&package.record.name)))
+            .collect::<Result<Vec<_>, _>>()?;
         let github_edges = github::GithubPins::from_selection(&selection)
             .extend_closure(&mut closure, &candidates)?;
         if closure != selection.closure {
@@ -1384,7 +1451,41 @@ impl Work {
                 "locally verified closure does not match the shared install lock",
             ));
         }
+        let requires = requirements(&closure, &candidates, github_edges);
+        let skipped = skipped_packages(&selection, &requires, &catalog);
         let mut packages = prepared_packages(&selection, &candidates);
+        packages.retain(|package| !skipped.contains_key(&package.pin.name));
+        let consumers = catalog.discover(self.daemon.as_ref(), &packages).await?;
+        let caps = if packages
+            .iter()
+            .any(|package| package.pin.source.catalog().is_some())
+        {
+            self.caps().await?
+        } else {
+            vec![]
+        };
+        let resolved = resolve(
+            &roots,
+            &candidates,
+            &caps,
+            &self.statuses(&candidates).await?,
+            Some(LockedResolution {
+                selection: &selection,
+                skipped: &skipped,
+            }),
+            &BTreeMap::new(),
+            self.platform,
+        )?;
+        if !closure
+            .iter()
+            .filter(|pin| pin.source.catalog().is_some())
+            .eq(&resolved)
+        {
+            return Err(HandlerError::new(
+                "install_lock_mismatch",
+                "resolved dependencies do not match the shared install lock",
+            ));
+        }
         for package in packages
             .iter_mut()
             .filter(|p| !p.root_certified && p.pin.source.catalog().is_some())
@@ -1409,7 +1510,6 @@ impl Work {
         let (checks, consumers) = if packages.is_empty() {
             (vec![], BTreeSet::new())
         } else {
-            let consumers = catalog_consumer::discover(self.daemon.as_ref(), &packages).await?;
             // The computer-wide target belongs to no Alfonso, so consumers
             // receive no agent_id.
             let checks = catalog_consumer::check(&consumers, &generation, None, &packages).await?;
@@ -1425,10 +1525,11 @@ impl Work {
             .await?;
             (checks, prefetched)
         };
-        let requires = requirements(&closure, &candidates, github_edges);
         let graph = InstallGenerationGraph {
             dependency_of: dependencies(&selection, &requires),
             requires,
+            skipped,
+            installed_consumers: Some(catalog.consumer_ids()),
         };
         self.db(move |store| {
             store.catalog_ready_install_generation(
@@ -1544,6 +1645,50 @@ fn install_reply(
 }
 
 impl ProjectsHandler {
+    pub(super) fn catalog_install_status(
+        &self,
+        params: Value,
+        principal: Option<&Principal>,
+    ) -> Result<Vec<u8>, HandlerError> {
+        if !matches!(principal, Some(Principal::Direct)) {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "computer install status requires Direct",
+            ));
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Read {}
+        let _: Read = serde_json::from_value(params).map_err(invalid_params)?;
+        let snapshot = self.with_store(RegistryStore::catalog_install_generation_snapshot)?;
+        let selected_digest = snapshot
+            .selection
+            .digest()
+            .map_err(entorhinal_core::RegistryError::from)?;
+        let selected_incarnation = snapshot.selection.incarnation_digest();
+        let mut active = Value::Null;
+        let mut ready = Vec::new();
+        for (generation, facts) in snapshot.generations {
+            let skipped: Vec<_> = facts.skipped.iter().map(|(name, package)|
+                json!({"name":name,"version":package.version,"reason":package.reason})
+            ).collect();
+            let summary = json!({"generation_id":generation.generation_id,"state":generation.state,"skipped":skipped});
+            if matches!(generation.state.as_str(), "active" | "degraded") {
+                active = summary;
+            } else if generation.state == "ready"
+                && generation.pin_digest == selected_digest
+                && facts.incarnation_digest.as_deref() == Some(&selected_incarnation)
+            {
+                ready.push(summary);
+            }
+        }
+        let mut reply = json!({"active":active,"ready":ready});
+        if let Some(code) = snapshot.error {
+            reply["pending_error"] = json!({"code":code});
+        }
+        encode_result(reply)
+    }
+
     pub(super) fn take_install_review_lease(
         &self,
         change: &Change,
@@ -1744,11 +1889,15 @@ impl ProjectsHandler {
         let work = self.install_work();
         let commits = self.commits.clone();
         let clock = self.clock;
+        let mut catalog_changes = self.provider_resolver.catalog_changes();
         tasks.install = Some(tokio::spawn(async move {
             let retry = Duration::from_secs(15);
             let mut tick = tokio::time::interval_at(Instant::now() + retry, retry);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
+                if let Some(changes) = &mut catalog_changes {
+                    changes.mark_unchanged();
+                }
                 // Register before reading the pins so a commit during package
                 // verification schedules another pass as soon as it finishes.
                 let wake = commits.notified();
@@ -1787,6 +1936,12 @@ impl ProjectsHandler {
                 tokio::select! {
                     _ = tick.tick() => {},
                     _ = wake => {},
+                    _ = async {
+                        match &mut catalog_changes {
+                            Some(changes) => { if changes.changed().await.is_err() { catalog_changes = None; } }
+                            None => std::future::pending().await,
+                        }
+                    } => {},
                 }
             }
         }));

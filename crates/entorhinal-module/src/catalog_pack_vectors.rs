@@ -154,10 +154,7 @@ async fn catalog_packs_v1_records_match_published_files() {
         .catalog_ready_install_generation(
             GENERATION,
             order,
-            InstallGenerationGraph {
-                dependency_of: Default::default(),
-                requires: Default::default(),
-            },
+            InstallGenerationGraph::default(),
             &PreparedPlan {
                 packages: selection
                     .closure

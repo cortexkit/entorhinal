@@ -4,7 +4,8 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::{
     catalog_agent::{PreparedPackage, PreparedPlan},
     catalog_install_target::{
-        InstallApprovalSource, InstallApprovalWrite, InstallPin, InstallSelection, InstalledBy,
+        InstallApprovalSource, InstallApprovalWrite, InstallGenerationGraph, InstallPin,
+        InstallSelection, InstallSkipReason, InstalledBy, SkippedInstallPackage,
     },
 };
 
@@ -31,8 +32,43 @@ pub(super) fn approve(machine: &ArchiveMachine) {
 }
 
 pub(super) fn stage(machine: &ArchiveMachine, id: &str, consumer: Option<&str>) {
+    stage_with_skips(machine, id, consumer, false);
+}
+
+fn stage_with_skips(
+    machine: &ArchiveMachine,
+    id: &str,
+    consumer: Option<&str>,
+    skip_plugins: bool,
+) {
     let store = machine.machine.store();
     let selected = store.catalog_install_selection().unwrap();
+    let skipped: std::collections::BTreeMap<_, _> = selected
+        .closure
+        .iter()
+        .filter(|pin| skip_plugins && pin.kind == Kind::Plugin)
+        .map(|pin| {
+            (
+                pin.name.clone(),
+                SkippedInstallPackage {
+                    version: pin.version.clone(),
+                    reason: InstallSkipReason::NoConsumer,
+                },
+            )
+        })
+        .collect();
+    let packages = selected
+        .closure
+        .iter()
+        .filter(|pin| !skipped.contains_key(&pin.name))
+        .map(|pin| PreparedPackage {
+            pin: pin.clone(),
+            trust: "trusted".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        })
+        .collect();
     let generation = store
         .catalog_ready_install_generation(
             id,
@@ -41,19 +77,12 @@ pub(super) fn stage(machine: &ArchiveMachine, id: &str, consumer: Option<&str>) 
                 &selected.incarnation_digest(),
                 None,
             ),
-            Default::default(),
+            InstallGenerationGraph {
+                skipped,
+                ..Default::default()
+            },
             &PreparedPlan {
-                packages: selected
-                    .closure
-                    .into_iter()
-                    .map(|pin| PreparedPackage {
-                        pin,
-                        trust: "trusted".into(),
-                        capabilities: vec![],
-                        has_scripts: false,
-                        root_certified: false,
-                    })
-                    .collect(),
+                packages,
                 checks: vec![],
                 moves: Value::Null,
                 connect_ref: None,
@@ -208,6 +237,64 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
         }).collect());
         ArchiveMachine::close_all([a, b]).await;
     }).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn install_readiness_move_admits_when_receiver_skips_locked_packages() {
+    drive(async {
+        let world = World::new().await;
+        world
+            .peers
+            .0
+            .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+        let a = world.machine(A, &[]);
+        let b = world.machine(B, &[]);
+        claim_ready(&a, "held_here").await;
+        a.publish_node().await;
+        b.publish_node().await;
+        a.append_catalog_fixture("shared-install", selection(Some("first")))
+            .await;
+        b.catch_up_catalog_log().await;
+        approve(&a);
+        stage(&a, "applied", Some("plexus"));
+        let applied = a
+            .machine
+            .store()
+            .catalog_ack_install_generation("applied", "plexus", 700)
+            .unwrap();
+        assert_eq!(applied.closure.len(), 2);
+        let (source, facts) = a
+            .machine
+            .store()
+            .catalog_install_generations()
+            .unwrap()
+            .remove(0);
+        assert_eq!(source.state, "active");
+        stage_with_skips(&b, "skipped", None, true);
+        let (receiver, skips) = b
+            .machine
+            .store()
+            .catalog_install_generations()
+            .unwrap()
+            .remove(0);
+        assert_eq!(receiver.state, "active");
+        assert!(receiver.closure.is_empty());
+        assert_eq!(skips.skipped.len(), 2);
+        let advertised = publish(&a, &b).await;
+        assert_eq!(advertised["install_pin_digest"], source.pin_digest);
+        assert_eq!(
+            advertised["install_incarnation_digest"],
+            json!(facts.incarnation_digest)
+        );
+        assert_eq!(advertised["install_trust_waiting"], json!([]));
+        let outcome = a.call(RELAY, MOVE, request()).await;
+        assert!(
+            matches!(outcome, HandlerOutcome::Response(_)),
+            "{outcome:?}"
+        );
+        ArchiveMachine::close_all([a, b]).await;
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]

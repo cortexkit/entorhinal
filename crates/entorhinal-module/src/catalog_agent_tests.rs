@@ -10,7 +10,7 @@ use crate::tool_provider::tests::{
 use crate::{Principal, RouteAdmission, RouteKey};
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
-use subc_client_rs::{CatalogList, SupervisorListResponse};
+use subc_client_rs::CatalogList;
 use tokio::time::Instant;
 
 const NAME: &str = "@example/hello-skill";
@@ -218,6 +218,8 @@ pub(crate) struct FakeConsumers {
     capability: Mutex<String>,
     extra: Mutex<Option<Arc<FakeConsumer>>>,
     extra_capability: Mutex<String>,
+    extra_provides: Mutex<Vec<&'static str>>,
+    extra_state: Mutex<Option<&'static str>>,
     has_role: AtomicBool,
     cingulate_picks: AtomicBool,
     cingulate_applies_to: AtomicBool,
@@ -236,6 +238,8 @@ pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
         capability: Mutex::new(catalog_consumer::SKILL.into()),
         extra: Mutex::default(),
         extra_capability: Mutex::new(catalog_consumer::SKILL.into()),
+        extra_provides: Mutex::default(),
+        extra_state: Mutex::default(),
         has_role: AtomicBool::new(true),
         cingulate_picks: AtomicBool::new(false),
         cingulate_applies_to: AtomicBool::new(false),
@@ -250,15 +254,6 @@ pub(crate) fn fixture_consumer_for_kind(store: &RegistryStore, kind: &str) -> Ar
 }
 #[async_trait]
 impl ConsumerDiscovery for FakeConsumers {
-    async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
-        let mut configured = vec![
-            json!({"module_id":crate::WRITER_MODULE,"enabled":true,"state":"running","live":true,"health":"ok"}),
-        ];
-        if self.extra.lock().unwrap().is_some() {
-            configured.push(json!({"module_id":"zeta","enabled":true,"state":"running","live":true,"health":"ok"}));
-        }
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, configured, vec![]).supervisor)
-    }
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
         let roles = if self.has_role.load(Ordering::SeqCst) {
             vec![consumer_role()]
@@ -273,7 +268,16 @@ impl ConsumerDiscovery for FakeConsumers {
             vec![]
         };
         if self.extra.lock().unwrap().is_some() {
-            modules.push(json!({"module_id":"zeta","ready":true,"roles":roles,"control_ops":[],"capabilities":{"provides":[*self.extra_capability.lock().unwrap()],"requires":[]}}));
+            let state = *self.extra_state.lock().unwrap();
+            let mut provides = vec![self.extra_capability.lock().unwrap().clone()];
+            provides.extend(
+                self.extra_provides
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|cap| (*cap).to_owned()),
+            );
+            modules.push(json!({"module_id":"zeta","ready":state.is_none_or(|s| s == "running"),"state":state,"roles":roles,"control_ops":[],"capabilities":{"provides":provides,"requires":[]}}));
         }
         let mut cingulate_capabilities = Vec::new();
         if self.cingulate_picks.load(Ordering::SeqCst) {

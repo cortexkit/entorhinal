@@ -963,14 +963,31 @@ pub struct InstallGenerationFacts {
     pub requires: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub incarnations: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped: BTreeMap<String, SkippedInstallPackage>,
     #[serde(skip)]
     pub incarnation_digest: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallSkipReason {
+    NoConsumer,
+    DependentSkipped,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedInstallPackage {
+    pub version: String,
+    pub reason: InstallSkipReason,
 }
 
 #[derive(Default)]
 pub struct InstallGenerationGraph {
     pub dependency_of: BTreeMap<String, Vec<String>>,
     pub requires: BTreeMap<String, Vec<String>>,
+    pub skipped: BTreeMap<String, SkippedInstallPackage>,
+    pub installed_consumers: Option<BTreeSet<String>>,
 }
 
 fn read_install_generation(conn: &Connection, id: &str) -> rusqlite::Result<CatalogGeneration> {
@@ -1044,7 +1061,7 @@ impl RegistryStore {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             let closure: Vec<_> = detail.packages.iter().map(|p| p.pin.clone()).collect();
-            if closure != selection.closure {
+            if !selection.closure.iter().filter(|pin| !graph.skipped.contains_key(&pin.name)).eq(&closure) {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             if blocked_status(tx, &closure).map_err(store_error)?.is_some() {
@@ -1057,15 +1074,20 @@ impl RegistryStore {
             } else {
                 None
             };
-            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, incarnation_digest: None };
+            // The local closure contains only applied packages, but both digests
+            // attest the full shared selection, including inapplicable packages.
+            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, skipped: graph.skipped, incarnation_digest: None };
             tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id,incarnation_digest) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),installed_by,card_id,incarnation_digest]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the
             // replacement, even when it receives no packages in the new closure.
+            // A module that is no longer an enabled consumer cannot acknowledge.
+            let installed_consumers = graph.installed_consumers.map(|modules| json!(modules).to_string());
             tx.execute("INSERT INTO catalog_install_ack(generation_id,module_id,present)
                 SELECT DISTINCT ?1,a.module_id,0 FROM catalog_install_ack a JOIN catalog_generation g USING(generation_id)
                 WHERE g.target='install' AND g.state IN ('active','degraded','ready')
-                  AND (a.present=1 OR (g.state='ready' AND a.acknowledged=0))", [generation]).map_err(store_error)?;
+                  AND (a.present=1 OR (g.state='ready' AND a.acknowledged=0))
+                  AND (?2 IS NULL OR a.module_id IN (SELECT value FROM json_each(?2)))", params![generation, installed_consumers]).map_err(store_error)?;
             for consumer in consumers {
                 tx.execute("INSERT INTO catalog_install_ack(generation_id,module_id,present) VALUES(?1,?2,1) ON CONFLICT DO UPDATE SET present=1", params![generation,consumer]).map_err(store_error)?;
             }

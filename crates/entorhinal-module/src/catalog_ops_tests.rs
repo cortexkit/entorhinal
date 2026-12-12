@@ -455,12 +455,6 @@ struct ManifestCheckDiscovery(DaemonSnapshot, Arc<ManifestCheck>);
 
 #[async_trait]
 impl crate::catalog_consumer::ConsumerDiscovery for ManifestCheckDiscovery {
-    async fn supervisor_list(
-        &self,
-    ) -> Result<subc_client_rs::SupervisorListResponse, TransportError> {
-        Ok(self.0.supervisor.clone())
-    }
-
     async fn catalog_list(&self) -> Result<subc_client_rs::CatalogList, TransportError> {
         Ok(self.0.catalog.clone())
     }

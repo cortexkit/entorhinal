@@ -31,10 +31,6 @@ impl SkillConsumer {
 
 #[async_trait]
 impl ConsumerDiscovery for SkillConsumer {
-    async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![json!({"module_id":crate::WRITER_MODULE,"enabled":true,"state":"running","live":true,"health":"ok"})], vec![]).supervisor)
-    }
-
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PLUGIN],"requires":[]}})]).catalog)
     }

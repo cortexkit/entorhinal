@@ -159,10 +159,7 @@ fn prepare_install(
             &selection.incarnation_digest(),
             None,
         ),
-        InstallGenerationGraph {
-            dependency_of: Default::default(),
-            requires: Default::default(),
-        },
+        InstallGenerationGraph::default(),
         &PreparedPlan {
             packages: selection
                 .closure

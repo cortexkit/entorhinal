@@ -1,0 +1,4 @@
+[
+  {"case":"ready-with-skip","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"active\":null,\"ready\":[{\"generation_id\":\"flow-only\",\"skipped\":[{\"name\":\"@example/ability-calendar-read\",\"reason\":\"no_consumer\",\"version\":\"1.0.0\"}],\"state\":\"ready\"}]}}","request_bytes":"{\"method\":\"catalog.install_status\",\"params\":{}}"},
+  {"case":"active-with-skip","outcome":"response","principal":{"kind":"direct"},"reply_bytes":"{\"result\":{\"active\":{\"generation_id\":\"flow-only\",\"skipped\":[{\"name\":\"@example/ability-calendar-read\",\"reason\":\"no_consumer\",\"version\":\"1.0.0\"}],\"state\":\"active\"},\"ready\":[]}}","request_bytes":"{\"method\":\"catalog.install_status\",\"params\":{}}"}
+]

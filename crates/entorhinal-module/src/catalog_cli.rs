@@ -175,6 +175,15 @@ pub(super) async fn execute_remove(
 
 pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let fail = || cli_usage::catalog_usage(false);
+    if command.verb == "status" {
+        return match command.args.as_slice() {
+            [flag] if flag == "--computer" => Ok((
+                crate::catalog_install_target::INSTALL_STATUS.into(),
+                json!({}),
+            )),
+            _ => Err(fail()),
+        };
+    }
     if matches!(command.verb.as_str(), "install" | "remove") {
         let [flag, subject] = command.args.as_slice() else {
             return Err(fail());
@@ -296,6 +305,19 @@ mod tests {
             Invocation::Command(c) => build(&c),
             _ => Err("not a command".into()),
         }
+    }
+
+    #[test]
+    fn catalog_install_target_cli_status_requires_computer() {
+        assert_eq!(
+            command(&["status", "--computer", "--json"]).unwrap(),
+            (
+                crate::catalog_install_target::INSTALL_STATUS.into(),
+                json!({})
+            )
+        );
+        assert!(command(&["status"]).is_err());
+        assert!(command(&["status", "--computer", "unexpected"]).is_err());
     }
 
     #[test]

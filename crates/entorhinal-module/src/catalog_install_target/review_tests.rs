@@ -13,27 +13,23 @@ const ADA: &str = "agent_a1f00001";
 struct Consumers {
     plugin: Arc<FakeConsumer>,
     skill: Arc<FakeConsumer>,
+    plugin_state: Mutex<&'static str>,
+    other_kinds: &'static [&'static str],
+    catalog_read: tokio::sync::Notify,
 }
 
 #[async_trait]
 impl ConsumerDiscovery for Consumers {
-    async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError> {
-        Ok(DaemonSnapshot::new(
-            1,
-            [PLEXUS, crate::WRITER_MODULE]
-                .map(|module_id| json!({"module_id":module_id,"enabled":true,"state":"running","live":true,"health":"ok"}))
-                .to_vec(),
-            vec![],
-        ).supervisor)
-    }
-
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+        let state = *self.plugin_state.lock().unwrap();
+        self.catalog_read.notify_one();
         Ok(DaemonSnapshot::new(
             1,
             vec![],
-            [(PLEXUS, catalog_consumer::PLUGIN, "Service Connections"), (crate::WRITER_MODULE, catalog_consumer::SKILL, "Agent Coordination")]
-                .map(|(module_id, kind, display_name)| json!({"module_id":module_id,"display_name":display_name,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[kind],"requires":[]}}))
-                .to_vec(),
+            vec![
+                json!({"module_id":PLEXUS,"display_name":"Service Connections","state":state,"ready":state == "running","roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::PLUGIN],"requires":[]}}),
+                json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":self.other_kinds,"requires":[]}}),
+            ],
         ).catalog)
     }
 
@@ -65,6 +61,9 @@ pub(in crate::catalog_agent::tests) fn fleet_consumers(
             calls: Mutex::default(),
         }),
         skill: fixture_consumers(store).consumer.clone(),
+        plugin_state: Mutex::new("running"),
+        other_kinds: &[catalog_consumer::SKILL],
+        catalog_read: tokio::sync::Notify::new(),
     })
 }
 
@@ -80,6 +79,9 @@ fn configure(f: &mut Fixture) -> Arc<FakeConsumer> {
     f.tools.handler.catalog_agent.consumers = Arc::new(Consumers {
         plugin: plugin.clone(),
         skill: f.consumers.consumer.clone(),
+        plugin_state: Mutex::new("running"),
+        other_kinds: &[catalog_consumer::SKILL],
+        catalog_read: tokio::sync::Notify::new(),
     });
     plugin
 }
@@ -134,6 +136,10 @@ impl OperatorConfirmer for Confirm {
 const ABILITY: &str = "@example/ability-calendar-read";
 
 fn serve_ability(registry: &FakeRegistry) {
+    serve_ability_requiring(registry, &[]);
+}
+
+fn serve_ability_requiring(registry: &FakeRegistry, capabilities: &[&str]) {
     use entorhinal_catalog::{archive, sha256_hex};
 
     let files: [(&str, &[u8]); 3] = [
@@ -144,7 +150,7 @@ fn serve_ability(registry: &FakeRegistry) {
     let manifest = json!({
         "schema":"ck-package/v1","name":ABILITY,"version":"1.0.0","kind":"ability",
         "summary":"Calendar read","license":"MIT","source":"https://example.invalid/calendar",
-        "requires":{"capabilities":[],"packages":{}},
+        "requires":{"capabilities":capabilities,"packages":{}},
         "files":files.map(|(path, bytes)| json!({"path":path,"sha256":sha256_hex(bytes),"bytes":bytes.len()})),
         "body":{
             "ability":{"module":"calendar.wasm","manifest":"ability.json","actions":{"reads":1,"acts":0},"platforms":["macos"]},
@@ -175,6 +181,400 @@ fn configure_ability(f: &mut Fixture, platform: &'static str) -> Arc<Confirm> {
         }
     });
     confirm
+}
+
+#[tokio::test]
+async fn catalog_install_target_local_skips_activate_flow_without_ability_consumer() {
+    let mut source = Fixture::flow().await;
+    source.tools.handler.install_platform_override = Some("macos");
+    source.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    configure_runtime_capability(&mut source);
+    *source.consumers.extra.lock().unwrap() = Some(source.consumers.consumer.clone());
+    *source.consumers.extra_capability.lock().unwrap() = catalog_consumer::ABILITY.into();
+    result(
+        source
+            .op(
+                Principal::Direct,
+                SET,
+                json!({
+                    "request_key":"add-flow-and-ability",
+                    "add":[{"name":FLOW_NAME,"version":"1.0.0"},{"name":ABILITY,"version":"1.0.0"}],
+                    "remove":[]
+                }),
+            )
+            .await,
+    );
+    let shared = source.store().catalog_install_selection().unwrap();
+
+    let mut receiver = Fixture::flow().await;
+    receiver.tools.handler.install_platform_override = Some("macos");
+    configure_runtime_capability(&mut receiver);
+    replace(
+        &receiver.store(),
+        shared.clone(),
+        "receive-flow-and-ability",
+    );
+    approve_local(
+        &receiver,
+        shared
+            .closure
+            .iter()
+            .filter(|pin| pin.kind == Kind::Flow)
+            .cloned()
+            .collect(),
+    );
+    let ability = fixture_consumers(&receiver.store()).consumer.clone();
+    *receiver.consumers.extra_capability.lock().unwrap() = catalog_consumer::ABILITY.into();
+    *receiver.consumers.extra.lock().unwrap() = Some(ability.clone());
+    let work = receiver.tools.handler.install_work();
+    for state in [
+        "stopped",
+        "starting",
+        "restarting",
+        "failed",
+        "future_state",
+    ] {
+        *receiver.consumers.extra_state.lock().unwrap() = Some(state);
+        let error = work
+            .reconcile(
+                || panic!("a non-running consumer must hold the generation"),
+                109,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "consumer_unavailable", "{state}");
+        assert_eq!(error.detail.unwrap()["module_id"], "zeta");
+    }
+    assert!(receiver
+        .store()
+        .catalog_install_generations()
+        .unwrap()
+        .is_empty());
+    *receiver.consumers.extra.lock().unwrap() = None;
+    assert!(work
+        .reconcile(|| Ok("flow-only".into()), 110)
+        .await
+        .unwrap());
+    let ability_pin = shared
+        .closure
+        .iter()
+        .find(|pin| pin.kind == Kind::Ability)
+        .unwrap();
+    let ability_archive = &ability_pin.source.catalog().unwrap().archive_sha256;
+    assert!(receiver
+        .registry
+        .calls
+        .lock()
+        .unwrap()
+        .contains(&format!("/v1/archives/{ability_archive}")));
+    let flow = crate::tests::reserved(crate::WRITER_MODULE);
+    let ready = result(receiver.op(flow.clone(), GENERATION, json!({})).await);
+    assert_eq!(ready["ready"][0]["closure"].as_array().unwrap().len(), 1);
+    assert_eq!(ready["ready"][0]["closure"][0]["name"], FLOW_NAME);
+    let skipped = json!([{"name":ABILITY,"version":"1.0.0","reason":"no_consumer"}]);
+    let mut records = Vec::new();
+    let status = crate::catalog_install_target::INSTALL_STATUS;
+    let ready_status = result(
+        call(
+            &receiver,
+            &mut records,
+            "ready-with-skip",
+            Principal::Direct,
+            status,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(ready_status["ready"][0]["skipped"], skipped);
+    let acked = result(
+        receiver
+            .op(
+                flow.clone(),
+                crate::catalog_agent::ACK_ACTIVATION,
+                json!({"target":"install","generation":"flow-only"}),
+            )
+            .await,
+    );
+    assert_eq!(acked["generation"]["state"], "active");
+    let active = result(
+        call(
+            &receiver,
+            &mut records,
+            "active-with-skip",
+            Principal::Direct,
+            status,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(
+        active["active"],
+        json!({"generation_id":"flow-only","state":"active","skipped":skipped})
+    );
+    assert_eq!(
+        error_code(receiver.op(flow.clone(), status, json!({})).await),
+        "caller_forbidden"
+    );
+    assert!(ability.calls.lock().unwrap().is_empty());
+    let lock = receiver.store().catalog_install_selection().unwrap();
+    assert_eq!(acked["generation"]["pin_digest"], lock.digest().unwrap());
+
+    *receiver.consumers.extra_state.lock().unwrap() = Some("running");
+    *receiver.consumers.extra.lock().unwrap() = Some(ability.clone());
+    let error = work
+        .reconcile(|| panic!("unapproved package must hold"), 111)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "publisher_trust_required");
+    assert_eq!(error.detail.unwrap()["name"], ABILITY);
+    let zeta = crate::tests::reserved("zeta");
+    assert_eq!(
+        result(receiver.op(zeta.clone(), GENERATION, json!({})).await)["active"]["closure"],
+        json!([])
+    );
+    approve_local(&receiver, shared.closure);
+    assert!(work
+        .reconcile(|| Ok("flow-and-ability".into()), 112)
+        .await
+        .unwrap());
+    let calls = ability.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect::<Vec<_>>(),
+        ["catalog_consumer.check", "catalog_consumer.prefetch"]
+    );
+    assert!(calls
+        .iter()
+        .all(|(_, params)| params["packages"][0]["name"] == ABILITY));
+    let ack = json!({"target":"install","generation":"flow-and-ability"});
+    let acked = result(
+        receiver
+            .op(
+                flow.clone(),
+                crate::catalog_agent::ACK_ACTIVATION,
+                ack.clone(),
+            )
+            .await,
+    );
+    assert_eq!(acked["generation"]["state"], "ready");
+    let acked = result(
+        receiver
+            .op(zeta, crate::catalog_agent::ACK_ACTIVATION, ack)
+            .await,
+    );
+    assert_eq!(acked["generation"]["state"], "active");
+    assert_eq!(acked["generation"]["closure"][0]["name"], ABILITY);
+
+    *receiver.consumers.extra.lock().unwrap() = None;
+    assert!(work
+        .reconcile(|| Ok("flow-after-uninstall".into()), 113)
+        .await
+        .unwrap());
+    let acked = result(
+        receiver
+            .op(
+                flow,
+                crate::catalog_agent::ACK_ACTIVATION,
+                json!({"target":"install","generation":"flow-after-uninstall"}),
+            )
+            .await,
+    );
+    assert_eq!(acked["generation"]["state"], "active");
+    published_file(
+        "catalog-install-target-v1",
+        "skipped-generation-status.json",
+        records,
+    );
+}
+
+fn configure_runtime_capability(f: &mut Fixture) {
+    struct AbilityCapabilities;
+    impl LocalCapabilities for AbilityCapabilities {
+        fn tokens(&self, catalog: &CatalogList) -> Vec<String> {
+            let mut tokens = TestCapabilities.tokens(catalog);
+            tokens.extend(DaemonCapabilities::default().tokens(catalog));
+            tokens
+        }
+    }
+    serve_ability_requiring(&f.registry, &["cap/calendar.read@1"]);
+    *f.consumers.extra_provides.lock().unwrap() = vec!["cap-calendar-read/v1"];
+    f.tools.handler.catalog_agent.capabilities = Arc::new(AbilityCapabilities);
+}
+
+fn approve_local(f: &Fixture, packages: Vec<entorhinal_core::catalog_agent::CatalogPin>) {
+    use entorhinal_core::catalog_install_target::{InstallApprovalSource, InstallApprovalWrite};
+    let store = f.store();
+    let selection = store.catalog_install_selection().unwrap();
+    store
+        .catalog_record_local_install_approval(
+            &InstallApprovalWrite {
+                source: InstallApprovalSource::ComputerPrompt,
+                packages,
+                review: None,
+                tool_request: None,
+            },
+            &selection.digest().unwrap(),
+            &Value::Null,
+            100,
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_dependencies() {
+    use crate::catalog_install_target::INSTALL_STATUS;
+    let mut f = Fixture::flow().await;
+    serve_plugin(&f.registry);
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let plugin = fixture_consumers(&f.store()).consumer.clone();
+    let consumers = Arc::new(Consumers {
+        plugin: plugin.clone(),
+        skill: f.consumers.consumer.clone(),
+        plugin_state: Mutex::new("disabled"),
+        other_kinds: &[
+            catalog_consumer::FLOW,
+            catalog_consumer::SKILL,
+            catalog_consumer::PERSONA,
+        ],
+        catalog_read: tokio::sync::Notify::new(),
+    });
+    f.tools.handler.catalog_agent.consumers = consumers.clone();
+    let daemon = crate::fake_daemon::FakeDaemon::new(DaemonSnapshot::new(1, vec![], vec![]));
+    f.tools.handler.provider_resolver = Arc::new(daemon.clone());
+    result(f.op(Principal::Direct, SET, json!({
+        "request_key":"flow-and-plugin","add":[{"name":FLOW_NAME,"version":"1.0.0"},{"name":PLUGIN,"version":"1.0.0"}]
+    })).await);
+    let work = f.tools.handler.install_work();
+    let core = crate::tests::reserved(crate::WRITER_MODULE);
+    let ack = |generation: &str| json!({"target":"install","generation":generation});
+    assert!(work
+        .reconcile(|| Ok("plexus-disabled".into()), 100)
+        .await
+        .unwrap());
+    let active = result(
+        f.op(
+            core.clone(),
+            crate::catalog_agent::ACK_ACTIVATION,
+            ack("plexus-disabled"),
+        )
+        .await,
+    );
+    assert_eq!(active["generation"]["state"], "active");
+    assert_eq!(active["generation"]["closure"].as_array().unwrap().len(), 1);
+    assert_eq!(active["generation"]["closure"][0]["name"], FLOW_NAME);
+    let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+    assert_eq!(
+        status["active"]["skipped"],
+        json!([
+            {"name":NAME,"version":"1.0.0","reason":"dependent_skipped"},
+            {"name":PLUGIN,"version":"1.0.0","reason":"no_consumer"}
+        ])
+    );
+    assert!(plugin.calls.lock().unwrap().is_empty());
+
+    // Let the background task read the still-disabled catalog once. No store
+    // commit or retry tick is needed to wake it for the subsequent notice.
+    consumers.catalog_read.notified().await;
+    f.tools.handler.start_catalog_install_target();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        consumers.catalog_read.notified(),
+    )
+    .await
+    .unwrap();
+    *consumers.plugin_state.lock().unwrap() = "running";
+    daemon.catalog_notice(Some(2));
+    let ready_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let wake = f.tools.handler.commits.notified();
+            tokio::pin!(wake);
+            wake.as_mut().enable();
+            let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+            if let Some(id) = status["ready"][0]["generation_id"].as_str() {
+                assert_eq!(status["ready"][0]["skipped"], json!([]));
+                break id.to_owned();
+            }
+            wake.await;
+        }
+    })
+    .await
+    .unwrap();
+    f.tools.handler.stop_catalog_install_target().await;
+    let calls = plugin.calls.lock().unwrap().clone();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(method, _)| method.as_str())
+            .collect::<Vec<_>>(),
+        ["catalog_consumer.check", "catalog_consumer.prefetch"]
+    );
+    let core_ack = result(
+        f.op(
+            core.clone(),
+            crate::catalog_agent::ACK_ACTIVATION,
+            ack(&ready_id),
+        )
+        .await,
+    );
+    assert_eq!(core_ack["generation"]["state"], "ready");
+    let plexus_ack = result(
+        f.op(
+            crate::tests::reserved(PLEXUS),
+            crate::catalog_agent::ACK_ACTIVATION,
+            ack(&ready_id),
+        )
+        .await,
+    );
+    assert_eq!(plexus_ack["generation"]["state"], "active");
+
+    const PERSONA: &str = "@example/shared-skill-persona";
+    let prompt = b"Use the shared skill.\n";
+    let manifest = json!({
+        "schema":"ck-package/v1","name":PERSONA,"version":"1.0.0","kind":"persona",
+        "summary":"Persona with a skill","license":"MIT","source":"https://example.invalid/persona",
+        "requires":{"capabilities":[],"packages":{NAME:"=1.0.0"}},
+        "files":[{"path":"PROMPT.md","sha256":entorhinal_catalog::sha256_hex(prompt),"bytes":prompt.len()}],
+        "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],"skills":[{"skill":NAME,"need":"mandatory"}]}
+    }).to_string();
+    use entorhinal_catalog::archive::{write, Member};
+    let archive = write(&[
+        Member::regular("ck.json", manifest.as_bytes()),
+        Member::regular("PROMPT.md", prompt),
+    ])
+    .unwrap();
+    serve_install_archive(&f.registry, PERSONA, manifest, archive);
+    *consumers.plugin_state.lock().unwrap() = "disabled";
+    result(
+        f.op(
+            Principal::Direct,
+            SET,
+            json!({"request_key":"add-persona","add":[{"name":PERSONA,"version":"1.0.0"}]}),
+        )
+        .await,
+    );
+    assert!(work
+        .reconcile(|| Ok("with-persona".into()), 101)
+        .await
+        .unwrap());
+    let active = result(
+        f.op(
+            core,
+            crate::catalog_agent::ACK_ACTIVATION,
+            ack("with-persona"),
+        )
+        .await,
+    );
+    assert_eq!(active["generation"]["state"], "active");
+    let closure = active["generation"]["closure"].as_array().unwrap();
+    let skill = closure.iter().find(|pin| pin["name"] == NAME).unwrap();
+    assert_eq!(skill["dependency_of"], json!([PLUGIN, PERSONA]));
+    let status = result(f.op(Principal::Direct, INSTALL_STATUS, json!({})).await);
+    assert_eq!(
+        status["active"]["skipped"],
+        json!([{"name":PLUGIN,"version":"1.0.0","reason":"no_consumer"}])
+    );
 }
 
 #[tokio::test]

@@ -2261,6 +2261,9 @@ impl ProjectsHandler {
             "resolve_root_key" => self.resolve_root_key(request.params),
             "preview_attach_root" => self.preview_attach_root(request.params),
             catalog_ops::LIST => self.catalog_registry_list(request.params),
+            catalog_install_target::INSTALL_STATUS => {
+                self.catalog_install_status(request.params, admission.principal.as_ref())
+            }
             catalog_ops::DEFAULTS => self.catalog_defaults(request.params),
             catalog_installed::METHOD => Err(HandlerError::new(
                 "served_path_required", "catalog inventory requires the asynchronous served path",
@@ -3058,6 +3061,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
+                management_operation(catalog_install_target::INSTALL_STATUS, ManagementOperationKind::Query, "Read this computer's install generation and skipped packages."),
                 management_operation(catalog_use::USED_BY, ManagementOperationKind::Query, "List a catalog package's fleet users (Direct or reserved module routes)."),
                 management_operation(catalog_use::SET, ManagementOperationKind::Mutate, "Record a use of an installed package (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
                 management_operation(catalog_use::CLEAR, ManagementOperationKind::Mutate, "Clear a use of an installed package incarnation (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
@@ -6304,6 +6308,7 @@ mod tests {
             (hub_join::HISTORY, "query"),
             (retired_chats::METHOD, "query"),
             ("catalog.install_generation", "query"),
+            ("catalog.install_status", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),
         ] {
