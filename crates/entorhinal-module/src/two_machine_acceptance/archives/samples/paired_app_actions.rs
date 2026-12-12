@@ -389,6 +389,111 @@ async fn folder_cases() -> Vec<u8> {
     records.bytes()
 }
 
+async fn presence_cases() -> Vec<u8> {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    a.enable_catalog_log();
+    a.publish_node().await;
+    bind_app(&a).await;
+    let base = a.machine.repo("original", &[]);
+    let setup = a.call(DIRECT, "register", json!({"projectId":"pj-paired","name":"Paired project","roots":[base],"requestKey":"paired-project"})).await;
+    assert!(matches!(setup, HandlerOutcome::Response(_)), "{setup:?}");
+    let root = a.machine.repo("second", &[]);
+    let change = json!({"projectId":"pj-paired","root":root});
+    let mut records = Records::default();
+    records.alias_value(&root, "/holder/second");
+    for (error, reason) in [
+        (
+            OperatorConfirmError::PresenceUnavailableWithReason("no_key"),
+            "no_key",
+        ),
+        (
+            OperatorConfirmError::PresenceUnavailableWithReason("not_connected"),
+            "not_connected",
+        ),
+        (
+            OperatorConfirmError::PresenceUnavailableWithReason("withdrawn"),
+            "withdrawn",
+        ),
+    ] {
+        a.machine.handler.operator_confirmer = Arc::new(Prompt::Refuse(error));
+        let reply = refuse(
+            &mut records,
+            &a,
+            APP,
+            "add_root",
+            change.clone(),
+            "operator_presence_unavailable",
+        )
+        .await;
+        assert_eq!(reply["detail"]["reason"], reason);
+        assert_eq!(
+            a.machine.store().root_count("pj-paired").unwrap(),
+            1,
+            "a presence refusal must add no root"
+        );
+    }
+    ArchiveMachine::close_all([a]).await;
+    records.bytes()
+}
+
+async fn paired_presence_refusal(error: OperatorConfirmError, reason: &str) {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    a.enable_catalog_log();
+    a.publish_node().await;
+    bind_app(&a).await;
+    let base = a.machine.repo("original", &[]);
+    let setup = a.call(DIRECT, "register", json!({"projectId":"pj-paired","name":"Paired project","roots":[base],"requestKey":"paired-project"})).await;
+    assert!(matches!(setup, HandlerOutcome::Response(_)), "{setup:?}");
+    let root = a.machine.repo("second", &[]);
+    a.machine.handler.operator_confirmer = Arc::new(Prompt::Refuse(error));
+    let mut records = Records::default();
+    let reply = refuse(
+        &mut records,
+        &a,
+        APP,
+        "add_root",
+        json!({"projectId":"pj-paired","root":root}),
+        "operator_presence_unavailable",
+    )
+    .await;
+    assert_eq!(reply["detail"]["reason"], reason, "{reply}");
+    assert_eq!(
+        a.machine.store().root_count("pj-paired").unwrap(),
+        1,
+        "a presence refusal must add no root"
+    );
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test]
+async fn paired_app_actions_presence_no_key_refuses_with_reason() {
+    paired_presence_refusal(
+        OperatorConfirmError::PresenceUnavailableWithReason("no_key"),
+        "no_key",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn paired_app_actions_presence_not_connected_refuses_with_reason() {
+    paired_presence_refusal(
+        OperatorConfirmError::PresenceUnavailableWithReason("not_connected"),
+        "not_connected",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn paired_app_actions_presence_withdrawn_refuses_with_reason() {
+    paired_presence_refusal(
+        OperatorConfirmError::PresenceUnavailableWithReason("withdrawn"),
+        "withdrawn",
+    )
+    .await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn paired_app_actions_served_vectors() {
     verify_in(
@@ -397,6 +502,7 @@ async fn paired_app_actions_served_vectors() {
             ("archive.json", archive_cases().await),
             ("folders.json", folder_cases().await),
             ("move.json", move_cases().await),
+            ("presence.json", presence_cases().await),
         ]),
     );
 }

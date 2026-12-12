@@ -1,0 +1,62 @@
+[
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "add_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "reason": "no_key"
+      },
+      "message": "The confirmation prompt got no answer or couldn't be shown."
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "add_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "reason": "not_connected"
+      },
+      "message": "The confirmation prompt got no answer or couldn't be shown."
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "add_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "reason": "withdrawn"
+      },
+      "message": "The confirmation prompt got no answer or couldn't be shown."
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  }
+]

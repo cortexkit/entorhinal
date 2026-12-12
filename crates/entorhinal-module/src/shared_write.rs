@@ -1791,6 +1791,10 @@ mod tests {
                     ),
                 ] {
                     let label = format!("{answer:?}");
+                    // subc-client-rs 0.50.2 exposes the paired-device reasons as
+                    // their own variants, which pass through; its `timed_out`
+                    // collapses into the long-standing `timeout` spelling
+                    // rather than renaming it.
                     let expected_reason = match &answer {
                         OperatorAnswer::Refused { reason, .. }
                             if matches!(
@@ -1799,9 +1803,15 @@ mod tests {
                                     | "timeout"
                                     | "operator_prompt_setup_required"
                                     | "app_only"
+                                    | "no_key"
+                                    | "not_connected"
+                                    | "withdrawn"
                             ) =>
                         {
                             Some(reason.clone())
+                        }
+                        OperatorAnswer::Refused { reason, .. } if reason == "timed_out" => {
+                            Some("timeout".to_owned())
                         }
                         _ => None,
                     };

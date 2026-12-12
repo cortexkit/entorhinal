@@ -151,6 +151,15 @@ fn map_operator_confirmation(
         Err(SdkConfirmError::PresenceAppOnly) => Err(
             OperatorConfirmError::PresenceUnavailableWithReason("app_only"),
         ),
+        Err(SdkConfirmError::PresenceNoKey) => Err(
+            OperatorConfirmError::PresenceUnavailableWithReason("no_key"),
+        ),
+        Err(SdkConfirmError::PresenceNotConnected) => Err(
+            OperatorConfirmError::PresenceUnavailableWithReason("not_connected"),
+        ),
+        Err(SdkConfirmError::PresenceWithdrawn) => Err(
+            OperatorConfirmError::PresenceUnavailableWithReason("withdrawn"),
+        ),
         // The SDK drops unrecognized reasons and collapses several busy reasons.
         // Do not guess what the daemon sent.
         Err(_) => Err(OperatorConfirmError::PresenceUnavailable),
@@ -869,6 +878,22 @@ pub(crate) mod tests {
             (
                 SdkConfirmError::Unsupported,
                 OperatorConfirmError::Unsupported,
+            ),
+            (
+                SdkConfirmError::PresenceTimedOut,
+                OperatorConfirmError::PresenceUnavailableWithReason("timeout"),
+            ),
+            (
+                SdkConfirmError::PresenceNoKey,
+                OperatorConfirmError::PresenceUnavailableWithReason("no_key"),
+            ),
+            (
+                SdkConfirmError::PresenceNotConnected,
+                OperatorConfirmError::PresenceUnavailableWithReason("not_connected"),
+            ),
+            (
+                SdkConfirmError::PresenceWithdrawn,
+                OperatorConfirmError::PresenceUnavailableWithReason("withdrawn"),
             ),
         ] {
             assert_eq!(

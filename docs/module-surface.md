@@ -1020,7 +1020,11 @@ to the move, archive and folder operations listed here, not to other writes.
 Each new write needs confirmation on the asking desktop; the trusted local
 desktop exception does not apply. Flow-scoped writes stay refused.
 `operator_declined` means no approval was given; `operator_presence_unavailable`
-may carry a `detail.reason` when the daemon SDK exposes one.
+may carry a `detail.reason` when the daemon SDK exposes one. On a paired-desktop
+route the holder names why its check could not run: `no_key` when the asking
+desktop has no approval key on the holder (set up approvals with that computer
+first), `not_connected` when it is offline, `withdrawn` when the check was
+withdrawn, or `timeout` when it went unanswered.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|

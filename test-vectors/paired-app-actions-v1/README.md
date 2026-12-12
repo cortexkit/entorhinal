@@ -7,7 +7,8 @@ The records cover moving
 and aborting a move, archiving, reading archive protection and progress, and
 adding and removing a project folder. Refusals include declined or unavailable
 confirmation, moving or archiving on the wrong computer, and protection checks
-before any archive data is frozen.
+before any archive data is frozen. `presence.json` records the three new paired-device
+presence refusals (`no_key`, `not_connected`, `withdrawn`) for a folder write.
 
 `request` holds the operation's params. `reply` holds the response or refusal;
 `frames` holds the archive watch observations. Archive and move cut IDs and the
