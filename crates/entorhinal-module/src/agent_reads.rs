@@ -2079,6 +2079,7 @@ mod tests {
                 "project-identity/v1",
                 "agent-identity/v1",
                 "bind-no-project/v1",
+                "scope-federated/v1",
                 "permissions/v1",
                 "grant-revoke/v1",
                 "tool-provider/v1",
