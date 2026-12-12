@@ -912,7 +912,13 @@ the daemon's original route refusal code/detail. Missing roles never imply succe
   and `blob_io` (malformed request fields are `invalid_params`). Fetch `ck.json` by
   its `manifest_sha256` and verify the returned bytes independently.
 - Consumers read member files through `catalog.read_member {archive_sha256, path,
-  offset?, length?}` and never unpack archives themselves. The same admission,
+  offset?, length?}`, which checks each file against the manifest inventory before
+  serving it. A consumer that keeps its own copy of an archive may instead fetch it
+  with `catalog.read_blob` and parse it itself. It then repeats the client checks of
+  ck-catalog-v1 §5 before storing anything: a strict archive parse, every listed
+  file's SHA-256, and an embedded `ck.json` identical to the pinned manifest. A
+  failed check is reported as a prefetch refusal (for example `archive_invalid`).
+  For `catalog.read_member`, the same admission,
   archive tombstone refusal, and chunk format apply; `offset` defaults to `0` and
   `length` defaults to `1,048,576`. The archive must already be in the verified
   blob store, but no plan or pin is required, so consumers can read it during
