@@ -2993,6 +2993,9 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("project.get_pack", &["phone"]),
     ("project.kinds", &["phone"]),
     ("remove_root", &["app"]),
+    // Lets a paired desktop find which registered root contains a folder on
+    // the holder (`matchedRoot`), without parsing another system's paths.
+    ("resolve", &["app"]),
     ("user.get", &["phone"]),
     ("user.set", &["phone"]),
 ];
@@ -6115,6 +6118,7 @@ mod tests {
                 "agent.sessions_watch",
                 "enumerate",
                 "remove_root",
+                "resolve",
             ]
             .into_iter()
             .collect()

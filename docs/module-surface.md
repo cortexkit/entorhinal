@@ -289,7 +289,7 @@ prints “nothing to seed” and does not prompt.
 
 | Operation | Kind | What it does |
 |---|---|---|
-| `resolve` | query | Resolve a filesystem path to its registered or implicit project identity. |
+| `resolve` | query | Resolve a filesystem path to its registered or implicit project identity. `matchedRoot` names the registered root that contains the path. A paired desktop may call it on the holder. |
 | `resolve_project_id` | query | Look up a project by its durable id and return its registration record. |
 | `resolve_remote` | query | Find the project owning a GitHub repository through its live owned remotes. |
 | `resolve_root_key` | query | List local roots mapped to a project's machine-neutral root key. |
