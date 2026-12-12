@@ -167,7 +167,7 @@ impl InstalledCatalog {
                 return Err(HandlerError {
                     code: "consumer_unavailable".into(),
                     message: format!("catalog consumer {module} does not provide the {SERVICE} role"),
-                    detail: Some(json!({"module": module, "reason": ROLE_NOT_PROVIDED})),
+                    detail: Some(json!({"module_id": module, "reason": ROLE_NOT_PROVIDED})),
                 });
             }
             required.push((entry, kinds));

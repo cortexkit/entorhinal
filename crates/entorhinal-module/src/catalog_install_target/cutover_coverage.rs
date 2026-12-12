@@ -49,7 +49,7 @@ async fn catalog_target_missing_consumer_role_refuses_before_route_open() {
     assert_eq!(error["code"], "consumer_unavailable");
     assert_eq!(
         error["detail"],
-        json!({"module":"basal","reason":"role_not_provided"})
+        json!({"module_id":"basal","reason":"role_not_provided"})
     );
     let calls = daemon.calls();
     assert!(calls.contains(&DaemonCall::CatalogList), "{calls:?}");
