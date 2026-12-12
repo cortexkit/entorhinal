@@ -2,6 +2,7 @@
 use super::*;
 use crate::catalog_publish::{Publication, PublishReply, Signed};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use std::borrow::Cow;
 
 impl RegistryClient {
     pub(crate) async fn publish_name_exists(&self, name: &str) -> Option<bool> {
@@ -12,7 +13,7 @@ impl RegistryClient {
         {
             Ok(bytes) => bytes,
             Err(NetworkError::Failed(e))
-                if e.code == "registry_http_error"
+                if e.code.as_ref() == "registry_http_error"
                     && e.message == format!("HTTP {}", reqwest::StatusCode::NOT_FOUND) =>
             {
                 return Some(false);
@@ -113,7 +114,7 @@ impl RegistryClient {
                     && error.and_then(|e| e.as_str()) == Some("name_kind_mismatch")
                 {
                     return Err(NetworkError::Failed(crate::catalog_blob::CatalogError {
-                        code: "name_kind_mismatch",
+                        code: Cow::Borrowed("name_kind_mismatch"),
                         message: "package name does not start with its kind prefix".into(),
                         detail: Some(serde_json::json!({"field": "name"})),
                     }));
@@ -125,44 +126,41 @@ impl RegistryClient {
                         retry_after: retry,
                     });
                 }
-                let code = match code {
-                    Some("version_exists") => "version_exists",
-                    Some("scope_unknown") => "scope_unknown",
-                    Some("signature_invalid") => "signature_invalid",
-                    Some("key_unknown") => "key_unknown",
-                    Some("key_revoked") => "key_revoked",
-                    Some("key_not_valid") => "key_not_valid",
-                    Some("archive_too_large") => "archive_too_large",
-                    Some("manifest_too_large") => "manifest_too_large",
-                    Some("record_invalid") => "record_invalid",
-                    Some("name_invalid") => "name_invalid",
-                    Some("name_not_canonical") => "name_not_canonical",
-                    Some("name_kind_mismatch") => "name_kind_mismatch",
-                    Some("record_mismatch") => "record_mismatch",
-                    Some("archive_invalid") => "archive_invalid",
-                    Some("manifest_invalid") => "manifest_invalid",
-                    Some("role_contract_unknown") => "role_contract_unknown",
-                    Some("role_capability_refused") => "role_capability_refused",
-                    Some("files_mismatch") => "files_mismatch",
-                    Some("flow_id_mismatch") => "flow_id_mismatch",
-                    Some("flow_version_not_increasing") => "flow_version_not_increasing",
-                    Some("id_bound") => "id_bound",
-                    Some("storage_limit") => "storage_limit",
-                    Some("rate_limited") => "rate_limited",
+                let code: Cow<'static, str> = match code {
+                    Some("version_exists") => Cow::Borrowed("version_exists"),
+                    Some("scope_unknown") => Cow::Borrowed("scope_unknown"),
+                    Some("signature_invalid") => Cow::Borrowed("signature_invalid"),
+                    Some("key_unknown") => Cow::Borrowed("key_unknown"),
+                    Some("key_revoked") => Cow::Borrowed("key_revoked"),
+                    Some("key_not_valid") => Cow::Borrowed("key_not_valid"),
+                    Some("archive_too_large") => Cow::Borrowed("archive_too_large"),
+                    Some("manifest_too_large") => Cow::Borrowed("manifest_too_large"),
+                    Some("record_invalid") => Cow::Borrowed("record_invalid"),
+                    Some("name_invalid") => Cow::Borrowed("name_invalid"),
+                    Some("name_not_canonical") => Cow::Borrowed("name_not_canonical"),
+                    Some("name_kind_mismatch") => Cow::Borrowed("name_kind_mismatch"),
+                    Some("record_mismatch") => Cow::Borrowed("record_mismatch"),
+                    Some("archive_invalid") => Cow::Borrowed("archive_invalid"),
+                    Some("manifest_invalid") => Cow::Borrowed("manifest_invalid"),
+                    Some("role_contract_unknown") => Cow::Borrowed("role_contract_unknown"),
+                    Some("role_capability_refused") => Cow::Borrowed("role_capability_refused"),
+                    Some("files_mismatch") => Cow::Borrowed("files_mismatch"),
+                    Some("flow_id_mismatch") => Cow::Borrowed("flow_id_mismatch"),
+                    Some("flow_version_not_increasing") => {
+                        Cow::Borrowed("flow_version_not_increasing")
+                    }
+                    Some("id_bound") => Cow::Borrowed("id_bound"),
+                    Some("storage_limit") => Cow::Borrowed("storage_limit"),
+                    Some("rate_limited") => Cow::Borrowed("rate_limited"),
                     Some(other) => {
-                        // The registry owns its refusal codes and they grow with
-                        // new amendments (for example Amendment 7 `kind_retired`).
-                        // Pass an unknown code through when it is a bounded
-                        // snake_case token with a plain message and a small
-                        // plain-text object detail; otherwise the reply is not
-                        // a refusal the operator can act on. The error type
-                        // holds a static code, so a vetted dynamic code is
-                        // copied to a static string once per refusal.
+                        // New refusal codes arrive with amendments. Pass through a
+                        // bounded snake_case token with a plain message; a present
+                        // detail must be a small plain-text object.
                         if is_passthrough_code(other)
                             && is_passthrough_message(error.and_then(|e| e.get("message")))
                             && is_passthrough_detail(error.and_then(|e| e.get("detail")))
                         {
-                            Box::leak(other.to_owned().into_boxed_str()) as &str
+                            Cow::Owned(other.to_owned())
                         } else {
                             return Err(NetworkError::new(
                                 "registry_http_error",
@@ -247,13 +245,17 @@ fn is_passthrough_message(value: Option<&serde_json::Value>) -> bool {
 }
 
 fn is_passthrough_detail(value: Option<&serde_json::Value>) -> bool {
-    // A small object of plain-text strings, such as
+    // Detail is optional: absent passes through with no detail. A present
+    // detail must be a small object of plain-text strings, such as
     // `{"field": "kind", "kind": "skill"}`. Larger or richer shapes stay a
     // generic HTTP error so an oversized or malformed body cannot flow into
     // the operator message or the release outcome.
     let Some(detail) = value else {
-        return false;
+        return true;
     };
+    if detail.is_null() {
+        return true;
+    }
     let serde_json::Value::Object(map) = detail else {
         return false;
     };

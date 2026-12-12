@@ -32,7 +32,7 @@ pub(super) fn start(
                 .unwrap_or_default();
             tracing::warn!(
                 target: "catalog",
-                code = error.code,
+                code = %error.code,
                 url = registry.url,
                 ?scopes,
                 "built-in registry unavailable; preserving operator configuration and retrying at next startup"

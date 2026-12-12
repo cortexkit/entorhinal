@@ -244,7 +244,7 @@ fn ready_generation(store: &RegistryStore, id: &str, consumers: &[&str]) -> Cata
 async fn completed_pass(
     receiver: &mut tokio::sync::mpsc::UnboundedReceiver<CompletedPass>,
     number: u64,
-    result: Result<(), &'static str>,
+    result: Result<(), std::borrow::Cow<'static, str>>,
 ) -> Value {
     let paused_at = tokio::time::Instant::now();
     // Real time only bounds a broken test; it never drives the simulated schedule.
@@ -410,7 +410,12 @@ async fn catalog_poll_publisher_revocation_fast_lane_survives_available_status_a
     );
     f.serve_available(Some(2), &[(&pin, COMPROMISE)]);
     tokio::time::advance(Duration::from_millis(FAST_MS)).await;
-    let failure = completed_pass(&mut completions, 4, Err("registry_http_error")).await;
+    let failure = completed_pass(
+        &mut completions,
+        4,
+        Err(std::borrow::Cow::Borrowed("registry_http_error")),
+    )
+    .await;
     assert_eq!(failure["catalogConsecutiveFailures"], 1);
     assert_eq!(store.catalog_statuses(REGISTRY).unwrap()[0].sequence, 3);
 
@@ -738,7 +743,12 @@ async fn catalog_poll_flow_ten_minute_lane_and_minute_backoff() {
     let mut number = 3;
     for ms in [600_000, 60_000, 120_000, 240_000, 480_000, 600_000] {
         tokio::time::advance(Duration::from_millis(ms)).await;
-        completed_pass(&mut completions, number, Err("registry_http_error")).await;
+        completed_pass(
+            &mut completions,
+            number,
+            Err(std::borrow::Cow::Borrowed("registry_http_error")),
+        )
+        .await;
         number += 1;
     }
     f.feed();
@@ -805,7 +815,12 @@ async fn startup_hourly_offset_and_backoff_recovers() {
     );
     for (hours, count) in [(1, 1), (2, 2), (4, 3), (6, 4)] {
         tokio::time::advance(Duration::from_secs(hours * 3600)).await;
-        let failed = completed_pass(&mut completions, count + 2, Err("registry_http_error")).await;
+        let failed = completed_pass(
+            &mut completions,
+            count + 2,
+            Err(std::borrow::Cow::Borrowed("registry_http_error")),
+        )
+        .await;
         assert_eq!(failed["catalogConsecutiveFailures"], count);
         assert_eq!(failed["catalogLastError"], "registry_http_error");
     }
@@ -927,7 +942,10 @@ async fn gated_http_holds_neither_store_nor_handler_lease() {
         RegistryStore::open(&f.descriptor).expect("an HTTP await retained the store lease");
     drop(reopened);
     gate.notify_one();
-    assert_eq!(task.await.unwrap(), Err("store_unavailable"));
+    assert_eq!(
+        task.await.unwrap(),
+        Err(std::borrow::Cow::Borrowed("store_unavailable"))
+    );
 }
 
 #[tokio::test(start_paused = true)]

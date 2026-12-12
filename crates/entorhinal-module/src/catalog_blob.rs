@@ -1,6 +1,7 @@
 //! Machine-local content-addressed package bytes; SQLite stores only catalog metadata.
 use base64::Engine;
 use entorhinal_catalog::{is_hex, sha256_hex};
+use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,14 +10,14 @@ pub const CHUNK_LIMIT: u64 = 1_048_576;
 
 #[derive(Debug)]
 pub struct CatalogError {
-    pub code: &'static str,
+    pub code: Cow<'static, str>,
     pub message: String,
     pub detail: Option<serde_json::Value>,
 }
 impl CatalogError {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.into(),
             message: message.into(),
             detail: None,
         }

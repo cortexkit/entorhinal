@@ -253,7 +253,11 @@ impl ProjectsHandler {
             }
             match trust.verify_version(name, &version).await {
                 Ok(package) => return Ok(package.record.manifest_sha256),
-                Err(error) if matches!(error.code(), "version_revoked" | "version_tombstoned") => {}
+                Err(error)
+                    if matches!(
+                        error.code().as_ref(),
+                        "version_revoked" | "version_tombstoned"
+                    ) => {}
                 Err(error) => return Err(error.into()),
             }
         }

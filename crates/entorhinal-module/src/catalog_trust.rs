@@ -52,7 +52,7 @@ impl From<Refusal> for NetworkError {
 impl From<Refusal> for CatalogError {
     fn from(error: Refusal) -> Self {
         Self {
-            code: error.code.as_str(),
+            code: error.code.as_str().into(),
             message: error.to_string(),
             detail: serde_json::to_value(error).ok(),
         }
@@ -436,7 +436,7 @@ impl CatalogTrust {
             if self.refused_links.insert(digest.clone()) {
                 tracing::warn!(
                     registry = self.registry.url,
-                    code = e.code,
+                    code = %e.code,
                     document_sha256 = digest,
                     "registry key link refused"
                 );
@@ -702,7 +702,7 @@ impl CatalogTrust {
                 "version_revoked"
             };
             return Err(CatalogError {
-                code,
+                code: code.into(),
                 message: code.into(),
                 detail: Some(json!({"code":code,"name":name,"version":version,"reason":accepted_status.reason})),
             }.into());

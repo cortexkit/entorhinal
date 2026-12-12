@@ -891,6 +891,21 @@ async fn publish_unknown_registry_code_passes_through() {
 }
 
 #[tokio::test]
+async fn publish_unknown_registry_code_without_detail_passes_through() {
+    let body = r#"{"error":{"code":"custom_quota_exceeded","message":"Custom quota exceeded."}}"#;
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Refused(body.to_string())]).await;
+    let error = f.call().await.unwrap_err();
+    assert_eq!(error.code, "custom_quota_exceeded");
+    assert_eq!(error.detail, None);
+    assert_eq!(
+        error.message,
+        "Custom quota exceeded.; repeat the identical publish to retry"
+    );
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn publish_malformed_or_oversized_registry_body_falls_back() {
     let big = "x".repeat(5000);
     let cases = vec![
@@ -900,8 +915,6 @@ async fn publish_malformed_or_oversized_registry_body_falls_back() {
         json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded.", "detail": "oops"}}),
         // Detail carries a non-string member.
         json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded.", "detail": {"field": 7}}}),
-        // Valid shape but missing detail.
-        json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded."}}),
         // Oversized detail stays a generic HTTP error.
         json!({"error": {"code": "custom_quota_exceeded", "message": "Custom quota exceeded.", "detail": {"field": "archive", "blob": big}}}),
     ];

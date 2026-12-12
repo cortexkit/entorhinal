@@ -23,7 +23,7 @@ const ATTEMPT: &str = "starter-bundle.attempt.json";
 impl From<bundle::BundleError> for CatalogError {
     fn from(error: bundle::BundleError) -> Self {
         Self {
-            code: error.code().as_str(),
+            code: error.code().as_str().into(),
             message: error.to_string(),
             detail: serde_json::to_value(error).ok(),
         }
@@ -268,7 +268,7 @@ fn schedule(
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    tracing::warn!(target: "catalog", outcome=error.code, "starter bundle")
+                    tracing::warn!(target: "catalog", outcome=%error.code, "starter bundle")
                 }
             })),
         )

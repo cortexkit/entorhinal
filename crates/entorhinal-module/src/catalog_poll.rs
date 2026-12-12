@@ -4,6 +4,7 @@ use crate::{
     move_driver::SqlOperations, HealthGauges, ProjectsHandler,
 };
 use entorhinal_core::{project_pack::PackIdentity, RegistryStore};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
@@ -73,7 +74,7 @@ pub(crate) struct Gauges {
 #[derive(Debug)]
 struct CompletedPass {
     number: u64,
-    result: Result<(), &'static str>,
+    result: Result<(), Cow<'static, str>>,
     gauges: serde_json::Value,
 }
 impl Gauges {
@@ -96,8 +97,8 @@ impl Gauges {
             "catalogLegacyPacks": self.legacy_packs.load(Ordering::Relaxed),
         })
     }
-    fn finish(&self, result: Result<(), &'static str>, now: i64) -> u64 {
-        let failures = match result {
+    fn finish(&self, result: Result<(), Cow<'static, str>>, now: i64) -> u64 {
+        let failures = match &result {
             Ok(()) => {
                 // Unix millisecond zero is a valid injected clock value.
                 self.last_success.store(now, Ordering::Relaxed);
@@ -107,7 +108,7 @@ impl Gauges {
                 0
             }
             Err(code) => {
-                let index = ERRORS.iter().position(|c| *c == code).unwrap_or(0);
+                let index = ERRORS.iter().position(|c| *c == code.as_ref()).unwrap_or(0);
                 self.last_error.store(index as u64 + 1, Ordering::Relaxed);
                 self.failures
                     .fetch_add(1, Ordering::Relaxed)
@@ -154,11 +155,11 @@ struct Worker {
     snapshots: tokio::sync::Mutex<()>,
 }
 impl Worker {
-    async fn publish_statuses(&self) -> Result<(), &'static str> {
+    async fn publish_statuses(&self) -> Result<(), Cow<'static, str>> {
         // The deadline and network lanes may finish together. Serialize their
         // snapshots so an older read cannot overwrite a newer watch observation.
         let _snapshot = self.snapshots.lock().await;
-        let store = self.store().ok_or("store_unavailable")?;
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         let (statuses, install_revision) = crate::catalog_sql::run(self.sql.tracked(move || {
             let result = (|| {
                 Ok::<_, entorhinal_core::RegistryError>((
@@ -184,10 +185,10 @@ impl Worker {
             .clone()
             .filter(|s| !s.is_foreign())
     }
-    async fn offset(&self) -> Result<u64, &'static str> {
+    async fn offset(&self) -> Result<u64, Cow<'static, str>> {
         let mut bytes = [0; 8];
-        getrandom::getrandom(&mut bytes).map_err(|_| "catalog_poll_failed")?;
-        let store = self.store().ok_or("store_unavailable")?;
+        getrandom::getrandom(&mut bytes).map_err(|_| Cow::Borrowed("catalog_poll_failed"))?;
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         crate::catalog_sql::run(self.sql.tracked(move || {
             store
                 .catalog_poll_offset(u64::from_le_bytes(bytes))
@@ -196,8 +197,8 @@ impl Worker {
         .await
         .map_err(|e| e.code)
     }
-    async fn pass(&self) -> Result<(), &'static str> {
-        let store = self.store().ok_or("store_unavailable")?;
+    async fn pass(&self) -> Result<(), Cow<'static, str>> {
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         let scopes = crate::catalog_sql::run(self.sql.tracked(move || {
             store
                 .catalog_pinned_scopes()
@@ -235,8 +236,8 @@ impl Worker {
         })
     }
 
-    async fn defaults(&self) -> Result<(), &'static str> {
-        let store = self.store().ok_or("store_unavailable")?;
+    async fn defaults(&self) -> Result<(), Cow<'static, str>> {
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         let trust = crate::catalog_sql::run(self.defaults_trust_job(store))
             .await
             .map_err(|error| error.code)?;
@@ -247,8 +248,8 @@ impl Worker {
         }
         Ok(())
     }
-    async fn fast_scopes(&self) -> Result<Vec<String>, &'static str> {
-        let store = self.store().ok_or("store_unavailable")?;
+    async fn fast_scopes(&self) -> Result<Vec<String>, Cow<'static, str>> {
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         let now = (self.clock)();
         crate::catalog_sql::run(self.sql.tracked(move || {
             store.catalog_advance_freshness(now).map_err(|e| {
@@ -311,7 +312,7 @@ impl Worker {
         })
     }
 
-    async fn scopes(&self, scopes: Vec<String>) -> Result<(), &'static str> {
+    async fn scopes(&self, scopes: Vec<String>) -> Result<(), Cow<'static, str>> {
         let mut failure = None;
         for scope in scopes {
             self.health.catalog.scopes.fetch_add(1, Ordering::Relaxed);
@@ -319,7 +320,7 @@ impl Worker {
                 Some(store) => crate::catalog_sql::run(self.scope_trust_job(store, scope))
                     .await
                     .map_err(|e| e.code),
-                None => Err("store_unavailable"),
+                None => Err(Cow::Borrowed("store_unavailable")),
             };
             let result = match trust {
                 Ok(mut trust) => {
@@ -365,7 +366,7 @@ impl Worker {
                         error.code.as_str(),
                         "hub_not_ready" | "peer_build_too_old" | "head_moved"
                     ) {
-                        tracing::warn!(code = error.code, "kind default reconciliation will retry");
+                        tracing::warn!(code = %error.code, "kind default reconciliation will retry");
                     }
                 }
             }
@@ -464,8 +465,8 @@ impl Worker {
             }
         }
     }
-    async fn next_freshness_deadline(&self) -> Result<Option<i64>, &'static str> {
-        let store = self.store().ok_or("store_unavailable")?;
+    async fn next_freshness_deadline(&self) -> Result<Option<i64>, Cow<'static, str>> {
+        let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         crate::catalog_sql::run(self.sql.tracked(move || {
             store
                 .catalog_next_freshness_deadline()
@@ -489,12 +490,12 @@ impl Worker {
             self.listen();
             if let Err(code) = self.fast_scopes().await {
                 tracing::warn!(
-                    code,
+                    code = %code,
                     "catalog freshness membership refresh failed; retaining known lanes"
                 );
             }
             if let Err(code) = self.publish_statuses().await {
-                tracing::warn!(code, "catalog freshness watch snapshot failed");
+                tracing::warn!(code = %code, "catalog freshness watch snapshot failed");
             }
             match self.next_freshness_deadline().await {
                 Ok(Some(deadline)) => {
@@ -505,7 +506,7 @@ impl Worker {
                 }
                 Ok(None) => notified.await,
                 Err(code) => {
-                    tracing::warn!(code, "catalog freshness deadline read failed");
+                    tracing::warn!(code = %code, "catalog freshness deadline read failed");
                     tokio::select! { _ = notified => {}, _ = tokio::time::sleep(Duration::from_secs(1)) => {} }
                 }
             }
@@ -541,7 +542,7 @@ impl Worker {
                 Ok(scopes) => Ok(scopes),
                 Err(code) => {
                     tracing::warn!(
-                        code,
+                        code = %code,
                         "catalog fast-lane manifest discovery failed; retaining known lanes"
                     );
                     match self.store() {
@@ -555,12 +556,12 @@ impl Worker {
                         }))
                         .await
                         .map_err(|e| e.code),
-                        None => Err("store_unavailable"),
+                        None => Err(Cow::Borrowed("store_unavailable")),
                     }
                 }
             };
             if let Err(code) = self.publish_statuses().await {
-                tracing::warn!(code, "catalog status watch snapshot failed");
+                tracing::warn!(code = %code, "catalog status watch snapshot failed");
             }
             let now = tokio::time::Instant::now();
             if now >= hourly {
@@ -574,11 +575,12 @@ impl Worker {
                         Err(e) => Err(e),
                     },
                 };
+                let ok = result.is_ok();
                 let failures = self.health.catalog.finish(result, (self.clock)());
                 hourly = tokio::time::Instant::now()
                     + delay((self.clock)(), offset.unwrap_or(0), failures);
                 if fast_scopes.as_ref().is_ok_and(|s| !s.is_empty()) {
-                    fast_failures = if result.is_ok() {
+                    fast_failures = if ok {
                         0
                     } else {
                         fast_failures.saturating_add(1)
@@ -613,7 +615,7 @@ impl Worker {
         }
     }
 }
-async fn poll(trust: &mut CatalogTrust) -> Result<(), &'static str> {
+async fn poll(trust: &mut CatalogTrust) -> Result<(), Cow<'static, str>> {
     let revocations = trust.poll_scope_revocations().await.map_err(|e| e.code());
     // Either read may fail independently. A failed key-list read must not stop
     // the feed from updating signed statuses and freshness confirmations.

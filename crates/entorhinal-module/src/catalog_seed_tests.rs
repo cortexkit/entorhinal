@@ -249,7 +249,10 @@ fn every_refused_bundle_leaves_content_and_status_empty() {
         )
         .unwrap();
         let refusal = test_seeder().seed(&store, &path).unwrap_err();
-        assert_eq!(refusal.code, case["expect"]["code"]);
+        assert_eq!(
+            refusal.code.as_ref(),
+            case["expect"]["code"].as_str().unwrap()
+        );
         assert!(store.catalog_statuses("").unwrap().is_empty());
         assert!(!path.parent().unwrap().join("blobs").exists());
     }

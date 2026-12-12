@@ -152,7 +152,12 @@ pub(crate) async fn verified_default(
             .verify_default_pack(registry, domain, name, &version)
             .await
         {
-            Err(error) if matches!(error.code(), "version_revoked" | "version_tombstoned") => {
+            Err(error)
+                if matches!(
+                    error.code().as_ref(),
+                    "version_revoked" | "version_tombstoned"
+                ) =>
+            {
                 continue
             }
             // Only a blocked version can be skipped. An outage, ineligible
@@ -276,7 +281,7 @@ async fn fetch(
             let identity = PackIdentity::from_verified(package).map_err(|error| {
                 let error = HandlerError::from(error);
                 CatalogError {
-                    code: "not_project_pack",
+                    code: "not_project_pack".into(),
                     message: error.message,
                     detail: error.detail,
                 }

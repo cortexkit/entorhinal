@@ -2,6 +2,7 @@
 use super::catalog_blob::CatalogError;
 use reqwest::{redirect::Policy, Client, Url};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 pub const DEFAULT_RETRY_AFTER_SECONDS: u64 = 60;
 pub const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
@@ -46,14 +47,14 @@ pub enum NetworkError {
 }
 #[cfg_attr(not(test), allow(dead_code))]
 impl NetworkError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: impl Into<Cow<'static, str>>, message: impl Into<String>) -> Self {
         Self::Failed(CatalogError::new(code, message))
     }
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Cow<'static, str> {
         match self {
-            Self::Failed(error) => error.code,
-            Self::Retryable { unavailable, .. } => unavailable.code(),
-            Self::FeedAfterUnavailable => "feed_after_unavailable",
+            Self::Failed(error) => error.code.clone(),
+            Self::Retryable { unavailable, .. } => Cow::Borrowed(unavailable.code()),
+            Self::FeedAfterUnavailable => Cow::Borrowed("feed_after_unavailable"),
         }
     }
     #[cfg_attr(not(test), allow(dead_code))]
@@ -311,7 +312,7 @@ impl RegistryClient {
     pub async fn fetch_archive(&self, digest: &str) -> Result<Vec<u8>, NetworkError> {
         let bytes = self.fetch_archive_bytes(digest).await?;
         entorhinal_catalog::archive::read(&bytes).map_err(|e| CatalogError {
-            code: e.code.as_str(),
+            code: e.code.as_str().into(),
             message: e.to_string(),
             detail: serde_json::to_value(&e).ok(),
         })?;

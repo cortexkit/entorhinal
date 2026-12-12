@@ -313,7 +313,12 @@ async fn frozen_archives_all_failure_vectors_through_transport() {
             assert!(reply.is_ok(), "{}", case["name"]);
         } else {
             let refusal = reply.unwrap_err();
-            assert_eq!(refusal.code(), case["expect"]["code"], "{}", case["name"]);
+            assert_eq!(
+                refusal.code().as_ref(),
+                case["expect"]["code"].as_str().unwrap(),
+                "{}",
+                case["name"]
+            );
             let mut expected = case["expect"].clone();
             expected.as_object_mut().unwrap().remove("ok");
             assert_eq!(
