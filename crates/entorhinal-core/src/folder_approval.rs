@@ -12,7 +12,7 @@ use crate::binding::{self, BindingRow, DiskIdentity, PreparedBinding};
 use crate::mutations::{append, canonical, wire_value, Action};
 use crate::{
     domain, AddRootRequest, AttachRootRequest, JournalWriter, RegisterRequest, RegistryError,
-    RegistryStore,
+    RegistryStore, RemoveRootRequest,
 };
 
 mod prompt;
@@ -22,6 +22,7 @@ pub enum FolderWrite {
     Register(RegisterRequest),
     Attach(AttachRootRequest),
     Add(AddRootRequest),
+    Remove(RemoveRootRequest),
     Approve {
         path: String,
         actor: String,
@@ -382,6 +383,7 @@ impl FolderWrite {
             Self::Register(_) => "register",
             Self::Attach(_) => "attach_root",
             Self::Add(_) => "add_root",
+            Self::Remove(_) => "remove_root",
             Self::Approve { project: true, .. } => "approve_project",
             Self::Approve { project: false, .. } => "approve_root",
             Self::ApproveProjects(_) => APPROVE_PROJECTS,
@@ -402,7 +404,7 @@ impl FolderWrite {
             Self::Register(req) => req.label.as_deref(),
             Self::Attach(req) => req.label.as_deref(),
             Self::Add(req) => req.label.as_deref(),
-            Self::Approve { .. } | Self::ApproveProjects(_) => None,
+            Self::Remove(_) | Self::Approve { .. } | Self::ApproveProjects(_) => None,
         }
     }
 
@@ -411,6 +413,7 @@ impl FolderWrite {
             Self::Register(req) => req.actor.as_deref(),
             Self::Attach(req) => req.actor.as_deref(),
             Self::Add(req) => req.actor.as_deref(),
+            Self::Remove(req) => req.actor.as_deref(),
             Self::Approve { actor, .. } => Some(actor.as_str()),
             Self::ApproveProjects(req) => Some(req.actor.as_deref().unwrap_or("operator")),
         }
@@ -421,6 +424,7 @@ impl FolderWrite {
         match self {
             Self::Register(req) => req.normalize()?,
             Self::Add(req) => req.root = canonical(&req.root)?,
+            Self::Remove(req) => req.root = crate::canonical_query_path(Path::new(&req.root))?.0,
             // attach_match retains its disabled-log refusal before path checks.
             Self::Attach(_) | Self::Approve { .. } | Self::ApproveProjects(_) => {}
         }
@@ -435,6 +439,7 @@ impl FolderWrite {
         match self {
             Self::Register(req) => Ok(req.roots.clone()),
             Self::Add(req) => Ok(vec![req.root.clone()]),
+            Self::Remove(req) => Ok(vec![req.root.clone()]),
             Self::Attach(req) => Ok(vec![crate::root_keys::attach_match(conn, req)?.root]),
             Self::Approve {
                 project: false,
@@ -460,6 +465,7 @@ impl FolderWrite {
         match self {
             Self::Register(req) => writer.register_in(tx, req, now, None),
             Self::Add(req) => writer.add_root_in(tx, req, now),
+            Self::Remove(req) => writer.remove_root_in(tx, req, now),
             Self::Attach(req) => {
                 let mut req = req.clone();
                 req.path.clone_from(&roots[0].root);
@@ -545,13 +551,23 @@ impl FolderWrite {
         store: &RegistryStore,
         now: i64,
     ) -> Result<FolderPrecheck, RegistryError> {
-        self.precheck_with_home(store, now, prompt::home_paths)
+        self.precheck_with_suffix(store, now, "")
+    }
+
+    pub fn precheck_with_suffix(
+        &self,
+        store: &RegistryStore,
+        now: i64,
+        summary_suffix: &str,
+    ) -> Result<FolderPrecheck, RegistryError> {
+        self.precheck_with_home(store, now, summary_suffix, prompt::home_paths)
     }
 
     fn precheck_with_home(
         &self,
         store: &RegistryStore,
         now: i64,
+        summary_suffix: &str,
         lookup_home: impl FnOnce() -> Vec<PathBuf>,
     ) -> Result<FolderPrecheck, RegistryError> {
         if let Some(body) = store.shared_request_cache(self.op(), self.request_key())? {
@@ -585,15 +601,17 @@ impl FolderWrite {
             (Self::Register(_), false) => "Register",
             (Self::Add(_), true) => "Add and approve for",
             (Self::Add(_), false) => "Add to",
+            (Self::Remove(_), _) => "Remove from",
             (Self::Attach(_), true) => "Attach and approve for",
             (Self::Attach(_), false) => "Attach to",
             (Self::Approve { .. }, _) => "Approve for",
             (Self::ApproveProjects(_), _) => unreachable!("batch has its own summary"),
         };
         let prefix = format!("{action} project {:?}", target.name);
-        let suffix = placement
+        let mut suffix = placement
             .as_ref()
             .map_or_else(String::new, |plan| format!("; {}", plan.summary));
+        suffix.push_str(summary_suffix);
         let summary = prompt::fit_with_home(
             &prefix,
             &suffix,
@@ -656,7 +674,7 @@ impl FolderWrite {
             {
                 return Err(stale());
             }
-            if !matches!(request, Self::Approve { .. }) {
+            if !matches!(request, Self::Approve { .. } | Self::Remove(_)) {
                 let operation_changed = action.changed;
                 approve_registered(
                     writer,
@@ -1092,7 +1110,7 @@ mod tests {
             ..Default::default()
         });
         let FolderPrecheck::Ready(plan) = request
-            .precheck_with_home(&f.store, 70, || vec![PathBuf::from(home)])
+            .precheck_with_home(&f.store, 70, "", || vec![PathBuf::from(home)])
             .unwrap()
         else {
             panic!("expected a prompt");

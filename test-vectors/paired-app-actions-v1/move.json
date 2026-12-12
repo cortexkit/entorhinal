@@ -1,0 +1,218 @@
+[
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "B",
+    "op": "agent.move",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "not_holder",
+      "message": "residence is held elsewhere"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "not-held",
+      "to": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.restore",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "caller_forbidden",
+      "message": "caller cannot restore agents"
+    },
+    "request": {}
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.move",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "operator_declined",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.move",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "reason": "timeout"
+      },
+      "message": "The confirmation prompt got no answer or couldn't be shown."
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "operator_presence_unavailable",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.move",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "22222222222222222222222222222222",
+        "step": "preparing"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "move",
+      "to": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.move_status",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "abort_requested": null,
+        "activated_at_ms": null,
+        "agent_id": "agent_0000000000000042",
+        "attempts": 0,
+        "created_at_ms": 700,
+        "cut_accept": null,
+        "cut_id": "22222222222222222222222222222222",
+        "detail": null,
+        "hold": null,
+        "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "peer_name": null,
+        "reason": null,
+        "record_version": 0,
+        "request_key": "move",
+        "seal_sent": false,
+        "side": "source",
+        "step": "preparing",
+        "updated_at_ms": 700
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.moves",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "moves": [
+          {
+            "abort_requested": null,
+            "activated_at_ms": null,
+            "agent_id": "agent_0000000000000042",
+            "attempts": 0,
+            "created_at_ms": 700,
+            "cut_accept": null,
+            "cut_id": "22222222222222222222222222222222",
+            "detail": null,
+            "hold": null,
+            "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "peer_name": null,
+            "reason": null,
+            "record_version": 0,
+            "request_key": "move",
+            "seal_sent": false,
+            "side": "source",
+            "step": "preparing",
+            "updated_at_ms": 700
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.move_abort",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222",
+      "request_key": "abort"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.move_abort",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "abort_requested": {
+          "detail": null,
+          "reason": "operator"
+        },
+        "activated_at_ms": null,
+        "agent_id": "agent_0000000000000042",
+        "attempts": 0,
+        "created_at_ms": 700,
+        "cut_accept": null,
+        "cut_id": "22222222222222222222222222222222",
+        "detail": null,
+        "hold": null,
+        "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "peer_name": null,
+        "reason": null,
+        "record_version": 0,
+        "request_key": "move",
+        "seal_sent": false,
+        "side": "source",
+        "step": "preparing",
+        "updated_at_ms": 700
+      }
+    },
+    "request": {
+      "cut_id": "22222222222222222222222222222222",
+      "request_key": "abort"
+    }
+  }
+]

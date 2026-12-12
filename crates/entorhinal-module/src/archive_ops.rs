@@ -305,6 +305,27 @@ fn restore_participant_state(row: &AgentMove, kind: &str, completed: &str) -> Va
 }
 
 impl ProjectsHandler {
+    pub(super) async fn read_archive_protection(
+        &self,
+    ) -> Result<Option<super::door_client::ArchiveProtection>, HandlerError> {
+        use super::door_client::{DoorError, ARCHIVE_PROTECTION};
+        let error = match tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.door_client.archive_protection(),
+        )
+        .await
+        {
+            Ok(Ok(protection)) => return Ok(protection),
+            Ok(Err(error)) => error,
+            Err(_) => DoorError::OutcomeUnknown,
+        };
+        tracing::warn!(target: "move", module = "engram", op = ARCHIVE_PROTECTION, code = error.code(), "archive protection check failed");
+        Err(HandlerError::new(
+            "unavailable",
+            "the holder could not check archive protection; retry",
+        ))
+    }
+
     pub(super) fn archive_status(
         &self,
         params: Value,
@@ -337,8 +358,42 @@ impl ProjectsHandler {
         } else {
             MoveKind::Archive
         };
+        let confirmation = if method == ARCHIVE_CANCEL
+            && self.admission_for(key).paired_app_device().is_some()
+        {
+            let cut = request.cut_id.clone();
+            let row = self
+                .move_sql(received, move |handler| {
+                    handler
+                        .with_store(|store| store.agent_move(&cut))?
+                        .filter(|row| row.kind == Some(kind))
+                        .ok_or_else(|| {
+                            HandlerError::new(
+                                "unknown_cut",
+                                "no local cut of this kind has that cut_id",
+                            )
+                        })
+                })
+                .await?;
+            if !row.needs_archive_cancel()? {
+                return encode_result(json!({"cut_id":row.cut_id,"state":cut_state(&row, kind)}));
+            }
+            let summary = format!(
+                "cancel archive \"{}\" for agent \"{}\"",
+                row.cut_id, row.agent_id
+            );
+            Some(self.confirm_move_control(&summary, key, received).await?)
+        } else {
+            None
+        };
         let row = self
             .move_sql(received, move |handler| {
+                if confirmation
+                    .as_ref()
+                    .is_some_and(|guard| *guard.cancelled.borrow())
+                {
+                    return Err(OperatorConfirmError::Declined.into());
+                }
                 handler.with_agent_store(|store| {
                     store.request_archive_cancel(&request.cut_id, kind, (handler.clock)())
                 })
@@ -355,7 +410,9 @@ impl ProjectsHandler {
     async fn archive_admission(&self, method: &str, key: RouteKey) -> Result<bool, HandlerError> {
         let admission = self.admission_for(key);
         super::refuse_flow_write(method, admission.flow_id.as_deref())?;
-        if admission.principal == Some(Principal::Direct) {
+        if admission.principal == Some(Principal::Direct)
+            || matches!(method, ARCHIVE | ARCHIVE_CANCEL) && admission.paired_app_device().is_some()
+        {
             return Ok(true);
         }
         if matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id != "engram")
@@ -480,7 +537,8 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        let direct = self.archive_admission(ARCHIVE, key).await?;
+        let confirm = self.archive_admission(ARCHIVE, key).await?;
+        let paired_app = self.admission_for(key).paired_app_device().is_some();
         // Never echo a malformed protection value in a decode error.
         if params.get("protection").is_some_and(Value::is_null) {
             return Err(HandlerError::new(
@@ -500,6 +558,12 @@ impl ProjectsHandler {
             return Err(HandlerError::new(
                 "invalid_request",
                 "invalid archive request",
+            ));
+        }
+        if paired_app && request.protection.is_some() {
+            return Err(HandlerError::new(
+                "protection_not_remote",
+                "a paired desktop cannot supply an archive password ticket",
             ));
         }
         let body = json!({"agent_id":request.agent_id});
@@ -524,24 +588,30 @@ impl ProjectsHandler {
             return Err(error);
         }
         let (mut snapshot, mut plan) = self.archive_snapshot(received, &request.agent_id).await?;
+        use super::door_client::ArchiveProtection;
+        if self.read_archive_protection().await? == Some(ArchiveProtection::PasswordRequired)
+            && request.protection.is_none()
+        {
+            return Err(HandlerError::new(
+                "archive_protection_unavailable",
+                "the holder requires a password to protect the archive",
+            ));
+        }
+        if paired_app {
+            // Refuse unknown liveness before asking. Check it again after confirmation.
+            classify_busy(
+                &self.move_busy(received, &snapshot.refs, &plan).await?,
+                false,
+            )?;
+        }
         let mut confirmation = None;
-        if direct {
-            let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
-            if !self.route_admissions().contains_key(&key) {
-                return Err(OperatorConfirmError::Declined.into());
-            }
+        if confirm {
             let summary = format!(
                 "archive agent \"{}\" (\"{}\")",
                 snapshot.label.name, snapshot.label.agent_id
             );
             let deadline = received + super::shared_write::OPERATOR_BOUND;
-            tokio::select! {
-                biased;
-                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-                result = timeout_at(deadline, self.operator_confirmer.confirm_operator(&summary, key)) => {
-                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
-                }
-            }
+            let mut guard = self.confirm_move_control(&summary, key, received).await?;
             let refreshed = tokio::select! {
                 biased;
                 _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
@@ -1197,6 +1267,7 @@ mod tests {
                 participant.set_archive(true);
             }
             handler.participant_discovery = discovery.clone();
+            handler.door_client = crate::fake_door::FakeDoor::new([0xaa; 16]).client();
             let prompt = Arc::new(Prompt::default());
             handler.operator_confirmer = prompt.clone();
             let handler = Arc::new(handler);

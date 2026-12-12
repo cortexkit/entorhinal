@@ -1,0 +1,406 @@
+[
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "protection_not_remote",
+      "message": "a paired desktop cannot supply an archive password ticket"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "protection": {
+        "ticket": "<redacted>"
+      },
+      "request_key": "remote-ticket"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "B",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "held_elsewhere",
+      "detail": {
+        "epoch": 1,
+        "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_name": "Computer A"
+      },
+      "message": "the agent is held by another computer"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "not-held"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "archive_protection_unavailable",
+      "message": "the holder requires a password to protect the archive"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "archive_protection_unavailable"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "unavailable",
+      "message": "the holder could not check archive protection; retry"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "unavailable"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "protection": "account_keys",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": true,
+            "name": "Computer A",
+            "reasons": [],
+            "record_written_at": 700
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": true,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "different_runner",
+                "module": "optional"
+              }
+            ],
+            "record_written_at": 700
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "protection": "password_required",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": true,
+            "name": "Computer A",
+            "reasons": [],
+            "record_written_at": 700
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": true,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "different_runner",
+                "module": "optional"
+              }
+            ],
+            "record_written_at": 700
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": true,
+            "name": "Computer A",
+            "reasons": [],
+            "record_written_at": 700
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": true,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "different_runner",
+                "module": "optional"
+              }
+            ],
+            "record_written_at": 700
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_targets",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "targets": [
+          {
+            "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "can_take": true,
+            "name": "Computer A",
+            "reasons": [],
+            "record_written_at": 700
+          },
+          {
+            "box": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "can_take": true,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "different_runner",
+                "module": "optional"
+              }
+            ],
+            "record_written_at": 700
+          },
+          {
+            "box": "cccccccccccccccccccccccccccccccc",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          },
+          {
+            "box": "dddddddddddddddddddddddddddddddd",
+            "can_take": false,
+            "name": null,
+            "reasons": [
+              {
+                "kind": "unknown"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "cut_id": "11111111111111111111111111111111"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042",
+      "request_key": "older-engram"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111",
+      "request_key": "cancel"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_status",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "done"
+        }
+      }
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "agent.archive_cancel",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "cancel_too_late",
+      "message": "the residence swap has already started"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111",
+      "request_key": "cancel"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "frames": [
+      {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11111111111111111111111111111111",
+        "state": {
+          "kind": "done"
+        }
+      }
+    ],
+    "op": "agent.archive_watch",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "request": {
+      "cut_id": "11111111111111111111111111111111"
+    }
+  }
+]

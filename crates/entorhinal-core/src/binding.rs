@@ -1814,62 +1814,71 @@ impl super::JournalWriter<'_> {
     /// keys may still be in use on other machines, even after its last local root.
     pub fn remove_root(&self, mut request: RemoveRootRequest) -> Result<Vec<u8>, RegistryError> {
         request.root = canonical_query_path(Path::new(&request.root))?.0;
+        self.mutation("remove_root", None, |tx| {
+            self.remove_root_in(tx, &request, super::now_unix_millis())
+        })
+    }
+
+    pub(crate) fn remove_root_in(
+        &self,
+        tx: &Transaction<'_>,
+        request: &RemoveRootRequest,
+        now: i64,
+    ) -> Result<Action, RegistryError> {
         let actor = request.actor.clone().unwrap_or_else(|| "module".into());
-        self.mutation("remove_root", None, move |tx| {
-            let owner = tx
-                .query_row(
-                    "SELECT project_id FROM project_root WHERE canonical_root = ?1",
-                    [&request.root],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            match owner {
-                Some(owner) if owner == request.project_id => {}
-                Some(owner) => {
-                    return Err(root_conflict(
-                        &owner,
-                        format!("{} is a root of {owner}", request.root),
-                    ))
-                }
-                None => {
-                    return Err(domain(
-                        "not_found",
-                        format!("{} is not a registered root", request.root),
-                    ))
-                }
+        let owner = tx
+            .query_row(
+                "SELECT project_id FROM project_root WHERE canonical_root = ?1",
+                [&request.root],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        match owner {
+            Some(owner) if owner == request.project_id => {}
+            Some(owner) => {
+                return Err(root_conflict(
+                    &owner,
+                    format!("{} is a root of {owner}", request.root),
+                ))
             }
-            let count: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM project_root WHERE project_id = ?1",
-                [&request.project_id],
-                |row| row.get(0),
-            )?;
-            if count <= 1 && !super::log_schema::log_enabled(tx)? {
+            None => {
                 return Err(domain(
-                    "last_root",
-                    format!(
-                        "{} is the only root of {}; remove the project instead",
-                        request.root, request.project_id
-                    ),
-                ));
+                    "not_found",
+                    format!("{} is not a registered root", request.root),
+                ))
             }
-            let payload = serde_json::to_value(&request)
-                .map_err(|error| domain("encode_failed", error.to_string()))?;
-            let seq = super::mutations::append(
-                tx,
-                "remove_root",
-                &payload,
-                &actor,
-                None,
-                super::now_unix_millis(),
-                self.principal,
-            )?;
-            apply_remove_root(tx, &request, seq)?;
-            Ok(Action {
-                changed: true,
-                seq: Some(seq),
-                value: json!({"projectId": request.project_id, "root": request.root}),
-                payload,
-            })
+        }
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM project_root WHERE project_id = ?1",
+            [&request.project_id],
+            |row| row.get(0),
+        )?;
+        if count <= 1 && !super::log_schema::log_enabled(tx)? {
+            return Err(domain(
+                "last_root",
+                format!(
+                    "{} is the only root of {}; remove the project instead",
+                    request.root, request.project_id
+                ),
+            ));
+        }
+        let payload = serde_json::to_value(request)
+            .map_err(|error| domain("encode_failed", error.to_string()))?;
+        let seq = super::mutations::append(
+            tx,
+            "remove_root",
+            &payload,
+            &actor,
+            None,
+            now,
+            self.principal,
+        )?;
+        apply_remove_root(tx, request, seq)?;
+        Ok(Action {
+            changed: true,
+            seq: Some(seq),
+            value: json!({"projectId": request.project_id, "root": request.root}),
+            payload,
         })
     }
 

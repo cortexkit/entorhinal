@@ -167,10 +167,11 @@ impl ProjectsHandler {
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }
+        let summary = format!("{summary}{}", self.admission_for(key).paired_app_suffix());
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-            result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(summary, key)) => {
+            result = timeout_at(received + OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, key)) => {
                 result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
             }
         }
@@ -189,7 +190,8 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         super::refuse_flow_write(ABORT, admission.flow_id.as_deref())?;
         let direct = admission.principal == Some(Principal::Direct);
-        if !direct && !self.move_orchestrator(&admission).await {
+        let paired_app = admission.paired_app_device().is_some();
+        if !direct && !paired_app && !self.move_orchestrator(&admission).await {
             return Err(HandlerError::new(
                 "caller_forbidden",
                 "caller cannot abort moves",
@@ -230,7 +232,7 @@ impl ProjectsHandler {
                 })
                 .await;
         }
-        let guard = if direct {
+        let guard = if direct || paired_app {
             let verb = if row.abort_stuck() {
                 "retry stuck abort of"
             } else {

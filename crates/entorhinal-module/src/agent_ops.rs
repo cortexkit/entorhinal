@@ -41,6 +41,7 @@ pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
 pub(super) enum OperatorConfirmError {
     Declined,
     PresenceUnavailable,
+    PresenceUnavailableWithReason(&'static str),
     PresenceUnsupportedPlatform,
     Unsupported,
 }
@@ -141,8 +142,17 @@ fn map_operator_confirmation(
         Err(SdkConfirmError::PresenceUnsupportedPlatform) => {
             Err(OperatorConfirmError::PresenceUnsupportedPlatform)
         }
-        // The SDK folds transport failures, connection loss and malformed replies
-        // into PresenceUnavailable. Unknown future variants must also refuse.
+        Err(SdkConfirmError::PresenceTimedOut) => Err(
+            OperatorConfirmError::PresenceUnavailableWithReason("timeout"),
+        ),
+        Err(SdkConfirmError::PresenceSetupRequired) => Err(
+            OperatorConfirmError::PresenceUnavailableWithReason("operator_prompt_setup_required"),
+        ),
+        Err(SdkConfirmError::PresenceAppOnly) => Err(
+            OperatorConfirmError::PresenceUnavailableWithReason("app_only"),
+        ),
+        // The SDK drops unrecognized reasons and collapses several busy reasons.
+        // Do not guess what the daemon sent.
         Err(_) => Err(OperatorConfirmError::PresenceUnavailable),
     }
 }
@@ -155,6 +165,7 @@ impl From<OperatorConfirmError> for HandlerError {
                 "the operator declined this write at the prompt",
             ),
             OperatorConfirmError::PresenceUnavailable
+            | OperatorConfirmError::PresenceUnavailableWithReason(_)
             | OperatorConfirmError::PresenceUnsupportedPlatform => (
                 "operator_presence_unavailable",
                 CONFIRMATION_UNAVAILABLE_MESSAGE,
@@ -165,9 +176,12 @@ impl From<OperatorConfirmError> for HandlerError {
             ),
         };
         let mut refusal = HandlerError::new(code, message);
-        if error == OperatorConfirmError::PresenceUnsupportedPlatform {
-            refusal.detail = Some(serde_json::json!({"reason": "unsupported_platform"}));
+        refusal.detail = match error {
+            OperatorConfirmError::PresenceUnsupportedPlatform => Some("unsupported_platform"),
+            OperatorConfirmError::PresenceUnavailableWithReason(reason) => Some(reason),
+            _ => None,
         }
+        .map(|reason| serde_json::json!({"reason": reason}));
         refusal
     }
 }

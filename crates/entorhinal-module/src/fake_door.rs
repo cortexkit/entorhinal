@@ -62,6 +62,7 @@ pub(crate) struct Cut {
 struct State {
     payloads: BTreeMap<(String, String), Vec<u8>>,
     session_calls: Vec<(String, Value)>,
+    protection_reads: usize,
     streams: BTreeMap<(String, String, String), CutItem>,
     cuts: BTreeMap<String, Cut>,
     handed_off: BTreeMap<(String, String), String>,
@@ -112,7 +113,14 @@ impl FakeDoor {
 
     pub(crate) fn script(&self, op: &str, effect: Effect) {
         assert!(
-            OPS.contains(&op) || ["session.admit", "session.read", "session.cover"].contains(&op)
+            OPS.contains(&op)
+                || [
+                    "session.admit",
+                    "session.read",
+                    "session.cover",
+                    "archive.protection"
+                ]
+                .contains(&op)
         );
         self.state
             .lock()
@@ -125,6 +133,9 @@ impl FakeDoor {
 
     pub(crate) fn calls(&self) -> Vec<DoorCall> {
         self.state.lock().unwrap().calls.clone()
+    }
+    pub(crate) fn protection_reads(&self) -> usize {
+        self.state.lock().unwrap().protection_reads
     }
     pub(crate) fn release_count(&self) -> usize {
         self.state.lock().unwrap().releases.len()
@@ -196,6 +207,23 @@ impl FakeDoor {
         // The move contract admits only the daemon-attested entorhinal principal.
         if caller != "reserved:entorhinal" {
             return Err(refuse("caller_forbidden", None));
+        }
+        if method == "archive.protection" {
+            if params != json!({}) {
+                return Err(refuse("invalid_request", None));
+            }
+            let mut state = self.state.lock().unwrap();
+            state.protection_reads += 1;
+            let result = match state
+                .scripts
+                .get_mut(&(self.author.clone(), method.into()))
+                .and_then(VecDeque::pop_front)
+            {
+                Some(Effect::Refuse(code)) => return Err(refuse(&code, None)),
+                Some(Effect::Reply(result)) => result,
+                _ => json!({"protection":"account_keys"}),
+            };
+            return Ok(serde_json::to_vec(&json!({"result":result})).unwrap());
         }
         if method.starts_with("session.") {
             if method == "session.admit" {

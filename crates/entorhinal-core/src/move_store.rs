@@ -271,6 +271,22 @@ pub struct AgentMove {
 }
 
 impl AgentMove {
+    /// Validate cancellation without writing. An already cancelled cut needs
+    /// no new cancellation, and a swap that has started cannot be interrupted.
+    pub fn needs_archive_cancel(&self) -> Result<bool, AgentMutationError> {
+        if self.step == MoveStep::Aborted || self.abort_requested.is_some() {
+            return Ok(false);
+        }
+        if self.claim_take_body.is_some() || !self.before_boundary() {
+            return Err(crate::session_refusal(
+                "cancel_too_late",
+                "the residence swap has already started",
+                None,
+            ));
+        }
+        Ok(true)
+    }
+
     /// [`MoveStep::before_boundary_for`] for this row's side and kind.
     pub fn before_boundary(&self) -> bool {
         self.step.before_boundary_for(self.side, self.kind)
@@ -1089,15 +1105,10 @@ impl RegistryStore {
                     None,
                 )));
             };
-            if row.step == MoveStep::Aborted || row.abort_requested.is_some() {
-                return Ok(Ok(row));
-            }
-            if row.claim_take_body.is_some() || !row.before_boundary() {
-                return Ok(Err(crate::session_refusal(
-                    "cancel_too_late",
-                    "the residence swap has already started",
-                    None,
-                )));
+            match row.needs_archive_cancel() {
+                Ok(true) => {}
+                Ok(false) => return Ok(Ok(row)),
+                Err(error) => return Ok(Err(error)),
             }
             row.abort_requested = Some(serde_json::json!({"reason":"operator","detail":null}));
             row.updated_at_ms = now_ms;

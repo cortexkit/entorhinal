@@ -235,6 +235,20 @@ fn claim_unavailable() -> HandlerError {
 }
 
 impl ProjectsHandler {
+    pub(super) async fn served_archive_targets(
+        &self,
+        request: crate::WireRequest,
+        key: crate::RouteKey,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let body = self.execute_off_runtime(request, key).await?;
+        let Ok(Some(protection)) = self.read_archive_protection().await else {
+            return Ok(body);
+        };
+        let mut reply: Value = serde_json::from_slice(&body).map_err(crate::invalid_params)?;
+        reply["result"]["protection"] = json!(protection);
+        serde_json::to_vec(&reply).map_err(crate::invalid_params)
+    }
+
     pub(super) fn archive_targets(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]

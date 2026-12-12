@@ -19,6 +19,7 @@ mod install_readiness;
 mod legacy_archive;
 mod move_record_gone;
 mod move_samples;
+mod paired_app_actions;
 mod project_unplace;
 mod race;
 mod readiness_discovery;

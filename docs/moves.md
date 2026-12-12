@@ -9,7 +9,11 @@ commands are in [agent-move-contract.md](agent-move-contract.md).
 - Hub sharing is enabled on both machines, and the target machine has a display
   name ([sharing.md](sharing.md)). The hub coordinates the move; the session
   door carries the data.
-- This machine holds the agent: `ck agents where <agent>` names this machine.
+- Run `ck` on the computer that holds the agent (`ck agents where <agent>`).
+  From a paired Alfonso Desktop, you can start and follow the move from another
+  computer. The desktop sends it to the holder and asks you to confirm on the
+  computer you are using. First register the asking desktop's approval key
+  with the holder so it can verify your signed confirmation.
 - The agent is idle: none of its sessions is running, and every module that
   keeps its data reports it idle.
 - Both machines run entorhinal and the modules that keep agent data.

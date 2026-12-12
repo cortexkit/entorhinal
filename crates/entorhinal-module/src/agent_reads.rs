@@ -132,7 +132,7 @@ impl ProjectsHandler {
     /// Run one served request's synchronous handling, store reads included, on
     /// the blocking pool, so a slow query or a stalled disk occupies a
     /// blocking thread and one reader, never a runtime worker.
-    async fn execute_off_runtime(
+    pub(super) async fn execute_off_runtime(
         &self,
         request: WireRequest,
         key: RouteKey,

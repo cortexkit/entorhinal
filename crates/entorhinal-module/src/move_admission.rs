@@ -2,7 +2,7 @@
 //! transaction that prevents new session registrations from racing the move.
 
 use super::{
-    agent_ops::{ConfirmationGuard, OperatorConfirmError},
+    agent_ops::OperatorConfirmError,
     encode_result,
     hub_moves::{Formats, Node},
     participant_client::{self, AgentRef, ParticipantClient, PlannedParticipant},
@@ -20,7 +20,7 @@ use entorhinal_core::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use subc_protocol::Principal;
-use tokio::time::{timeout_at, Instant};
+use tokio::time::Instant;
 
 pub(super) const MOVE: &str = "agent.move";
 
@@ -68,6 +68,7 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         super::refuse_flow_write(MOVE, admission.flow_id.as_deref())?;
         let direct = admission.principal == Some(Principal::Direct);
+        let paired_app = admission.paired_app_device().is_some();
         let engram = matches!(&admission.principal, Some(Principal::Reserved { module_id }) if module_id == "engram");
         if engram {
             if !self
@@ -82,7 +83,7 @@ impl ProjectsHandler {
                     "lid-close moves are off",
                 ));
             }
-        } else if !direct && !self.move_orchestrator(&admission).await {
+        } else if !direct && !paired_app && !self.move_orchestrator(&admission).await {
             return Err(HandlerError::new(
                 "caller_forbidden",
                 "caller cannot move agents",
@@ -246,11 +247,7 @@ impl ProjectsHandler {
         .await?;
         self.move_idle(received, &refs, &plan).await?;
         let mut confirmation = None;
-        if direct {
-            let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
-            if !self.route_admissions().contains_key(&key) {
-                return Err(OperatorConfirmError::Declined.into());
-            }
+        if direct || paired_app {
             let mut summary = format!(
                 "move agent \"{}\" (\"{}\") to \"{}\"",
                 agent.name, agent.agent_id, peer_name
@@ -269,16 +266,7 @@ impl ProjectsHandler {
                     }
                 }
             }
-            tokio::select! {
-                biased;
-                _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
-                result = timeout_at(received + super::shared_write::OPERATOR_BOUND, self.operator_confirmer.confirm_operator(&summary, key)) => {
-                    result.map_err(|_| HandlerError::from(OperatorConfirmError::Declined))??;
-                }
-            }
-            if Instant::now() >= received + super::shared_write::OPERATOR_BOUND {
-                return Err(OperatorConfirmError::Declined.into());
-            }
+            let mut guard = self.confirm_move_control(&summary, key, received).await?;
             let recheck = async {
                 let (version, refreshed_own) = hub.move_origin(&request.agent_id).await?;
                 if refreshed_own != own {

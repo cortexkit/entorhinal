@@ -295,7 +295,8 @@ impl ProjectsHandler {
         let scope = admission.scope.as_ref().ok_or_else(|| {
             HandlerError::new("caller_forbidden", "an agent scope stamp is required")
         })?;
-        if !scope.owner_authorized
+        if scope.attributes.federated.is_some()
+            || !scope.owner_authorized
             || scope.kind == ScopeKind::Worker
             || scope.attributes.flow_id.is_some()
             || (scope.attributes.run_id.is_some() && !scope.attributes.delegates)

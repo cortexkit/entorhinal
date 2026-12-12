@@ -79,13 +79,17 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `project.get_domain`, `project.kinds` | Any principal; use local reads only |
 | `project.preview_kind_seed`, `project.seed_kinds` | Direct only; preview is read-only, seed always asks for one operator confirmation when there is work |
 | `project.set_domain` | Direct with operator confirmation, including trusted Alfonso Desktop, or `reserved:prefrontal` |
-| `register`, `attach_root`, `add_root`, `approve_root`, `approve_project`, `approve_projects` | `Direct` with operator confirmation: trusted Alfonso Desktop skips the prompt; `ck` still prompts |
+| `register`, `attach_root`, `approve_root`, `approve_project`, `approve_projects` | `Direct` with operator confirmation: trusted Alfonso Desktop skips the prompt; `ck` still prompts |
 | `set_workspace_root`, `approve_workspace_root` | Same as project folder approval; clearing a workspace root does not require confirmation |
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |
 | Other project and workspace writes, including `attach_derived_parent` | Generally `Direct` (the `ck` commands) or `reserved:prefrontal`; see [the module surface](docs/module-surface.md#projects) for exceptions |
 | Agent identity writes | `reserved:prefrontal`, or `Direct` where admitted. Trusted Alfonso Desktop skips the prompt for `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and `agent.set_avatar`; `ck` and agent shells still prompt, as does retirement from any `Direct` route. |
 | Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes) | `Direct`, most after a presence prompt |
-| `agent.move` | `Direct` after a presence prompt, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
+| `agent.move` | `Direct` or paired Alfonso Desktop after confirmation, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
+| `agent.move_abort`, `agent.archive`, `agent.archive_cancel` | `Direct`, orchestrator, or paired Alfonso Desktop; paired desktops always confirm, on the asking computer. Only `Direct` can retry a stuck move abort. |
+| `add_root` | Confirmed `Direct`; paired Alfonso Desktop with confirmation on the asking computer |
+| `remove_root` | `Direct` or `reserved:prefrontal` without a prompt; paired Alfonso Desktop with confirmation on the asking computer |
+| `enumerate`, `agent.move_status`, `agent.moves`, `agent.archive_targets`, `agent.archive_status`, `agent.archive_watch` | Open to reads, including paired Alfonso Desktop. Paired app write authority requires `reserved:callosum` and a daemon-stamped federated `app` scope. |
 | `agent.register_session` | the provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved from the daemon per route and cached |
 | `agent.end_session`, `agent.set_session_network` | the provider of `agent-orchestrator/v1` |
 | `user.get` | `reserved:prefrontal`, `reserved:callosum` or `Direct` |
@@ -98,7 +102,7 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 
 A route opened under a flow's scope refuses every write (`flow_scope_not_admitted`). These checks keep modules from changing the registry by mistake. They are not a security boundary against the operator's own processes, which can connect as `Direct` or open the store file.
 
-**A query** runs on the read-only connection, which sees one committed snapshot. It never waits for the writer, engram, a participant or a prompt.
+**A query** runs on the read-only connection, which sees one committed snapshot. It never waits for the writer, a participant or a prompt. `agent.archive_targets` can make a bounded engram read for optional protection advice, after releasing its database handle.
 
 **A local write** is one SQLite transaction on the writer: it appends the journal row and updates the derived tables. The reply is stored with the request key, so a retry with the same key returns the same bytes.
 
@@ -134,7 +138,7 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 
 ## Rules that bite
 
-1. **Reads never block.** Reads use their own connection and never wait for the writer lock, engram, a participant or a prompt. Health reads only atomic counters, so the daemon's health check answers even when a write is stuck.
+1. **Reads never block the writer.** Reads use their own connection and never wait for the writer lock, a participant or a prompt. Health reads only atomic counters, so the daemon's health check answers even when a write is stuck.
 2. **Never hold the database across a network call, or on an async worker thread.** Database work that may wait for the writer runs on the blocking pool with a deadline shorter than the caller's timeout. Holding a store handle across an engram call kept SQLite files open on Windows, and running writes on async threads once starved every reader and the health check until the daemon restarted the module.
 3. **The journal is the truth for derived tables.** Anything `rebuild` would reproduce is written through a journal row carrying the exact values. Even a machine-local change that clears derived state is recorded as a journal op (`store.adopt`), so the journal alone still reproduces every derived table.
 4. **Paths and authority never travel.** Only the shared tables go to the identity log. Root paths, approvals, standing grants and catalog trust stay on their machine, and nothing received from another machine authorizes a write here.

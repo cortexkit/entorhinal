@@ -7,6 +7,12 @@ operator's machines when the identity log is enabled ([sharing.md](sharing.md));
 which machine holds an agent is a separate claim, changed only by a move
 ([moves.md](moves.md)).
 
+Alfonso Desktop can ask the holding computer to move or archive an agent, or
+add or remove a project folder there. You confirm each change on the desktop
+that asked. Archives are saved on the holding computer. From another computer,
+you can save only with your account's backup keys; use the holder directly if
+the file needs password protection.
+
 ## Before you start
 
 - Agent identity must have been imported from the executive. Until then every

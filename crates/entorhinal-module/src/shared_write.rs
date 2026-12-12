@@ -1765,18 +1765,23 @@ mod tests {
                     refusal,
                     reason: "scripted refusal".into(),
                 };
+                let presence = |reason: &str| OperatorAnswer::Refused {
+                    refusal: OperatorRefusal::PresenceUnavailable,
+                    reason: reason.into(),
+                };
                 for (answer, (code, message)) in [
                     (refused(OperatorRefusal::Declined), declined),
                     (refused(OperatorRefusal::PresenceUnavailable), unavailable),
                     (refused(OperatorRefusal::SummaryInvalid), unavailable),
                     (refused(OperatorRefusal::NotPermitted), unavailable),
-                    (
-                        OperatorAnswer::Refused {
-                            refusal: OperatorRefusal::PresenceUnavailable,
-                            reason: "unsupported_platform".into(),
-                        },
-                        unavailable,
-                    ),
+                    (presence("unsupported_platform"), unavailable),
+                    (presence("timeout"), unavailable),
+                    (presence("operator_prompt_setup_required"), unavailable),
+                    (presence("app_only"), unavailable),
+                    (presence("no_key"), unavailable),
+                    (presence("not_connected"), unavailable),
+                    (presence("timed_out"), unavailable),
+                    (presence("withdrawn"), unavailable),
                     (
                         OperatorAnswer::UnknownOp,
                         (
@@ -1788,9 +1793,15 @@ mod tests {
                     let label = format!("{answer:?}");
                     let expected_reason = match &answer {
                         OperatorAnswer::Refused { reason, .. }
-                            if reason == "unsupported_platform" =>
+                            if matches!(
+                                reason.as_str(),
+                                "unsupported_platform"
+                                    | "timeout"
+                                    | "operator_prompt_setup_required"
+                                    | "app_only"
+                            ) =>
                         {
-                            Some("unsupported_platform")
+                            Some(reason.clone())
                         }
                         _ => None,
                     };
@@ -1805,7 +1816,7 @@ mod tests {
                     );
                     assert_eq!(
                         body["detail"]["reason"].as_str(),
-                        expected_reason,
+                        expected_reason.as_deref(),
                         "{label}"
                     );
                     one_confirm(&module);
@@ -1967,6 +1978,10 @@ impl Write {
             "seed_import" => Self::Seed(serde_json::from_value(params).map_err(invalid_params)?),
             "add_root" => Self::Folder(
                 FolderWrite::Add(serde_json::from_value(params).map_err(invalid_params)?),
+                None,
+            ),
+            "remove_root" => Self::Folder(
+                FolderWrite::Remove(serde_json::from_value(params).map_err(invalid_params)?),
                 None,
             ),
             "refresh_root_key" => {
@@ -2398,14 +2413,17 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         let target = request.method == super::catalog_install_target::SET;
         let phone = target && super::catalog_install_target::admit_target_write(&admission)?;
+        let paired_folder = super::paired_app::FOLDER_WRITES.contains(&request.method.as_str())
+            && admission.paired_app_device().is_some();
         let direct = !agent_write
-            && (phone || matches!(admission.principal, Some(Principal::Direct)))
-            && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
-                || request.method == super::user_profile::SET
-                || request.method == "placement.backfill"
-                || super::project_pack::CONFIRMED.contains(&request.method.as_str())
-                || request.method == super::catalog_install_target::SET
-                || super::requires_folder_confirmation(&request.method, &request.params));
+            && (paired_folder
+                || ((phone || matches!(admission.principal, Some(Principal::Direct)))
+                    && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
+                        || request.method == super::user_profile::SET
+                        || request.method == "placement.backfill"
+                        || super::project_pack::CONFIRMED.contains(&request.method.as_str())
+                        || request.method == super::catalog_install_target::SET
+                        || super::requires_folder_confirmation(&request.method, &request.params))));
         if request.method == "placement.backfill" {
             authorize_write(&request.method, admission.principal.as_ref())?;
         }
@@ -2758,6 +2776,11 @@ impl ProjectsHandler {
                 let method = request.method.clone();
                 let params = request.params.clone();
                 let clock = self.clock;
+                let summary_suffix = if paired_folder {
+                    admission.paired_app_suffix()
+                } else {
+                    String::new()
+                };
                 hub_or_local_sql(
                     store.as_ref(),
                     &hub_sql,
@@ -2765,15 +2788,19 @@ impl ProjectsHandler {
                     "precheck_operator_confirmation",
                     move |store| {
                         if let Some(Write::Folder(write, _)) = &check {
-                            return Ok(match write.precheck(store, clock())? {
-                                FolderPrecheck::Cached(body) => (AgentPrecheck::Cached(body), None),
-                                FolderPrecheck::Ready(plan) => (
-                                    plan.summary().map_or(AgentPrecheck::NoPrompt, |summary| {
-                                        AgentPrecheck::Ready(summary.to_owned())
-                                    }),
-                                    Some(Write::Folder(write.clone(), Some(plan))),
-                                ),
-                            });
+                            return Ok(
+                                match write.precheck_with_suffix(store, clock(), &summary_suffix)? {
+                                    FolderPrecheck::Cached(body) => {
+                                        (AgentPrecheck::Cached(body), None)
+                                    }
+                                    FolderPrecheck::Ready(plan) => (
+                                        plan.summary().map_or(AgentPrecheck::NoPrompt, |summary| {
+                                            AgentPrecheck::Ready(summary.to_owned())
+                                        }),
+                                        Some(Write::Folder(write.clone(), Some(plan))),
+                                    ),
+                                },
+                            );
                         }
                         if let Some(Write::WorkspaceRoot(write, _)) = &check {
                             return Ok(match write.precheck(store)? {
@@ -2841,11 +2868,12 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
-                let confirm = if matches!(
-                    install_source,
-                    InstallApprovalSource::FedPhone | InstallApprovalSource::DesktopSkipped
-                ) || ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
-                    || requires_folder_confirmation(&request.method, &request.params)
+                let confirm = if !paired_folder
+                    && (matches!(
+                        install_source,
+                        InstallApprovalSource::FedPhone | InstallApprovalSource::DesktopSkipped
+                    ) || ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
+                        || requires_folder_confirmation(&request.method, &request.params))
                 {
                     self.operator_confirmer.confirm_operation(
                         checked.summary(),

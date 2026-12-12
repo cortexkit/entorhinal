@@ -57,11 +57,18 @@ impl Records {
         if let Some(flow) = &admission.flow_id {
             entry["flow_id"] = json!(flow);
         }
+        if admission.paired_app_device().is_some() {
+            entry["bind_harness"] = json!(admission.bind_harness);
+        }
         self.entries.push(entry);
     }
 
     pub(super) fn alias(&mut self, actual: &str, fixed: &str) {
         assert_eq!(actual.len(), 32);
+        self.alias_value(actual, fixed);
+    }
+
+    pub(super) fn alias_value(&mut self, actual: &str, fixed: &str) {
         assert!(self.ids.insert(actual.into(), fixed.into()).is_none());
     }
 
@@ -88,7 +95,11 @@ impl Records {
 }
 
 pub(super) fn verify(files: BTreeMap<&str, Vec<u8>>) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(ROOT);
+    verify_in(ROOT, files);
+}
+
+pub(super) fn verify_in(directory: &str, files: BTreeMap<&str, Vec<u8>>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(directory);
     let refresh = std::env::var_os("ENTO_WRITE_SERVED_VECTORS").is_some();
     let mut sums = String::new();
     for (name, bytes) in files {

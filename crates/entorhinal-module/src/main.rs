@@ -88,6 +88,7 @@ mod fake_registry;
 mod fleet_epoch_current;
 mod grant_revokes;
 mod liveness_bus;
+mod paired_app;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
 #[allow(dead_code)]
@@ -1347,6 +1348,12 @@ impl ProjectsHandler {
             ));
         }
         refuse_flow_write(method, admission.flow_id.as_deref())?;
+        if paired_app::is_write(method) && admission.paired_app_device().is_some() {
+            return Err(HandlerError::new(
+                "operator_presence_unavailable",
+                format!("paired desktop {method} requires the served operator confirmation path"),
+            ));
+        }
         if method == catalog_install_target::SET {
             catalog_install_target::admit_target_write(&admission)?;
         } else {
@@ -1839,6 +1846,12 @@ impl ProjectsHandler {
         }
         if let Err(error) = self.admit_store_method(&request.method) {
             return error.into_outcome();
+        }
+        if request.method == archive_targets::METHOD {
+            return match self.served_archive_targets(request, key).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
         }
         if request.method == hub_join::REPORT {
             return match Box::pin(self.hub_join_report(request.params, key, received)).await {
@@ -2907,10 +2920,20 @@ fn printed_manifest() -> serde_json::Result<String> {
 /// another computer (`app`) may call. Each name must be an operation this
 /// module serves.
 const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
+    ("add_root", &["app"]),
+    (archive_ops::ARCHIVE, &["app"]),
+    (archive_ops::ARCHIVE_CANCEL, &["app"]),
+    (archive_ops::ARCHIVE_STATUS, &["app"]),
+    (archive_targets::METHOD, &["app"]),
+    (watches::ARCHIVE, &["app"]),
     ("agent.avatar_read", &["phone"]),
     ("agent.fleet_identity", &["phone"]),
     ("agent.fleet_identity_watch", &["phone"]),
     ("agent.for_session", &["app"]),
+    (move_admission::MOVE, &["app"]),
+    (move_ops::ABORT, &["app"]),
+    (move_ops::STATUS, &["app"]),
+    (move_ops::MOVES, &["app"]),
     ("agent.session_for_harness", &["app", "phone"]),
     ("agent.sessions", &["app", "phone"]),
     ("agent.sessions_watch", &["app"]),
@@ -2919,10 +2942,11 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where_watch", &["phone"]),
     (catalog_install_target::SET, &["phone"]),
     ("catalog.installed", &["phone"]),
-    ("enumerate", &["phone"]),
+    ("enumerate", &["app", "phone"]),
     ("project.get_domain", &["phone"]),
     ("project.get_pack", &["phone"]),
     ("project.kinds", &["phone"]),
+    ("remove_root", &["app"]),
     ("user.get", &["phone"]),
     ("user.set", &["phone"]),
 ];
@@ -3275,6 +3299,7 @@ fn manifest() -> ModuleManifest {
         provides: vec![PROJECT_IDENTITY_CAPABILITY.to_owned(), "agent-identity/v1".to_owned(),
             // Route admission trusts the daemon's session metadata, not a caller-supplied project.
             BIND_NO_PROJECT_CAPABILITY.to_owned(),
+            subc_protocol::scope::SCOPE_FEDERATED_CAPABILITY.to_owned(),
             permissions::CAPABILITY.to_owned(),
             grant_revokes::CAPABILITY.to_owned(),
             cortexkit_role_tool_provider::PROVIDES.to_owned(),
@@ -3284,11 +3309,9 @@ fn manifest() -> ModuleManifest {
             // refuses the unknown field, so callers send it only while the
             // live provider declares this.
             sessions::SESSION_ROLE_CAPABILITY.to_owned()],
-        // Entorhinal calls engram (the module hosting the shared identity log)
-        // only to write shared state, and serves every read without it. So
-        // nothing is declared here: a `requires` entry makes the daemon refuse
-        // every route to entorhinal, reads included, while engram is down. The
-        // daemon admits a route that entorhinal opens to engram without one.
+        // A `requires` entry would refuse every route to entorhinal while engram
+        // is down. Queries still work without it, including archive targets
+        // (which omit protection advice then).
         requires: Vec::new(),
         must_never_reach: Vec::new(),
     }))
@@ -5868,7 +5891,7 @@ mod tests {
     }
 
     #[test]
-    fn manifest_declares_the_phone_operations_it_serves() {
+    fn manifest_declares_the_paired_operations_it_serves() {
         let value = serde_json::to_value(manifest()).expect("manifest serializes");
         assert_eq!(value["hosts_third_party_code"], json!(false));
         let declared = &value["provider_declarations"]["callosum"];
@@ -5884,6 +5907,48 @@ mod tests {
         assert!(phone.iter().any(|entry| {
             entry["name"] == catalog_install_target::SET && entry["audience"] == json!(["phone"])
         }));
+        let apps: std::collections::BTreeSet<_> = phone
+            .iter()
+            .filter(|entry| {
+                entry["audience"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("app"))
+            })
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            apps,
+            [
+                "add_root",
+                "agent.archive",
+                "agent.archive_cancel",
+                "agent.archive_status",
+                "agent.archive_targets",
+                "agent.archive_watch",
+                "agent.for_session",
+                "agent.move",
+                "agent.move_abort",
+                "agent.move_status",
+                "agent.moves",
+                "agent.session_for_harness",
+                "agent.sessions",
+                "agent.sessions_watch",
+                "enumerate",
+                "remove_root",
+            ]
+            .into_iter()
+            .collect()
+        );
+        assert!(phone.iter().any(|entry| entry["name"] == "enumerate"
+            && entry["audience"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("phone"))));
+        assert!(value["capabilities"]["provides"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("scope-federated/v1")));
         assert!(!phone
             .iter()
             .any(|entry| entry["name"] == catalog_app_install::TRUST_PUBLISHER));

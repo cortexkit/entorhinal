@@ -17,6 +17,7 @@ use subc_protocol::RouteTarget;
 use crate::log_client::{encode_hex, LogConnector, LogTransport, SubcConnector, TransportError};
 
 pub(crate) const SERVICE_ID: &str = "session-door";
+pub(crate) const ARCHIVE_PROTECTION: &str = "archive.protection";
 pub(crate) const OPS: [&str; 8] = [
     "cut.seal",
     "cut.status",
@@ -498,6 +499,13 @@ struct Envelope<T> {
     result: T,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ArchiveProtection {
+    AccountKeys,
+    PasswordRequired,
+}
+
 #[derive(Clone)]
 pub(crate) struct DoorClient {
     connector: Arc<dyn LogConnector>,
@@ -514,6 +522,29 @@ impl DoorClient {
 
     pub(crate) fn production(connector: SubcConnector) -> Self {
         Self::new(Arc::new(DoorConnector(connector)))
+    }
+
+    pub(crate) async fn archive_protection(&self) -> Result<Option<ArchiveProtection>, DoorError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            protection: ArchiveProtection,
+        }
+
+        let transport = self.connector.connect().await.map_err(map_transport)?;
+        match transport
+            .call(ARCHIVE_PROTECTION, serde_json::json!({}))
+            .await
+        {
+            Ok(bytes) => serde_json::from_slice::<Envelope<Reply>>(&bytes)
+                .map(|reply| Some(reply.result.protection))
+                .map_err(|error| DoorError::InvalidReply(error.to_string())),
+            Err(TransportError::Refusal { ref code, .. })
+                if matches!(code.as_str(), "unknown_method" | "unknown_operation") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(map_transport(error)),
+        }
     }
 
     async fn once<T: DeserializeOwned>(&self, request: &Request) -> Result<T, DoorError> {

@@ -294,7 +294,7 @@ prints “nothing to seed” and does not prompt.
 | `resolve_remote` | query | Find the project owning a GitHub repository through its live owned remotes. |
 | `resolve_root_key` | query | List local roots mapped to a project's machine-neutral root key. |
 | `preview_attach_root` | query | Match a checkout to an existing project and root key without attaching it. |
-| `enumerate` | query | List registered projects with workspace assignments, tags and liveness activity. Workspace roots and root records carry an opaque `fileId` when the folder can be read. Workspaces with a root also include `approval: {journalSeq, state}`. |
+| `enumerate` | query | List registered projects with workspace assignments, tags and liveness activity. Also available to paired desktops for selecting a folder on the holding computer. Workspace roots and root records carry an opaque `fileId` when the folder can be read. Workspaces with a root also include `approval: {journalSeq, state}`. |
 | `journal_tail` | query | Read the newest registry journal entries. |
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
@@ -313,11 +313,11 @@ prints “nothing to seed” and does not prompt.
 | `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` after confirmation. |
 | `set_default_pack` | mutate | Record an eligible signed default for `{request_key, project_id}`, with no prompt and no replacement. |
 | `seed_packs` | mutate | Direct only. Confirm the preview identified by `{request_key, plan_digest}` once and report each row. |
-| `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. |
+| `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, with operator confirmation. |
 | `refresh_root_key` | mutate | Fill a registered root's missing repository key from its current owned remotes, preserving its binding and approval. |
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |
 | `rebind_root` | mutate | Rebind a replaced or unbound checkout, keeping its project id; approval is still required. |
-| `remove_root` | mutate | Remove one root, retiring its binding and worker containers. |
+| `remove_root` | mutate | Remove one root, retiring its binding and worker containers. A paired desktop must confirm on the asking computer. |
 | `move_root_to_new_project` | mutate | Operator only, without a presence prompt: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |
@@ -1012,13 +1012,22 @@ Tests: `refresh_admission_empty_disabled_and_sync_seam_are_closed`,
 Rules are in [agent-move-contract.md](agent-move-contract.md); the guide is
 [moves.md](moves.md).
 
+A paired desktop sends the operation to the computer holding the agent. Its
+route binds as `reserved:callosum` with a daemon-stamped federated `app` scope.
+The bind harness does not grant access. This adds access
+to the move, archive and folder operations listed here, not to other writes.
+Each new write needs confirmation on the asking desktop; the trusted local
+desktop exception does not apply. Flow-scoped writes stay refused.
+`operator_declined` means no approval was given; `operator_presence_unavailable`
+may carry a `detail.reason` when the daemon SDK exposes one.
+
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.move {agent_id, to, request_key}` | mutate | Direct with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle agent to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
+| `agent.move {agent_id, to, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle agent to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
 | `agent.move_status {cut_id}` | query | any | One move's local checkpoint, including any optional participant explanation for a diverged block. |
 | `agent.move_refs {cutId}` | query | any | Read `{cutId, agentId, refs: [{ref_kind, ref}]}` from the local move's frozen plan, on source or receiver. Refs are sorted, with synthetic `agent`, `package-closure` and `session-bindings` refs excluded. `cutId` is 32 lowercase hex characters; an unknown cut refuses `unknown_move`, and unknown request members refuse `invalid_request`. |
 | `agent.moves` | query | any | Open moves, then the 32 most recently finished, including optional participant explanations for diverged blocks. |
-| `agent.move_abort {cut_id, request_key}` | mutate | Direct with operator confirmation; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
+| `agent.move_abort {cut_id, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
 | `agent.set_lid_close_moves {enabled, request_key}` | mutate | Direct with operator confirmation | Allow or deny engram's lid-close moves on this machine. |
 
 ## Archive and restore
@@ -1027,12 +1036,12 @@ Rules are in [agent-move-contract.md](agent-move-contract.md#12-archive-and-rest
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.archive {agent_id, request_key, protection?}` | mutate | Direct with operator confirmation; orchestrator outside a flow | Start writing the local agent to an engram archive. Returns `{cut_id}`. |
+| `agent.archive {agent_id, request_key, protection?}` | mutate | Direct or paired desktop with operator confirmation; orchestrator outside a flow | Start writing the local agent to an engram archive. Returns `{cut_id}`. A paired desktop supplying a password ticket gets `protection_not_remote`. Before freezing anything, a ticketless request gets `archive_protection_unavailable` if the holder requires a password; if engram cannot tell, retry `unavailable`. Older engram versions that do not serve the check still decide protection at seal time. |
 | `agent.restore {agent_id, archive_id, request_key, protection?}` | mutate | Direct with operator confirmation; orchestrator outside a flow | Start restoring the agent's current archive on this computer. Returns `{cut_id}`. |
-| `agent.archive_targets {agent_id}` | query | any | Advise which current members can read the agent's archived ref kinds and formats, based on cached records. This does not replace restore preflight. |
+| `agent.archive_targets {agent_id}` | query | any | Advise which current members can read the agent's archived ref kinds and formats, based on cached records. When known, `protection` is `account_keys` or `password_required` on this computer; it is omitted when engram cannot report it. This does not replace restore preflight. |
 | `agent.archive_status {cut_id}`, `agent.restore_status {cut_id}` | query | any | Read `{cut_id, agent_id, state}` for a local cut of the named kind. A missing cut, move cut, or cut of the other kind refuses `unknown_cut`. |
 | `agent.archive_watch {cut_id}`, `agent.restore_watch {cut_id}` | watch | any | Send the current status first, then changed snapshots, and end after `done` or `failed`. Fast transitions such as `cancelling` can be coalesced; a terminal status is still sent, even when the watch starts after the cut finished. |
-| `agent.archive_cancel {cut_id, request_key}`, `agent.restore_cancel {cut_id, request_key}` | mutate | Direct or orchestrator outside a flow; no confirmation prompt | Return `{cut_id, state}`. Cancel before the residence swap starts or refuse `cancel_too_late`. An already cancelling or failed cut returns its current state, including when a competing residence write won the swap. A missing or wrong-kind cut refuses `unknown_cut`. `request_key` is required but replay uses the cut's state. |
+| `agent.archive_cancel {cut_id, request_key}`, `agent.restore_cancel {cut_id, request_key}` | mutate | Direct or orchestrator outside a flow, without confirmation; paired desktop for archive cancel only, with confirmation | Return `{cut_id, state}`. Cancel before the residence swap starts or refuse `cancel_too_late`. An already cancelling or failed cut returns its current state, including when a competing residence write won the swap. A missing or wrong-kind cut refuses `unknown_cut`. `request_key` is required but replay uses the cut's state. |
 
 ## Shared identity log
 

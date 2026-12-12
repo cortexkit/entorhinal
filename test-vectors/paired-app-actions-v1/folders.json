@@ -1,0 +1,118 @@
+[
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "add_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "message": "this daemon does not support operator confirmation"
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "add_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "add_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "folderApprovals": [
+          {
+            "root": "/holder/second",
+            "state": "approved"
+          }
+        ],
+        "generation": 8,
+        "noop": false,
+        "projectId": "pj-paired",
+        "root": "/holder/second"
+      }
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "remove_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "message": "this daemon does not support operator confirmation"
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "remove_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "remove_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "generation": 9,
+        "noop": false,
+        "projectId": "pj-paired",
+        "root": "/holder/second"
+      }
+    },
+    "request": {
+      "projectId": "pj-paired",
+      "root": "/holder/second"
+    }
+  }
+]

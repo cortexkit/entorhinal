@@ -432,6 +432,7 @@
     "reply": {
       "result": {
         "agent_id": "agent_0000000000000042",
+        "protection": "account_keys",
         "targets": [
           {
             "box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
