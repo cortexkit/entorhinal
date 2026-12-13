@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, time::Duration};
 
-use entorhinal_core::catalog_use::Membership;
+use entorhinal_core::{catalog_installed::CatalogInstalled, catalog_use::Membership};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -14,12 +14,15 @@ impl ProjectsHandler {
         params: Value,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        if !matches!(params, Value::Object(ref fields) if fields.is_empty()) {
-            return Err(HandlerError::new(
-                "invalid_request",
-                "catalog.installed expects an empty params object",
-            ));
-        }
+        expect_empty(METHOD, params)?;
+        let (_, inventory) = self.catalog_installed_snapshot(received).await?;
+        encode_result(inventory)
+    }
+
+    pub(super) async fn catalog_installed_snapshot(
+        &self,
+        received: Instant,
+    ) -> Result<(i64, CatalogInstalled), HandlerError> {
         let deadline = received + Duration::from_secs(25);
         let residence = self.residence();
         let local_box = if residence.is_none() {
@@ -39,8 +42,19 @@ impl ProjectsHandler {
                 } else {
                     Membership::Local(local_box.as_deref())
                 };
-                encode_result(store.catalog_installed(membership)?)
+                Ok(store.catalog_installed_snapshot(membership)?)
             })
             .await
+    }
+}
+
+pub(super) fn expect_empty(method: &str, params: Value) -> Result<(), HandlerError> {
+    if matches!(params, Value::Object(ref fields) if fields.is_empty()) {
+        Ok(())
+    } else {
+        Err(HandlerError::new(
+            "invalid_request",
+            format!("{method} expects an empty params object"),
+        ))
     }
 }

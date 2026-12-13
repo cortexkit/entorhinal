@@ -1131,6 +1131,32 @@ captured by `catalog_install_target_connect_ref_round_trip`.
 Acknowledgement is idempotent and refuses a generation that is not ready or
 whose held status blocks activation. Both operations use local state only.
 
+`catalog.installed {}` lists the fleet lock (`pinned: true`) and packages still
+applied by this computer's active generation, including a degraded generation.
+During an update, the old row stays `active` and unpinned until the replacement
+activates; during a removal, the unpinned row stays without a replacement row.
+`active` requires the exact version and archive (content hash for a GitHub
+skill). If the lock and active generation have different archives for the same
+name, version and kind, the row shows the locked archive. `used_by` describes
+use of the package name regardless of version; it does not establish readiness.
+
+A package in the ready generation is `waiting` until activation, with
+`waiting_for` listing its generation's remaining consumers in module ID order.
+Without a matching ready row, a pinned package is `waiting` with `waiting_for: []`
+when there is an active, degraded or ready local generation (the replacement
+has not been prepared), or when a matching local generation is installed or
+approved but not yet ready. A pin with no local generation evidence, or whose
+source failed local verification, is `unknown` unless that exact archive is
+already active. A package recorded as skipped for this computer is `skipped`;
+a persona and its bundled flow can therefore report different readiness.
+
+Desktop and phone clients can open `catalog.installed_watch {}` without bus
+credentials. Read `catalog.installed` on the initial cursor and on each later
+notice; the stream carries invalidations, not rows. For modules using the bus,
+the `catalog.install` counter in `entorhinal.changes` also advances when a
+consumer acknowledges a ready generation without being the last to do so.
+See the [served inventory samples](../test-vectors/catalog-installed-v1/).
+
 Generations use one serializer. A root installed through the computer flow
 reports `installed_by: "person"`; an agent-proposed install reports
 `installed_by: "agent_request"`. An approved computer review adds its `review_id`

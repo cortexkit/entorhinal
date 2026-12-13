@@ -238,6 +238,18 @@ async fn github_skills_served_install_review_and_hash_gate() {
     );
     assert_eq!(inventory["packages"][0]["source"], "github");
     assert!(inventory["packages"][0].get("publisher").is_none());
+    assert_eq!(inventory["packages"][0]["here"], "active");
+    assert_eq!(inventory["packages"][0]["pinned"], true);
+    // Keep the published GitHub sample's original reply shape. The installed
+    // inventory vectors record the complete reply with local readiness.
+    let old_record = records.last_mut().unwrap();
+    let mut record: Value = serde_json::from_str(old_record).unwrap();
+    let mut historical = inventory;
+    let row = historical["packages"][0].as_object_mut().unwrap();
+    row.remove("here");
+    row.remove("pinned");
+    record["reply_bytes"] = json!(json!({"result":historical}).to_string());
+    *old_record = format!("  {record}");
     assert!(!f
         .store()
         .catalog_pinned_scopes()
@@ -290,6 +302,13 @@ async fn github_skills_served_install_review_and_hash_gate() {
     assert_eq!(unchanged["active"]["generation_id"], "verified-github");
     assert_eq!(unchanged["ready"], json!([]));
     assert_eq!(unchanged["pending_error"]["code"], "source_hash_mismatch");
+    let inventory = result(
+        f.op(Principal::Direct, "catalog.installed", json!({}))
+            .await,
+    );
+    assert_eq!(inventory["packages"][0]["here"], "active");
+    assert_eq!(inventory["packages"][1]["here"], "unknown");
+    assert_eq!(inventory["packages"][1]["version"], NEXT);
     let store = f.store();
     let sel = store.catalog_install_selection().unwrap();
     assert_eq!(sel.pins[0].version, NEXT);

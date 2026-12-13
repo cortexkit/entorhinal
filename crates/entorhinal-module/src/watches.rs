@@ -24,6 +24,7 @@ pub(crate) const WHERE: &str = "agent.where_watch";
 pub(crate) const ARCHIVE: &str = "agent.archive_watch";
 pub(crate) const RESTORE: &str = "agent.restore_watch";
 pub(crate) const CATALOG: &str = "catalog.status_watch";
+pub(crate) const CATALOG_INSTALLED: &str = "catalog.installed_watch";
 pub(crate) const SESSIONS: &str = "agent.sessions_watch";
 const NOTICE_LIMIT: usize = 192 * 1024;
 const HISTORY_LIMIT: usize = 256;
@@ -52,6 +53,7 @@ pub(crate) struct Watches {
     changed: Notify,
     catalog: Mutex<CatalogHistory>,
     catalog_changed: Notify,
+    pub(crate) installed_changed: Notify,
     sessions_changed: broadcast::Sender<Arc<SessionChanges>>,
     /// The fleet at the newest journal generation any identity watch asked
     /// for, shared by every identity watch. The lock is held across a build,
@@ -88,6 +90,7 @@ impl Default for Watches {
             changed: Notify::new(),
             catalog: Mutex::default(),
             catalog_changed: Notify::new(),
+            installed_changed: Notify::new(),
             catalog_install_revision: Default::default(),
             sessions_changed: broadcast::channel(HISTORY_LIMIT).0,
             fleet: tokio::sync::Mutex::new(None),
@@ -113,6 +116,7 @@ impl Watches {
             != revision
         {
             self.catalog_changed.notify_waiters();
+            self.installed_changed.notify_waiters();
         }
     }
 
@@ -243,7 +247,14 @@ impl Drop for RouteSlot<'_> {
 pub(super) fn is_watch(method: &str) -> bool {
     matches!(
         method,
-        IDENTITY | WHERE | ARCHIVE | RESTORE | CATALOG | SESSIONS | crate::role_leases::WATCH
+        IDENTITY
+            | WHERE
+            | ARCHIVE
+            | RESTORE
+            | CATALOG
+            | CATALOG_INSTALLED
+            | SESSIONS
+            | crate::role_leases::WATCH
     )
 }
 
@@ -294,6 +305,10 @@ impl ProjectsHandler {
             // Validate before consuming a slot, with exactly the existing read
             // contracts: no ambient fields and the same where_many id checks.
             let catalog = request.method == CATALOG;
+            let installed = request.method == CATALOG_INSTALLED;
+            if installed {
+                crate::catalog_installed::expect_empty(CATALOG_INSTALLED, request.params.clone())?;
+            }
             let identity = if request.method == IDENTITY || catalog {
                 Some(decode::<IdentityRequest>(request.params.clone())?)
             } else {
@@ -382,6 +397,8 @@ impl ProjectsHandler {
                         else { self.identity_watch(transport, request).await }
                     } else if let Some(request) = whereabouts {
                         self.where_watch(transport, request).await
+                    } else if installed {
+                        self.catalog_installed_watch(transport).await
                     } else if let Some((request, receiver, initial)) = sessions {
                         self.sessions_watch(transport, request, receiver, initial).await
                     } else if let Some((request, kind)) = cut {
@@ -675,6 +692,38 @@ impl ProjectsHandler {
             notified.set(self.watches.changed.notified());
             notified.as_mut().enable();
             debounce(&self.watches.changed).await;
+        }
+    }
+
+    async fn catalog_installed_watch(
+        &self,
+        transport: &impl WatchTransport,
+    ) -> Result<(), HandlerError> {
+        let mut previous = None;
+        let mut seq = 0;
+        loop {
+            let commits = self.commits.notified();
+            let installed = self.watches.installed_changed.notified();
+            let membership = self.watches.changed.notified();
+            tokio::pin!(commits, installed, membership);
+            // Register before the snapshot so a commit during the read or
+            // transport emission is checked on the next pass.
+            commits.as_mut().enable();
+            installed.as_mut().enable();
+            membership.as_mut().enable();
+            let current = self
+                .catalog_installed_snapshot(tokio::time::Instant::now())
+                .await?;
+            if previous.as_ref() != Some(&current) {
+                let resync =
+                    json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
+                self.notice(transport, resync.clone(), resync).await?;
+                seq += 1;
+                previous = Some(current);
+            }
+            #[cfg(test)]
+            self.health.watch_waiting.notify_waiters();
+            tokio::select! { _ = commits => {}, _ = installed => {}, _ = membership => {} }
         }
     }
 

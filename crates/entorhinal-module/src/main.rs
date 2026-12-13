@@ -3009,7 +3009,8 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where_many", &["phone"]),
     ("agent.where_watch", &["phone"]),
     (catalog_install_target::SET, &["phone"]),
-    ("catalog.installed", &["phone"]),
+    (catalog_installed::METHOD, &["phone"]),
+    (watches::CATALOG_INSTALLED, &["phone"]),
     ("enumerate", &["app", "phone"]),
     (folder_presence::METHOD, &["app", "phone"]),
     ("project.get_domain", &["phone"]),
@@ -3314,6 +3315,7 @@ fn manifest() -> ModuleManifest {
                 (watches::ARCHIVE, "Watch the current archive state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
                 (watches::RESTORE, "Watch the current restore state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
                 (watches::CATALOG, "Watch pinned catalog status and freshness changes until cancelled or drained."),
+                (watches::CATALOG_INSTALLED, "Watch for changes to the installed catalog inventory on this computer."),
                 (watches::SESSIONS, "Watch an agent's session binding changes, including runner moves, until cancelled or drained."),
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
             ].into_iter().map(|(method, description)| {
@@ -3413,6 +3415,7 @@ fn manifest() -> ModuleManifest {
         (watches::ARCHIVE.to_owned(), OperationDelivery::WATCH),
         (watches::RESTORE.to_owned(), OperationDelivery::WATCH),
         (watches::CATALOG.to_owned(), OperationDelivery::WATCH),
+        (watches::CATALOG_INSTALLED.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
     ]))

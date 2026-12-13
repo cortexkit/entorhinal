@@ -763,13 +763,7 @@ impl RegistryStore {
     }
 
     pub fn catalog_install_revision(&self) -> Result<i64, RegistryError> {
-        self.read(|conn| {
-            conn.query_row(
-                "SELECT revision FROM catalog_install_marker WHERE id=1",
-                [],
-                |r| r.get(0),
-            )
-        })
+        self.read(read_install_revision)
     }
 
     pub fn catalog_install_error(&self) -> Result<Option<String>, RegistryError> {
@@ -834,6 +828,14 @@ impl RegistryStore {
     pub fn catalog_install_selection(&self) -> Result<InstallSelection, RegistryError> {
         self.read(read)
     }
+}
+
+pub(crate) fn read_install_revision(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT revision FROM catalog_install_marker WHERE id=1",
+        [],
+        |r| r.get(0),
+    )
 }
 
 impl JournalWriter<'_> {
@@ -1028,6 +1030,10 @@ pub struct InstallGenerationFacts {
     pub connect_refs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skipped: BTreeMap<String, SkippedInstallPackage>,
+    // Keep exact identities for skipped dependencies, which are absent from
+    // both the applied closure and the list of roots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_pins: Vec<CatalogPin>,
     #[serde(skip)]
     pub incarnation_digest: Option<String>,
 }
@@ -1139,7 +1145,8 @@ impl RegistryStore {
             };
             // The local closure contains only applied packages, but both digests
             // attest the full shared selection, including inapplicable packages.
-            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, incarnation_digest: None };
+            let skipped_pins = selection.closure.into_iter().filter(|pin| graph.skipped.contains_key(&pin.name)).collect();
+            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, skipped_pins, incarnation_digest: None };
             tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id,incarnation_digest) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),installed_by,card_id,incarnation_digest]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the
@@ -1191,7 +1198,13 @@ impl RegistryStore {
                 || facts.connect_refs != selection.connect_refs {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
-            finish_install_activation(tx, generation, now)
+            let generation = finish_install_activation(tx, generation, now)?;
+            // A partial acknowledgement changes the waiting list without
+            // stepping the generation, so the generation trigger won't run.
+            if ack != 0 && generation.state == "ready" {
+                advance_marker(tx).map_err(store_error)?;
+            }
+            Ok(generation)
         })
     }
 }

@@ -9,6 +9,9 @@ use entorhinal_core::{
     catalog_use::{Membership, Request, User, UserKind, WriteContext},
 };
 
+#[path = "catalog_installed/readiness.rs"]
+mod readiness;
+
 const DIRECTORY: &str = "catalog-installed-v1";
 const PROJECT: &str = "pj-vector-served-project";
 const OTHER_PROJECT: &str = "pj-vector-another-project";
@@ -47,6 +50,44 @@ fn root(pin: &CatalogPin) -> InstallPin {
     fields.insert("set_at_ms".into(), json!(600));
     fields.insert("installed_by".into(), json!("person"));
     serde_json::from_value(Value::Object(fields)).unwrap()
+}
+
+fn without_readiness(mut reply: Value) -> Value {
+    for row in reply["result"]["packages"].as_array_mut().unwrap() {
+        let fields = row.as_object_mut().unwrap();
+        for field in ["here", "pinned", "waiting_for"] {
+            fields.remove(field);
+        }
+    }
+    reply
+}
+
+fn before_readiness(record: String, reply: Value) -> String {
+    let prefix = record.strip_suffix('}').unwrap();
+    let prefix = prefix.strip_suffix(&reply.to_string()).unwrap();
+    format!("{prefix}{}}}", without_readiness(reply))
+}
+
+fn write_sums() {
+    if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() != Ok("1") {
+        return;
+    }
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors")
+        .join(DIRECTORY);
+    let sums = [
+        "empty.json",
+        "mixed.json",
+        "r4.json",
+        "readiness.json",
+        "watch.json",
+    ]
+    .map(|name| {
+        let bytes = std::fs::read(folder.join(name)).unwrap();
+        format!("{}  {name}\n", entorhinal_catalog::sha256_hex(bytes))
+    })
+    .concat();
+    std::fs::write(folder.join("SHA256SUMS"), sums).unwrap();
 }
 
 #[tokio::test]
@@ -139,13 +180,21 @@ async fn catalog_installed_records_match_published_files() {
         {"name":PACK,"version":"1.0.0","kind":"memory-profile","publisher":{"scope":"@example"},"used_by":{"agents":[],"projects":[OTHER_PROJECT,PROJECT],"computer":[]}},
     ]);
     let (record, reply) = mixed.record(METHOD, json!({})).await;
-    assert_eq!(reply, json!({"result":{"packages":rows}}));
-    published_file(DIRECTORY, "mixed.json", vec![record]);
+    assert_eq!(
+        without_readiness(reply.clone()),
+        json!({"result":{"packages":rows}})
+    );
+    // Historical samples still pin the fields shipped before local readiness.
+    published_file(
+        DIRECTORY,
+        "mixed.json",
+        vec![before_readiness(record, reply.clone())],
+    );
     assert_eq!(
         json!(store
             .catalog_installed(Membership::Local(Some(COMPUTER)))
             .unwrap()),
-        json!({"packages":rows})
+        reply["result"]
     );
 
     for (id, expected) in [
@@ -166,20 +215,10 @@ async fn catalog_installed_records_match_published_files() {
         reply["result"]["packages"][0]["publisher"],
         json!({"scope":"@cortexkit","first_party":true})
     );
-    published_file(DIRECTORY, "r4.json", vec![record]);
-
-    if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1") {
-        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../test-vectors")
-            .join(DIRECTORY);
-        let sums = ["empty.json", "mixed.json", "r4.json"]
-            .map(|name| {
-                let bytes = std::fs::read(folder.join(name)).unwrap();
-                format!("{}  {name}\n", entorhinal_catalog::sha256_hex(bytes))
-            })
-            .concat();
-        std::fs::write(folder.join("SHA256SUMS"), sums).unwrap();
-    }
+    published_file(DIRECTORY, "r4.json", vec![before_readiness(record, reply)]);
+    readiness::record_readiness().await;
+    readiness::record_watch().await;
+    write_sums();
 }
 
 #[tokio::test]

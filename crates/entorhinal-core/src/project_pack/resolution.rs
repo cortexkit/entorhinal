@@ -223,7 +223,8 @@ impl RegistryStore {
     ) -> Result<(), RegistryError> {
         let closure = dependencies.iter().map(|(dep, _)| dep).collect::<Vec<_>>();
         let closure = serde_json::to_string(&closure).map_err(decode_error)?;
-        self.db
+        let changed = self
+            .db
             .with_conn_fenced(|tx| {
                 tx.execute(
                     "INSERT INTO project_pack_resolution(pack_identity,dependencies) VALUES(?1,?2)
@@ -234,16 +235,17 @@ impl RegistryStore {
                     "INSERT INTO project_pack_certification VALUES (?1,?2,?3,?4,?5,?6)
                  ON CONFLICT DO NOTHING",
                 )?;
+                let mut changed = false;
                 let mut certify = |identity: &PackIdentity, kind: &str| -> rusqlite::Result<()> {
                     if identity.name.starts_with("@cortexkit/") {
-                        insert.execute(params![
+                        changed |= insert.execute(params![
                             identity.name,
                             identity.version,
                             kind,
                             identity.manifest_sha256,
                             identity.archive_sha256,
                             identity.publisher_fingerprint
-                        ])?;
+                        ])? != 0;
                     }
                     Ok(())
                 };
@@ -259,8 +261,14 @@ impl RegistryStore {
                         )?;
                     }
                 }
-                Ok(())
+                Ok(changed)
             })
-            .map_err(RegistryError::Store)
+            .map_err(RegistryError::Store)?;
+        if changed {
+            // Exact certification can change the publisher shown in the
+            // installed inventory even though no generation changed.
+            self.notify_catalog_change();
+        }
+        Ok(())
     }
 }

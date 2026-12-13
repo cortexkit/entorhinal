@@ -344,10 +344,14 @@ impl Worker {
             let freshness = self.freshness_wake.clone();
             let packs = self.pack_wake.clone();
             let defaults = self.defaults_wake.clone();
+            let watches = Arc::downgrade(&self.watches);
             store.set_catalog_change_listener(Arc::new(move || {
                 freshness.notify_one();
                 packs.notify_one();
                 defaults.notify_one();
+                if let Some(watches) = watches.upgrade() {
+                    watches.installed_changed.notify_waiters();
+                }
             }));
         }
     }

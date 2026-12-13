@@ -1,18 +1,24 @@
-//! Inventory of packages recorded in shared state, not of cached catalog blobs.
+//! Fleet package inventory and this computer's committed generation state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{params, Connection};
-use serde::Serialize;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
-use crate::{catalog_use::Membership, project_pack::PackIdentity, RegistryError, RegistryStore};
+use crate::{
+    catalog_agent::CatalogPin,
+    catalog_install_target::{root_kind_name, InstallPin, InstallSelection, SkippedInstallPackage},
+    catalog_use::Membership,
+    project_pack::PackIdentity,
+    RegistryError, RegistryStore,
+};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct CatalogInstalled {
     packages: Vec<InstalledPackage>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
 struct InstalledPackage {
     name: String,
     version: String,
@@ -22,9 +28,22 @@ struct InstalledPackage {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     github: Option<crate::catalog_pin_source::GithubSource>,
     used_by: UsedBy,
+    pinned: bool,
+    here: Here,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for: Option<Vec<String>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Here {
+    Active,
+    Waiting,
+    Skipped,
+    Unknown,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
 pub(crate) struct Publisher {
     scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,11 +100,187 @@ pub(crate) fn publisher(
     Ok(Publisher::new(&id.name, certified))
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 struct UsedBy {
     agents: BTreeSet<String>,
     projects: BTreeSet<String>,
     computer: BTreeSet<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct GenerationFacts {
+    pins: Vec<InstallPin>,
+    connect_refs: BTreeMap<String, String>,
+    skipped: BTreeMap<String, SkippedInstallPackage>,
+    skipped_pins: Vec<CatalogPin>,
+}
+
+struct Generation {
+    id: String,
+    state: String,
+    closure: Vec<CatalogPin>,
+    digest: String,
+    incarnation: Option<String>,
+    facts: GenerationFacts,
+}
+
+impl Generation {
+    fn read(conn: &Connection) -> rusqlite::Result<Vec<Self>> {
+        conn.prepare(
+            "SELECT generation_id,state,closure,pin_digest,incarnation_digest,install_pins
+             FROM catalog_generation WHERE target='install' AND state<>'superseded'
+             ORDER BY created_at_ms DESC,generation_id DESC",
+        )?
+        .query_map([], |row| {
+            let decode = crate::shared_entry::decode_error;
+            Ok(Self {
+                id: row.get(0)?,
+                state: row.get(1)?,
+                closure: serde_json::from_str(&row.get::<_, String>(2)?).map_err(decode)?,
+                digest: row.get(3)?,
+                incarnation: row.get(4)?,
+                facts: serde_json::from_str(&row.get::<_, String>(5)?).map_err(decode)?,
+            })
+        })?
+        .collect()
+    }
+
+    fn includes(&self, pin: &CatalogPin) -> bool {
+        has_archive(&self.closure, pin)
+    }
+
+    fn skips(&self, pin: &CatalogPin, selection_digest: &str) -> bool {
+        self.facts
+            .skipped
+            .get(&pin.name)
+            .is_some_and(|skipped| skipped.version == pin.version)
+            && (self.digest == selection_digest
+                || has_archive(&self.facts.skipped_pins, pin)
+                // Older generations recorded exact root pins but only names
+                // and versions for skipped dependencies.
+                || self
+                    .facts
+                    .pins
+                    .binary_search_by(|root| root.name.cmp(&pin.name))
+                    .ok()
+                    .is_some_and(|index| same_archive(&self.facts.pins[index].exact_pin(), pin)))
+    }
+}
+
+fn same_archive(a: &CatalogPin, b: &CatalogPin) -> bool {
+    key(a) == key(b)
+        && match (a.source.catalog(), b.source.catalog()) {
+            (Some(a), Some(b)) => a.archive_sha256 == b.archive_sha256,
+            _ => a.source == b.source,
+        }
+}
+
+fn has_archive(pins: &[CatalogPin], pin: &CatalogPin) -> bool {
+    pins.binary_search_by(|candidate| candidate.name.cmp(&pin.name))
+        .ok()
+        .is_some_and(|index| same_archive(&pins[index], pin))
+}
+
+fn key(pin: &CatalogPin) -> (&str, &str, &'static str) {
+    (&pin.name, &pin.version, root_kind_name(pin.kind))
+}
+
+struct Readiness<'a> {
+    active: Option<&'a Generation>,
+    ready: Option<&'a Generation>,
+    generations: &'a [Generation],
+    selection_digest: String,
+    waiting_for: Vec<String>,
+    source_failure: Option<(String, String, String)>,
+}
+
+impl<'a> Readiness<'a> {
+    fn read(
+        conn: &Connection,
+        selection: &InstallSelection,
+        generations: &'a [Generation],
+    ) -> rusqlite::Result<Self> {
+        let selection_digest = selection.digest()?;
+        let incarnation = selection.incarnation_digest();
+        let active = generations
+            .iter()
+            .find(|g| matches!(g.state.as_str(), "active" | "degraded"));
+        // A superseded selection can still have a ready row, but its acks
+        // cannot activate it. Don't tell clients they are waiting for those acks.
+        let ready = generations.iter().find(|g| {
+            g.state == "ready"
+                && g.digest == selection_digest
+                && g.incarnation.as_deref() == Some(&incarnation)
+                && g.facts.connect_refs == selection.connect_refs
+        });
+        let waiting_for = match ready {
+            Some(g) => conn
+                .prepare(
+                    "SELECT module_id FROM catalog_install_ack
+                     WHERE generation_id=?1 AND acknowledged=0 ORDER BY module_id",
+                )?
+                .query_map([&g.id], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?,
+            None => Vec::new(),
+        };
+        let source_failure = conn
+            .query_row(
+                "SELECT detail->>'name',detail->>'version',detail->>'expected'
+                 FROM catalog_install_source_failure
+                 WHERE pin_digest=?1 AND incarnation_digest=?2",
+                params![selection_digest, incarnation],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        Ok(Self {
+            active,
+            ready,
+            generations,
+            selection_digest,
+            waiting_for,
+            source_failure,
+        })
+    }
+
+    fn here(&self, pin: &CatalogPin) -> (Here, Option<Vec<String>>) {
+        if self.active.is_some_and(|g| g.includes(pin)) {
+            return (Here::Active, None);
+        }
+        if self
+            .source_failure
+            .as_ref()
+            .is_some_and(|(name, version, hash)| {
+                name == &pin.name
+                    && version == &pin.version
+                    && pin
+                        .source
+                        .github()
+                        .is_some_and(|source| &source.content_sha256 == hash)
+            })
+        {
+            return (Here::Unknown, None);
+        }
+        if self.ready.is_some_and(|g| g.includes(pin)) {
+            return (Here::Waiting, Some(self.waiting_for.clone()));
+        }
+        if self
+            .ready
+            .into_iter()
+            .chain(self.active)
+            .any(|g| g.skips(pin, &self.selection_digest))
+        {
+            return (Here::Skipped, None);
+        }
+        if self
+            .generations
+            .iter()
+            .any(|g| matches!(g.state.as_str(), "active" | "degraded" | "ready") || g.includes(pin))
+        {
+            return (Here::Waiting, Some(Vec::new()));
+        }
+        (Here::Unknown, None)
+    }
 }
 
 impl RegistryStore {
@@ -94,6 +289,16 @@ impl RegistryStore {
         membership: Membership<'_>,
     ) -> Result<CatalogInstalled, RegistryError> {
         self.read(|conn| read_installed(conn, membership))
+    }
+
+    pub fn catalog_installed_snapshot(
+        &self,
+        membership: Membership<'_>,
+    ) -> Result<(i64, CatalogInstalled), RegistryError> {
+        self.read(|conn| {
+            let revision = crate::catalog_install_target::read_install_revision(conn)?;
+            Ok((revision, read_installed(conn, membership)?))
+        })
     }
 }
 
@@ -122,11 +327,22 @@ fn read_installed(
             _ => (),
         }
     }
-    let packages = crate::catalog_install_target::read(conn)?
-        .closure
-        .iter()
-        .map(|pin| {
-            let kind = crate::catalog_install_target::root_kind_name(pin.kind);
+    let selection = crate::catalog_install_target::read(conn)?;
+    let generations = Generation::read(conn)?;
+    let readiness = Readiness::read(conn, &selection, &generations)?;
+    let mut rows = BTreeMap::new();
+    if let Some(active) = readiness.active {
+        for pin in &active.closure {
+            rows.insert(key(pin), (pin, false));
+        }
+    }
+    for pin in &selection.closure {
+        rows.insert(key(pin), (pin, true));
+    }
+    let packages = rows
+        .into_iter()
+        .map(|((_, _, kind), (pin, pinned))| {
+            let (here, waiting_for) = readiness.here(pin);
             Ok(InstalledPackage {
                 publisher: pin
                     .source
@@ -134,10 +350,13 @@ fn read_installed(
                     .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
                     .transpose()?,
                 github: pin.source.github().cloned(),
-                used_by: uses.remove(&pin.name).unwrap_or_default(),
+                used_by: uses.get(&pin.name).cloned().unwrap_or_default(),
                 name: pin.name.clone(),
                 version: pin.version.clone(),
                 kind: kind.into(),
+                pinned,
+                here,
+                waiting_for,
             })
         })
         .collect::<rusqlite::Result<_>>()?;

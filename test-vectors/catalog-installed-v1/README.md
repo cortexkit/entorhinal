@@ -1,4 +1,4 @@
-# Recorded catalog packages v1
+# Installed catalog packages v1
 
 These samples embed the real `catalog.installed {}` management reply on a
 reserved app route. `empty.json` uses a fresh store. `mixed.json` contains a
@@ -9,9 +9,17 @@ deduplicated IDs, ignores departed computers and omits kind-default uses.
 the exact locked identity. A missing `publisher.first_party` means the store
 has no matching certification; consumers must treat it as not first-party.
 
-The fixture uses fixed identities and seeds the install lock and use index.
-No registry requests or downloaded packages are needed: “installed” means
-in the target lock, not cached on disk or active on this computer.
+`readiness.json` records a pin with no local generation, a fresh install waiting
+on one consumer, a pinned update being prepared (no acknowledgements yet), an
+update ready while the old archive is still active, an unrelated package added
+to a ready generation, an active persona with a skipped flow, and a pending
+removal. `watch.json` records the initial cursor, a ready generation notice and
+a notice for a `used_by` change. The historical `empty.json`, `mixed.json` and
+`r4.json` keep their original bytes; the latter two comparisons omit the newly
+added readiness fields.
+
+The fixture uses fixed identities and writes the local lock, generation and use
+index. No registry requests or downloaded packages are needed.
 
 From the repository root, generate and verify the samples with serialized Cargo
 commands:
