@@ -189,7 +189,7 @@ impl ProjectsHandler {
         if switch.head(deadline).await? > 0 {
             return switch.finish(&runtime, deadline).await;
         }
-        switch.prepare_enable(sql, deadline).await?;
+        switch.prepare_enable(&runtime, deadline).await?;
         self.catch_up_wake.notify_one();
         switch.finish(&runtime, deadline).await
     }

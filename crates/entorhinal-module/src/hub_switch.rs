@@ -348,14 +348,21 @@ impl Switch {
 
     pub(super) async fn prepare_enable(
         &self,
-        sql: &crate::hub_write::HubSql,
+        runtime: &Runtime,
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         let box_id = self.probe.local_box(deadline).await?;
-        sql.run(deadline, "begin_hub_enable", move |store| {
-            Ok(store.begin_hub_enable(&crate::hub_write::new_op_id()?, &box_id)?)
-        })
-        .await
+        let commits = runtime.commits.clone();
+        runtime
+            .sql
+            .run(deadline, "begin_hub_enable", move |store| {
+                store.begin_hub_enable(&crate::hub_write::new_op_id()?, &box_id)?;
+                // Readers can see sharing is enabling before the snapshot
+                // transfer finishes, even though no journal entry was added.
+                commits.notify_waiters();
+                Ok(())
+            })
+            .await
     }
 }
 
