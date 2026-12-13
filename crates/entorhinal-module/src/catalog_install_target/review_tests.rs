@@ -5,7 +5,7 @@ use crate::fake_daemon::DaemonSnapshot;
 use crate::served_vectors::published_file;
 
 #[path = "compact_flow_tests.rs"]
-mod compact_flow_tests;
+pub(in crate::catalog_agent::tests) mod compact_flow_tests;
 #[path = "pending_tests.rs"]
 mod pending_tests;
 

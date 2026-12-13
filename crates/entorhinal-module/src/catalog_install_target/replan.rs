@@ -120,7 +120,8 @@ impl Confirmed {
                 .all(|(name, stamp)| latest.incarnations.get(name) == Some(stamp))
         };
         if digest != approved.base_pin_digest && digest == approved_digest && kept_match(&current) {
-            // A peer already applied this selection; record approval without appending another entry.
+            // A peer already selected these packages. Only a new approved
+            // connection reference can still require an entry.
             let mut noop = approved.clone();
             return self
                 .work
@@ -189,6 +190,9 @@ impl Confirmed {
                 root.card_id.clone_from(&approved.card_id);
             }
         }
+        latest
+            .approved_connect_refs
+            .clone_from(&approved.approved_connect_refs);
         Ok(latest)
     }
 }

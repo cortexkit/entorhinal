@@ -868,7 +868,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         deadline: Instant,
     ) -> Result<(), HandlerError> {
         use entorhinal_core::catalog_install_target::{
-            requires_cutover, InstallPin, CUTOVER, SET_OP,
+            requires_cutover, InstallPin, CONNECT_REF_OP, CUTOVER, SET_OP,
         };
         if body
             .pointer("/tables/project/upsert")
@@ -901,6 +901,21 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         {
             self.require_shared_op(entorhinal_core::catalog_pin_source::SHARED_OP, deadline)
                 .await?;
+        }
+        if body
+            .pointer("/selection/closure")
+            .and_then(Value::as_array)
+            .is_some_and(|pins| pins.iter().any(|pin| pin.get("connect_ref").is_some()))
+            || body
+                .pointer("/tables/catalog_install_lock/upsert")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row["pin"].as_str())
+                        .any(crate::hub_switch::snapshot::pin_has_connect_ref)
+                })
+        {
+            self.require_shared_op(CONNECT_REF_OP, deadline).await?;
         }
         if body["op"] == SET_OP {
             if let Some(pins) = body.pointer("/selection/pins") {

@@ -109,6 +109,7 @@ async fn catalog_remove_from_all_uses_sorted_rows_and_resets_to_signed_default_o
                 (PACKAGE.into(), STAMP.into()),
                 (BASE.into(), "base-incarnation".into()),
             ]),
+            ..Default::default()
         };
         let payload = json!({"entry":{"op":SET_OP,"selection":selection}}).to_string();
         // Start from a journaled lock so its opaque stamp is stable in the wire sample.

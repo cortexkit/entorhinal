@@ -12,6 +12,7 @@ use subc_protocol::Principal;
 
 #[path = "catalog_install_target/review_tests.rs"]
 mod review_tests;
+pub(super) use review_tests::compact_flow_tests::{serve_empty_feed, serve_flow_versions};
 pub(super) use review_tests::fleet_consumers;
 #[path = "catalog_install_target/update_tests.rs"]
 mod update_tests;

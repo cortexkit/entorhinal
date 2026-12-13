@@ -89,3 +89,48 @@ fn catalog_install_target_snapshot_tables_are_not_writable_via_project_shared() 
             .contains("install set tables require catalog operations"));
     }
 }
+
+#[test]
+fn catalog_install_target_connect_ref_survives_snapshot_and_replacement() {
+    let f = Fixture::new("install-target-connect-ref");
+    let package = pin("@example/connected");
+    let mut selected = selection(vec![package.clone()]);
+    selected
+        .connect_refs
+        .insert(package.name.clone(), "1".repeat(32));
+    replace(&f.store, selected.clone(), "first-review");
+
+    let mut edited = selection(vec![package.clone(), pin("@example/unrelated")]);
+    replace(&f.store, edited.clone(), "unrelated-edit");
+    assert_eq!(
+        f.store.catalog_install_selection().unwrap().connect_refs,
+        selected.connect_refs
+    );
+
+    edited
+        .connect_refs
+        .insert(package.name.clone(), "2".repeat(32));
+    replace(&f.store, edited.clone(), "new-review");
+    let expected = f.store.catalog_install_selection().unwrap();
+    assert_eq!(expected.connect_refs, edited.connect_refs);
+    assert!(f.store.verify().unwrap().ok);
+
+    let snapshot = f
+        .store
+        .read(|conn| Ok(SharedState::capture(conn)?.snapshot(vec![])))
+        .unwrap();
+    let join = Fixture::new("install-target-connect-ref-join");
+    apply(&join.store, 1, "snapshot", &json!(snapshot), true);
+    assert_eq!(join.store.catalog_install_selection().unwrap(), expected);
+    assert!(join.store.verify().unwrap().ok);
+
+    let mut upgraded = package;
+    upgraded.version = "2.0.0".into();
+    replace(&f.store, selection(vec![upgraded]), "update-without-needs");
+    assert!(f
+        .store
+        .catalog_install_selection()
+        .unwrap()
+        .connect_refs
+        .is_empty());
+}

@@ -149,7 +149,7 @@ fn cortexkit_status_key() -> (Value, String) {
 
 /// Serves flow packages cloned from the hello-flow vector package with a new
 /// name and the given versions, signed so the test registry verifies them.
-fn serve_flow_versions(
+pub(in crate::catalog_agent::tests) fn serve_flow_versions(
     registry: &FakeRegistry,
     name: &str,
     record_key: &Value,
@@ -246,7 +246,7 @@ fn serve_flow_versions(
 
 /// Serves the empty status feed the preparation path expects for a scope
 /// whose package statuses arrive inline with the version listing.
-fn serve_empty_feed(registry: &FakeRegistry, scope: &str) {
+pub(in crate::catalog_agent::tests) fn serve_empty_feed(registry: &FakeRegistry, scope: &str) {
     let feed = json!({"schema": "ck-status-feed/v1", "scope": scope, "feed_seq": 0, "records": []})
         .to_string();
     for path in [

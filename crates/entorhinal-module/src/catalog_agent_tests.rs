@@ -78,6 +78,31 @@ pub(crate) fn configure_fleet_target(
         install_target::fleet_consumers(&handler.with_store(|store| Ok(store.clone())).unwrap());
     handler.catalog_agent.capabilities = Arc::new(TestCapabilities);
 }
+
+pub(crate) async fn fleet_connect_fixture(
+    handler: &mut crate::ProjectsHandler,
+    names: [&str; 2],
+) -> (FakeRegistry, Arc<FakeConsumers>) {
+    let registry = target_for_fleet_test(handler).await;
+    let record_key = &vectors("record")["keys"]["trusted"];
+    let status_key = &vectors("statements")["keys"]["registry_status"][0];
+    for name in names {
+        install_target::serve_flow_versions(
+            &registry,
+            name,
+            record_key,
+            status_key,
+            "test-registry-1",
+            &["1.0.0"],
+        );
+    }
+    install_target::serve_empty_feed(&registry, "example");
+    let consumers = fixture_consumers(&handler.with_store(|store| Ok(store.clone())).unwrap());
+    *consumers.capability.lock().unwrap() = catalog_consumer::FLOW.into();
+    consumers.set_connection_needs(false);
+    handler.catalog_agent.consumers = consumers.clone();
+    (registry, consumers)
+}
 impl LocalCapabilities for TestCapabilities {
     fn tokens(&self, _: &CatalogList) -> Vec<String> {
         vec!["cap/example.read@1".into()]
@@ -223,6 +248,32 @@ pub(crate) struct FakeConsumers {
     has_role: AtomicBool,
     cingulate_picks: AtomicBool,
     cingulate_applies_to: AtomicBool,
+}
+
+impl FakeConsumers {
+    pub(crate) fn set_connection_needs(&self, needs: bool) {
+        let mut reply = json!({"ok":true,"card_section":"Verified flow section"});
+        if needs {
+            reply["needs"] = json!([{"provider":"notion"}]);
+        }
+        *self.consumer.check_reply.lock().unwrap() = reply;
+    }
+
+    pub(crate) fn connection_check(&self) -> Value {
+        let (method, params) = self
+            .consumer
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(method, params)| {
+                method == "catalog_consumer.check" && params.get("connect_ref").is_some()
+            })
+            .expect("a check requested connection information")
+            .clone();
+        json!({"method":method,"params":params})
+    }
 }
 pub(crate) fn fixture_consumers(store: &RegistryStore) -> Arc<FakeConsumers> {
     Arc::new(FakeConsumers {

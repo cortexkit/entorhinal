@@ -231,9 +231,12 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
         published_file(DIR, "node-records.json", [waiting_node, ready_node, active, fresh].into_iter().map(|mut record| {
             let ops = record["shared_ops"].as_array_mut().unwrap();
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_pin_source::SHARED_OP));
-            // These install-readiness samples predate rootless projects and
-            // GitHub skills. Preserve the historical lists, not the live lists.
-            ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP && op != entorhinal_core::catalog_pin_source::SHARED_OP);
+            assert!(ops.iter().any(|op| op == entorhinal_core::catalog_install_target::CONNECT_REF_OP));
+            // Preserve the capability lists as published when these samples
+            // were captured, rather than adding later capabilities.
+            ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP
+                && op != entorhinal_core::catalog_pin_source::SHARED_OP
+                && op != entorhinal_core::catalog_install_target::CONNECT_REF_OP);
             format!("  {record}")
         }).collect());
         ArchiveMachine::close_all([a, b]).await;
