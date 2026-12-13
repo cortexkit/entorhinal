@@ -875,6 +875,71 @@ async fn github_skills_tool_provider_served_vectors_match_published_file() {
 }
 
 #[tokio::test]
+async fn catalog_params_tools_carries_both_titled_guides() {
+    let f = Fixture::new();
+    let request = json!({"params":{"tools":["projects_create_workspace", "projects_register", "catalog_install"]}});
+    let full = tool_result(f.call("tool.catalog", request.clone()).await);
+    assert_eq!(
+        full["capability_guides"],
+        json!({
+            "entorhinal:agents.create/v1": {
+                "title": "Projects and workspaces",
+                "summary": "Ask the person to create a workspace or register a project folder.",
+            },
+            "entorhinal:catalog.install/v1": {
+                "title": "Package installs",
+                "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+            },
+        })
+    );
+    let answer: CatalogAnswer = serde_json::from_value(full.clone()).unwrap();
+    cortexkit_role_tool_provider::catalog::check_capability_guides(&answer).unwrap();
+    let mut digest_only = request;
+    digest_only["digest_only"] = json!(true);
+    assert_eq!(
+        tool_result(f.call("tool.catalog", digest_only).await),
+        json!({"generation":answer.generation, "catalog_digest":answer.catalog_digest})
+    );
+}
+
+#[tokio::test]
+async fn catalog_without_params_stays_byte_identical_to_recorded_sample() {
+    let f = Fixture::new();
+    let body = response_body(f.call("tool.catalog", json!({})).await);
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-vectors/catalog-github-skills-v1/tool-catalog.json");
+    let records: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let recorded = records
+        .iter()
+        .find(|record| record["case"] == "all_tools")
+        .expect("recorded all_tools case");
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        recorded["reply_bytes"].as_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn github_skills_titled_guides_served_vector_matches_published_file() {
+    let f = Fixture::new();
+    let arguments = json!({"params":{"tools":["projects_create_workspace", "projects_register", "catalog_install"]}});
+    let body = response_body(f.call("tool.catalog", arguments.clone()).await);
+    crate::served_vectors::published_file(
+        "catalog-github-skills-v1",
+        "tool-catalog-titled.json",
+        vec![format!(
+            "  {}",
+            json!({
+                "case":"titled_guides",
+                "request_bytes":json!({"name":"tool.catalog","arguments":arguments}).to_string(),
+                "outcome":"response",
+                "reply_bytes":String::from_utf8(body).unwrap(),
+            })
+        )],
+    );
+}
+
+#[tokio::test]
 async fn catalog_selectors_match_contract_vectors() {
     let f = Fixture::new();
     let full = tool_result(f.call("tool.catalog", json!({})).await);
@@ -913,7 +978,23 @@ async fn catalog_selectors_match_contract_vectors() {
             })
             .collect();
         assert_eq!(selected["tools"], json!(expected_tools), "{params}");
-        assert!(selected.get("capability_guides").is_none(), "{params}");
+        // Every params.tools request carries both titled guides, so the
+        // digest covers them and digest_only stays consistent with the full
+        // answer below.
+        assert_eq!(
+            selected["capability_guides"],
+            json!({
+                "entorhinal:agents.create/v1": {
+                    "title": "Projects and workspaces",
+                    "summary": "Ask the person to create a workspace or register a project folder.",
+                },
+                "entorhinal:catalog.install/v1": {
+                    "title": "Package installs",
+                    "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+                },
+            }),
+            "{params}"
+        );
         let answer: CatalogAnswer = serde_json::from_value(selected.clone()).unwrap();
         assert_ne!(selected["catalog_digest"], full["catalog_digest"]);
         let same_tools_request = if names.is_empty() {
