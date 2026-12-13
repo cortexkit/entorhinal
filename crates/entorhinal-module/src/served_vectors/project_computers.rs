@@ -29,7 +29,10 @@ async fn project_computers_disabled_vector_and_commit_wake() {
             Ok(())
         })
         .unwrap();
-    let root = f.dir.join("plain-local-folder");
+    // Registration takes canonical paths; macOS temp folders resolve
+    // through /private, so build folder paths from the canonical scratch dir.
+    let dir = std::fs::canonicalize(&f.dir).unwrap();
+    let root = dir.join("plain-local-folder");
     std::fs::create_dir(&root).unwrap();
     f.success(
         DIRECT,
@@ -55,7 +58,7 @@ async fn project_computers_disabled_vector_and_commit_wake() {
             "invalid_params"
         );
     }
-    let another = f.dir.join("another-local-folder");
+    let another = dir.join("another-local-folder");
     std::fs::create_dir(&another).unwrap();
     f.success(
         DIRECT,
