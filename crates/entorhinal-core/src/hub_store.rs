@@ -153,6 +153,46 @@ pub struct HubMembershipScan {
     pub candidates: Vec<(u64, Vec<u8>)>,
 }
 
+pub struct HubMembershipRead {
+    pub hub_id: String,
+    pub base: Option<i64>,
+    pub applied: i64,
+    pub anchors: Vec<HubAnchor>,
+    pub scan: HubMembershipScan,
+}
+
+fn membership_scan(conn: &Connection) -> rusqlite::Result<HubMembershipScan> {
+    let mut rows =
+        conn.prepare("SELECT sequence,candidate FROM hub_membership_scan ORDER BY sequence")?;
+    let mut scan = HubMembershipScan {
+        through: 0,
+        candidates: Vec::new(),
+    };
+    for row in rows.query_map([], |row| {
+        Ok((unsigned(row, 0)?, row.get::<_, Option<Vec<u8>>>(1)?))
+    })? {
+        let (sequence, candidate) = row?;
+        scan.through = sequence;
+        if let Some(candidate) = candidate {
+            scan.candidates.push((sequence, candidate));
+        }
+    }
+    Ok(scan)
+}
+
+fn membership_anchors(conn: &Connection) -> rusqlite::Result<Vec<HubAnchor>> {
+    conn.prepare("SELECT box,episode,key_version,pub FROM hub_anchor")?
+        .query_map([], |r| {
+            Ok(HubAnchor {
+                box_id: r.get(0)?,
+                episode: unsigned(r, 1)?,
+                version: r.get(2)?,
+                public_key: r.get(3)?,
+            })
+        })?
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubOwnMint {
     pub epoch: u64,
@@ -780,23 +820,28 @@ impl RegistryStore {
     }
 
     pub fn hub_membership_scan(&self) -> Result<HubMembershipScan, RegistryError> {
+        self.read(membership_scan)
+    }
+
+    /// Read all proof inputs together so a hub switch can't mix logs and anchors.
+    pub fn hub_membership_read(&self) -> Result<Option<HubMembershipRead>, RegistryError> {
         self.read(|conn| {
-            let mut rows = conn
-                .prepare("SELECT sequence,candidate FROM hub_membership_scan ORDER BY sequence")?;
-            let mut scan = HubMembershipScan {
-                through: 0,
-                candidates: Vec::new(),
+            let (hub_id, base, applied) = conn.query_row(
+                "SELECT CASE WHEN state != 'disabled' THEN installed_hub_id END,
+                        hub_log_base,last_applied_position FROM identity_log_state WHERE id=1",
+                [],
+                |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            let Some(hub_id) = hub_id else {
+                return Ok(None);
             };
-            for row in rows.query_map([], |row| {
-                Ok((unsigned(row, 0)?, row.get::<_, Option<Vec<u8>>>(1)?))
-            })? {
-                let (sequence, candidate) = row?;
-                scan.through = sequence;
-                if let Some(candidate) = candidate {
-                    scan.candidates.push((sequence, candidate));
-                }
-            }
-            Ok(scan)
+            Ok(Some(HubMembershipRead {
+                hub_id,
+                base,
+                applied,
+                anchors: membership_anchors(conn)?,
+                scan: membership_scan(conn)?,
+            }))
         })
     }
 
@@ -830,18 +875,7 @@ impl RegistryStore {
     }
 
     pub fn hub_anchors(&self) -> Result<Vec<HubAnchor>, RegistryError> {
-        self.read(|conn| {
-            conn.prepare("SELECT box,episode,key_version,pub FROM hub_anchor")?
-                .query_map([], |r| {
-                    Ok(HubAnchor {
-                        box_id: r.get(0)?,
-                        episode: unsigned(r, 1)?,
-                        version: r.get(2)?,
-                        public_key: r.get(3)?,
-                    })
-                })?
-                .collect()
-        })
+        self.read(membership_anchors)
     }
 
     pub fn persist_hub_anchors(&self, anchors: &[HubAnchor]) -> Result<(), RegistryError> {

@@ -1422,6 +1422,9 @@ impl ProjectsHandler {
         if method == retired_chats::METHOD {
             retired_chats::admit(admission.principal.as_ref())?;
         }
+        if method == hub_membership::METHOD {
+            hub_membership::admit(&admission)?;
+        }
         if method == roles::TAKE {
             self.admit_role_take(key)?;
         }
@@ -2425,6 +2428,7 @@ impl ProjectsHandler {
                 entorhinal_core::move_store::MoveKind::Restore,
             ),
             archive_targets::METHOD => self.archive_targets(request.params),
+            hub_membership::METHOD => self.hub_members(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
@@ -3276,6 +3280,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new agent moves while the operator changes the hub; Direct only, with no prompt."),
                 management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct only, with no prompt."),
                 management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new agent moves are held."),
+                management_operation(hub_membership::METHOD, ManagementOperationKind::Query, "Read verified fleet member keys and removals from this computer's cache without contacting the hub; Direct or reserved:callosum."),
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
                 management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
                 management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, presence prompt."),
@@ -6308,6 +6313,7 @@ mod tests {
             (hub_move::ADMIT, "mutate"),
             (hub_move::CANCEL, "mutate"),
             (hub_move::STATUS, "query"),
+            (hub_membership::METHOD, "query"),
             (hub_join::REPORT, "query"),
             (hub_join::APPLY, "mutate"),
             (hub_join::CANCEL, "mutate"),

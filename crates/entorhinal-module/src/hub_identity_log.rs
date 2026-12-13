@@ -466,6 +466,10 @@ pub(super) struct TargetAppend<'a> {
 
 #[async_trait::async_trait]
 pub(super) trait SharedLog: Send + Sync {
+    fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
+        None
+    }
+
     async fn resume_join(
         &self,
         _runtime: &crate::hub_switch::Runtime,
@@ -521,6 +525,10 @@ pub(super) trait SharedLog: Send + Sync {
 
 #[async_trait::async_trait]
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLog<T, U> {
+    fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
+        Some((self.base, self.membership.cached_roster()?))
+    }
+
     async fn resume_join(
         &self,
         runtime: &crate::hub_switch::Runtime,

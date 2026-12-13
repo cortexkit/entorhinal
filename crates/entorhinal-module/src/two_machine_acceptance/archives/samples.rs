@@ -15,6 +15,7 @@ mod catalog_github;
 mod catalog_remove;
 mod catalog_use;
 mod failures;
+mod hub_members;
 mod install_readiness;
 mod legacy_archive;
 mod move_record_gone;

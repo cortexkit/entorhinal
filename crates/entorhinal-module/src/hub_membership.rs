@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 
 pub(super) mod peers;
+mod read;
+pub(super) use read::{admit, METHOD};
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -848,6 +850,12 @@ impl<T: Transport> Membership<T> {
 
     pub(super) fn through(&self) -> Option<u64> {
         self.view.read().unwrap().through
+    }
+
+    pub(super) fn cached_roster(&self) -> Option<Vec<PeerAnchor>> {
+        let view = self.view.read().unwrap();
+        view.through?;
+        Some(view.current.clone())
     }
 
     pub(super) fn own_box(&self) -> &str {

@@ -671,11 +671,27 @@ and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodie
 | `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new agent moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
 | `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new agent moves. Replies `{cleared: bool}`. |
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
+| `hub.members {}` | query | `reserved:callosum` or `Direct`; no flow scope | Read `{members, this_machine_id?, installed_hub_id?, verified_through?, stale}` from the local cache without contacting the hub or waiting for the writer. Members are sorted by `machine_id`; each has `key: {pub?, version?, history: [{pub, version}]}`, `writer_episode`, `removed`, and `on_roster`. |
 | `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only agents this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live agent is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. An agent id the selected fleet already knows is a returning agent (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no agents staying behind joins without review and reports `done`. |
 | `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for an agent renamed during apply because a fleet computer took its name after the review. |
 | `hub.join_cancel {}` | mutate | Direct, presence prompt | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
+
+`hub.members` reports the latest verified key available for each machine's
+`writer_episode`. The episode starts at zero and increases each time the log
+records a readmission after removal. A removed machine keeps the episode it
+was removed from.
+`on_roster` is true only when that exact key is on the loaded Callosum roster or
+matches this computer's own loaded key. A false value does not mean the member
+was removed; use `removed` to check for a signed removal. When a removal only
+certifies a list of keys, `key.history` is present but `pub` and `version` are
+omitted. Removals do not supply a timestamp. `verified_through` is the applied
+identity-log position covered by the cached membership proof. If the hub or
+roster is not ready, the reply is `stale: true` and may still contain cached
+members. With sharing disabled or without an installed hub, the reply has an
+empty member list, no hub ID or log position, and `stale: false`.
+See the [served replies](../test-vectors/hub-members-v1/).
 
 Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavailable`,
 `pending_writes` (`detail.count`; return to the old hub to settle those writes), and
