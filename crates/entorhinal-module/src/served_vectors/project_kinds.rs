@@ -138,18 +138,10 @@ async fn project_kind_samples_with_display_text() {
         "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/defaults/display-text.json"
     ))
     .unwrap();
-    let genesis = &vector["key_chain"]["keys"][0];
-    let key = &genesis["statement"];
-    let url = key["registry"].as_str().unwrap();
+    let roots: Vec<_> = serde_json::from_value(vector["pinned_roots"].clone()).unwrap();
+    let url = vector["registry"].as_str().unwrap();
     store
-        .catalog_registry_add(
-            url,
-            &["@cortexkit".into()],
-            false,
-            key["key_id"].as_str().unwrap(),
-            key["public_key"].as_str().unwrap(),
-            700,
-        )
+        .catalog_registry_add(url, &["@cortexkit".into()], false, &roots, 700)
         .unwrap();
     let registry = store
         .catalog_registries()
@@ -160,7 +152,7 @@ async fn project_kind_samples_with_display_text() {
     let accepted = &vector["cases"]["with_titles"];
     let http = &accepted["http"];
     store
-        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None, genesis)
+        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None)
         .unwrap();
     let (_, held) = store.catalog_defaults().unwrap().unwrap();
     assert_eq!(

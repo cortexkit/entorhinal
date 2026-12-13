@@ -1,5 +1,5 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
+use crate::fake_registry::CatalogTestStore as _;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     tests::{flow_stamp, scratch_descriptor},

@@ -359,10 +359,12 @@ async fn catalog_target_blob_reads_refuse_only_tombstoned_bindings() {
         status["state"] = json!(state);
         status["sequence"] = json!(seq);
         status["reason"] = json!("registry security notice");
-        let signature = signed(
-            status.clone(),
-            &vectors("statements")["keys"]["registry_status"][0],
-        );
+        if state == "tombstoned" {
+            status["registry_key_id"] = json!("root-1");
+        }
+        let keys = vectors("status");
+        let signer = status["registry_key_id"].as_str().unwrap();
+        let signature = signed(status.clone(), &keys["registry_keys"][signer]);
         let next = store.catalog_feed_seq("@example").unwrap().unwrap();
         f.registry.serve(&format!("/v1/scopes/example/status?after={next}"), Reply::bytes(json!({
             "schema":"ck-status-feed/v1","scope":"example","feed_seq":seq,"records":[{

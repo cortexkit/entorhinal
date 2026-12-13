@@ -46,17 +46,23 @@ pub const CORTEXKIT_REGISTRY: BuiltinRegistry = BuiltinRegistry {
 const CORTEXKIT_REGISTRY_ROOTS: &[(&str, &str)] = &[];
 
 pub(super) fn builtin_roots() -> Vec<entorhinal_catalog::registry::RegistryRoot> {
-    CORTEXKIT_REGISTRY_ROOTS.iter().map(|(id, key)| entorhinal_catalog::registry::RegistryRoot {
-        root_id: (*id).into(),
-        public_key: (*key).into(),
-    }).collect()
+    CORTEXKIT_REGISTRY_ROOTS
+        .iter()
+        .map(|(id, key)| entorhinal_catalog::registry::RegistryRoot {
+            root_id: (*id).into(),
+            public_key: (*key).into(),
+        })
+        .collect()
 }
 
 pub(super) const REGISTRY_ROOT_UNAVAILABLE: &str = "registry_root_unavailable";
 
 pub(super) fn require_roots(registry: &CatalogRegistry) -> Result<(), CatalogError> {
     if registry.roots.is_empty() {
-        return Err(CatalogError::new(REGISTRY_ROOT_UNAVAILABLE, "registry has no pinned operator root"));
+        return Err(CatalogError::new(
+            REGISTRY_ROOT_UNAVAILABLE,
+            "registry has no pinned operator root",
+        ));
     }
     Ok(())
 }
@@ -238,7 +244,7 @@ pub struct CatalogTrust {
     scope: String,
     cortexkit_root: Option<String>,
     registry: CatalogRegistry,
-    refused_links: std::collections::BTreeSet<String>,
+    refused_statements: std::collections::BTreeSet<String>,
     pub(crate) clock: fn() -> i64,
     pub(crate) sql: std::sync::Arc<crate::move_driver::SqlOperations>,
 }
@@ -293,7 +299,7 @@ impl CatalogTrust {
             scope: scope.into(),
             cortexkit_root: CORTEXKIT_ROOT.map(str::to_owned),
             registry,
-            refused_links: Default::default(),
+            refused_statements: Default::default(),
             clock: crate::unix_millis,
             sql: Default::default(),
         })
@@ -321,7 +327,7 @@ impl CatalogTrust {
             scope: scope.into(),
             cortexkit_root: CORTEXKIT_ROOT.map(str::to_owned),
             registry,
-            refused_links: Default::default(),
+            refused_statements: Default::default(),
             clock: crate::unix_millis,
             sql: Default::default(),
         })
@@ -332,7 +338,9 @@ impl CatalogTrust {
         self
     }
     pub async fn refresh_registry_keys(&mut self) -> Result<(), NetworkError> {
-        use entorhinal_catalog::registry::{apply_registry_key, KeyApply, RegistryKeys, KEYS_SCHEMA};
+        use entorhinal_catalog::registry::{
+            apply_registry_key, KeyApply, RegistryKeys, KEYS_SCHEMA,
+        };
         require_roots(&self.registry)?;
         let bytes = self.client.fetch_json("v1/registry/keys").await?;
         let reply = strict(&bytes)?;
@@ -350,10 +358,10 @@ impl CatalogTrust {
             .clone();
         let expected = self.registry.clone();
         let scope = self.scope.clone();
-        // Accepted prefix links survive a later refusal. The refusal is returned
-        // after the transaction commits that prefix, never by rolling it back.
+        // Commit independently verified statements even when another item is
+        // refused. In particular, a bad item must not conceal a later compromise.
         let store = self.store()?;
-        let (registry, refusal) = sql(&self.sql, move || {
+        let (registry, refusals) = sql(&self.sql, move || {
             store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, _, _| {
                 identity(&expected, current)?;
                 let mut next = current.clone();
@@ -366,7 +374,7 @@ impl CatalogTrust {
                         .flat_map(|key| key.statements.iter().cloned())
                         .collect(),
                 };
-                let mut refusal = None;
+                let mut refusals = Vec::new();
                 for link in &links {
                     let result = (|| {
                         let text = document(&link["statement"])?;
@@ -377,12 +385,18 @@ impl CatalogTrust {
                         let statement = pure.held_statements.last().expect("accepted statement");
                         // Legacy identities and removed roots still occupy their signer slots.
                         if next.keys.iter().any(|key| {
-                            (key.key_id == statement.key_id || key.public_key == statement.public_key)
-                                && !(key.key_id == statement.key_id && key.public_key == statement.public_key && key.root_active.is_none())
+                            (key.key_id == statement.key_id
+                                || key.public_key == statement.public_key)
+                                && !(key.key_id == statement.key_id
+                                    && key.public_key == statement.public_key
+                                    && key.root_active.is_none())
                         }) {
+                            pure.held_statements.pop();
                             return Err(Refusal::new(RefusalCode::KeyConflict).into());
                         }
-                        if let Some(key) = next.keys.iter_mut().find(|k| k.key_id == statement.key_id) {
+                        if let Some(key) =
+                            next.keys.iter_mut().find(|k| k.key_id == statement.key_id)
+                        {
                             key.statements.push(statement.clone());
                         } else {
                             next.keys.push(RegistryKey {
@@ -396,15 +410,14 @@ impl CatalogTrust {
                         Ok::<_, CatalogError>(())
                     })();
                     if let Err(e) = result {
-                        refusal = Some((
+                        refusals.push((
                             e,
                             entorhinal_catalog::sha256_hex(link.to_string().as_bytes()),
                         ));
-                        break;
                     }
                 }
                 Ok((
-                    (next.clone(), refusal),
+                    (next.clone(), refusals),
                     TrustWrite {
                         keys: (next.keys != current.keys).then_some(next.keys),
                         ..Default::default()
@@ -414,18 +427,20 @@ impl CatalogTrust {
         })
         .await?;
         self.registry = registry;
-        if let Some((e, digest)) = refusal {
-            if self.refused_links.insert(digest.clone()) {
+        for (error, digest) in &refusals {
+            if self.refused_statements.insert(digest.clone()) {
                 tracing::warn!(
                     registry = self.registry.url,
-                    code = %e.code,
+                    code = %error.code,
                     document_sha256 = digest,
-                    "registry key link refused"
+                    "registry key statement refused"
                 );
             }
-            return Err(e.into());
         }
-        Ok(())
+        refusals
+            .into_iter()
+            .next()
+            .map_or(Ok(()), |(error, _)| Err(error.into()))
     }
     pub async fn scope_keys(
         &self,
@@ -919,7 +934,7 @@ impl CatalogTrust {
                                 feed_seq: seq,
                                 records: records.clone(),
                             },
-                            &chain(current),
+                            &current.status_keys(),
                             &pins,
                         );
                         let mut write = TrustWrite {

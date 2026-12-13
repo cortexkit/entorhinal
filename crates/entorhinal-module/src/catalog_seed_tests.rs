@@ -1,5 +1,5 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
+use crate::fake_registry::CatalogTestStore as _;
 use crate::tests::{flow_stamp, reserved, scratch_descriptor};
 use crate::RouteAdmission;
 use base64::Engine;
@@ -287,7 +287,7 @@ async fn bundle_cannot_replace_held_registry_status_or_pin_its_sequence() {
     let fake = FakeRegistry::start().await;
     fake.serve(
         "/v1/registry/keys",
-        Reply::bytes(json!({"schema":"ck-registry-keys/v1","registry":url,"keys":[]}).to_string()),
+        Reply::bytes(crate::fake_registry::key_list(url, &[]).to_string()),
     );
     let mut trust = CatalogTrust::with_client(
         store.clone(),
@@ -359,7 +359,7 @@ async fn seeded_statuses_fence_lower_and_conflicting_online_feeds_after_restart(
     let fake = FakeRegistry::start().await;
     fake.serve(
         "/v1/registry/keys",
-        Reply::bytes(json!({"schema":"ck-registry-keys/v1","registry":url,"keys":[]}).to_string()),
+        Reply::bytes(crate::fake_registry::key_list(url, &[]).to_string()),
     );
     let mut trust = CatalogTrust::with_client(
         store.clone(),

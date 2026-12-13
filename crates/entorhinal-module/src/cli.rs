@@ -257,9 +257,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 args.push(argument.clone());
                 args.push(value.clone());
             }
-            "--scope" | "--root" | "--registry"
-                if face == Face::Catalog =>
-            {
+            "--scope" | "--root" | "--registry" if face == Face::Catalog => {
                 let Some(value) = rest.next().filter(|v| !v.is_empty() && !v.starts_with('-'))
                 else {
                     return Invocation::Refuse(format!("{argument} needs a value"));
@@ -473,10 +471,7 @@ fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
                             | "--manifest"
                     ),
                     Face::Roles => arg == "--reason",
-                    Face::Catalog => matches!(
-                        arg,
-                        "--scope" | "--root" | "--registry"
-                    ),
+                    Face::Catalog => matches!(arg, "--scope" | "--root" | "--registry"),
                     Face::Entorhinal => false,
                 };
             if takes_value {

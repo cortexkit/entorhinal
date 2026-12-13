@@ -6,7 +6,12 @@ use super::{
     encode_result, HandlerError, ProjectsHandler, RouteKey,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use entorhinal_catalog::{is_hex, jcs, names::map_name, registry::{is_root_id, RegistryRoot}, sha256_hex};
+use entorhinal_catalog::{
+    is_hex, jcs,
+    names::map_name,
+    registry::{is_root_id, RegistryRoot},
+    sha256_hex,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -106,7 +111,11 @@ fn canonical_url(text: &str) -> Result<String, HandlerError> {
         .to_string())
 }
 fn validate_roots(roots: &mut [RegistryRoot]) -> Result<(), HandlerError> {
-    if roots.is_empty() || roots.iter().any(|root| !is_root_id(&root.root_id) || !is_hex(&root.public_key, 64)) {
+    if roots.is_empty()
+        || roots
+            .iter()
+            .any(|root| !is_root_id(&root.root_id) || !is_hex(&root.public_key, 64))
+    {
         return Err(HandlerError::new(
             "invalid_params",
             "provide root IDs starting with root- and 64 lowercase hex public keys",
@@ -117,12 +126,18 @@ fn validate_roots(roots: &mut [RegistryRoot]) -> Result<(), HandlerError> {
     if roots.windows(2).any(|p| p[0].root_id == p[1].root_id)
         || roots.iter().any(|root| !keys.insert(&root.public_key))
     {
-        return Err(HandlerError::new("key_conflict", "root IDs and public keys must be unique"));
+        return Err(HandlerError::new(
+            "key_conflict",
+            "root IDs and public keys must be unique",
+        ));
     }
     Ok(())
 }
 fn root_summary(verb: &str, url: &str, roots: &[RegistryRoot]) -> Result<String, HandlerError> {
-    let canonical = jcs::to_string(&json!(roots)).map_err(super::invalid_params)?;
+    let mut roots = roots.to_vec();
+    roots.sort_unstable_by(|a, b| a.root_id.cmp(&b.root_id));
+    let canonical = jcs::to_string(&json!(roots))
+        .map_err(|error| HandlerError::new("invalid_params", error.to_string()))?;
     let fingerprint = sha256_hex(canonical.as_bytes());
     let summary = format!("{verb} {url} roots SHA256 {fingerprint}");
     let remove = format!("Remove {url} and mappings; roots SHA256 {fingerprint}");
@@ -230,7 +245,10 @@ impl ProjectsHandler {
                 }
                 if p.url == crate::catalog_trust::CORTEXKIT_REGISTRY.url {
                     if !p.roots.is_empty() {
-                        return Err(HandlerError::new("registry_roots_compiled", "the built-in registry takes its roots from this build"));
+                        return Err(HandlerError::new(
+                            "registry_roots_compiled",
+                            "the built-in registry takes its roots from this build",
+                        ));
                     }
                     p.roots = crate::catalog_trust::builtin_roots();
                 } else {
@@ -243,7 +261,10 @@ impl ProjectsHandler {
                 let mut p: Repin = parse(params)?;
                 p.url = canonical_url(&p.url)?;
                 if p.url == crate::catalog_trust::CORTEXKIT_REGISTRY.url {
-                    return Err(HandlerError::new("registry_roots_compiled", "the built-in registry takes its roots from this build"));
+                    return Err(HandlerError::new(
+                        "registry_roots_compiled",
+                        "the built-in registry takes its roots from this build",
+                    ));
                 }
                 validate_roots(&mut p.roots)?;
                 let summary = root_summary("Repin registry", &p.url, &p.roots)?;
@@ -262,7 +283,11 @@ impl ProjectsHandler {
                     .into_iter()
                     .find(|r| r.url == p.url)
                     .ok_or_else(|| HandlerError::new("registry_unknown", "unknown registry"))?;
-                let summary = root_summary("Remove", &format!("{} and mappings;", p.url), &registry.roots)?;
+                let summary = root_summary(
+                    "Remove",
+                    &format!("{} and mappings;", p.url),
+                    &registry.roots,
+                )?;
                 (Write::Remove(p), summary)
             }
             _ => {
@@ -306,13 +331,9 @@ impl ProjectsHandler {
                 hook();
             }
             match operation {
-                Write::Add(p) => store.catalog_registry_add(
-                    &p.url,
-                    &p.scopes,
-                    p.default,
-                    &p.roots,
-                    now,
-                )?,
+                Write::Add(p) => {
+                    store.catalog_registry_add(&p.url, &p.scopes, p.default, &p.roots, now)?
+                }
                 Write::Repin(p) => {
                     store.catalog_registry_repin(&p.url, &p.roots)?;
                 }

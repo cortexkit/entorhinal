@@ -1,6 +1,5 @@
 //! Automation-pack samples use verified script-flow bytes and the real served
 //! generation, context and held-watch handlers. All identities and clocks are fixed.
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_trust::tests::{signed, vectors};
 use crate::HandlerError;

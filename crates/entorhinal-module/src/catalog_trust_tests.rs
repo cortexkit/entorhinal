@@ -1,5 +1,5 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
+use crate::fake_registry::CatalogTestStore as _;
 use crate::fake_registry::{FakeRegistry, Reply};
 use base64::Engine;
 use ed25519_dalek::{Signer, SigningKey};
@@ -117,7 +117,7 @@ fn error(e: NetworkError, code: &str, field: Option<&str>) {
     }
 }
 #[tokio::test]
-async fn bare_registry_anchor_never_persists_received_metadata() {
+async fn registry_key_metadata_requires_a_valid_root_signature() {
     let f = Fixture::new(1).await;
     let mut reply: Value =
         serde_json::from_slice(&f.fake.replies.lock().unwrap()["/v1/registry/keys"].body).unwrap();
@@ -126,16 +126,22 @@ async fn bare_registry_anchor_never_persists_received_metadata() {
     f.fake
         .serve("/v1/registry/keys", Reply::bytes(reply.to_string()));
     let mut trust = f.trust();
-    trust.refresh_registry_keys().await.unwrap();
-    let anchor = &trust.store().unwrap().catalog_registries().unwrap()[0].keys[0];
-    assert!(anchor.statement.is_none());
-    assert!(anchor.valid_from.is_none());
+    error(
+        trust.refresh_registry_keys().await.unwrap_err(),
+        "signature_invalid",
+        None,
+    );
+    assert!(trust
+        .registry
+        .keys
+        .iter()
+        .all(|key| key.key_id != "test-registry-1"));
     drop(trust);
     f.fake.serve_vectors();
     let mut trust = f.trust();
     trust.refresh_registry_keys().await.unwrap();
-    assert_eq!(trust.registry.keys.len(), 2);
-    assert!(trust.registry.keys[0].statement.is_none());
+    assert_eq!(trust.registry.keys.len(), 3);
+    assert!(trust.registry.keys[0].statements.is_empty());
 }
 
 #[tokio::test]
@@ -165,7 +171,7 @@ async fn online_verification_publishes_manifest_and_archive_together() {
 }
 
 #[tokio::test]
-async fn refused_key_link_fences_feed_until_chain_repair() {
+async fn refused_registry_key_statement_fences_feed_until_list_repair() {
     let f = Fixture::new(0).await;
     let mut trust = f.trust();
     trust.verify_version(NAME, VERSION).await.unwrap();
@@ -175,13 +181,13 @@ async fn refused_key_link_fences_feed_until_chain_repair() {
     f.fake
         .serve("/v1/registry/keys", Reply::bytes(reply.to_string()));
     let mut doc = status_doc()["record"].clone();
-    doc["registry_key_id"] = "test-registry-3".into();
+    doc["registry_key_id"] = "test-registry-2".into();
     doc["sequence"] = 2.into();
     doc["changed_at"] = "2027-05-01T00:00:00Z".into();
     doc["state"] = "revoked".into();
     doc["reason"] = "compromised".into();
     doc["compromise_from"] = doc["published_at"].clone();
-    let revoked = signed(doc, &vectors("statements")["keys"]["registry_status"][2]);
+    let revoked = signed(doc, &vectors("statements")["keys"]["registry_status"][1]);
     serve_feed(
         &f.fake,
         1,
@@ -240,8 +246,12 @@ async fn blocking_status_refuses_before_any_package_bytes() {
         doc["state"] = state.into();
         doc["reason"] = "registry reason".into();
         doc["compromise_from"] = compromise_from;
-        package["versions"][0]["status"] =
-            signed(doc, &vectors("statements")["keys"]["registry_status"][0]);
+        let keys = vectors("status");
+        if state == "tombstoned" {
+            doc["registry_key_id"] = "root-1".into();
+        }
+        let key = doc["registry_key_id"].as_str().unwrap().to_owned();
+        package["versions"][0]["status"] = signed(doc, &keys["registry_keys"][key]);
         serve_package(&f.fake, &package);
         let result = trust.verify_version(NAME, VERSION).await;
         if let Some(code) = expected {
@@ -277,14 +287,12 @@ async fn registry_removal_preserves_status_history_and_explains_repin() {
     let mut doc = status_doc()["record"].clone();
     doc["sequence"] = 2.into();
     doc["state"] = "tombstoned".into();
+    doc["registry_key_id"] = "root-1".into();
     doc["reason"] = "removed".into();
     serve_feed(
         &f.fake,
         1,
-        vec![signed(
-            doc,
-            &vectors("statements")["keys"]["registry_status"][0],
-        )],
+        vec![signed(doc, &vectors("status")["registry_keys"]["root-1"])],
         "/v1/scopes/example/status",
     );
     trust.apply_scope_feed().await.unwrap();
@@ -313,14 +321,14 @@ async fn registry_removal_preserves_status_history_and_explains_repin() {
 }
 
 #[tokio::test]
-async fn chain_walk_validates_held_links_and_persists_cutoffs() {
+async fn registry_key_refresh_authenticates_replays_and_keeps_signing_times_informational() {
     let f = Fixture::new(0).await;
     let mut trust = f.trust();
     trust.refresh_registry_keys().await.unwrap();
     assert_eq!(trust.registry.keys.len(), 3);
     assert_eq!(
-        trust.registry.keys[2].valid_from.as_deref(),
-        Some("2027-05-01T00:00:00Z")
+        trust.registry.keys[2].statements[0].valid_from,
+        "2026-10-14T09:00:00Z"
     );
     trust.refresh_registry_keys().await.unwrap();
     let mut reply: Value =
@@ -330,118 +338,81 @@ async fn chain_walk_validates_held_links_and_persists_cutoffs() {
         .serve("/v1/registry/keys", Reply::bytes(reply.to_string()));
     error(
         trust.refresh_registry_keys().await.unwrap_err(),
-        "key_conflict",
-        Some("key_id"),
+        "signature_invalid",
+        None,
     );
     assert_eq!(trust.registry.keys.len(), 3);
     let key = &vectors("statements")["keys"]["registry_status"][1];
-    for (at, expected) in [
-        ("2027-04-30T23:59:59Z", None),
-        ("2027-05-01T00:00:00Z", Some("key_not_valid")),
-    ] {
+    for (seq, at) in [(2, "2026-10-14T08:59:59Z"), (3, "2027-05-01T00:00:00Z")] {
         let mut doc = status_doc()["record"].clone();
         doc["registry_key_id"] = "test-registry-2".into();
         doc["changed_at"] = at.into();
-        doc["sequence"] = if expected.is_some() {
-            3.into()
-        } else {
-            2.into()
-        };
+        doc["sequence"] = seq.into();
         let mut package = package_doc();
         package["versions"][0]["status"] = signed(doc, key);
         serve_package(&f.fake, &package);
-        let result = trust.verify_version(NAME, VERSION).await;
-        if let Some(code) = expected {
-            error(result.unwrap_err(), code, None);
-        } else {
-            result.unwrap();
-        }
+        trust.verify_version(NAME, VERSION).await.unwrap();
     }
-}
-#[tokio::test]
-async fn chain_null_anchor_and_refused_successor() {
-    for key in [1, 2] {
-        let f = Fixture::new(key).await;
-        let mut trust = f.trust();
-        trust.refresh_registry_keys().await.unwrap();
-        assert_eq!(trust.registry.keys.len(), 3 - key);
-        assert!(trust.registry.keys[0].statement.is_none());
-        assert!(trust.registry.keys[0].valid_from.is_none());
-    }
-    let f = Fixture::new(1).await;
-    let mut trust = f.trust();
-    let mut reply: Value =
-        serde_json::from_slice(&f.fake.replies.lock().unwrap()["/v1/registry/keys"].body).unwrap();
-    reply["keys"][0]["statement"]["registry"] = "https://other.invalid".into();
-    f.fake
-        .serve("/v1/registry/keys", Reply::bytes(reply.to_string()));
-    error(
-        trust.refresh_registry_keys().await.unwrap_err(),
-        "record_mismatch",
-        Some("registry"),
-    );
-    assert!(trust.registry.keys[0].statement.is_none());
-    let mut reply: Value =
-        serde_json::from_slice(&f.fake.replies.lock().unwrap()["/v1/registry/keys"].body).unwrap();
-    reply["keys"][0]["statement"]["registry"] = URL.into();
-    reply["keys"][0]["statement"]["public_key"] =
-        vectors("statements")["keys"]["registry_status"][0]["public_key_hex"].clone();
-    f.fake
-        .serve("/v1/registry/keys", Reply::bytes(reply.to_string()));
-    error(
-        trust.refresh_registry_keys().await.unwrap_err(),
-        "key_conflict",
-        None,
-    );
-    assert!(trust.registry.keys[0].statement.is_none());
 }
 #[tokio::test]
 async fn registry_statement_vectors_over_http() {
-    for case in vectors("statements")["ck-registry-key/v1"]["cases"]
+    use entorhinal_catalog::registry::{RegistryKeys, KEYS_SCHEMA};
+    for case in vectors("statements")["ck-registry-key/v2"]["cases"]
         .as_array()
         .unwrap()
     {
         let f = Fixture::new(0).await;
-        let mut trust = f.trust();
-        let pinned: statements::RegistryChain =
-            serde_json::from_value(case["pinned"].clone()).unwrap();
-        trust
-            .store()
-            .unwrap()
-            .catalog_trust_transaction::<_, CatalogError>("@example", |_, _, _| {
+        let pinned: RegistryKeys = serde_json::from_value(case["pinned"].clone()).unwrap();
+        let store = RegistryStore::open(&f.descriptor).unwrap();
+        store.catalog_registry_remove(URL).unwrap();
+        store
+            .catalog_registry_add(
+                &pinned.registry,
+                &["@example".into()],
+                false,
+                &pinned.pinned_roots,
+                100,
+            )
+            .unwrap();
+        store
+            .catalog_trust_transaction::<_, CatalogError>("@example", |row, _, _| {
+                let mut keys: Vec<RegistryKey> = vec![];
+                for statement in pinned.held_statements {
+                    if let Some(key) = keys.iter_mut().find(|key| key.key_id == statement.key_id) {
+                        key.statements.push(statement);
+                    } else {
+                        keys.push(RegistryKey {
+                            signer_index: row.keys.len() + keys.len(),
+                            key_id: statement.key_id.clone(),
+                            public_key: statement.public_key.clone(),
+                            root_active: None,
+                            statements: vec![statement],
+                        });
+                    }
+                }
                 Ok((
                     (),
                     TrustWrite {
-                        keys: Some(
-                            pinned
-                                .keys
-                                .iter()
-                                .enumerate()
-                                .map(|(n, k)| RegistryKey {
-                                    chain_index: n as i64,
-                                    key_id: k.key_id.clone(),
-                                    public_key: k.public_key.clone(),
-                                    statement: k.statement.clone(),
-                                    valid_from: None,
-                                })
-                                .collect(),
-                        ),
+                        keys: Some(keys),
                         ..Default::default()
                     },
                 ))
             })
             .unwrap();
-        trust.registry = trust
-            .store()
-            .unwrap()
-            .catalog_registries()
-            .unwrap()
-            .remove(0);
+        drop(store);
+        let mut trust = f.trust();
         let text = case["statement_text"].as_str().unwrap();
-        let envelope = format!("{{\"schema\":\"ck-registry-keys/v1\",\"registry\":\"{URL}\",\"keys\":[{{\"statement\":{text},\"signature\":{}}}]}}",case["signature"]);
+        let envelope = format!("{{\"schema\":\"{KEYS_SCHEMA}\",\"registry\":{},\"keys\":[{{\"statement\":{text},\"signature\":{}}}]}}",json!(pinned.registry),case["signature"]);
         f.fake.serve("/v1/registry/keys", Reply::bytes(envelope));
         let result = trust.refresh_registry_keys().await;
-        if let Some(expected) = case["expect"]["code"].as_str() {
+        if jcs::parse_signed(text).is_err() {
+            assert_eq!(
+                result.unwrap_err().code(),
+                "invalid_reply",
+                "{}",
+                case["name"]
+            );
+        } else if let Some(expected) = case["expect"]["code"].as_str() {
             assert_eq!(result.unwrap_err().code(), expected, "{}", case["name"]);
         } else {
             result.unwrap();
@@ -553,12 +524,11 @@ async fn verify_status_identity_binding_and_separate_blob_publication() {
     let mut tombstone = status_doc()["record"].clone();
     tombstone["sequence"] = 3.into();
     tombstone["state"] = "tombstoned".into();
+    tombstone["registry_key_id"] = "root-1".into();
     tombstone["reason"] = "removed".into();
     let mut package = package_doc();
-    package["versions"][0]["status"] = signed(
-        tombstone,
-        &vectors("statements")["keys"]["registry_status"][0],
-    );
+    package["versions"][0]["status"] =
+        signed(tombstone, &vectors("status")["registry_keys"]["root-1"]);
     serve_package(&f.fake, &package);
     let digest = package["versions"][0]["record"]["archive_sha256"]
         .as_str()
@@ -1002,11 +972,10 @@ async fn in_flight_verification_rechecks_status_repin_and_registry_identity() {
                 store
                     .catalog_registry_repin(
                         URL,
-                        "replacement",
-                        vectors("statements")["keys"]["registry_status"][1]["public_key_hex"]
-                            .as_str()
-                            .unwrap(),
-                        "2026-10-14T09:00:00Z",
+                        &[entorhinal_catalog::registry::RegistryRoot {
+                            root_id: "root-replacement".into(),
+                            public_key: "ab".repeat(32),
+                        }],
                     )
                     .unwrap();
             }
@@ -1031,7 +1000,7 @@ async fn in_flight_verification_rechecks_status_repin_and_registry_identity() {
             task.await.unwrap().unwrap_err(),
             match race {
                 "status" => "feed_rollback",
-                "repin" => "key_not_valid",
+                "repin" => "registry_changed",
                 _ => "registry_changed",
             },
             None,
@@ -1495,14 +1464,14 @@ async fn status_refusal_precedes_package_shape_and_invalid_status_does_not_fetch
 }
 
 /// Checks that each refused registry-key document is logged only once, however
-/// often it is refused. The test reads the trust walker's own record of logged
-/// documents (`refused_links`, the SHA-256 digests of documents already
+/// often it is refused. The test reads the verifier's own record of logged
+/// documents (`refused_statements`, the SHA-256 digests of documents already
 /// logged) instead of counting emitted tracing events. Counting events was
 /// flaky in parallel runs, because tracing caches each callsite's interest
 /// globally and another test thread can register it first without this test's
 /// subscriber.
 #[tokio::test]
-async fn refused_chain_links_log_once_per_distinct_document() {
+async fn refused_registry_key_statements_log_once_per_distinct_document() {
     let f = Fixture::new(0).await;
     let mut trust = f.trust();
     let mut reply: Value =
@@ -1517,7 +1486,7 @@ async fn refused_chain_links_log_once_per_distinct_document() {
             None,
         );
     }
-    assert_eq!(trust.refused_links.len(), 1);
+    assert_eq!(trust.refused_statements.len(), 1);
     reply["keys"][0]["signature"] = "01".repeat(64).into();
     f.fake
         .serve("/v1/registry/keys", Reply::bytes(reply.to_string()));
@@ -1526,7 +1495,7 @@ async fn refused_chain_links_log_once_per_distinct_document() {
         "signature_invalid",
         None,
     );
-    assert_eq!(trust.refused_links.len(), 2);
+    assert_eq!(trust.refused_statements.len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

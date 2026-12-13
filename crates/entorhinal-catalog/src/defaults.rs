@@ -119,7 +119,11 @@ fn valid_time(s: &str) -> bool {
 }
 
 /// Verify defaults directly against the endpoint's pinned root set.
-pub fn verify(body: &str, registry: &str, roots: &[RegistryRoot]) -> Result<VerifiedDefaults, Refusal> {
+pub fn verify(
+    body: &str,
+    registry: &str,
+    roots: &[RegistryRoot],
+) -> Result<VerifiedDefaults, Refusal> {
     let envelope = jcs::parse(body).map_err(|_| invalid("json"))?;
     let fields = envelope.as_object().ok_or_else(|| invalid("json"))?;
     for field in fields.keys() {

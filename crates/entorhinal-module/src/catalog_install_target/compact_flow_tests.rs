@@ -1,4 +1,3 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 
 #[path = "persona_review_tests.rs"]
@@ -223,15 +222,12 @@ fn cortexkit_record_key() -> Value {
     crate::catalog_trust::tests::vectors("statements")["keys"]["cortexkit_publish"][0].clone()
 }
 
-/// The registry-status signing key for the keeper registry: the RFC 8032
-/// test key matching the defaults genesis key, plus its key id.
+/// Use the successor listed in the defaults fixtures; those fixtures mark
+/// their genesis signer compromised.
 fn cortexkit_status_key() -> (Value, String) {
-    let chain = defaults_chain();
-    let genesis = &chain["key_chain"]["keys"][0]["statement"];
-    let key_id = genesis["key_id"].as_str().unwrap().to_owned();
-    let key = json!({"seed_hex": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
-        "public_key_hex": genesis["public_key"]});
-    (key, key_id)
+    let id = "test-registry-2";
+    let vectors = crate::catalog_trust::tests::vectors("status");
+    (vectors["registry_keys"][id].clone(), id.into())
 }
 
 /// Serves flow packages cloned from the hello-flow vector package with a new
@@ -361,7 +357,7 @@ async fn recorded_fixture() -> (Fixture, FakeRegistry) {
         "/v1/registry/keys",
         crate::fake_registry::Reply::bytes(chain["key_chain"].to_string()),
     );
-    let genesis = &chain["key_chain"]["keys"][0]["statement"];
+    let roots: Vec<_> = serde_json::from_value(chain["pinned_roots"].clone()).unwrap();
     let record_key = cortexkit_record_key();
     let (status_key, status_key_id) = cortexkit_status_key();
     serve_flow_versions(
@@ -416,12 +412,11 @@ async fn recorded_fixture() -> (Fixture, FakeRegistry) {
         store.catalog_registry_remove(&url).unwrap();
     }
     store
-        .catalog_registry_add_test(
+        .catalog_registry_add(
             "https://catalog.cortexkit.io",
             &["@cortexkit".into()],
             false,
-            genesis["key_id"].as_str().unwrap(),
-            genesis["public_key"].as_str().unwrap(),
+            &roots,
             100,
         )
         .unwrap();

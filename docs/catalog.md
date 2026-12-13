@@ -4,7 +4,7 @@
 `ck-agents`. Placement must provide the `ck-packages` link to expose `ck packages`.
 The face isn't named `catalog` because `ck catalog` is the daemon's own command,
 which lists the modules registered on the wire.
-The module configures registry trust, verifies packages, walks successor chains,
+The module configures registry trust, verifies packages and registry key statements,
 ingests status feeds, and holds local publisher grants. The core store also holds
 shared agent pins and local plans/generations. Agent tools prepare verified skill,
 flow and persona closures, obtain user consent and stage generations for consumer
@@ -25,9 +25,9 @@ Entorhinal verifies either shape and stays engine-agnostic; the flow consumer's
 check refuses engines it cannot run, before any consent card is shown.
 
 ```
-ck packages registry add https://registry.example --scope @example --key-id status-1 --public-key <64-lowercase-hex>
-ck packages registry add https://fallback.example --default --key-id status-1 --public-key <64-lowercase-hex>
-ck packages registry repin https://registry.example --key-id status-2 --public-key <64-lowercase-hex> [--valid-from 2026-11-01T00:00:00Z]
+ck packages registry add https://registry.example --scope @example --root root-1:<64-lowercase-hex>
+ck packages registry add https://fallback.example --default --root root-1:<64-lowercase-hex>
+ck packages registry repin https://registry.example --root root-2:<64-lowercase-hex>
 ck packages registry list [--json]
 ck packages registry remove https://registry.example
 ck packages publisher trust <fingerprint> --agent <agent_id>
@@ -36,19 +36,22 @@ ck packages publish-release <release dir> --registry <url> --scope <name>
 ```
 
 The CortexKit registry at `https://catalog.cortexkit.io` is built in: startup
-adds it with the compiled `genesis` status key for **`@cortexkit` only**, never
-as a default or as authority for another scope. It uses the same allowlist,
-redirect policy, key-chain and status verification as an operator-added registry.
-An existing `@cortexkit` mapping is left untouched, including operator repins.
+adds it for **`@cortexkit` only**, never as a default. It uses the same allowlist,
+redirect policy and verification as an operator-added registry, but its roots
+come only from the build. Until the vault provisions `signing:catalog-operator:1`
+and a build pins its public key, the compiled set is empty: no new online status
+or defaults can be trusted. Health reports `catalogBuiltinRootUnavailable`.
+An existing operator scope mapping is left untouched.
 
 To opt out, run `ck packages registry remove https://catalog.cortexkit.io`.
 Removal is remembered on this machine across restarts. As with any registry,
-removal refuses with `registry_has_status` while accepted status history is held;
-use `ck packages registry repin` to rotate its key instead. To restore the built-in
-mapping after removal, explicitly add it again:
+removal refuses with `registry_has_status` while accepted status or defaults
+are held. Only a new build can replace the built-in root set; a repin or explicit
+root flag for this endpoint refuses `registry_roots_compiled`. To restore the
+built-in mapping after removal, explicitly add it again:
 
 ```
-ck packages registry add https://catalog.cortexkit.io --scope @cortexkit --key-id genesis --public-key 57e7fcba3ee643f26196fc3f36174515e2aa01e4e0b00bda0e8f42d62cba36a4
+ck packages registry add https://catalog.cortexkit.io --scope @cortexkit
 ```
 
 Migration 19 adds a machine-local scope opt-out table so removal and the opt-out
@@ -80,7 +83,7 @@ the compiled `CORTEXKIT_ROOT`. TEST-ONLY roots are injected only by tests.
 The signed bundle document binds each exact record/status member through
 `record_member_sha256`, checked before parsing. Bundle-attested initial statuses
 use the same SQLite compare-and-update boundary as online statuses; a later feed
-still needs a pinned registry status key and refuses lower sequences or equal
+still needs a registry signer authorized by the pinned roots and refuses lower sequences or equal
 sequences with different bytes as `feed_rollback`. The bundle pins no registry
 key. Migration 11 is amended in place: starter statuses may precede registry
 configuration, and a machine-local metadata proof re-authenticates them after
@@ -150,8 +153,8 @@ and decoded as the contract's known publish fields, never passed through raw. A
 malformed or mismatched success reply is `invalid_reply` with outcome unknown.
 The reply carries the package version's first signed status (sequence 1, state
 `available`). It must match the upload: the same name, version, archive digest and
-publisher fingerprint. Its signature is authenticated with the configured registry
-status-key chain.
+publisher fingerprint. Its signature is authenticated with an online key named
+by a pinned registry root.
 `publish_unavailable` carries Retry-After advice; repeat the identical command to
 resend the durable bytes (there is no internal upload retry or real sleep).
 An existing version with different bytes is reported as `version_exists`.
@@ -184,7 +187,7 @@ A scope maps to exactly one registry. An explicit `@scope` mapping wins over the
 single optional default; otherwise an unmapped scope is refused. Remapping means
 remove, then add. Registry URLs must be HTTPS, without credentials, query, or
 fragment; URL parser canonicalization and a trailing-slash normalization identify
-an entry. Removal atomically clears its mappings, key chain, feed and status
+an entry. Removal atomically clears its mappings, signer slots, feed and status
 metadata, not its content-addressed blobs or publisher grant history.
 Each time a registry is added, its entry receives a hidden random identifier,
 called the entry's incarnation. The incarnation distinguishes the entry from an
@@ -193,38 +196,44 @@ In-flight requests carry the old identifier and cannot write to the
 replacement. Repin preserves the identifier; registry list omits it.
 
 Writes are Direct-only, refused on flow routes, and require the daemon's operator
-confirmation on the asynchronous serving path. Prompts identify the URL, key id,
-and SHA-256 of the raw public key. Inputs whose complete prompt exceeds 200
-characters are refused, including enough room for a later remove prompt. Repin
-appends a new key; an id or public key already in that registry's chain is
-`key_conflict`. Only the key supplied when the registry is added has a null
-`valid_from`. Repin defaults to the
-module clock at confirmation, truncated to a whole second. Explicit times must
-be real RFC 3339 UTC whole-second `Z` values. Retired keys remain in chain order;
-the pure verifier treats their successor's activation instant as an exclusive
-retirement boundary.
+confirmation on the asynchronous serving path. Prompts identify the URL and the
+SHA-256 of the canonical root set sorted by root id. Inputs whose complete prompt
+exceeds 200 characters are refused, including enough room for a later remove
+prompt. For an operator-managed endpoint, repeat `--root` to pin multiple roots,
+and supply the entire desired set on repin. Any one pinned root is enough. A root
+id is at most 64 lowercase ASCII letters, digits or hyphens and starts with
+`root-`. A root id or public key cannot be reused for a different signer.
 
 Migration 11 reserves seven machine-local tables for registries, scope mappings,
-key chains, feeds, held status (including signer index), publisher grants (with
+registry keys, feeds, held status (including signer index), publisher grants (with
 retained revocation time), and audit. These tables never join the identity
 journal, shared state comparison, identity-change feed, or rebuild projections.
+Migration 56 preserves historical signer slots and held statuses, drops the old
+statements in which each status key vouched for its successor, clears v1 defaults,
+and adds root state to the registry keys.
 There is no SQLite blob column or blob index.
 
 ## Trust and durable status
 
-The chain walker fetches `/v1/registry/keys`, authenticates successors under the
-newest held key, and stores each statement's `valid_from`. Every served link that
-names a held identity is checked, including operator-pinned anchors without a
-statement. An authenticated prefix survives a refused later link; refusal stops
-the walk. Historical links before an operator's anchor cannot extend trust.
-An unknown status signer triggers one chain fetch before verification is retried.
-A replacement lacking the newest held key's signature needs an operator repin.
-Bare operator-pinned anchors retain only their pinned identity; received metadata
-cannot become an authenticated statement without its predecessor's signature.
+`GET /v1/registry/keys` serves `ck-registry-keys/v2`, a list of independent
+`ck-registry-key/v2` statements. A statement binds an online key to this endpoint
+and is signed by its named root. It authenticates without any predecessor or
+announcement interval. `valid_from` records when signing began; it is not checked
+against status timestamps. The first root-signed statement names the existing
+online signer with its original id, public key and `valid_from`, so existing
+holds keep their signer. An unknown status signer on a package read triggers one
+key-list fetch before verification is retried.
+
+Only online keys may sign `available`, `withdrawn` and `revoked` statuses; only
+pinned roots may sign `tombstoned` statuses. The wrong kind of signer refuses
+`signer_not_allowed`. A root statement with `compromised_from` prevents that
+online key from signing any status not already held (`key_revoked`), regardless
+of timestamps. Replays of identical held records remain no-ops. Removing a root
+preserves the ability to verify held statuses but removes authority to sign new
+ones from that root and from online keys no longer named by any pinned root.
 Registry removal refuses with `registry_has_status` while any accepted status is
-held, even for an unpinned version: removing its signer chain would discard history
-that protects against rollback. Use `ck packages registry repin` to rotate the
-registry's key. Registries with no held statuses can still be removed.
+held, even for an unpinned version: removal would discard history that protects
+against rollback. Online-key rotation needs only a new root-signed statement.
 
 Publisher keys from `/v1/scopes/{scope}` are used only for that scope at its
 selected registry; another registry's same-named key id cannot supply trust. Historical rotations
@@ -232,8 +241,8 @@ check both signatures and lineage, ignoring a predecessor's retirement window
 and ignoring revocations whose compromise time is later than the successor's
 activation. Invalid rotations and their descendants are not trusted. Publisher
 windows remain half-open and are checked against the status-attested publication
-time. `CORTEXKIT_ROOT` is the compiled public key of the offline CortexKit root;
-test-only roots are supplied explicitly, never installed in production trust.
+time. `CORTEXKIT_ROOT` certifies publishers and starter bundles, independently
+of the registry operator roots. Test keys are never installed in production trust.
 
 `verify_version` binds the scope and signed name/version to the request before
 accepting status. Held archive digests, publisher fingerprints and publication
@@ -241,8 +250,8 @@ times cannot change. The authenticated package status is stored independently of
 package manifests and archive blobs: an unavailable or tombstoned archive cannot
 erase an authenticated status.
 Restoration authenticates held bytes and their signer index and compares every
-denormalized column; later repins do not retroactively invalidate saved status
-records whose signature was accepted before the signer's retirement.
+denormalized column; later repins and key compromises do not retroactively
+invalidate saved statuses.
 Package shape, signature and publisher trust pass before package-byte requests.
 Tombstoned and blocking-revoked versions refuse before manifest or archive
 requests, with `version_tombstoned` or `version_revoked` and the signed reason.
@@ -252,25 +261,25 @@ version is no longer a new resolution candidate; a non-blocking revocation has a
 compromise time later than the version's authenticated publication time.
 Starter bundles initialize missing holds only; they never replace existing status
 or advance its sequence. Registry updates from a starter hold still obey the
-normal sequence, timestamp and terminal-state rules.
+normal sequence and terminal-state rules.
 
 Feeds use the same binding boundary for held and previously unheld versions,
-without requesting packages. Polls refresh the registry chain. The cursor and
+without requesting packages. Polls refresh the registry key list. The cursor and
 strong ETag advance only when every record applies or is an authenticated
 duplicate. Partial acceptance keeps good records, but not the new cursor or ETag.
 An incremental feed request falls back to the full feed when the registry's
 incremental history has expired, or when an incremental record is refused as a
 rollback (`feed_rollback`). An HTTP 304 Not Modified reply changes nothing.
-A refused key link stops that scope's poll before the status request: the current
-signing epoch may be unresolved, so an older key cannot be assumed current. The
-accepted prefix and all previously authenticated status remain held for retry
-after chain repair. A refused link alone does not invent a revocation or degrade
-active generations; only authenticated blocking status does so.
-Status writes reapply against current mapping, chain and holds inside the SQLite
+The poll checks every key statement and stores the valid ones, including
+compromise notices. If any statement was refused, the poll reports the first
+refusal in health and skips that scope's status request: the list might be
+missing an authenticated compromise notice. A refused statement alone does not
+degrade active generations; only authenticated blocking status does so.
+Status writes reapply against the current mapping, signer set and holds inside the SQLite
 transaction. Verification rechecks again after downloads before publishing both
 the verified manifest and archive within that fence.
 An in-flight request cannot overwrite newer version status or attach old
-signatures to a replacement registry's key chain.
+signatures to a replacement registry's signer set.
 
 Blob publication is not a cross-resource transaction: status is already durable,
 and verified bytes are atomically renamed while the final status check is fenced.
@@ -1214,8 +1223,10 @@ Prepare retains its existing immediate refresh for requested and pinned scopes;
 it does not enqueue a duplicate background pass.
 
 The hourly pass also fetches `/v1/registry/defaults` from the registry explicitly
-mapped to `@cortexkit`, even before any packages are pinned. It uses a separate
-ETag and stores the latest verified statement locally. Lower sequences or a
+mapped to `@cortexkit`, even before any packages are pinned. The list is a
+`ck-catalog-defaults/v2` statement signed by a pinned `root_id`, never by an
+online key. It uses a separate ETag and stores the latest verified statement
+locally. Lower sequences or a
 different statement at the held sequence refuse `feed_rollback`. Duplicate
 statements, 304s, and `404 defaults_unset` replies leave the stored statement
 unchanged. A signed newer statement with an empty mapping clears the defaults.

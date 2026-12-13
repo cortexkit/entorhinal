@@ -1,4 +1,3 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::{
@@ -77,12 +76,16 @@ async fn registry_for(with_parents: bool) -> (FakeRegistry, Value) {
         status["version"] = json!(version);
         status["archive_sha256"] = pack["archive_sha256"].clone();
         status["publisher_key"] = pack["publisher_fingerprint"].clone();
-        if blocked {
+        let signer = if blocked {
             status["state"] = json!("tombstoned");
             status["reason"] = json!("fixture withdrawal");
-        }
+            status["registry_key_id"] = json!("root-1");
+            &statuses["registry_keys"]["root-1"]
+        } else {
+            status_key
+        };
         entries.push(json!({"version":version,"record":signed_record["record"],
-            "signature":signed_record["signature"],"status":signed(status, status_key)}));
+            "signature":signed_record["signature"],"status":signed(status, signer)}));
         fake.serve(
             &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
             Reply::bytes(manifest),

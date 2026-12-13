@@ -1,5 +1,56 @@
 mod catalog_tests {
     use super::*;
+    use entorhinal_catalog::registry::RegistryRoot;
+
+    fn root(id: &str, byte: &str) -> RegistryRoot {
+        RegistryRoot { root_id: id.into(), public_key: byte.repeat(32) }
+    }
+
+    #[test]
+    fn catalog_registry_root_migration_preserves_held_status_at_its_original_slot() {
+        use entorhinal_catalog::status::{apply_status, Apply, HeldStatus, Pin, StatusAuthority};
+        use rusqlite::params;
+        let scratch = TestStore::new("registry-root-migration");
+        let descriptor = legacy_descriptor(&scratch, "before-roots.db");
+        let prior = MIGRATIONS.iter().position(|migration| {
+            migration.statements == crate::catalog_registry_keys::V56_CATALOG_REGISTRY_ROOTS
+        }).unwrap();
+        let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..prior]).unwrap();
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/status.json"
+        )).unwrap();
+        let sample = &vectors["records"][0];
+        let doc = &sample["record"];
+        let key_id = doc["registry_key_id"].as_str().unwrap();
+        let public_key = vectors["registry_keys"][key_id]["public_key_hex"].as_str().unwrap();
+        let text = sample["canonical"].as_str().unwrap();
+        let signature = sample["signature"].as_str().unwrap();
+        let url = "https://registry.example.invalid";
+        old.db.with_conn_fenced(|tx| {
+            tx.execute("INSERT INTO catalog_registry VALUES(?1,1,0,'legacy')", [url])?;
+            tx.execute("INSERT INTO catalog_scope_map VALUES('@example',?1)", [url])?;
+            tx.execute("INSERT INTO catalog_registry_key VALUES(?1,0,?2,?3,'legacy statement','2026-10-14T09:00:00Z')", params![url,key_id,public_key])?;
+            tx.execute("INSERT INTO catalog_status VALUES(?1,?2,?3,?4,?5,?6,0,?7,?8)", params![doc["name"].as_str(),doc["version"].as_str(),url,doc["sequence"].as_i64(),doc["changed_at"].as_str(),doc["published_at"].as_str(),text,signature])?;
+            tx.execute("INSERT INTO catalog_defaults VALUES(?1,1,'legacy defaults','legacy signature',NULL)", [url])?;
+            Ok(())
+        }).unwrap();
+        drop(old);
+
+        let store = RegistryStore::open(&descriptor).unwrap();
+        let registry = store.catalog_registries().unwrap().remove(0);
+        assert!(registry.roots.is_empty());
+        assert!(registry.keys[0].statements.is_empty());
+        let keys = registry.status_keys();
+        assert_eq!(keys[0].authority, StatusAuthority::HeldOnly);
+        let persisted = store.catalog_statuses(url).unwrap().remove(0);
+        assert_eq!(persisted.signer_index, 0);
+        let held = HeldStatus::restore(&persisted.canonical, &persisted.signature, &keys, persisted.signer_index).unwrap();
+        let pin: Pin = serde_json::from_value(doc.clone()).unwrap();
+        assert_eq!(apply_status(Some(&held), text, signature, &keys, &pin).unwrap().result, Apply::Duplicate);
+        assert_eq!(apply_status(None, text, signature, &keys, &pin).unwrap_err().code.as_str(), "key_unknown");
+        assert!(store.read(|conn| crate::catalog_defaults::held(conn, url)).unwrap().is_none());
+    }
+
     #[test]
     fn builtin_registry_migration_and_atomic_local_opt_out() {
         let scratch = TestStore::new("builtin-registry-migration");
@@ -14,8 +65,9 @@ mod catalog_tests {
         let store = RegistryStore::open(&descriptor).unwrap();
         let url = "https://builtin.test";
         let scope = "@builtin";
-        assert!(store.catalog_registry_bootstrap(url, scope, "k", "pk", 1).unwrap());
-        assert!(!store.catalog_registry_bootstrap(url, scope, "k", "pk", 2).unwrap());
+        let roots = [root("root-1", "ab")];
+        assert!(store.catalog_registry_bootstrap(url, scope, &roots, 1).unwrap());
+        assert!(!store.catalog_registry_bootstrap(url, scope, &roots, 2).unwrap());
         let before = store.catalog_registries().unwrap();
         store.db.with_conn_fenced(|tx| tx.execute_batch("CREATE TRIGGER refuse_opt_out BEFORE INSERT ON catalog_registry_opt_out BEGIN SELECT RAISE(ABORT,'test opt-out refusal'); END;")).unwrap();
         assert!(store.catalog_registry_remove(url).is_err());
@@ -23,14 +75,14 @@ mod catalog_tests {
         store.db.with_conn_fenced(|tx| tx.execute_batch("DROP TRIGGER refuse_opt_out;")).unwrap();
         store.catalog_registry_remove(url).unwrap();
         store.rebuild().unwrap();
-        assert!(!store.catalog_registry_bootstrap(url, scope, "k", "pk", 3).unwrap());
+        assert!(!store.catalog_registry_bootstrap(url, scope, &roots, 3).unwrap());
         assert_eq!(store.generation().unwrap(), 0);
         assert!(store.catalog_audit().unwrap().is_empty());
         store.check_store_origin(Some("old"), 1).unwrap();
         store.check_store_origin(Some("new"), 2).unwrap();
-        assert!(!store.catalog_registry_bootstrap(url, scope, "k", "pk", 4).unwrap());
+        assert!(!store.catalog_registry_bootstrap(url, scope, &roots, 4).unwrap());
         store.adopt_store("new", false, 5).unwrap();
-        assert!(store.catalog_registry_bootstrap(url, scope, "k", "pk", 6).unwrap());
+        assert!(store.catalog_registry_bootstrap(url, scope, &roots, 6).unwrap());
     }
     #[test]
     fn publisher_authority_never_enters_identity_journal_or_shared_snapshot() {
@@ -73,6 +125,7 @@ mod catalog_tests {
                     "public_key",
                     "statement",
                     "valid_from",
+                    "root_state",
                 ],
             ),
             (
@@ -128,14 +181,13 @@ mod catalog_tests {
                 "https://a.test",
                 &["@a".into()],
                 false,
-                "k",
-                &"ab".repeat(32),
+                &[root("root-1", "ab")],
                 1,
             )
             .unwrap();
         store.db.with_conn_fenced(|tx| {
             tx.execute_batch("INSERT INTO catalog_feed VALUES('@a','https://a.test',1,'etag');
-                INSERT INTO catalog_status VALUES('@a/p','1.0.0','https://a.test',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0,'{}','sig');
+                 INSERT INTO catalog_status VALUES('@a/p','1.0.0','https://a.test',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0,'{}','sig');
                 INSERT INTO catalog_publisher_grant VALUES('g','fp','install','agent','[]',1,NULL,NULL);
                 INSERT INTO catalog_audit VALUES(1,1,'grant_insert','g','{}');")?;
             assert!(tx.execute("INSERT INTO catalog_publisher_grant VALUES('h','fp','install','agent','[]',1,NULL,NULL)",[]).is_err());
@@ -177,13 +229,12 @@ mod catalog_tests {
                 "https://a.test",
                 &["@a".into()],
                 false,
-                "k",
-                &"ab".repeat(32),
+                &[root("root-1", "ab")],
                 1,
             )
             .unwrap();
         store
-            .catalog_registry_add("https://b.test", &[], true, "k", &"ab".repeat(32), 1)
+            .catalog_registry_add("https://b.test", &[], true, &[root("root-1", "ab")], 1)
             .unwrap();
         assert_eq!(
             store.catalog_registry_for_scope("@a").unwrap().unwrap(),
@@ -195,14 +246,14 @@ mod catalog_tests {
         );
         assert_eq!(
             store
-                .catalog_registry_add("https://c.test", &["@a".into()], false, "k", "pk", 1)
+                .catalog_registry_add("https://c.test", &["@a".into()], false, &[root("root-1", "ab")], 1)
                 .unwrap_err()
                 .to_string(),
             "scope_already_mapped"
         );
         assert_eq!(
             store
-                .catalog_registry_add("https://c.test", &[], true, "k", "pk", 1)
+                .catalog_registry_add("https://c.test", &[], true, &[root("root-1", "ab")], 1)
                 .unwrap_err()
                 .to_string(),
             "default_already_set"
@@ -210,15 +261,13 @@ mod catalog_tests {
         store
             .catalog_registry_repin(
                 "https://a.test",
-                "k2",
-                &"cd".repeat(32),
-                "2026-01-01T00:00:00Z",
+                &[root("root-2", "cd")],
             )
             .unwrap();
-        for (id, key) in [("k", "ef".repeat(32)), ("new", "ab".repeat(32))] {
+        for (id, byte) in [("root-1", "ef"), ("root-new", "ab")] {
             assert_eq!(
                 store
-                    .catalog_registry_repin("https://a.test", id, &key, "2026-01-01T00:00:00Z")
+                    .catalog_registry_repin("https://a.test", &[root(id, byte)])
                     .unwrap_err()
                     .to_string(),
                 "key_conflict"
@@ -226,8 +275,8 @@ mod catalog_tests {
         }
         let keys = &store.catalog_registries().unwrap()[0].keys;
         assert_eq!(keys.len(), 2);
-        assert!(keys[0].valid_from.is_none());
-        assert_eq!(keys[1].valid_from.as_deref(), Some("2026-01-01T00:00:00Z"));
+        assert_eq!(keys[0].root_active, Some(false));
+        assert_eq!(keys[1].root_active, Some(true));
         store.db.with_conn_fenced(|tx| tx.execute_batch("INSERT INTO catalog_feed VALUES('@a','https://a.test',99,NULL); INSERT INTO catalog_status VALUES('@a/p','1','https://a.test',99,'t','t',0,'{}','s');")).unwrap();
         assert!(matches!(
             store.catalog_registry_remove("https://a.test"),
@@ -254,8 +303,7 @@ mod catalog_tests {
                 "https://b.test",
                 &["@b".into()],
                 false,
-                "replacement",
-                "newpk",
+                &[root("root-replacement", "ef")],
                 1,
             )
             .unwrap();

@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 const REGISTRY: &str = "https://catalog.cortexkit.io";
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("vectors/ck-catalog-v1/defaults/defaults-v2.json")).unwrap()
+    serde_json::from_str(include_str!(
+        "vectors/ck-catalog-v1/defaults/defaults-v2.json"
+    ))
+    .unwrap()
 }
 
 fn pinned_roots(vectors: &Value) -> Vec<RegistryRoot> {
@@ -111,7 +114,6 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
 
 #[test]
 fn catalog_defaults_reproduce_display_text_vectors() {
-    const REGISTRY: &str = "https://catalog.example.invalid";
     let vectors: Value = serde_json::from_str(include_str!(
         "vectors/ck-catalog-v1/defaults/display-text.json"
     ))

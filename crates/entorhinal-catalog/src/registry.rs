@@ -50,7 +50,7 @@ pub enum KeyApply {
 
 /// Verify every statement with its pinned root, including replays. The shape
 /// admits only strings and has no default-valued fields, so equal parsed
-/// statements have identical JCS bytes.
+/// statements have identical canonical JSON bytes.
 pub fn apply_registry_key(
     pin: &mut RegistryKeys,
     text: &str,
@@ -60,7 +60,14 @@ pub fn apply_registry_key(
     let s = shape(
         text,
         KEY_DOMAIN,
-        &["schema", "registry", "root_id", "key_id", "public_key", "valid_from"],
+        &[
+            "schema",
+            "registry",
+            "root_id",
+            "key_id",
+            "public_key",
+            "valid_from",
+        ],
         &["compromised_from"],
         INVALID,
     )?;
@@ -102,12 +109,19 @@ pub fn apply_registry_key(
     }
     let conflict = |field| Refusal::field(RefusalCode::KeyConflict, field);
     if s.key_id.starts_with("root-")
-        || held.iter().any(|k| k.key_id == s.key_id && k.public_key != s.public_key)
+        || held
+            .iter()
+            .any(|k| k.key_id == s.key_id && k.public_key != s.public_key)
     {
         return Err(conflict("key_id"));
     }
-    if pin.pinned_roots.iter().any(|k| k.public_key == s.public_key)
-        || held.iter().any(|k| k.public_key == s.public_key && k.key_id != s.key_id)
+    if pin
+        .pinned_roots
+        .iter()
+        .any(|k| k.public_key == s.public_key)
+        || held
+            .iter()
+            .any(|k| k.public_key == s.public_key && k.key_id != s.key_id)
     {
         return Err(conflict("public_key"));
     }

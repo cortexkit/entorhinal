@@ -31,21 +31,13 @@ fn conn(descriptor: &StorageDescriptor) -> Connection {
 }
 
 fn add(store: &RegistryStore, url: &str, scope: &str, now: i64) {
-    let registry = CORTEXKIT_REGISTRY;
     store
-        .catalog_registry_add(
-            url,
-            &[scope.into()],
-            false,
-            registry.key_id,
-            registry.public_key,
-            now,
-        )
+        .catalog_registry_add(url, &[scope.into()], false, &builtin_roots(), now)
         .unwrap();
 }
 
 #[tokio::test]
-async fn builtin_registry_fresh_startup_verifies_signed_cortexkit_package() {
+async fn builtin_registry_fails_closed_until_a_root_is_pinned() {
     let (dir, descriptor) = crate::tests::scratch_descriptor("builtin-fresh");
     let store = startup(&descriptor, None).await;
     let rows = store.catalog_registries().unwrap();
@@ -58,15 +50,11 @@ async fn builtin_registry_fresh_startup_verifies_signed_cortexkit_package() {
     assert_eq!(row.url, "https://catalog.cortexkit.io");
     assert_eq!(row.scopes, ["@cortexkit"]);
     assert!(!row.is_default);
-    assert_eq!(row.keys.len(), 1);
-    assert_eq!(row.keys[0].key_id, "genesis");
-    assert_eq!(
-        row.keys[0].public_key,
-        "57e7fcba3ee643f26196fc3f36174515e2aa01e4e0b00bda0e8f42d62cba36a4"
-    );
-    assert_eq!(row.keys[0].chain_index, 0);
-    assert!(row.keys[0].statement.is_none());
-    assert!(row.keys[0].valid_from.is_none());
+    assert!(row.keys.is_empty());
+    assert!(row.roots.is_empty());
+    let unavailable = AtomicBool::new(false);
+    refresh_health(&store, &unavailable);
+    assert!(unavailable.load(Ordering::Relaxed));
     assert!(CatalogTrust::for_scope(store.clone(), "@cortexkit").is_ok());
     assert_eq!(
         CatalogTrust::for_scope(store.clone(), "@other")
@@ -98,7 +86,18 @@ async fn builtin_registry_fresh_startup_verifies_signed_cortexkit_package() {
     fake.serve(
         "/v1/registry/keys",
         Reply::bytes(
-            json!({"schema":"ck-registry-keys/v1","registry":row.url,"keys":[]}).to_string(),
+            crate::fake_registry::key_list(
+                &row.url,
+                &[crate::fake_registry::registry_key(
+                    &row.url,
+                    "test-registry-1",
+                    vectors["keys"]["registry_status"]["public_key_hex"]
+                        .as_str()
+                        .unwrap(),
+                    None,
+                )],
+            )
+            .to_string(),
         ),
     );
     fake.serve("/v1/packages/cortexkit/starter-skill", Reply::bytes(json!({"name":name,"versions":[{"version":"1.0.0","record":record["record"],"signature":record["signature"],"status":status}]}).to_string()));
@@ -131,15 +130,14 @@ async fn builtin_registry_fresh_startup_verifies_signed_cortexkit_package() {
         )
     };
 
-    // The published fixtures have TEST-ONLY signers. Inject only their root first:
-    // the unchanged genesis anchor must still refuse their registry status.
+    // The publisher certificate root does not authorize registry signers.
     assert_eq!(
         trust()
             .verify_version(name, "1.0.0")
             .await
             .unwrap_err()
             .code(),
-        "key_unknown"
+        "registry_root_unavailable"
     );
     assert!(!fake
         .calls
@@ -149,17 +147,9 @@ async fn builtin_registry_fresh_startup_verifies_signed_cortexkit_package() {
         .any(|p| p.contains("archives") || p.ends_with("ck.json")));
     assert_eq!(store.catalog_registries().unwrap(), rows);
 
-    // Explicit repin uses the ordinary operator write, not a production bypass.
-    // Only this test swaps to the fixture's public TEST-ONLY status key.
+    // Supply the test root through the store as startup would on a provisioned build.
     store
-        .catalog_registry_repin(
-            row.url.as_str(),
-            "test-registry-1",
-            vectors["keys"]["registry_status"]["public_key_hex"]
-                .as_str()
-                .unwrap(),
-            "2026-10-01T00:00:00Z",
-        )
+        .catalog_registry_bootstrap(&row.url, "@cortexkit", &[crate::fake_registry::root()], 101)
         .unwrap();
     let (verified, first_party) = trust()
         .verify_version_with_provenance(name, "1.0.0")
@@ -184,7 +174,7 @@ async fn builtin_registry_fresh_startup_verifies_signed_cortexkit_package() {
 }
 
 #[tokio::test]
-async fn builtin_registry_preserves_operator_mapping_and_repin_without_audit_or_journal() {
+async fn builtin_registry_updates_only_its_own_roots_without_audit_or_journal() {
     for url in [CORTEXKIT_REGISTRY.url, "https://operator.example"] {
         let (dir, descriptor) = crate::tests::scratch_descriptor("builtin-existing");
         let store = RegistryStore::open(&descriptor).unwrap();
@@ -198,12 +188,18 @@ async fn builtin_registry_preserves_operator_mapping_and_repin_without_audit_or_
         assert_eq!(store.generation().unwrap(), journal);
         assert_eq!(store.catalog_audit().unwrap().len(), audit);
         store
-            .catalog_registry_repin(url, "rotated", &"ab".repeat(32), "2026-11-01T00:00:00Z")
+            .catalog_registry_repin(url, &[crate::fake_registry::root()])
             .unwrap();
         let repinned = store.catalog_registries().unwrap();
         drop(store);
         let store = startup(&descriptor, None).await;
-        assert_eq!(store.catalog_registries().unwrap(), repinned);
+        let rows = store.catalog_registries().unwrap();
+        if url == CORTEXKIT_REGISTRY.url {
+            assert!(rows[0].roots.is_empty());
+            assert_eq!(rows[0].incarnation, before[0].incarnation);
+        } else {
+            assert_eq!(rows, repinned);
+        }
         assert_eq!(store.generation().unwrap(), journal);
         assert_eq!(store.catalog_audit().unwrap().len(), audit);
         drop(store);

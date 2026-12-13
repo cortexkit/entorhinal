@@ -626,8 +626,8 @@ impl Worker {
 }
 async fn poll(trust: &mut CatalogTrust) -> Result<(), Cow<'static, str>> {
     let revocations = trust.poll_scope_revocations().await.map_err(|e| e.code());
-    // Either read may fail independently. A failed key-list read must not stop
-    // the feed from updating signed statuses and freshness confirmations.
+    // Publisher revocation lookup is independent of the status feed. The feed
+    // itself requires a clean registry-key list, which can carry compromises.
     let applied = trust.apply_scope_feed().await.map_err(|e| e.code())?;
     if let Some(e) = applied.refusal {
         return Err(e.code);

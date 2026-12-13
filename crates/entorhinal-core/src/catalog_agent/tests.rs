@@ -129,8 +129,10 @@ fn status_registry(store: &RegistryStore) {
             "https://catalog.example",
             &["@acme".into()],
             false,
-            "test",
-            &"11".repeat(32),
+            &[entorhinal_catalog::registry::RegistryRoot {
+                root_id: "root-test".into(),
+                public_key: "11".repeat(32),
+            }],
             1,
         )
         .unwrap();

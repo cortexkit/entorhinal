@@ -9,14 +9,10 @@ use entorhinal_catalog as c;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 fn key(n: u8) -> SigningKey {
-    let v = jcs::parse(include_str!("vectors/ck-catalog-v1/statements.json")).unwrap();
+    let v = jcs::parse(include_str!("vectors/ck-catalog-v1/status.json")).unwrap();
+    let id = ["test-registry-1", "root-1", "test-registry-2"][n as usize - 1];
     SigningKey::from_bytes(
-        &c::decode_hex::<32>(
-            v["keys"]["registry_status"][n as usize - 1]["seed_hex"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap(),
+        &c::decode_hex::<32>(v["registry_keys"][id]["seed_hex"].as_str().unwrap()).unwrap(),
     )
 }
 fn sig(v: &Value, k: &SigningKey) -> String {
@@ -217,11 +213,25 @@ fn tar_header_checksum_is_verified() {
 fn status_sequences_do_not_depend_on_signer_slot_or_changed_at() {
     let keys = chain();
     let first = status_record("r3", 2, "2026-05-01T00:00:00Z");
-    let held = status::apply_status(None, &first.to_string(), &sig(&first, &key(3)), &keys, &pin())
-        .unwrap().held;
+    let held = status::apply_status(
+        None,
+        &first.to_string(),
+        &sig(&first, &key(3)),
+        &keys,
+        &pin(),
+    )
+    .unwrap()
+    .held;
     let next = status_record("r1", 3, "2026-04-01T00:00:00Z");
-    let next = status::apply_status(Some(&held), &next.to_string(), &sig(&next, &key(1)), &keys, &pin())
-        .unwrap().held;
+    let next = status::apply_status(
+        Some(&held),
+        &next.to_string(),
+        &sig(&next, &key(1)),
+        &keys,
+        &pin(),
+    )
+    .unwrap()
+    .held;
     assert_eq!(next.record().sequence, 3);
     assert_eq!(next.signer_index(), 0);
 }
@@ -295,45 +305,52 @@ fn resolver_is_deterministic() {
     }
 }
 #[test]
-fn status_signer_activation_bounds_changed_at() {
-    let keys = chain();
-    for (at, accepted) in [
-        ("2026-06-30T23:59:59Z", false),
-        ("2026-07-01T00:00:00Z", true),
-    ] {
+fn compromised_status_signer_cannot_backdate_an_unheld_record() {
+    let mut keys = chain();
+    keys[2].authority = status::StatusAuthority::Online { compromised: true };
+    for at in ["2026-06-30T23:59:59Z", "2026-07-01T00:00:00Z"] {
         let doc = status_record("r3", 1, at);
-        let result =
-            status::apply_status(None, &doc.to_string(), &sig(&doc, &key(3)), &keys, &pin());
-        if accepted {
-            assert_eq!(result.unwrap().result, status::Apply::Applied);
-            status::HeldStatus::restore(&doc.to_string(), &sig(&doc, &key(3)), &keys, 2).unwrap();
-        } else {
-            assert_eq!(result.unwrap_err().code, RefusalCode::KeyNotValid);
-            assert_eq!(
-                status::HeldStatus::restore(&doc.to_string(), &sig(&doc, &key(3)), &keys, 2)
-                    .unwrap_err()
-                    .code,
-                RefusalCode::KeyNotValid
-            );
-        }
+        let text = doc.to_string();
+        let signature = sig(&doc, &key(3));
+        assert_eq!(
+            status::apply_status(None, &text, &signature, &keys, &pin())
+                .unwrap_err()
+                .code,
+            RefusalCode::KeyRevoked
+        );
+        let held = status::HeldStatus::restore(&text, &signature, &keys, 2).unwrap();
+        assert_eq!(
+            status::apply_status(Some(&held), &text, &signature, &keys, &pin())
+                .unwrap()
+                .result,
+            status::Apply::Duplicate
+        );
     }
 }
 
 #[test]
-fn status_time_regression_precedes_terminal() {
-    let keys = &chain()[..1];
-    let mut a = status_record("r1", 2, "2026-06-01T00:00:00Z");
+fn status_terminal_state_applies_even_if_changed_at_regresses() {
+    let mut keys = chain();
+    keys[1].key_id = "root-1".into();
+    keys[1].authority = status::StatusAuthority::Root;
+    let mut a = status_record("root-1", 2, "2026-06-01T00:00:00Z");
     a["state"] = json!("tombstoned");
     a["reason"] = json!("gone");
-    let held = status::apply_status(None, &a.to_string(), &sig(&a, &key(1)), keys, &pin())
+    let held = status::apply_status(None, &a.to_string(), &sig(&a, &key(2)), &keys, &pin())
         .unwrap()
         .held;
     let b = status_record("r1", 3, "2026-05-01T00:00:00Z");
     assert_eq!(
-        status::apply_status(Some(&held), &b.to_string(), &sig(&b, &key(1)), keys, &pin())
-            .unwrap_err()
-            .reason,
-        Some(c::RollbackReason::ChangedAtRegressed)
+        status::apply_status(
+            Some(&held),
+            &b.to_string(),
+            &sig(&b, &key(1)),
+            &keys,
+            &pin()
+        )
+        .unwrap_err()
+        .code,
+        RefusalCode::StatusTerminal
     );
 }
 #[test]

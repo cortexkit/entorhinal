@@ -1,6 +1,7 @@
 //! Durable registry signer slots. Slots are local identifiers, not a trust order.
 
 use crate::catalog::{store_error, CatalogWriteError};
+use crate::sql_integer::{to_i64, unsigned};
 use entorhinal_catalog::registry::{is_root_id, RegistryKeyStatement, RegistryRoot};
 use entorhinal_catalog::status::{StatusAuthority, StatusKey};
 use rusqlite::{params, Connection};
@@ -40,11 +41,15 @@ impl RegistryKey {
         let authority = match self.root_active {
             Some(true) => StatusAuthority::Root,
             Some(false) => StatusAuthority::HeldOnly,
-            None if self.statements.iter().any(|statement| {
-                roots.iter().any(|root| root.root_id == statement.root_id)
-            }) => StatusAuthority::Online {
-                compromised: self.statements.iter().any(|s| s.compromised_from.is_some()),
-            },
+            None if self
+                .statements
+                .iter()
+                .any(|statement| roots.iter().any(|root| root.root_id == statement.root_id)) =>
+            {
+                StatusAuthority::Online {
+                    compromised: self.statements.iter().any(|s| s.compromised_from.is_some()),
+                }
+            }
             None => StatusAuthority::HeldOnly,
         };
         StatusKey {
@@ -74,7 +79,7 @@ pub(crate) fn read_keys(conn: &Connection, url: &str) -> rusqlite::Result<Vec<Re
             })?
             .unwrap_or_default();
         Ok(RegistryKey {
-            signer_index: row.get(0)?,
+            signer_index: unsigned(row, 0)?,
             key_id: row.get(1)?,
             public_key: row.get(2)?,
             statements,
@@ -102,7 +107,7 @@ pub(crate) fn write_key(conn: &Connection, url: &str, key: &RegistryKey) -> rusq
          VALUES(?1,?2,?3,?4,?5,?6)
          ON CONFLICT(registry_url,chain_index) DO UPDATE
          SET statement=excluded.statement,root_state=excluded.root_state",
-        params![url, key.signer_index, key.key_id, key.public_key, statements, state],
+        params![url, to_i64(key.signer_index)?, key.key_id, key.public_key, statements, state],
     )?;
     Ok(())
 }
@@ -117,14 +122,16 @@ pub(crate) fn replace_roots(
         if !is_root_id(&root.root_id) || !entorhinal_catalog::is_hex(&root.public_key, 64) {
             return Err(CatalogWriteError::Refused("invalid_params"));
         }
-        if roots[..index].iter().any(|other| {
-            other.root_id == root.root_id || other.public_key == root.public_key
-        }) || keys.iter().any(|key| {
-            let id_matches = key.key_id == root.root_id;
-            let public_matches = key.public_key == root.public_key;
-            (id_matches || public_matches)
-                && !(id_matches && public_matches && key.root_active.is_some())
-        }) {
+        if roots[..index]
+            .iter()
+            .any(|other| other.root_id == root.root_id || other.public_key == root.public_key)
+            || keys.iter().any(|key| {
+                let id_matches = key.key_id == root.root_id;
+                let public_matches = key.public_key == root.public_key;
+                (id_matches || public_matches)
+                    && !(id_matches && public_matches && key.root_active.is_some())
+            })
+        {
             return Err(CatalogWriteError::Refused("key_conflict"));
         }
     }

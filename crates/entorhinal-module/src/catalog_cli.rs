@@ -354,8 +354,13 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
         if field == "scopes" {
             scopes.push(flags.next().ok_or_else(fail)?.clone());
         } else if field == "roots" {
-            let (id, public_key) = flags.next().and_then(|root| root.split_once(':')).ok_or_else(fail)?;
-            if !entorhinal_catalog::registry::is_root_id(id) || !entorhinal_catalog::is_hex(public_key, 64) {
+            let (id, public_key) = flags
+                .next()
+                .and_then(|root| root.split_once(':'))
+                .ok_or_else(fail)?;
+            if !entorhinal_catalog::registry::is_root_id(id)
+                || !entorhinal_catalog::is_hex(public_key, 64)
+            {
                 return Err(fail());
             }
             roots.push(json!({"root_id":id,"public_key":public_key}));
@@ -639,6 +644,8 @@ mod tests {
             assert_eq!(face_from_argv0(Some(argv0)), Face::Catalog);
         }
         let key = "ab".repeat(32);
+        let arg = format!("root-1:{key}");
+        let arg2 = format!("root-2:{}", "cd".repeat(32));
         assert!(command(&["publisher", "trust", &key, "--agent", "ag_test"]).is_err());
         assert!(command(&["publisher", "trust", &key]).is_err());
         assert_eq!(
@@ -650,15 +657,13 @@ mod tests {
                 "@a",
                 "--scope",
                 "@b",
-                "--key-id",
-                "k",
-                "--public-key",
-                &key
+                "--root",
+                &arg
             ])
             .unwrap(),
             (
                 crate::catalog_ops::ADD.into(),
-                json!({"url":"https://registry.test","scopes":["@a","@b"],"key_id":"k","public_key":key})
+                json!({"url":"https://registry.test","scopes":["@a","@b"],"roots":[{"root_id":"root-1","public_key":key}]})
             )
         );
         assert_eq!(
@@ -666,26 +671,22 @@ mod tests {
                 "registry",
                 "repin",
                 "https://registry.test",
-                "--key-id",
-                "k",
-                "--public-key",
-                &key,
-                "--valid-from",
-                "2026-01-01T00:00:00Z"
+                "--root",
+                &arg,
+                "--root",
+                &arg2,
             ])
             .unwrap()
-            .1["valid_from"],
-            "2026-01-01T00:00:00Z"
+            .1["roots"],
+            json!([{"root_id":"root-1","public_key":key},{"root_id":"root-2","public_key":"cd".repeat(32)}])
         );
         assert!(command(&[
             "registry",
             "add",
             "https://registry.test",
             "--default",
-            "--key-id",
-            "k",
-            "--public-key",
-            &key
+            "--root",
+            &arg
         ])
         .is_ok());
         assert!(command(&["registry", "remove", "https://registry.test"]).is_ok());
@@ -701,6 +702,13 @@ mod tests {
                 "--default",
                 "--scope",
                 "@a",
+                "--root",
+                &arg,
+            ],
+            vec![
+                "registry",
+                "repin",
+                "https://registry.test",
                 "--key-id",
                 "k",
                 "--public-key",

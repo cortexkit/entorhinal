@@ -45,16 +45,9 @@ pub(super) fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistrySto
         store.catalog_registry_remove(&url).unwrap();
     }
     let defaults = defaults_vectors();
-    let genesis = &defaults["key_chain"]["keys"][0]["statement"];
+    let roots: Vec<_> = serde_json::from_value(defaults["pinned_roots"].clone()).unwrap();
     store
-        .catalog_registry_add(
-            URL,
-            &["@cortexkit".into()],
-            false,
-            genesis["key_id"].as_str().unwrap(),
-            genesis["public_key"].as_str().unwrap(),
-            700,
-        )
+        .catalog_registry_add(URL, &["@cortexkit".into()], false, &roots, 700)
         .unwrap();
     fake.serve(
         "/v1/registry/keys",
@@ -107,9 +100,7 @@ pub(super) fn serve_cortexkit_pack_versions(
     );
     fake.serve("/v1/scopes/cortexkit/status", feed.clone());
     fake.serve("/v1/scopes/cortexkit/status?after=0", feed);
-    // RFC 8032 test key, also used by the vendored defaults vectors' genesis key.
-    let key = json!({"seed_hex":"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
-        "public_key_hex":defaults_vectors()["key_chain"]["keys"][0]["statement"]["public_key"]});
+    let keys = vectors("status");
     let mut entries = Vec::new();
     let mut expected = Value::Null;
     for (version, blocked) in [(current, false), (revoked, true)] {
@@ -131,16 +122,18 @@ pub(super) fn serve_cortexkit_pack_versions(
         let mut status = vectors("status")["records"][0]["record"].clone();
         status["name"] = json!(name);
         status["version"] = json!(version);
-        status["registry_key_id"] = json!("test-status");
         status["archive_sha256"] = pack["archive_sha256"].clone();
         status["publisher_key"] = publisher["fingerprint"].clone();
-        if blocked {
+        let signer = if blocked {
             status["state"] = json!("tombstoned");
             status["reason"] = json!("fixture withdrawal");
+            "root-1"
         } else {
             expected = pack.clone();
-        }
-        entries.push(json!({"version":version,"record":record["record"],"signature":record["signature"],"status":signed(status, &key)}));
+            "test-registry-2"
+        };
+        status["registry_key_id"] = json!(signer);
+        entries.push(json!({"version":version,"record":record["record"],"signature":record["signature"],"status":signed(status, &keys["registry_keys"][signer])}));
         fake.serve(
             &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
             Reply::bytes(manifest),

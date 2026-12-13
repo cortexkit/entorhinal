@@ -1,4 +1,3 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
 

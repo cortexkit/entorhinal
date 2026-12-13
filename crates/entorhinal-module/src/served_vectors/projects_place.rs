@@ -1647,17 +1647,9 @@ async fn catalog_defaults_matches_published_file() {
     assert_eq!(empty["result"], json!({"registry":null,"defaults":[]}));
 
     let vectors = super::project_pack_defaults_tests::defaults_vectors();
-    let genesis = &vectors["key_chain"]["keys"][0];
-    let key = &genesis["statement"];
+    let roots: Vec<_> = serde_json::from_value(vectors["pinned_roots"].clone()).unwrap();
     store
-        .catalog_registry_add(
-            REGISTRY,
-            &["@cortexkit".into()],
-            false,
-            key["key_id"].as_str().unwrap(),
-            key["public_key"].as_str().unwrap(),
-            700,
-        )
+        .catalog_registry_add(REGISTRY, &["@cortexkit".into()], false, &roots, 700)
         .unwrap();
     assert_eq!(
         f.fixture.success(READER, METHOD, json!({})).await,
@@ -1671,7 +1663,7 @@ async fn catalog_defaults_matches_published_file() {
         .unwrap();
     let http = &vectors["cases"]["two_domains"]["http"];
     store
-        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None, genesis)
+        .accept_catalog_defaults(&registry, http["body"].as_str().unwrap(), None)
         .unwrap();
 
     let held = f

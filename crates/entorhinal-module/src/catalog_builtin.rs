@@ -1,12 +1,19 @@
 //! Startup supplies an ordinary registry row; verification has no built-in bypass.
-use crate::{catalog_trust::{builtin_roots, CORTEXKIT_REGISTRY}, move_driver::SqlOperations};
+use crate::{
+    catalog_trust::{builtin_roots, CORTEXKIT_REGISTRY},
+    move_driver::SqlOperations,
+};
 use entorhinal_core::RegistryStore;
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 pub(super) fn refresh_health(store: &RegistryStore, unavailable: &AtomicBool) {
     if let Ok(rows) = store.catalog_registries() {
         unavailable.store(
-            rows.iter().any(|row| row.url == CORTEXKIT_REGISTRY.url && row.roots.is_empty()),
+            rows.iter()
+                .any(|row| row.url == CORTEXKIT_REGISTRY.url && row.roots.is_empty()),
             Ordering::Relaxed,
         );
     }

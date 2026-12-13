@@ -1,8 +1,8 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_agent::tests::install_target::replace_pins;
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::tests::{signed, vectors};
+use crate::fake_registry::CatalogTestStore as _;
 use crate::fake_registry::{FakeRegistry, Reply};
 use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_agent::{
@@ -877,6 +877,51 @@ async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
         || r.contains("if-none-match: \"poll-1\"")));
 }
 #[tokio::test]
+async fn catalog_poll_stores_compromise_after_a_refusal_and_blocks_the_status_request() {
+    let f = Fixture::new().await;
+    let worker = f.worker();
+    let store = worker.store().unwrap();
+    let key_id = "test-registry-1";
+    let vectors = vectors("status");
+    let key = vectors["registry_keys"][key_id]["public_key_hex"]
+        .as_str()
+        .unwrap();
+    let compromise = crate::fake_registry::registry_key(REGISTRY, key_id, key, Some(COMPROMISE));
+    let mut invalid = crate::fake_registry::registry_key(REGISTRY, key_id, key, None);
+    invalid["signature"] = json!("00".repeat(64));
+    f.fake.serve(
+        "/v1/registry/keys",
+        Reply::bytes(crate::fake_registry::key_list(REGISTRY, &[invalid, compromise]).to_string()),
+    );
+
+    let outcome = worker.pass().await;
+    assert_eq!(outcome, Err(Cow::Borrowed("signature_invalid")));
+    assert_eq!(f.health.catalog.finish(outcome, clock()), 1);
+    assert_eq!(
+        f.health.catalog.report()["catalogLastError"],
+        "signature_invalid"
+    );
+    assert!(store.catalog_feed_seq("@example").unwrap().is_none());
+    assert!(!f
+        .fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.starts_with("/v1/scopes/example/status")));
+    let registry = store.catalog_registries().unwrap().remove(0);
+    assert_eq!(
+        registry
+            .status_keys()
+            .into_iter()
+            .find(|key| key.key_id == key_id)
+            .unwrap()
+            .authority,
+        entorhinal_catalog::status::StatusAuthority::Online { compromised: true }
+    );
+}
+
+#[tokio::test]
 async fn catalog_poll_defaults_trust_job_does_not_return_a_store_handle() {
     let f = Fixture::new().await;
     let worker = f.worker();
@@ -886,8 +931,7 @@ async fn catalog_poll_defaults_trust_job_does_not_return_a_store_handle() {
         .catalog_registry_bootstrap(
             builtin.url,
             builtin.scope,
-            builtin.key_id,
-            builtin.public_key,
+            &[crate::fake_registry::root()],
             clock(),
         )
         .unwrap());
@@ -962,10 +1006,9 @@ async fn hello_ack_starts_catalog_poll_once() {
         .as_ref()
         .unwrap()
         .catalog_registry_bootstrap(
-            builtin.url,
+            "https://operator.example",
             builtin.scope,
-            builtin.key_id,
-            builtin.public_key,
+            &[crate::fake_registry::root()],
             clock(),
         )
         .unwrap());

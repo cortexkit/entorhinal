@@ -1,5 +1,5 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
+use crate::fake_registry::CatalogTestStore as _;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     fake_daemon::{DaemonSnapshot, FakeDaemon},
@@ -93,7 +93,7 @@ fn result(outcome: HandlerOutcome) -> Value {
     }
 }
 fn add() -> Value {
-    json!({"url":"https://a.test","scopes":["@a"],"key_id":"k1","public_key":KEY})
+    json!({"url":"https://a.test","scopes":["@a"],"roots":[{"root_id":"root-1","public_key":KEY}]})
 }
 #[tokio::test(start_paused = true)]
 async fn registry_direct_flow_decline_and_sync_guards() {
@@ -132,7 +132,7 @@ async fn registry_direct_flow_decline_and_sync_guards() {
         code(
             f.call(
                 REPIN,
-                json!({"url":"https://a.test","key_id":"k2","public_key":"cd".repeat(32)})
+                json!({"url":"https://a.test","roots":[{"root_id":"root-2","public_key":"cd".repeat(32)}]})
             )
             .await
         ),
@@ -142,7 +142,7 @@ async fn registry_direct_flow_decline_and_sync_guards() {
         code(f.call(REMOVE, json!({"url":"https://a.test"})).await),
         "operator_declined"
     );
-    assert_eq!(f.store().catalog_registries().unwrap()[0].keys.len(), 1);
+    assert_eq!(f.store().catalog_registries().unwrap()[0].roots.len(), 1);
     assert_eq!(f.store().generation().unwrap(), 0);
     assert_eq!(f.prompt.calls.lock().unwrap().len(), 3);
 }
@@ -151,32 +151,41 @@ async fn registry_confirmed_lifecycle_and_prompts() {
     let f = Fixture::new(Ok(()));
     result(f.call(ADD, add()).await);
     let summary = f.prompt.calls.lock().unwrap()[0].clone();
-    assert!(
-        summary.contains("https://a.test")
-            && summary.contains("k1")
-            && summary.contains(&key_fingerprint(KEY).unwrap())
+    let fingerprint = sha256_hex(format!(r#"[{{"public_key":"{KEY}","root_id":"root-1"}}]"#));
+    assert_eq!(
+        summary,
+        format!("Add registry https://a.test roots SHA256 {fingerprint}")
     );
     assert!(summary.chars().count() <= 200);
     result(
         f.call(
             REPIN,
-            json!({"url":"https://a.test","key_id":"k2","public_key":"cd".repeat(32)}),
+            json!({"url":"https://a.test","roots":[{"root_id":"root-2","public_key":"cd".repeat(32)}]}),
         )
         .await,
     );
     let registry = &f.store().catalog_registries().unwrap()[0];
     assert_eq!(registry.keys.len(), 2);
-    assert!(registry.keys[0].valid_from.is_none());
-    assert_eq!(
-        registry.keys[1].valid_from.as_deref(),
-        Some("2026-01-01T00:00:00Z")
+    assert_eq!(registry.keys[0].root_active, Some(false));
+    assert_eq!(registry.roots[0].root_id, "root-2");
+    result(
+        f.call(
+            REPIN,
+            json!({"url":"https://a.test","roots":[
+                {"root_id":"root-3","public_key":"ef".repeat(32)},
+                {"root_id":"root-2","public_key":"cd".repeat(32)}
+            ]}),
+        )
+        .await,
     );
-    result(f.call(REPIN,json!({"url":"https://a.test","key_id":"k3","public_key":"ef".repeat(32),"valid_from":"2026-01-02T00:00:00Z"})).await);
+    let rows = f.store().catalog_registries().unwrap();
     assert_eq!(
-        f.store().catalog_registries().unwrap()[0].keys[2]
-            .valid_from
-            .as_deref(),
-        Some("2026-01-02T00:00:00Z")
+        rows[0]
+            .roots
+            .iter()
+            .map(|root| root.root_id.as_str())
+            .collect::<Vec<_>>(),
+        ["root-2", "root-3"]
     );
     assert_eq!(
         result(f.call(LIST, json!({})).await)["registries"]
@@ -193,24 +202,12 @@ async fn registry_confirmed_lifecycle_and_prompts() {
         .unwrap()
         .last()
         .unwrap()
-        .contains("mappings and held state"));
+        .contains("and mappings; roots SHA256"));
     assert!(f.store().catalog_registries().unwrap().is_empty());
     assert_eq!(f.store().generation().unwrap(), 0);
 }
 #[test]
-fn repin_whole_second_boundaries() {
-    assert_eq!(
-        clock_second(1_767_225_599_999).unwrap(),
-        "2025-12-31T23:59:59Z"
-    );
-    assert_eq!(
-        clock_second(1_767_225_600_000).unwrap(),
-        "2026-01-01T00:00:00Z"
-    );
-    assert_eq!(
-        clock_second(1_767_225_600_999).unwrap(),
-        "2026-01-01T00:00:00Z"
-    );
+fn scope_timestamp_whole_second_boundaries() {
     for good in ["2026-01-01T00:00:00Z", "2024-02-29T23:59:59Z"] {
         whole_second(good).unwrap();
     }
@@ -227,17 +224,35 @@ fn repin_whole_second_boundaries() {
 async fn registry_invalid_inputs_write_nothing() {
     let f = Fixture::new(Ok(()));
     for p in [
-        json!({"url":"http://a.test","scopes":["@a"],"key_id":"k","public_key":KEY}),
-        json!({"url":"https://a.test","scopes":["@A"],"key_id":"k","public_key":KEY}),
-        json!({"url":"https://a.test","default":true,"scopes":["@a"],"key_id":"k","public_key":KEY}),
-        json!({"url":"https://a.test","default":true,"key_id":"x".repeat(200),"public_key":KEY}),
-        json!({"url":"https://a.test","default":true,"key_id":"k","public_key":"xx".repeat(32)}),
+        json!({"url":"http://a.test","scopes":["@a"],"roots":[{"root_id":"root-1","public_key":KEY}]}),
+        json!({"url":"https://a.test","scopes":["@A"],"roots":[{"root_id":"root-1","public_key":KEY}]}),
+        json!({"url":"https://a.test","default":true,"scopes":["@a"],"roots":[{"root_id":"root-1","public_key":KEY}]}),
+        json!({"url":"https://a.test","default":true,"roots":[{"root_id":"x".repeat(200),"public_key":KEY}]}),
+        json!({"url":"https://a.test","default":true,"roots":[{"root_id":"root-1","public_key":"xx".repeat(32)}]}),
+        json!({"url":"https://a.test","scopes":["@a"],"key_id":"k","public_key":KEY}),
     ] {
         assert!(matches!(
             f.call(ADD, p).await,
             HandlerOutcome::Error { .. } | HandlerOutcome::ErrorWithDetail { .. }
         ));
     }
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(f.store().catalog_registries().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_registry_rejects_operator_roots_before_confirming() {
+    let f = Fixture::new(Ok(()));
+    let url = crate::catalog_trust::CORTEXKIT_REGISTRY.url;
+    let mut params = add();
+    params["url"] = json!(url);
+    params["scopes"] = json!(["@cortexkit"]);
+    assert_eq!(code(f.call(ADD, params).await), "registry_roots_compiled");
+    let roots = json!([{"root_id":"root-1","public_key":KEY}]);
+    assert_eq!(
+        code(f.call(REPIN, json!({"url":url,"roots":roots})).await),
+        "registry_roots_compiled"
+    );
     assert!(f.prompt.calls.lock().unwrap().is_empty());
     assert!(f.store().catalog_registries().unwrap().is_empty());
 }
@@ -686,55 +701,56 @@ async fn confirmation_exclusion_survives_dropped_catalog_write() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn repin_retirement_boundary_uses_persisted_whole_second() {
-    use entorhinal_catalog::status::{apply_status, Pin, StatusKey};
+async fn registry_repin_removes_live_authority_but_preserves_held_status() {
+    use entorhinal_catalog::status::{apply_status, Apply, HeldStatus, Pin};
     let vectors: Value = serde_json::from_str(include_str!(
         "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/status.json"
     ))
     .unwrap();
     let sample = &vectors["records"][0];
     let pin: Pin = serde_json::from_value(sample["record"].clone()).unwrap();
-    for (cutoff, accept) in [
-        ("2026-10-14T08:59:59Z", false),
-        ("2026-10-14T09:00:00Z", false),
-        ("2026-10-14T09:00:01Z", true),
-    ] {
-        let f = Fixture::new(Ok(()));
-        f.store()
-            .catalog_registry_add_test(
-                "https://a.test",
-                &["@example".into()],
-                false,
-                "test-registry-1",
-                vectors["registry_keys"]["test-registry-1"]["public_key_hex"]
-                    .as_str()
-                    .unwrap(),
-                0,
-            )
-            .unwrap();
-        result(f.call(REPIN,json!({"url":"https://a.test","key_id":"replacement","public_key":KEY,"valid_from":cutoff})).await);
-        let chain = f.store().catalog_registries().unwrap()[0]
-            .keys
-            .iter()
-            .map(|key| StatusKey {
-                key_id: key.key_id.clone(),
-                public_key: key.public_key.clone(),
-                valid_from: key.valid_from.clone(),
-            })
-            .collect::<Vec<_>>();
-        let applied = apply_status(
-            None,
-            sample["canonical"].as_str().unwrap(),
-            sample["signature"].as_str().unwrap(),
-            &chain,
-            &pin,
-        );
-        if accept {
-            assert!(applied.is_ok());
-        } else {
-            assert_eq!(applied.unwrap_err().code.as_str(), "key_not_valid");
-        }
-    }
+    let f = Fixture::new(Ok(()));
+    let store = f.store();
+    store
+        .catalog_registry_add_test(
+            "https://a.test",
+            &["@example".into()],
+            false,
+            "test-registry-1",
+            vectors["registry_keys"]["test-registry-1"]["public_key_hex"]
+                .as_str()
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+    let text = sample["canonical"].as_str().unwrap();
+    let signature = sample["signature"].as_str().unwrap();
+    let keys = || store.catalog_registries().unwrap()[0].status_keys();
+    let held = apply_status(None, text, signature, &keys(), &pin)
+        .unwrap()
+        .held;
+    result(
+        f.call(
+            REPIN,
+            json!({"url":"https://a.test","roots":[{"root_id":"root-2","public_key":KEY}]}),
+        )
+        .await,
+    );
+    let keys = keys();
+    let restored = HeldStatus::restore(text, signature, &keys, held.signer_index()).unwrap();
+    assert_eq!(
+        apply_status(Some(&restored), text, signature, &keys, &pin)
+            .unwrap()
+            .result,
+        Apply::Duplicate
+    );
+    assert_eq!(
+        apply_status(None, text, signature, &keys, &pin)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "key_unknown"
+    );
 }
 
 #[tokio::test(start_paused = true)]

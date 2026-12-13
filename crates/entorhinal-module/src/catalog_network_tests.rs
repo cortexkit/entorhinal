@@ -1,5 +1,5 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
+use crate::fake_registry::CatalogTestStore as _;
 use crate::fake_registry::{hold_paused_clock, FakeRegistry, Reply};
 use base64::Engine;
 use serde_json::Value;

@@ -1690,7 +1690,11 @@ impl ModuleHandler for ProjectsHandler {
         let failed = self.health.store_failed.load(Ordering::Relaxed);
         let bus_outage = self.health.local_bus.outage();
         let bus_unreachable = bus_outage.as_ref().is_some_and(|outage| outage.degraded);
-        let registry_root_unavailable = self.health.catalog.builtin_root_unavailable.load(Ordering::Relaxed);
+        let registry_root_unavailable = self
+            .health
+            .catalog
+            .builtin_root_unavailable
+            .load(Ordering::Relaxed);
         let degraded = |summary| (HealthStatus::Degraded, Some(summary));
         let (status, summary) = if opening {
             degraded("Waiting for the previous run to release the agents and projects store.")
@@ -3705,7 +3709,11 @@ fn install_store_with_time(
             *guard = Some(opened);
             if let Some(opened) = guard.as_ref() {
                 if !opened.is_foreign() {
-                    catalog_builtin::start(opened.clone(), catalog_sql, health.catalog.builtin_root_unavailable.clone());
+                    catalog_builtin::start(
+                        opened.clone(),
+                        catalog_sql,
+                        health.catalog.builtin_root_unavailable.clone(),
+                    );
                     catalog_seed::start(opened.clone(), catalog_sql);
                 }
             }

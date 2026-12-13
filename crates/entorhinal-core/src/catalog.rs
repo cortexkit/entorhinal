@@ -1,6 +1,6 @@
 //! Catalog trust configuration is machine-local and never journaled or replayed.
-use crate::{RegistryError, RegistryStore};
 use crate::catalog_registry_keys::{read_keys, replace_roots};
+use crate::{RegistryError, RegistryStore};
 use entorhinal_catalog::{registry::RegistryRoot, status::StatusKey};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -70,7 +70,10 @@ pub struct CatalogRegistry {
 }
 impl CatalogRegistry {
     pub fn status_keys(&self) -> Vec<StatusKey> {
-        self.keys.iter().map(|key| key.status_key(&self.roots)).collect()
+        self.keys
+            .iter()
+            .map(|key| key.status_key(&self.roots))
+            .collect()
     }
 }
 impl RegistryStore {
@@ -132,9 +135,13 @@ impl RegistryStore {
             return Ok(false);
         }
         self.catalog_transaction(|tx| {
-            let existing: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM catalog_registry WHERE url=?1)", [url], |row| row.get(0),
-            ).map_err(store_error)?;
+            let existing: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM catalog_registry WHERE url=?1)",
+                    [url],
+                    |row| row.get(0),
+                )
+                .map_err(store_error)?;
             if existing {
                 replace_roots(tx, url, roots)?;
                 return Ok(false);
@@ -160,9 +167,13 @@ impl RegistryStore {
         roots: &[RegistryRoot],
     ) -> Result<(), CatalogWriteError> {
         self.catalog_transaction(|tx| {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM catalog_registry WHERE url=?1)", [url], |row| row.get(0),
-            ).map_err(store_error)?;
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM catalog_registry WHERE url=?1)",
+                    [url],
+                    |row| row.get(0),
+                )
+                .map_err(store_error)?;
             if !exists {
                 return Err(CatalogWriteError::Refused("registry_unknown"));
             }
@@ -298,8 +309,14 @@ pub(crate) fn read_registries(
             .query_map([&registry.url], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         registry.keys = read_keys(conn, &registry.url)?;
-        registry.roots = registry.keys.iter().filter_map(RegistryKey::pinned_root).collect();
-        registry.roots.sort_unstable_by(|a, b| a.root_id.cmp(&b.root_id));
+        registry.roots = registry
+            .keys
+            .iter()
+            .filter_map(RegistryKey::pinned_root)
+            .collect();
+        registry
+            .roots
+            .sort_unstable_by(|a, b| a.root_id.cmp(&b.root_id));
     }
     Ok(registries)
 }

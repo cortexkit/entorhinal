@@ -1,8 +1,8 @@
-use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::tests::{signed, vectors};
 use crate::fake_cingulate::{Effect, FakeCingulate};
+use crate::fake_registry::CatalogTestStore as _;
 use crate::fake_registry::{FakeRegistry, Reply};
 use crate::log_client::{LogTransport, TransportError};
 use crate::tool_provider::tests::{

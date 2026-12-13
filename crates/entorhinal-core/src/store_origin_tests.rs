@@ -80,7 +80,7 @@ fn seed_local(store: &RegistryStore) {
         INSERT INTO agent_audit(time_ms,agent_id,action,target_json,authorization_json,outcome_json) VALUES(1,'agent','projects_register','{}','{}','{}');
         INSERT INTO catalog_registry VALUES('registry',1,1,'incarnation');
         INSERT INTO catalog_scope_map VALUES('@scope','registry');
-        INSERT INTO catalog_registry_key VALUES('registry',0,'key','pub',NULL,NULL);
+        INSERT INTO catalog_registry_key(registry_url,chain_index,key_id,public_key) VALUES('registry',0,'key','pub');
         INSERT INTO catalog_feed VALUES('@scope','registry',1,NULL);
         INSERT INTO catalog_defaults VALUES('registry',1,'{}','sig',NULL);
         INSERT INTO catalog_status VALUES('pkg','1','registry',1,'then','then',0,'{}','sig');

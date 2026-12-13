@@ -181,10 +181,17 @@ fn reproduce_readme() {
         "479c548abf8589158d9541ab5bbbc85470ce7ca782a5747c8e766c03c338e08c"
     );
     let sums = fs::read_to_string(dir().join("SHA256SUMS")).unwrap();
-    assert_eq!(c::sha256_hex(sums.as_bytes()), "bb299e4bca54e1d6667050cf426187d5d98e5e8fc440a91a6f26f251fd221f5a");
+    assert_eq!(
+        c::sha256_hex(sums.as_bytes()),
+        "bb299e4bca54e1d6667050cf426187d5d98e5e8fc440a91a6f26f251fd221f5a"
+    );
     for line in sums.lines() {
         let (expected, path) = line.split_once("  ").unwrap();
-        assert_eq!(c::sha256_hex(fs::read(dir().join(path)).unwrap()), expected, "{path}");
+        assert_eq!(
+            c::sha256_hex(fs::read(dir().join(path)).unwrap()),
+            expected,
+            "{path}"
+        );
     }
 }
 #[test]
@@ -704,7 +711,10 @@ fn reproduce_statements() {
     };
     for doc in a(&r["reply"]["keys"]) {
         let text = c::jcs::to_string(&doc["statement"]).unwrap();
-        assert_eq!(c::registry::apply_registry_key(&mut pin, &text, s(&doc["signature"])).unwrap(), c::registry::KeyApply::Accepted);
+        assert_eq!(
+            c::registry::apply_registry_key(&mut pin, &text, s(&doc["signature"])).unwrap(),
+            c::registry::KeyApply::Accepted
+        );
     }
     for case in a(&r["cases"]) {
         let mut pin = serde_json::from_value(case["pinned"].clone()).unwrap();
@@ -837,12 +847,16 @@ fn reproduce_status() {
         }
         for key in a(online) {
             let id = s(&key["key_id"]);
-            if keys.iter().any(|k| k.key_id == id) { continue; }
+            if keys.iter().any(|k| k.key_id == id) {
+                continue;
+            }
             keys.push(status::StatusKey {
                 key_id: id.into(),
                 public_key: s(&key["public_key"]).into(),
                 authority: status::StatusAuthority::Online {
-                    compromised: a(online).iter().any(|k| k["key_id"] == id && k.get("compromised_from").is_some()),
+                    compromised: a(online)
+                        .iter()
+                        .any(|k| k["key_id"] == id && k.get("compromised_from").is_some()),
                 },
             });
         }
