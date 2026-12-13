@@ -1881,6 +1881,7 @@ mod tests {
             "catalog.registry_list",
             "catalog.defaults",
             "catalog.installed",
+            "catalog.installed_watch",
             "catalog.read_blob",
             crate::catalog_publish::PREVIEW_RELEASE,
             "catalog.read_member",
@@ -2109,6 +2110,7 @@ mod tests {
                 "agent.restore_watch",
                 "agent.sessions_watch",
                 "catalog.status_watch",
+                "catalog.installed_watch",
                 "role.lease",
             ])
         );
