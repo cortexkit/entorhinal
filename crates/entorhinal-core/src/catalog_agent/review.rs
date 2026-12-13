@@ -1,5 +1,5 @@
 use super::{
-    catalog_facts, decode, hire::CatalogHireSpec, install_card, invalid, CatalogInstallCard,
+    catalog_sections, decode, hire::CatalogHireSpec, install_card, invalid, CatalogInstallCard,
     PreparedPlan, RegistryStore,
 };
 use crate::agent::consent::{
@@ -54,7 +54,7 @@ impl CatalogReview {
             .iter()
             .find(|package| package.pin.name == spec.package)
             .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?;
-        let mut sections = catalog_facts(&prepared.checks)?;
+        let mut sections = catalog_sections(&prepared.checks, Some(&package.pin))?;
         sections
             .as_array_mut()
             .expect("catalog facts are an array")
@@ -80,6 +80,9 @@ impl CatalogReview {
                 .scope;
             content["publisher"] =
                 json!({"scope":format!("@{scope}"), "fingerprint":d.publisher_fingerprint});
+            if package.root_certified {
+                content["publisher"]["first_party"] = json!(true);
+            }
         }
         if let Some((_, picks)) = picks {
             content["picks"] = picks.card_picks.clone();
@@ -102,10 +105,10 @@ impl CatalogReview {
                     .as_array_mut()
                     .expect("checks are an array")
                 {
-                    check
-                        .as_object_mut()
-                        .expect("check is an object")
-                        .remove("needs");
+                    let check = check.as_object_mut().expect("check is an object");
+                    check.remove("needs");
+                    // The visible flow is already bound in the review sections.
+                    check.remove("review_flow");
                 }
                 let mut proof = json!({"agent_id":agent,"review":content,"prepared":prepared});
                 if let Some(hire) = &spec.hire {

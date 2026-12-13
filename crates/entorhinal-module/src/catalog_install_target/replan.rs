@@ -141,6 +141,10 @@ impl Confirmed {
             .propose(change, approved.now, approved.connect_ref(), deadline)
             .await?;
         latest.omit_connection_needs();
+        let approved_review = self
+            .approval
+            .as_ref()
+            .is_some_and(|approval| approval.review.is_some());
         if latest
             .selection
             .digest()
@@ -149,6 +153,7 @@ impl Confirmed {
             || latest.selection.incarnations != approved.selection.incarnations
             || latest.stamp != approved.stamp
             || latest.update_review != approved.update_review
+            || (approved_review && !latest.review_flows().eq(approved.review_flows()))
         {
             return Err(Proposal::stale());
         }

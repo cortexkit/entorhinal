@@ -701,15 +701,23 @@ paired phone confirms on the phone.
 Packages with no consumer facts, picks, or connection needs install in one call
 after the computer's confirmation.
 
-When a consumer supplies facts, picks, or connection needs, the call returns
+When a consumer supplies `card_facts`, picks, or connection needs, the call returns
 `{state: "review", review_id, review_digest, subject: {name, version, kind}, publisher,
 sections, picks?, needs?, presence}`. No pins change and no approval is recorded.
-`sections` is the same list of `{label, value}` rows as the install card, with
-one row per consumer sorted by module ID. Each value is the consumer's exact
-`card_section` text. The app renders the rows and optional `picks` as supplied
-and adds no wording. Consumers' proof facts are not shown in the review. The
-SHA-256 `review_digest` binds the canonical review, including these rows, and the
-exact package closure. Retrying the call with the same key returns the saved review.
+`sections` has one `{label, value, flow?}` row per consumer sorted by module ID.
+Each value is the consumer's full, exact `card_section` text. If the review
+subject is a flow and the consumer checked only that exact name and version,
+the row includes the structured `flow` supplied for it, if any. Otherwise `flow`
+is absent. The app can render the structured view in place of `value`; it renders
+consumer content and optional `picks` as supplied and adds no wording. Consumers'
+proof facts are not shown in the review. `publisher.first_party` is `true` only
+if the subject's signing key is certified by the pinned CortexKit root, the
+same evidence that exempts a package from publisher grants. Otherwise it is
+absent, never `false`; the package name isn't evidence. The SHA-256
+`review_digest` binds the canonical review, including any `flow` and `first_party`
+fields, and the exact package closure. Retrying the call with the same key
+returns the saved review. Structured flow data does not by itself trigger a
+review. See the [compact flow samples](../test-vectors/catalog-install-review-v1/).
 
 `needs` contains `{provider, consumer, connect_ref}` rows for the app's Connect
 buttons. There is one row per provider and consumer module ID, sorted by provider
@@ -901,12 +909,28 @@ original route refusal code and detail.
   with exact pin identities, publisher fingerprint/trust and verified capabilities.
   Review checks carry `connect_ref`, but no `install_id`. Checks outside review
   preparation (such as reconciling another computer's selection) omit it.
-  The reply is `{ok:true, card_section:"human text", needs?: [{provider}]}` or
-  `{ok:false, refusals:[{package, version, code, message}]}`. A non-string or blank
-  section or malformed `needs` is `consumer_contract_violation`, naming the module.
-  Each provider is a non-empty string of at most 128 UTF-8 bytes.
-  Keep the reference and connection status out of `card_section`, `card_facts`,
-  and `card_picks`; those fields describe what the person approves.
+   The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider}], flows?: [{name, version, flow}]}` or
+   `{ok:false, refusals:[{package, version, code, message}]}`. A non-string or blank
+   section or malformed `needs` is `consumer_contract_violation`, naming the module.
+   Each provider is a non-empty string of at most 128 UTF-8 bytes.
+   Only a module declaring `ck-catalog-consumer-flow/v1` can include `flows`.
+   Every entry must match an exact name and version in the packages sent to
+   that module, with no duplicate pairs. The `flow` object has this shape:
+
+   ```text
+   {title: string, purpose: string, explanation: string, runs: string,
+    can_read: [string], can_change: [string],
+    extra: [{label: string, value: string}], warnings: [string],
+    source: {language: string, text: string}}
+   ```
+
+   All entry fields are required and no unknown fields are allowed at any
+   level of an entry. Each `{name, version, flow}` entry takes at most 16 KiB
+   in canonical JSON. A malformed, oversized, duplicate or unrequested
+   entry, or `flows` from a module without the capability, refuses with
+   `consumer_contract_violation` naming the module.
+   Keep the reference and connection status out of `card_section`, `card_facts`,
+   `card_picks`, and `flows`; those fields describe what the person approves.
 - `catalog.read_blob {sha256, offset, length}` is available only to a daemon-stamped
   module that declares a catalog-consumer kind capability. It returns
   `{bytes, offset, total}`, where `bytes` is standard base64; requested `length` is
