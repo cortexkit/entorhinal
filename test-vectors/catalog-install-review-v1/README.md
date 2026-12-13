@@ -19,11 +19,23 @@ section has no structured `flow`; the oversize review's flow entry exceeds
 16 KiB, so the consumer omits the whole entry and the section has no `flow`
 either.
 
+`persona-review.json` records persona reviews with a parent being added,
+a three-level chain with shared flow authorship, and a flow dependency that
+no persona lists. It also covers a parent and flow already present, Approve
+returning `review_changed` after another install adds the parent, fallback
+when a flow entry is missing, and a review with only a present flow. The
+two-flow check uses the vendored Basal answer verbatim when both flows are
+added. For present flows, the stand-in models the review check protocol:
+it returns the recorded structured view without consent text or facts for
+the present package. The persona packages are signed using TEST-ONLY
+root-certified publisher fixtures.
+
 The test normalizes randomly assigned review IDs, not the review digests.
-Run `catalog_install_compact_flow_review_vectors` to compare the capture with
-the handler. To regenerate from the worktree root:
+Run the filtered tests below without `ENTO_WRITE_SERVED_VECTORS` to compare
+the captures with the handler. To regenerate from the worktree root:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_install_compact_flow_review_vectors
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_install_persona_review_vectors
 (cd test-vectors/catalog-install-review-v1 && shasum -a 256 README.md *.json > SHA256SUMS)
 ```

@@ -247,12 +247,12 @@ impl ProjectsHandler {
         let work = self.install_work();
         let proposal = timeout_at(
             deadline,
-            work.propose_with_kind(
+            work.propose(
                 change,
                 (self.clock)(),
                 Some(connect_ref),
                 deadline,
-                Some(entorhinal_catalog::Kind::Persona),
+                crate::catalog_install_target::ReviewUse::Hire,
             ),
         )
         .await

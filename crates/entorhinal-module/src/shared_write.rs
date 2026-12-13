@@ -2962,6 +2962,7 @@ impl ProjectsHandler {
                     approved.now,
                     approved.connect_ref(),
                     deadline,
+                    crate::catalog_install_target::ReviewUse::App,
                 )),
             );
             let guard = confirmation

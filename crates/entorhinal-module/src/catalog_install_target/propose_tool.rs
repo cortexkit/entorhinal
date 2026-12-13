@@ -162,7 +162,13 @@ impl ProjectsHandler {
             let connect_ref = mint_connect_ref()?;
             let mut proposal = match timeout_at(
                 deadline,
-                work.propose(change.clone(), now, Some(&connect_ref), deadline),
+                work.propose(
+                    change.clone(),
+                    now,
+                    Some(&connect_ref),
+                    deadline,
+                    super::ReviewUse::TextCard,
+                ),
             )
             .await
             {

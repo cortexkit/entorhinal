@@ -221,6 +221,7 @@ fn ready_generation(store: &RegistryStore, id: &str, consumers: &[&str]) -> Cata
         moves: Value::Null,
         checks: vec![],
         connect_ref: None,
+        persona_review: None,
     };
     store
         .catalog_ready_install_generation(

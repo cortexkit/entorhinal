@@ -175,6 +175,7 @@ fn catalog_install_target_status_protects_active_and_locked_packages_without_age
         checks: vec![],
         moves: Value::Null,
         connect_ref: None,
+        persona_review: None,
     };
     store
         .catalog_ready_install_generation(
@@ -415,6 +416,7 @@ fn prepared(selection: &InstallSelection) -> PreparedPlan {
             display_name: Some("Service Connections".into()),
         }],
         connect_ref: None,
+        persona_review: None,
     }
 }
 

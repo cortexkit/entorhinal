@@ -2444,6 +2444,7 @@ mod tests {
             packages: vec![],
             moves: serde_json::json!({"fixture":true}),
             connect_ref: None,
+            persona_review: None,
             checks: vec![],
         };
         old.catalog_save_prepared("agent-plan", &agent, &prior_detail)

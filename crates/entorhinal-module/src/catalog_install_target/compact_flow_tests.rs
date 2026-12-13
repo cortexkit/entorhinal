@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "persona_review_tests.rs"]
+mod persona_review_tests;
+
 const SECTION: &str = "Verified flow section. Read the selected boards and send a summary.";
 
 fn flow() -> Value {

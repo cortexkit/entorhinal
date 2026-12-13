@@ -449,6 +449,49 @@ async fn github_skills_alfonso_proposes_even_in_no_question_mode() {
 }
 
 #[tokio::test]
+async fn github_skills_persona_review_lists_unsigned_leaf() {
+    let mut f = Fixture::new().await;
+    configure_skill(&mut f.tools.handler);
+    const PERSONA: &str = "@example/persona-with-github-skill";
+    let prompt = b"Use the pinned GitHub skill.\n";
+    let text = json!({
+        "schema":"ck-package/v1","name":PERSONA,"version":"1.0.0","kind":"persona",
+        "summary":"Persona with a GitHub skill","license":"MIT","source":"https://example.invalid/persona",
+        "requires":{"capabilities":[],"packages":{}},
+        "files":[{"path":"PROMPT.md","sha256":entorhinal_catalog::sha256_hex(prompt),"bytes":prompt.len()}],
+        "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],
+            "skills":[{"skill":NAME,"need":"mandatory","commit":COMMIT,"content_sha256":HASH}]},
+    }).to_string();
+    use entorhinal_catalog::archive::{write, Member};
+    let archive = write(&[
+        Member::regular("ck.json", text.as_bytes()),
+        Member::regular("PROMPT.md", prompt),
+    ])
+    .unwrap();
+    serve_install_archive(&f.registry, PERSONA, text, archive);
+
+    let review = result(
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            "catalog.hire_prepare",
+            json!({
+                "request_key":"github-persona-hire","project_id":"P","package":PERSONA,
+                "agent_id":"agent_5f00000000000001",
+            }),
+        )
+        .await,
+    );
+    assert_eq!(review["state"], "review");
+    assert_eq!(
+        review["packages"],
+        json!([
+            {"name":PERSONA,"version":"1.0.0","kind":"persona","summary":"Persona with a GitHub skill","status":"added"},
+            {"name":NAME,"kind":"skill","status":"added","commit":COMMIT,"content_sha256":HASH},
+        ])
+    );
+}
+
+#[tokio::test]
 async fn github_skills_leaf_moves_without_promoting_and_leaves_with_last_declarer() {
     let mut f = Fixture::new().await;
     configure_skill(&mut f.tools.handler);

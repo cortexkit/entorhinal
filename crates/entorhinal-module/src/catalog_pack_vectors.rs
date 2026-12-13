@@ -169,6 +169,7 @@ async fn catalog_packs_v1_records_match_published_files() {
                     .collect(),
                 moves: json!({}),
                 connect_ref: None,
+                persona_review: None,
                 checks: vec![],
             },
             ["basal".into()].into(),

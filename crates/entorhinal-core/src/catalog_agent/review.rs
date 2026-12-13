@@ -54,7 +54,8 @@ impl CatalogReview {
             .iter()
             .find(|package| package.pin.name == spec.package)
             .ok_or_else(|| invalid("catalog consent target is missing its requested package"))?;
-        let mut sections = catalog_sections(&prepared.checks, Some(&package.pin))?;
+        let persona = prepared.persona_review.as_ref();
+        let mut sections = catalog_sections(&prepared.checks, Some(&package.pin), persona)?;
         sections
             .as_array_mut()
             .expect("catalog facts are an array")
@@ -74,6 +75,10 @@ impl CatalogReview {
             "sections": sections,
             "presence": presence,
         });
+        if let Some(persona) = persona {
+            content["subject"]["summary"] = json!(persona.summary);
+            content["packages"] = json!(persona.packages);
+        }
         if let Some(d) = package.pin.source.catalog() {
             let scope = names::map_name(&package.pin.name)
                 .map_err(|_| invalid("invalid package name in a prepared review"))?
@@ -97,10 +102,12 @@ impl CatalogReview {
                 // later read as approval proof.
                 let mut prepared = json!(prepared);
                 // Connecting a provider does not change what the person approves.
-                prepared
+                let prepared_fields = prepared
                     .as_object_mut()
-                    .expect("prepared plan is an object")
-                    .remove("connect_ref");
+                    .expect("prepared plan is an object");
+                prepared_fields.remove("connect_ref");
+                // Persona display data is bound in the visible review.
+                prepared_fields.remove("persona_review");
                 for check in prepared["checks"]
                     .as_array_mut()
                     .expect("checks are an array")

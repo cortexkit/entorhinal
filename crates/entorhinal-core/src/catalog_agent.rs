@@ -6,7 +6,7 @@ use entorhinal_catalog::{is_hex, jcs, names, record::MemoryRole, semver, sha256_
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Journal op that replaces one agent's whole pin set. Pins are shared agent
 /// state, but this op is left out of both journal read feeds. `agent.changes`
@@ -117,12 +117,13 @@ fn display_name(check: &ConsumerCheck) -> &str {
 
 /// Text display rows for the install card.
 pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
-    catalog_sections(checks, None)
+    catalog_sections(checks, None, None)
 }
 
 fn catalog_sections(
     checks: &[ConsumerCheck],
     review_subject: Option<&CatalogPin>,
+    persona: Option<&PersonaReview>,
 ) -> Result<Value, RegistryError> {
     if checks.iter().any(|c| c.card_section.trim().is_empty()) {
         return Err(crate::mutations::domain(
@@ -130,10 +131,8 @@ fn catalog_sections(
             "consumer section must be nonblank",
         ));
     }
-    let mut checks: Vec<_> = checks.iter().collect();
-    checks.sort_by(|a, b| a.module_id.cmp(&b.module_id));
-    let rows = checks
-        .into_iter()
+    let mut rows: Vec<_> = checks
+        .iter()
         .map(|check| {
             let mut kinds: Vec<_> = check
                 .kinds
@@ -154,10 +153,25 @@ fn catalog_sections(
             if let Some(flow) = review_subject.and_then(|subject| check.flow_for(subject)) {
                 row["flow"] = flow.clone();
             }
-            row
+            if let Some(section) = persona.and_then(|p| p.flow_sections.get(&check.module_id)) {
+                row["flows"] = json!(section.flows);
+            }
+            (check.module_id.as_str(), row)
         })
         .collect();
-    Ok(Value::Array(rows))
+    if let Some(persona) = persona {
+        for (module, section) in &persona.flow_sections {
+            if !checks.iter().any(|check| check.module_id == *module) {
+                // A check of only present flows has no install consent text.
+                rows.push((
+                    module,
+                    json!({"label":section.label,"value":"","flows":section.flows}),
+                ));
+            }
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    Ok(Value::Array(rows.into_iter().map(|(_, row)| row).collect()))
 }
 
 pub fn github_card_facts(packages: &[PreparedPackage], update: Option<&Value>) -> Vec<Value> {
@@ -201,6 +215,21 @@ mod review;
 pub(crate) use review::{approve_saved_review, read_card as read_review_card, V43_CATALOG_REVIEW};
 pub use review::{mint_connect_ref, review_expired, CatalogReview, CatalogReviewApproval};
 
+/// Persona display data frozen with the saved review so replay does not read
+/// package manifests, ask consumers again, or refresh installed statuses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaReview {
+    pub summary: String,
+    pub packages: Vec<Value>,
+    pub flow_sections: BTreeMap<String, PersonaFlowSection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonaFlowSection {
+    pub label: String,
+    pub flows: Vec<Value>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedPlan {
     pub packages: Vec<PreparedPackage>,
@@ -208,6 +237,8 @@ pub struct PreparedPlan {
     pub checks: Vec<ConsumerCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona_review: Option<PersonaReview>,
 }
 
 impl PreparedPlan {

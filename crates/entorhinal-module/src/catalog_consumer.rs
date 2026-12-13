@@ -289,14 +289,63 @@ pub async fn check_with_ref(
     packages: &[PreparedPackage],
     connect_ref: Option<&str>,
 ) -> Result<Vec<ConsumerCheck>, HandlerError> {
-    let mut checks = Vec::new();
+    Ok(
+        check_details(consumers, plan_id, agent_id, packages, connect_ref, None)
+            .await?
+            .checks,
+    )
+}
+
+pub(super) struct CheckedFlowSection {
+    pub label: String,
+    pub flows: Vec<CheckedFlow>,
+}
+
+#[derive(Default)]
+pub(super) struct ReviewChecks {
+    pub checks: Vec<ConsumerCheck>,
+    pub flows: BTreeMap<String, CheckedFlowSection>,
+}
+
+pub(super) async fn check_persona(
+    consumers: &[Consumer],
+    plan_id: &str,
+    added: &[PreparedPackage],
+    present_flows: &[PreparedPackage],
+    connect_ref: Option<&str>,
+) -> Result<ReviewChecks, HandlerError> {
+    check_details(
+        consumers,
+        plan_id,
+        None,
+        added,
+        connect_ref,
+        Some(present_flows),
+    )
+    .await
+}
+
+async fn check_details(
+    consumers: &[Consumer],
+    plan_id: &str,
+    agent_id: Option<&str>,
+    packages: &[PreparedPackage],
+    connect_ref: Option<&str>,
+    persona_present_flows: Option<&[PreparedPackage]>,
+) -> Result<ReviewChecks, HandlerError> {
+    let mut result = ReviewChecks::default();
     let mut has_picks = false;
     for consumer in consumers {
-        let checked = subset(consumer, packages);
-        let mut params = with_agent(
-            json!({"plan_id":plan_id,"packages":wire_packages(&checked)}),
-            agent_id,
-        );
+        let mut checked = subset(consumer, packages);
+        let added_count = checked.len();
+        if consumer.kinds.contains(&Kind::Flow) {
+            checked.extend(persona_present_flows.into_iter().flatten());
+        }
+        let mut wire = wire_packages(&checked);
+        for package in &mut wire[added_count..] {
+            package["status"] = json!("present");
+        }
+        let mut params = with_agent(json!({"plan_id":plan_id,"packages":wire}), agent_id);
         if let Some(connect_ref) = connect_ref {
             params["connect_ref"] = json!(connect_ref);
         }
@@ -310,14 +359,31 @@ pub async fn check_with_ref(
         if reply["ok"] != true {
             return Err(refused(&consumer.module, reply["refusals"].clone()));
         }
+        let invalid_section = || HandlerError {
+            code: "consumer_contract_violation".into(),
+            message: format!("{} returned no human card text", consumer.module),
+            detail: Some(json!({"module_id":consumer.module,"field":"card_section"})),
+        };
+        if persona_present_flows.is_some() && added_count == 0 {
+            // Informational checks do not contribute install consent text,
+            // picks, connection needs or approval proof facts.
+            if reply
+                .get("card_section")
+                .is_some_and(|text| !text.is_string())
+            {
+                return Err(invalid_section());
+            }
+            collect_flow_section(
+                &mut result,
+                consumer,
+                check_flows(&reply, consumer, &checked, true)?,
+            );
+            continue;
+        }
         let section = reply["card_section"]
             .as_str()
             .filter(|v| !v.trim().is_empty())
-            .ok_or_else(|| HandlerError {
-                code: "consumer_contract_violation".into(),
-                message: format!("{} returned no human card text", consumer.module),
-                detail: Some(json!({"module_id":consumer.module,"field":"card_section"})),
-            })?
+            .ok_or_else(invalid_section)?
             .to_owned();
         let card_facts = reply
             .get("card_facts")
@@ -362,10 +428,33 @@ pub async fn check_with_ref(
         // a module advertises no display name.
         let display_name =
             (consumer.display_name != consumer.module).then(|| consumer.display_name.clone());
-        let review_flow = check_flows(&reply, consumer, &checked, connect_ref.is_some())?;
-        checks.push(ConsumerCheck {
+        let singular = connect_ref.is_some()
+            && matches!(checked.as_slice(), [package] if package.pin.kind == Kind::Flow);
+        let flows = check_flows(
+            &reply,
+            consumer,
+            &checked,
+            singular || persona_present_flows.is_some(),
+        )?;
+        let review_flow = if persona_present_flows.is_some() {
+            collect_flow_section(&mut result, consumer, flows);
+            None
+        } else {
+            flows.into_iter().next()
+        };
+        result.checks.push(ConsumerCheck {
             module_id: consumer.module.clone(),
-            kinds: consumer.kinds.clone(),
+            kinds: consumer
+                .kinds
+                .iter()
+                .copied()
+                .filter(|kind| {
+                    checked.len() == added_count
+                        || checked[..added_count]
+                            .iter()
+                            .any(|pkg| pkg.pin.kind == *kind)
+                })
+                .collect(),
             card_section: section,
             card_facts,
             picks,
@@ -374,17 +463,29 @@ pub async fn check_with_ref(
             display_name,
         });
     }
-    Ok(checks)
+    Ok(result)
+}
+
+fn collect_flow_section(result: &mut ReviewChecks, consumer: &Consumer, flows: Vec<CheckedFlow>) {
+    if !flows.is_empty() {
+        result.flows.insert(
+            consumer.module.clone(),
+            CheckedFlowSection {
+                label: format!("Flows ({})", consumer.display_name),
+                flows,
+            },
+        );
+    }
 }
 
 fn check_flows(
     reply: &Value,
     consumer: &Consumer,
     checked: &[&PreparedPackage],
-    for_review: bool,
-) -> Result<Option<CheckedFlow>, HandlerError> {
+    capture: bool,
+) -> Result<Vec<CheckedFlow>, HandlerError> {
     let Some(flows) = reply.get("flows") else {
-        return Ok(None);
+        return Ok(vec![]);
     };
     let module = &consumer.module;
     let malformed = || HandlerError {
@@ -396,7 +497,7 @@ fn check_flows(
         return Err(malformed());
     }
     let mut identities = BTreeSet::new();
-    let mut review_flow = None;
+    let mut entries = Vec::new();
     for entry in flows.as_array().ok_or_else(malformed)? {
         let name = entry["name"].as_str().ok_or_else(malformed)?;
         let version = entry["version"].as_str().ok_or_else(malformed)?;
@@ -414,15 +515,15 @@ fn check_flows(
         {
             return Err(malformed());
         }
-        if for_review && matches!(checked, [package] if package.pin.kind == Kind::Flow) {
-            review_flow = Some(CheckedFlow {
+        if capture {
+            entries.push(CheckedFlow {
                 name: name.into(),
                 version: version.into(),
                 flow: flow.clone(),
             });
         }
     }
-    Ok(review_flow)
+    Ok(entries)
 }
 
 fn has_field_count(value: &Value, count: usize) -> bool {

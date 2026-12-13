@@ -5917,6 +5917,7 @@ async fn catalog_install_generation_status_and_blob_samples() {
         ],
         moves: json!({}),
         connect_ref: None,
+        persona_review: None,
         checks: vec![],
     };
     store

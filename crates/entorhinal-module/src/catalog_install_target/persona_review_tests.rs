@@ -1,0 +1,498 @@
+use super::*;
+use std::collections::BTreeMap;
+
+const CHILD: &str = "@cortexkit/persona-child";
+const PARENT: &str = "@cortexkit/persona-parent";
+const GRANDPARENT: &str = "@cortexkit/persona-grandparent";
+const MIDDLE: &str = "@cortexkit/persona-middle";
+const THREE: &str = "@cortexkit/persona-three";
+const DEPENDENCY: &str = "@cortexkit/persona-dependency";
+const INHERITED: &str = "@cortexkit/persona-inherited";
+const UNRELATED: &str = "@cortexkit/persona-unrelated";
+const FLOW_SUMMARY: &str = "Test-vector flow; only its id and version are exercised";
+
+struct Consumers {
+    flows: Arc<FakeConsumer>,
+    personas: Arc<FakeConsumer>,
+}
+
+#[async_trait]
+impl ConsumerDiscovery for Consumers {
+    async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+        Ok(DaemonSnapshot::new(1, vec![], vec![
+            json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}}),
+            json!({"module_id":"zeta","display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::PERSONA],"requires":[]}}),
+        ]).catalog)
+    }
+
+    async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
+        Ok(match module {
+            "basal" => Arc::new(FlowChecks(self.flows.clone())),
+            "zeta" => self.personas.clone(),
+            _ => panic!("unexpected module {module}"),
+        })
+    }
+}
+
+struct FlowChecks(Arc<FakeConsumer>);
+
+#[async_trait]
+impl LogTransport for FlowChecks {
+    async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+        let bytes = self.0.call(method, params.clone()).await?;
+        let packages = params["packages"].as_array().unwrap();
+        if method != "catalog_consumer.check" {
+            assert!(packages.iter().all(|pkg| pkg.get("status").is_none()));
+            return Ok(bytes);
+        }
+        let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
+        let result = reply["result"].as_object_mut().unwrap();
+        let mut added = BTreeSet::new();
+        let mut present = BTreeSet::new();
+        for pkg in packages {
+            assert_eq!(pkg["kind"], "flow");
+            let name = pkg["name"].as_str().unwrap();
+            if let Some(status) = pkg.get("status") {
+                assert_eq!(status, "present");
+                assert!(params["connect_ref"].is_string());
+                present.insert(name);
+            } else {
+                added.insert(name);
+            }
+        }
+        if present.is_empty() && added == BTreeSet::from([PERSONA_MAIN, PERSONA_SAY]) {
+            return Ok(bytes); // Serve the recorded two-flow answer verbatim.
+        }
+        if let Some(flows) = result.get_mut("flows").and_then(Value::as_array_mut) {
+            flows.retain(|flow| {
+                let name = flow["name"].as_str().unwrap();
+                added.contains(name) || present.contains(name)
+            });
+        }
+        if let Some(facts) = result.get_mut("card_facts").and_then(Value::as_object_mut) {
+            facts.retain(|name, _| added.contains(name.as_str()));
+            if facts.is_empty() {
+                result.remove("card_facts");
+            }
+        }
+        if added.is_empty() {
+            result.remove("card_section");
+        } else {
+            result.insert(
+                "card_section".into(),
+                json!(format!(
+                    "Install flow {}",
+                    added.into_iter().collect::<Vec<_>>().join(", ")
+                )),
+            );
+        }
+        for name in present {
+            assert!(!result
+                .get("card_section")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(name)));
+            assert!(result
+                .get("card_facts")
+                .and_then(|facts| facts.get(name))
+                .is_none());
+        }
+        Ok(serde_json::to_vec(&reply).unwrap())
+    }
+}
+
+fn serve_persona(
+    registry: &FakeRegistry,
+    name: &str,
+    summary: &str,
+    extends: Option<&str>,
+    flows: &[(&str, &str)],
+    extra: &[&str],
+) {
+    let prompt = b"You are a persona for install review tests.\n";
+    let packages: BTreeMap<_, _> = extends
+        .into_iter()
+        .chain(flows.iter().map(|(flow, _)| *flow))
+        .chain(extra.iter().copied())
+        .map(|name| (name, "*"))
+        .collect();
+    let mut body = json!({"prompt":"PROMPT.md","capabilities":[],"skills":[],
+        "flows":flows.iter().map(|(flow, need)| json!({"flow":flow,"need":need})).collect::<Vec<_>>()});
+    if let Some(parent) = extends {
+        body["extends"] = json!(parent);
+    }
+    let manifest = json!({
+        "schema":"ck-package/v1","name":name,"version":"1.0.0","kind":"persona",
+        "summary":summary,"license":"MIT","source":"https://example.invalid/persona",
+        "requires":{"capabilities":[],"packages":packages},
+        "files":[{"path":"PROMPT.md","sha256":entorhinal_catalog::sha256_hex(prompt),"bytes":prompt.len()}],
+        "body":body,
+    }).to_string();
+    use entorhinal_catalog::archive::{write, Member};
+    let archive = write(&[
+        Member::regular("ck.json", manifest.as_bytes()),
+        Member::regular("PROMPT.md", prompt),
+    ])
+    .unwrap();
+    let publisher = cortexkit_record_key();
+    let (registry_key, registry_key_id) = cortexkit_status_key();
+    let digest = entorhinal_catalog::sha256_hex(&archive);
+    let mut record = vectors("record")["valid"][0]["record"].clone();
+    record["name"] = json!(name);
+    record["public_key"] = publisher["public_key_hex"].clone();
+    record["archive_sha256"] = json!(digest);
+    record["archive_bytes"] = json!(archive.len());
+    record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(&manifest));
+    let mut status = vectors("status")["records"][0]["record"].clone();
+    status["name"] = json!(name);
+    status["registry_key_id"] = json!(registry_key_id);
+    status["archive_sha256"] = json!(digest);
+    status["publisher_key"] = publisher["fingerprint"].clone();
+    let signed_record = signed(record.clone(), &publisher);
+    let path = format!("/v1/packages/{}", &name[1..]);
+    registry.serve(&path, Reply::bytes(json!({"name":name,"versions":[{
+        "version":"1.0.0","record":record,"signature":signed_record["signature"],"status":signed(status,&registry_key),
+    }]}).to_string()));
+    registry.serve(&format!("{path}/1.0.0/ck.json"), Reply::bytes(manifest));
+    registry.serve(&format!("/v1/archives/{digest}"), Reply::bytes(archive));
+}
+
+fn expected_flow(entry: &Value, status: &str, definitions: &[(&str, &str)]) -> Value {
+    let mut row = json!({"name":entry["name"],"version":entry["version"],"status":status,
+        "defined_by":definitions.iter().map(|(persona, need)| json!({"persona":persona,"need":need})).collect::<Vec<_>>()});
+    row["flow"] = entry["flow"].clone();
+    row
+}
+
+async fn offer(f: &Fixture, records: &mut Vec<String>, case: &str, input: Value) -> Value {
+    let review = result(call(f, records, case, Principal::Direct, SET, input).await);
+    assert_eq!(review["state"], "review");
+    assert_eq!(review["publisher"]["first_party"], true);
+    assert_eq!(review["sections"][0]["label"], "Flows (Automations)");
+    assert!(review["sections"][0].get("flow").is_none());
+    review
+}
+
+#[tokio::test]
+async fn catalog_install_persona_review_vectors() {
+    let (mut f, registry) = recorded_fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let personas = fixture_consumers(&f.store()).consumer.clone();
+    *personas.check_reply.lock().unwrap() = json!({"ok":true,"card_section":"Persona prompt"});
+    f.tools.handler.catalog_agent.consumers = Arc::new(Consumers {
+        flows: f.consumers.consumer.clone(),
+        personas: personas.clone(),
+    });
+    serve_persona(
+        &registry,
+        CHILD,
+        "A child persona",
+        Some(PARENT),
+        &[(PERSONA_SAY, "mandatory")],
+        &[],
+    );
+    serve_persona(
+        &registry,
+        PARENT,
+        "A parent persona",
+        None,
+        &[(PERSONA_MAIN, "optional")],
+        &[],
+    );
+    // An unrelated installed persona must not appear in the review.
+    serve_persona(&registry, UNRELATED, "Unrelated persona", None, &[], &[]);
+    let unrelated = result(
+        f.op(
+            Principal::Direct,
+            SET,
+            request(UNRELATED, "unrelated-persona"),
+        )
+        .await,
+    );
+    assert_eq!(unrelated["noop"], false);
+
+    let replies = load_recorded();
+    let pair = &replies["two-flows"];
+    let main = &pair["flows"][0];
+    let say = &pair["flows"][1];
+    let mut records = Vec::new();
+    send_recorded(&f, pair);
+    let input = request(CHILD, "persona-parent-added");
+    let added = offer(&f, &mut records, "parent-added", input.clone()).await;
+    let packages = json!([
+        {"name":CHILD,"version":"1.0.0","kind":"persona","summary":"A child persona","status":"added","extends":PARENT},
+        {"name":PARENT,"version":"1.0.0","kind":"persona","summary":"A parent persona","status":"added"},
+        {"name":PERSONA_MAIN,"version":"1.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"added"},
+        {"name":PERSONA_SAY,"version":"2.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"added"},
+    ]);
+    assert_eq!(
+        (
+            &added["subject"],
+            &added["packages"],
+            &added["sections"][0]["flows"]
+        ),
+        (
+            &json!({"name":CHILD,"version":"1.0.0","kind":"persona","summary":"A child persona"}),
+            &packages,
+            &json!([
+                expected_flow(main, "added", &[(PARENT, "optional")]),
+                expected_flow(say, "added", &[(CHILD, "mandatory")]),
+            ])
+        ),
+    );
+    assert_eq!(added["sections"][0]["value"], pair["card_section"]);
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, input.clone()).await),
+        added
+    );
+
+    // Keep the text, facts and resolved packages fixed to isolate the structured view
+    // as the reason approval needs a replacement digest.
+    let view_input = request(CHILD, "persona-flow-view-changed");
+    let original = result(f.op(Principal::Direct, SET, view_input.clone()).await);
+    let mut new_view = pair.clone();
+    new_view["flows"][1]["flow"]["title"] = json!("A changed title");
+    send_recorded(&f, &new_view);
+    let mut approve_view = view_input;
+    approve_view["approve"] = json!({"review_digest":original["review_digest"]});
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } =
+        f.op(Principal::Direct, SET, approve_view).await
+    else {
+        panic!("a structured view change must replace the review");
+    };
+    assert_eq!(code, "review_changed");
+    assert_ne!(original["review_digest"], detail["review_digest"]);
+    assert_eq!(original["packages"], detail["packages"]);
+    assert_eq!(
+        original["sections"][0]["value"],
+        detail["sections"][0]["value"]
+    );
+    assert_eq!(
+        detail["sections"][0]["flows"][1]["flow"],
+        new_view["flows"][1]["flow"]
+    );
+
+    serve_persona(
+        &registry,
+        GRANDPARENT,
+        "Grandparent persona",
+        None,
+        &[(PERSONA_MAIN, "mandatory")],
+        &[],
+    );
+    serve_persona(
+        &registry,
+        MIDDLE,
+        "Middle persona",
+        Some(GRANDPARENT),
+        &[(PERSONA_MAIN, "recommended")],
+        &[],
+    );
+    serve_persona(
+        &registry,
+        THREE,
+        "Three-level persona",
+        Some(MIDDLE),
+        &[(PERSONA_SAY, "optional")],
+        &[],
+    );
+    send_recorded(&f, pair);
+    let chain = offer(
+        &f,
+        &mut records,
+        "three-level-chain",
+        request(THREE, "persona-chain"),
+    )
+    .await;
+    assert_eq!(
+        chain["sections"][0]["flows"],
+        json!([
+            expected_flow(
+                main,
+                "added",
+                &[(GRANDPARENT, "mandatory"), (MIDDLE, "recommended")]
+            ),
+            expected_flow(say, "added", &[(THREE, "optional")]),
+        ])
+    );
+    assert_eq!(chain["packages"][0]["name"], GRANDPARENT);
+    assert_eq!(chain["packages"][1]["extends"], GRANDPARENT);
+    assert_eq!(chain["packages"][2]["extends"], MIDDLE);
+    assert_eq!(chain["packages"].as_array().unwrap().len(), 5);
+
+    serve_persona(
+        &registry,
+        DEPENDENCY,
+        "Persona with a flow dependency",
+        None,
+        &[(PERSONA_MAIN, "optional")],
+        &[PERSONA_SAY],
+    );
+    let dependency = offer(
+        &f,
+        &mut records,
+        "unlisted-flow-dependency",
+        request(DEPENDENCY, "persona-dependency"),
+    )
+    .await;
+    assert_eq!(
+        dependency["sections"][0]["flows"][1],
+        expected_flow(say, "added", &[])
+    );
+
+    // Hire preparation and replay use the same review content for this closure.
+    let hire = json!({"package":THREE,"project_id":"P","request_key":"persona-hire",
+        "agent_id":"agent_5f00000000000001"});
+    let prepare_hire = || {
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            "catalog.hire_prepare",
+            hire.clone(),
+        )
+    };
+    let hire_review = result(prepare_hire().await);
+    for member in ["subject", "packages", "sections"] {
+        assert_eq!(hire_review[member], chain[member]);
+    }
+    assert_eq!(result(prepare_hire().await), hire_review);
+
+    // Install the parent and its flow without opening a review. Then the
+    // child's review also checks the parent's flow, but as present.
+    send_recorded(&f, &json!({"ok":true,"card_section":"Parent flow"}));
+    let installed = result(
+        f.op(Principal::Direct, SET, request(PARENT, "install-parent"))
+            .await,
+    );
+    assert_eq!(installed["noop"], false);
+    send_recorded(&f, pair);
+    let present = offer(
+        &f,
+        &mut records,
+        "parent-present",
+        request(CHILD, "persona-parent-present"),
+    )
+    .await;
+    let mut present_packages = packages;
+    present_packages[1]["status"] = json!("present");
+    present_packages[2]["status"] = json!("present");
+    assert_eq!(present["packages"], present_packages);
+    assert_eq!(
+        present["sections"][0]["flows"],
+        json!([
+            expected_flow(main, "present", &[(PARENT, "optional")]),
+            expected_flow(say, "added", &[(CHILD, "mandatory")]),
+        ])
+    );
+    assert_eq!(
+        present["sections"][0]["value"],
+        format!("Install flow {PERSONA_SAY}")
+    );
+
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, input.clone()).await),
+        added
+    );
+    let mut approve = input.clone();
+    approve["approve"] = json!({"review_digest":added["review_digest"]});
+    let changed = call(
+        &f,
+        &mut records,
+        "parent-becomes-present",
+        Principal::Direct,
+        SET,
+        approve,
+    )
+    .await;
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        detail: replacement,
+        ..
+    } = changed
+    else {
+        panic!("expected a replacement review, got {changed:?}");
+    };
+    assert_eq!(code, "review_changed");
+    assert_ne!(replacement["review_digest"], added["review_digest"]);
+    assert_eq!(replacement["review_digest"], present["review_digest"]);
+    for member in ["subject", "packages", "sections"] {
+        assert_eq!(replacement[member], present[member]);
+    }
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, input).await),
+        replacement
+    );
+
+    let mut incomplete = pair.clone();
+    incomplete["flows"].as_array_mut().unwrap().pop();
+    send_recorded(&f, &incomplete);
+    let omitted = offer(
+        &f,
+        &mut records,
+        "incomplete",
+        request(CHILD, "persona-incomplete"),
+    )
+    .await;
+    assert_eq!(
+        omitted["sections"][0]["value"],
+        present["sections"][0]["value"]
+    );
+    assert!(
+        omitted["sections"][0].get("flows").is_none(),
+        "a present flow view is not shown on its own if the added one is missing"
+    );
+    incomplete["flows"] = json!([say]);
+    send_recorded(&f, &incomplete);
+    let missing_present = result(
+        f.op(
+            Principal::Direct,
+            SET,
+            request(CHILD, "persona-missing-present"),
+        )
+        .await,
+    );
+    assert_eq!(
+        missing_present["sections"][0]["value"],
+        present["sections"][0]["value"]
+    );
+    assert!(missing_present["sections"][0].get("flows").is_none());
+
+    // An inherited present flow gets its own view with no consent text or
+    // proof. The added persona's facts still trigger the normal review.
+    serve_persona(
+        &registry,
+        INHERITED,
+        "Inherits its only flow",
+        Some(PARENT),
+        &[],
+        &[],
+    );
+    *personas.check_reply.lock().unwrap() =
+        json!({"ok":true,"card_section":"Persona prompt","card_facts":{"prompt":"inherited"}});
+    send_recorded(&f, pair);
+    let inherited = offer(
+        &f,
+        &mut records,
+        "present-only-flows",
+        request(INHERITED, "persona-inherited"),
+    )
+    .await;
+    assert_eq!(inherited["sections"][0]["value"], "");
+    assert_eq!(
+        inherited["sections"][0]["flows"],
+        json!([expected_flow(main, "present", &[(PARENT, "optional")])])
+    );
+
+    publish(
+        "persona-review.json",
+        "catalog-install-review-v1",
+        records,
+        &[
+            &added["review_id"],
+            &chain["review_id"],
+            &dependency["review_id"],
+            &present["review_id"],
+            &replacement["review_id"],
+            &omitted["review_id"],
+            &inherited["review_id"],
+        ],
+    );
+}

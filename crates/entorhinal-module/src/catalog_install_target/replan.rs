@@ -1,4 +1,4 @@
-use super::{Change, InstallApprovalWrite, Proposal, Work, SET};
+use super::{Change, InstallApprovalWrite, Proposal, ReviewUse, Work, SET};
 use crate::hub_identity_log::{SharedLog, TargetAppend, TargetReplan};
 use crate::hub_write::{self, Replanned};
 use crate::shared_write::{preview_local, HubPreview};
@@ -136,9 +136,20 @@ impl Confirmed {
                 .await;
         }
         let edit = change.edit();
+        let review_use = if approved.persona_review().is_some() {
+            ReviewUse::App
+        } else {
+            ReviewUse::TextCard
+        };
         let mut latest = self
             .work
-            .propose(change, approved.now, approved.connect_ref(), deadline)
+            .propose(
+                change,
+                approved.now,
+                approved.connect_ref(),
+                deadline,
+                review_use,
+            )
             .await?;
         latest.omit_connection_needs();
         let approved_review = self
@@ -153,7 +164,9 @@ impl Confirmed {
             || latest.selection.incarnations != approved.selection.incarnations
             || latest.stamp != approved.stamp
             || latest.update_review != approved.update_review
-            || (approved_review && !latest.review_flows().eq(approved.review_flows()))
+            || (approved_review
+                && (!latest.review_flows().eq(approved.review_flows())
+                    || latest.persona_review() != approved.persona_review()))
         {
             return Err(Proposal::stale());
         }

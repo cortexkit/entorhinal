@@ -721,6 +721,28 @@ fields, and the exact package closure. Retrying the call with the same key
 returns the saved review. Structured flow data does not by itself trigger a
 review. See the [compact flow samples](../test-vectors/catalog-install-review-v1/).
 
+When the subject is a persona, `subject.summary` comes from its verified
+manifest. `packages` lists the edited roots and their resolved dependencies,
+including the subject, sorted by name. Each catalog package has `name`,
+`version`, `kind`, `summary` and `status`; personas with a parent also have
+`extends`, the parent's package name. `status` is `present` if that exact
+version is already in the fleet install set and `added` otherwise. GitHub
+skill rows have `commit` and `content_sha256` instead of `version` and
+`summary`, since they have no signed catalog manifest.
+
+A persona review can include `flows` on the flow consumer's section. Each
+row is `{name, version, status, defined_by, flow}`, sorted by flow package
+name. `defined_by` holds `{persona, need}` rows, sorted by persona name,
+for every persona in the closure that lists the flow. `need` is `mandatory`,
+`recommended` or `optional`. An unlisted flow dependency has `defined_by: []`.
+The list is all or nothing: the section's consumer must have checked every
+flow in the closure and returned a complete entry for each one. Otherwise
+`flows` is absent and the app uses the full `value` text. A consumer that only
+checked present flows may have no text; its section has `value: ""` and is
+omitted entirely if no complete list is available. The persona fields bind
+`review_digest`, including the installed status. The single `flow` field
+for a flow subject is unchanged.
+
 `needs` contains `{provider, consumer, connect_ref}` rows for the app's Connect
 buttons. There is one row per provider and consumer module ID, sorted by provider
 then consumer. When there are no rows, `needs` is omitted. The same 32-character
@@ -911,8 +933,19 @@ original route refusal code and detail.
   with exact pin identities, publisher fingerprint/trust and verified capabilities.
   Review checks carry `connect_ref`, but no `install_id`. Checks outside review
   preparation (such as reconciling another computer's selection) omit it.
+  For persona reviews only, the flow consumer's review check includes flows
+  from the review closure that are already installed, even when there are no
+  added flows. A present flow carries the usual package payload plus
+  `status: "present"`; absent `status` still means added. Present entries are
+  informational and don't add any packages to the install edit or change its
+  resolution or confirmation inputs. The consumer verifies present entries
+  against the installed versions and refuses a mismatch. It can return their
+  structured `flows` entries but does not include them in `card_section` or
+  `card_facts` or record anything for them. A present-only check may omit
+  `card_section` or return an empty string.
    The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider}], flows?: [{name, version, flow}]}` or
-   `{ok:false, refusals:[{package, version, code, message}]}`. A non-string or blank
+   `{ok:false, refusals:[{package, version, code, message}]}`. Except for the
+   present-only case above, a non-string or blank
    section or malformed `needs` is `consumer_contract_violation`, naming the module.
    Each provider is a non-empty string of at most 128 UTF-8 bytes.
    Only a module declaring `ck-catalog-consumer-flow/v1` can include `flows`.

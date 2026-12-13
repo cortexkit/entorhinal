@@ -1,7 +1,7 @@
 //! Computer-wide catalog selection, preparation and consumer activation.
 use crate::catalog_agent::{LocalCapabilities, TrustFactory};
 use crate::catalog_app_install::{operator_request, review_changed, Approve};
-use crate::catalog_consumer::{self, ConsumerDiscovery, InstalledCatalog};
+use crate::catalog_consumer::{self, ConsumerDiscovery, InstalledCatalog, ReviewChecks};
 use crate::catalog_sql;
 use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_catalog::{
@@ -10,7 +10,7 @@ use entorhinal_catalog::{
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity, RequestState};
 use entorhinal_core::catalog_agent::{
     mint_connect_ref, review_expired, CatalogGeneration, CatalogPin, CatalogReviewApproval,
-    PreparedPackage, PreparedPlan,
+    PersonaReview, PreparedPackage, PreparedPlan,
 };
 use entorhinal_core::catalog_install_target::{
     InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstallEdit, InstallGenerationFacts,
@@ -33,11 +33,18 @@ pub(super) const INSTALL_STATUS: &str = "catalog.install_status";
 const BUDGET: Duration = Duration::from_secs(60);
 pub(super) mod defaults;
 pub(super) mod github;
+mod persona_review;
 mod propose_tool;
 pub(super) mod remove;
 mod replan;
 mod update;
 pub(super) use replan::HubInstall;
+
+pub(super) enum ReviewUse {
+    App,
+    Hire,
+    TextCard,
+}
 
 pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bool, HandlerError> {
     let phone = admission
@@ -896,6 +903,10 @@ impl Proposal {
                     .map(|flow| (check.module_id.as_str(), &flow.flow))
             })
     }
+
+    fn persona_review(&self) -> Option<&PersonaReview> {
+        self.review_detail.as_ref()?.persona_review.as_ref()
+    }
 }
 
 pub(super) enum Precheck {
@@ -1005,18 +1016,7 @@ impl Work {
         now: i64,
         connect_ref: Option<&str>,
         deadline: Instant,
-    ) -> Result<Proposal, HandlerError> {
-        self.propose_with_kind(change, now, connect_ref, deadline, None)
-            .await
-    }
-
-    pub(super) async fn propose_with_kind(
-        &self,
-        change: Change,
-        now: i64,
-        connect_ref: Option<&str>,
-        deadline: Instant,
-        required_kind: Option<Kind>,
+        review_use: ReviewUse,
     ) -> Result<Proposal, HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
@@ -1030,7 +1030,8 @@ impl Work {
             candidates,
             requires,
         } = plan;
-        if let Some(kind) = required_kind {
+        if matches!(review_use, ReviewUse::Hire) {
+            let kind = Kind::Persona;
             let name = &change.add[0].name;
             if !selection
                 .pins
@@ -1052,16 +1053,26 @@ impl Work {
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let packages = prepared_packages(&selection, &candidates);
-        let applicable: Vec<_> = if packages.is_empty() {
-            vec![]
+        let persona = if matches!(review_use, ReviewUse::TextCard) {
+            None
+        } else {
+            persona_review::PersonaClosure::new(&change, &packages, &candidates, &requires, &old)
+        };
+        let (applicable, present_flows): (Vec<_>, _) = if packages.is_empty() {
+            (vec![], vec![])
         } else {
             let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
             let skipped = skipped_packages(&selection, &requires, &catalog);
-            packages
+            let applicable = packages
                 .iter()
                 .filter(|pkg| !skipped.contains_key(&pkg.pin.name))
                 .cloned()
-                .collect()
+                .collect();
+            let present = persona
+                .as_ref()
+                .filter(|_| catalog.kinds().contains(&Kind::Flow))
+                .map_or_else(Vec::new, persona_review::PersonaClosure::present_flows);
+            (applicable, present)
         };
         // Check the whole generation, but offer consumer facts and picks only
         // for the packages that this edit actually changes.
@@ -1077,19 +1088,28 @@ impl Work {
             })
             .cloned()
             .collect();
-        let all_added = added.len() == applicable.len();
-        let checks = if applicable.is_empty() {
-            vec![]
+        let share_checks = added.len() == applicable.len() && present_flows.is_empty();
+        let whole_check = if applicable.is_empty() {
+            ReviewChecks::default()
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &applicable).await?;
-            catalog_consumer::check_with_ref(
-                &consumers,
-                &format!("install-preview:{digest}"),
-                None,
-                &applicable,
-                if all_added { connect_ref } else { None },
-            )
-            .await?
+            let plan = format!("install-preview:{digest}");
+            if share_checks && persona.is_some() {
+                catalog_consumer::check_persona(&consumers, &plan, &applicable, &[], connect_ref)
+                    .await?
+            } else {
+                ReviewChecks {
+                    checks: catalog_consumer::check_with_ref(
+                        &consumers,
+                        &plan,
+                        None,
+                        &applicable,
+                        if share_checks { connect_ref } else { None },
+                    )
+                    .await?,
+                    ..ReviewChecks::default()
+                }
+            }
         };
         let trust = self
             .db({
@@ -1097,7 +1117,7 @@ impl Work {
                 move |store| Ok(store.catalog_install_confirmation_stamp(&closure)?)
             })
             .await?;
-        let mut proof_checks = json!(checks);
+        let mut proof_checks = json!(whole_check.checks);
         // A provider can connect while the operator prompt is open.
         for check in proof_checks.as_array_mut().expect("checks are an array") {
             let check = check.as_object_mut().expect("check is an object");
@@ -1108,20 +1128,41 @@ impl Work {
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
         let review_detail = if let Some(subject) = change.review_subject() {
-            let mut checks = if added.is_empty() {
-                vec![]
-            } else if all_added {
-                checks
+            let ReviewChecks { mut checks, flows } = if share_checks {
+                whole_check
+            } else if added.is_empty() && present_flows.is_empty() {
+                ReviewChecks::default()
             } else {
-                let consumers = catalog_consumer::discover(self.daemon.as_ref(), &added).await?;
-                catalog_consumer::check_with_ref(
-                    &consumers,
-                    &format!("install-review-preview:{digest}"),
-                    None,
-                    &added,
-                    connect_ref,
-                )
-                .await?
+                let plan = format!("install-review-preview:{digest}");
+                if persona.is_some() {
+                    // Present flows supplement the display check only, never
+                    // the generation check or install confirmation stamp.
+                    let requested: Vec<_> = added.iter().chain(&present_flows).cloned().collect();
+                    let consumers =
+                        catalog_consumer::discover(self.daemon.as_ref(), &requested).await?;
+                    catalog_consumer::check_persona(
+                        &consumers,
+                        &plan,
+                        &added,
+                        &present_flows,
+                        connect_ref,
+                    )
+                    .await?
+                } else {
+                    let consumers =
+                        catalog_consumer::discover(self.daemon.as_ref(), &added).await?;
+                    ReviewChecks {
+                        checks: catalog_consumer::check_with_ref(
+                            &consumers,
+                            &plan,
+                            None,
+                            &added,
+                            connect_ref,
+                        )
+                        .await?,
+                        ..ReviewChecks::default()
+                    }
+                }
             };
             let subject = packages.iter().find(|package| package.pin.name == subject);
             for check in &mut checks {
@@ -1137,6 +1178,7 @@ impl Work {
                 checks,
                 moves: Value::Null,
                 connect_ref: connect_ref.map(str::to_owned),
+                persona_review: persona.map(|persona| persona.review(flows)),
             }))
         } else {
             None
@@ -1573,6 +1615,7 @@ impl Work {
                     checks,
                     moves: Value::Null,
                     connect_ref: None,
+                    persona_review: None,
                 },
                 consumers,
                 now,
@@ -1801,6 +1844,7 @@ impl ProjectsHandler {
                 now,
                 connect_ref.as_deref(),
                 Instant::now() + BUDGET,
+                ReviewUse::App,
             )
             .await?,
         );

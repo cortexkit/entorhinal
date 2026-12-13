@@ -86,6 +86,7 @@ fn stage_with_skips(
                 checks: vec![],
                 moves: Value::Null,
                 connect_ref: None,
+                persona_review: None,
             },
             consumer.into_iter().map(str::to_owned).collect(),
             700,

@@ -175,6 +175,7 @@ fn prepare_install(
             checks: vec![],
             moves: Value::Null,
             connect_ref: None,
+            persona_review: None,
         },
         consumers.iter().map(|id| (*id).into()).collect(),
         time,
