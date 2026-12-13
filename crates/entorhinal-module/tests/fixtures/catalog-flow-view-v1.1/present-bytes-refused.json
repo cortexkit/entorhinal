@@ -1,0 +1,10 @@
+{
+  "ok": false,
+  "refusals": [
+    {
+      "field": "status",
+      "package": "@example/flow-watch",
+      "reason": "not installed at this version with these bytes"
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+Copy of Basal's catalog-flow-view-v1.1 sample folder (tag catalog-flow-view-v1.1) at basal commit 7194fcd6, byte-identical except this file: README.md, all-present.json, persona-mixed.json and present-bytes-refused.json, with its SHA256SUMS. The basal test named in README.md produces and pins them. Replace the folder only with a newer published copy; never edit a sample here.

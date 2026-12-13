@@ -21,14 +21,23 @@ either.
 
 `persona-review.json` records persona reviews with a parent being added,
 a three-level chain with shared flow authorship, and a flow dependency that
-no persona lists. It also covers a parent and flow already present, Approve
-returning `review_changed` after another install adds the parent, fallback
-when a flow entry is missing, and a review with only a present flow. The
-two-flow check uses the vendored Basal answer verbatim when both flows are
-added. For present flows, the stand-in models the review check protocol:
-it returns the recorded structured view without consent text or facts for
-the present package. The persona packages are signed using TEST-ONLY
-root-certified publisher fixtures.
+no persona lists. It also covers a mixed review with one added flow and two
+present flows, Approve returning `review_changed` after another install adds
+the parent flows, fallback when a flow entry is missing, a review with only
+present flows, and Automations refusing a present flow whose bytes differ.
+The two-flow check uses the vendored v1 Basal answer verbatim when both flows
+are added. The mixed and present-only checks use the vendored v1.1 Basal
+answers verbatim (`persona-mixed.json` and `all-present.json` under
+`crates/entorhinal-module/tests/fixtures/catalog-flow-view-v1.1/` from basal
+tag `catalog-flow-view-v1.1` at commit `7194fcd6`); the mixed section `value`
+is Automations' real `card_section`, pinned byte for byte. The refusal case
+feeds `present-bytes-refused.json` verbatim and surfaces the existing
+`consumer_refused` path. For cases with no recorded counterpart (the chain,
+the dependency-only review, the incomplete fallback, and the all-added
+predecessor of the mixed review), the stand-in models the review check
+protocol: it returns the recorded structured view without consent text or
+facts for the present package. The persona packages are signed using
+TEST-ONLY root-certified publisher fixtures.
 
 The test normalizes randomly assigned review IDs, not the review digests.
 Run the filtered tests below without `ENTO_WRITE_SERVED_VECTORS` to compare

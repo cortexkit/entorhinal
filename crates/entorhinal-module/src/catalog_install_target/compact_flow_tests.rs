@@ -42,6 +42,7 @@ const FLOW_WATCH: &str = "@example/flow-watch";
 const FLOW_NOTE: &str = "@example/flow-note";
 const PERSONA_MAIN: &str = "@example/persona-main";
 const PERSONA_SAY: &str = "@example/persona-say";
+const PERSONA_NOTES: &str = "@example/persona-notes";
 
 /// Vendored Basal `catalog_consumer.check` replies, byte-identical to basal
 /// tag `catalog-flow-view-v1` (provenance in `SOURCE.txt`). The handler test
@@ -61,6 +62,91 @@ const RECORDED_FILES: [&str; 7] = [
 // checksum still fails.
 const RECORDED_SUMS_SHA256: &str =
     "729311e45895643f73706698280c3927505722cf934c728148c0133965d299aa";
+
+/// Vendored Basal `catalog_consumer.check` replies for present persona flows,
+/// byte-identical to basal tag `catalog-flow-view-v1.1` (provenance in
+/// `SOURCE.txt`). The persona review test feeds the successful replies verbatim
+/// as the fake consumer's answer and surfaces the refusal through the existing
+/// consumer-refusal path.
+const RECORDED_DIR_V1_1: &str = "tests/fixtures/catalog-flow-view-v1.1";
+/// Every file `SHA256SUMS` lists, in its order.
+const RECORDED_FILES_V1_1: [&str; 4] = [
+    "README.md",
+    "persona-mixed.json",
+    "present-bytes-refused.json",
+    "all-present.json",
+];
+// SHA-256 of the committed SHA256SUMS, so editing both a sample and its
+// checksum still fails.
+const RECORDED_SUMS_SHA256_V1_1: &str =
+    "b3f33144bf09e91de4f6dc0580d7b3fcd8299034aa2772bdf22b67b29f71f6a5";
+
+fn recorded_dir_v1_1() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED_DIR_V1_1)
+}
+
+/// Checks the vendored v1.1 Basal replies against their pinned checksums and
+/// returns each check reply decoded, keyed by file stem. The folder holds
+/// exactly the published files and list, and entorhinal's own SOURCE.txt,
+/// and nothing else. Unlike v1, one reply is an explicit refusal.
+fn load_recorded_v1_1() -> std::collections::BTreeMap<&'static str, Value> {
+    use sha2::Digest as _;
+    let root = recorded_dir_v1_1();
+    let read =
+        |name: &str| std::fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let sums = read("SHA256SUMS");
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&sums)),
+        RECORDED_SUMS_SHA256_V1_1,
+        "SHA256SUMS differs from the pinned list"
+    );
+    let source_bytes = read("SOURCE.txt");
+    let source = std::str::from_utf8(&source_bytes).expect("SOURCE.txt is UTF-8");
+    assert!(
+        source.contains("catalog-flow-view-v1.1") && source.contains("7194fcd6"),
+        "SOURCE.txt must name the Basal tag and commit"
+    );
+    let present: std::collections::BTreeSet<String> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{RECORDED_DIR_V1_1}: {e}"))
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let expected: std::collections::BTreeSet<String> = RECORDED_FILES_V1_1
+        .into_iter()
+        .chain(["SHA256SUMS", "SOURCE.txt"])
+        .map(String::from)
+        .collect();
+    assert_eq!(present, expected, "{RECORDED_DIR_V1_1} holds other files");
+    let sums = std::str::from_utf8(&sums).expect("SHA256SUMS is UTF-8");
+    assert_eq!(
+        sums.lines().count(),
+        RECORDED_FILES_V1_1.len(),
+        "SHA256SUMS: unexpected file count"
+    );
+    let mut replies = std::collections::BTreeMap::new();
+    for (name, line) in RECORDED_FILES_V1_1.into_iter().zip(sums.lines()) {
+        let (hash, listed) = line
+            .split_once("  ")
+            .unwrap_or_else(|| panic!("SHA256SUMS: invalid line {line:?}"));
+        assert_eq!(listed, name, "SHA256SUMS: unexpected file");
+        let bytes = read(name);
+        assert_eq!(
+            format!("{:x}", sha2::Sha256::digest(&bytes)),
+            hash,
+            "{name} differs from the published bytes"
+        );
+        if let Some(stem) = name.strip_suffix(".json") {
+            let reply: Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            if stem == "present-bytes-refused" {
+                assert_eq!(reply["ok"], false, "{name}: expected a refusal reply");
+            } else {
+                assert_eq!(reply["ok"], true, "{name}: expected a successful reply");
+            }
+            replies.insert(stem, reply);
+        }
+    }
+    replies
+}
 
 fn recorded_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED_DIR)
@@ -313,6 +399,7 @@ async fn recorded_fixture() -> (Fixture, FakeRegistry) {
         (FLOW_NOTE, &["1.0.0"]),
         (PERSONA_MAIN, &["1.0.0"]),
         (PERSONA_SAY, &["2.0.0"]),
+        (PERSONA_NOTES, &["1.0.0"]),
     ] {
         serve_flow_versions(
             &fixture.registry,

@@ -9,6 +9,8 @@ const THREE: &str = "@cortexkit/persona-three";
 const DEPENDENCY: &str = "@cortexkit/persona-dependency";
 const INHERITED: &str = "@cortexkit/persona-inherited";
 const UNRELATED: &str = "@cortexkit/persona-unrelated";
+const MIXED_PARENT: &str = "@cortexkit/persona-mixed-parent";
+const MIXED_CHILD: &str = "@cortexkit/persona-mixed-child";
 const FLOW_SUMMARY: &str = "Test-vector flow; only its id and version are exercised";
 
 struct Consumers {
@@ -47,6 +49,11 @@ impl LogTransport for FlowChecks {
         }
         let mut reply: Value = serde_json::from_slice(&bytes).unwrap();
         let result = reply["result"].as_object_mut().unwrap();
+        // Automations refusals feed through verbatim so the review surfaces the
+        // existing consumer-refusal path.
+        if result.get("ok") != Some(&json!(true)) {
+            return Ok(bytes);
+        }
         let mut added = BTreeSet::new();
         let mut present = BTreeSet::new();
         for pkg in packages {
@@ -60,8 +67,29 @@ impl LogTransport for FlowChecks {
                 added.insert(name);
             }
         }
-        if present.is_empty() && added == BTreeSet::from([PERSONA_MAIN, PERSONA_SAY]) {
+        // The whole-generation check needs consent text even for present-only
+        // reviews: it checks every applicable package as added, so an empty
+        // card_section from the present-only answer would fail validation.
+        // Only feed the two-flow answer verbatim when it carries consent text.
+        if present.is_empty()
+            && added == BTreeSet::from([PERSONA_MAIN, PERSONA_SAY])
+            && result
+                .get("card_section")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+        {
             return Ok(bytes); // Serve the recorded two-flow answer verbatim.
+        }
+        // The v1.1 mixed and present-only answers feed verbatim: the mixed reply
+        // carries only the added flow's consent text and facts, and the
+        // present-only reply carries empty consent text and facts.
+        if added == BTreeSet::from([PERSONA_NOTES])
+            && present == BTreeSet::from([PERSONA_MAIN, PERSONA_SAY])
+        {
+            return Ok(bytes); // Serve the recorded persona-mixed answer verbatim.
+        }
+        if added.is_empty() && present == BTreeSet::from([PERSONA_MAIN, PERSONA_SAY]) {
+            return Ok(bytes); // Serve the recorded all-present answer verbatim.
         }
         if let Some(flows) = result.get_mut("flows").and_then(Value::as_array_mut) {
             flows.retain(|flow| {
@@ -214,6 +242,13 @@ async fn catalog_install_persona_review_vectors() {
     let pair = &replies["two-flows"];
     let main = &pair["flows"][0];
     let say = &pair["flows"][1];
+    let replies_v1_1 = load_recorded_v1_1();
+    let mixed_reply = replies_v1_1["persona-mixed"].clone();
+    let all_present_reply = replies_v1_1["all-present"].clone();
+    let refused_reply = replies_v1_1["present-bytes-refused"].clone();
+    let mixed_main = mixed_reply["flows"][0].clone();
+    let mixed_notes = mixed_reply["flows"][1].clone();
+    let mixed_say = mixed_reply["flows"][2].clone();
     let mut records = Vec::new();
     send_recorded(&f, pair);
     let input = request(CHILD, "persona-parent-added");
@@ -355,44 +390,100 @@ async fn catalog_install_persona_review_vectors() {
     }
     assert_eq!(result(prepare_hire().await), hire_review);
 
-    // Install the parent and its flow without opening a review. Then the
-    // child's review also checks the parent's flow, but as present.
+    // The v1.1 mixed closure adds one flow while two parent flows are present.
+    // Its Automations reply feeds verbatim: only the added flow contributes
+    // consent text and facts. The all-added predecessor below has no recorded
+    // counterpart, so its consent text stays a stand-in while its structured
+    // views come from the same recorded reply.
+    serve_persona(
+        &registry,
+        MIXED_PARENT,
+        "A mixed parent persona",
+        None,
+        &[(PERSONA_MAIN, "optional"), (PERSONA_SAY, "optional")],
+        &[],
+    );
+    serve_persona(
+        &registry,
+        MIXED_CHILD,
+        "A mixed child persona",
+        Some(MIXED_PARENT),
+        &[(PERSONA_NOTES, "mandatory")],
+        &[],
+    );
+    send_recorded(&f, &mixed_reply);
+    let mixed_input = request(MIXED_CHILD, "persona-mixed-added");
+    let mixed_added = offer(&f, &mut records, "mixed-added", mixed_input.clone()).await;
+    let mixed_packages_added = json!([
+        {"name":MIXED_CHILD,"version":"1.0.0","kind":"persona","summary":"A mixed child persona","status":"added","extends":MIXED_PARENT},
+        {"name":MIXED_PARENT,"version":"1.0.0","kind":"persona","summary":"A mixed parent persona","status":"added"},
+        {"name":PERSONA_MAIN,"version":"1.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"added"},
+        {"name":PERSONA_NOTES,"version":"1.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"added"},
+        {"name":PERSONA_SAY,"version":"2.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"added"},
+    ]);
+    assert_eq!(mixed_added["packages"], mixed_packages_added);
+    assert_eq!(
+        mixed_added["sections"][0]["flows"],
+        json!([
+            expected_flow(&mixed_main, "added", &[(MIXED_PARENT, "optional")]),
+            expected_flow(&mixed_notes, "added", &[(MIXED_CHILD, "mandatory")]),
+            expected_flow(&mixed_say, "added", &[(MIXED_PARENT, "optional")]),
+        ])
+    );
+    assert_eq!(
+        mixed_added["sections"][0]["value"],
+        format!("Install flow {PERSONA_MAIN}, {PERSONA_NOTES}, {PERSONA_SAY}")
+    );
+
+    // Install the mixed parent and its flows without opening a review. Then the
+    // child's review checks those flows as present alongside its added flow.
     send_recorded(&f, &json!({"ok":true,"card_section":"Parent flow"}));
     let installed = result(
-        f.op(Principal::Direct, SET, request(PARENT, "install-parent"))
-            .await,
+        f.op(
+            Principal::Direct,
+            SET,
+            request(MIXED_PARENT, "install-mixed-parent"),
+        )
+        .await,
     );
     assert_eq!(installed["noop"], false);
-    send_recorded(&f, pair);
+    send_recorded(&f, &mixed_reply);
     let present = offer(
         &f,
         &mut records,
         "parent-present",
-        request(CHILD, "persona-parent-present"),
+        request(MIXED_CHILD, "persona-parent-present"),
     )
     .await;
-    let mut present_packages = packages;
-    present_packages[1]["status"] = json!("present");
-    present_packages[2]["status"] = json!("present");
-    assert_eq!(present["packages"], present_packages);
+    let mixed_packages_present = json!([
+        {"name":MIXED_CHILD,"version":"1.0.0","kind":"persona","summary":"A mixed child persona","status":"added","extends":MIXED_PARENT},
+        {"name":MIXED_PARENT,"version":"1.0.0","kind":"persona","summary":"A mixed parent persona","status":"present"},
+        {"name":PERSONA_MAIN,"version":"1.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"present"},
+        {"name":PERSONA_NOTES,"version":"1.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"added"},
+        {"name":PERSONA_SAY,"version":"2.0.0","kind":"flow","summary":FLOW_SUMMARY,"status":"present"},
+    ]);
+    assert_eq!(present["packages"], mixed_packages_present);
     assert_eq!(
         present["sections"][0]["flows"],
         json!([
-            expected_flow(main, "present", &[(PARENT, "optional")]),
-            expected_flow(say, "added", &[(CHILD, "mandatory")]),
+            expected_flow(&mixed_main, "present", &[(MIXED_PARENT, "optional")]),
+            expected_flow(&mixed_notes, "added", &[(MIXED_CHILD, "mandatory")]),
+            expected_flow(&mixed_say, "present", &[(MIXED_PARENT, "optional")]),
         ])
     );
-    assert_eq!(
-        present["sections"][0]["value"],
-        format!("Install flow {PERSONA_SAY}")
-    );
+    // The mixed consent text is Automations' real card_section, pinned byte for byte.
+    assert_eq!(present["sections"][0]["value"], mixed_reply["card_section"]);
 
     assert_eq!(
         result(f.op(Principal::Direct, SET, input.clone()).await),
         added
     );
-    let mut approve = input.clone();
-    approve["approve"] = json!({"review_digest":added["review_digest"]});
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, mixed_input.clone()).await),
+        mixed_added
+    );
+    let mut approve = mixed_input.clone();
+    approve["approve"] = json!({"review_digest":mixed_added["review_digest"]});
     let changed = call(
         &f,
         &mut records,
@@ -411,24 +502,24 @@ async fn catalog_install_persona_review_vectors() {
         panic!("expected a replacement review, got {changed:?}");
     };
     assert_eq!(code, "review_changed");
-    assert_ne!(replacement["review_digest"], added["review_digest"]);
+    assert_ne!(replacement["review_digest"], mixed_added["review_digest"]);
     assert_eq!(replacement["review_digest"], present["review_digest"]);
     for member in ["subject", "packages", "sections"] {
         assert_eq!(replacement[member], present[member]);
     }
     assert_eq!(
-        result(f.op(Principal::Direct, SET, input).await),
+        result(f.op(Principal::Direct, SET, mixed_input).await),
         replacement
     );
 
-    let mut incomplete = pair.clone();
+    let mut incomplete = mixed_reply.clone();
     incomplete["flows"].as_array_mut().unwrap().pop();
     send_recorded(&f, &incomplete);
     let omitted = offer(
         &f,
         &mut records,
         "incomplete",
-        request(CHILD, "persona-incomplete"),
+        request(MIXED_CHILD, "persona-incomplete"),
     )
     .await;
     assert_eq!(
@@ -439,13 +530,13 @@ async fn catalog_install_persona_review_vectors() {
         omitted["sections"][0].get("flows").is_none(),
         "a present flow view is not shown on its own if the added one is missing"
     );
-    incomplete["flows"] = json!([say]);
+    incomplete["flows"] = json!([mixed_notes]);
     send_recorded(&f, &incomplete);
     let missing_present = result(
         f.op(
             Principal::Direct,
             SET,
-            request(CHILD, "persona-missing-present"),
+            request(MIXED_CHILD, "persona-missing-present"),
         )
         .await,
     );
@@ -455,19 +546,20 @@ async fn catalog_install_persona_review_vectors() {
     );
     assert!(missing_present["sections"][0].get("flows").is_none());
 
-    // An inherited present flow gets its own view with no consent text or
-    // proof. The added persona's facts still trigger the normal review.
+    // Two inherited present flows get their own view with no consent text or
+    // proof. The added persona's facts still trigger the normal review. The
+    // Automations reply feeds verbatim from the recorded all-present answer.
     serve_persona(
         &registry,
         INHERITED,
-        "Inherits its only flow",
-        Some(PARENT),
+        "Inherits its flows",
+        Some(MIXED_PARENT),
         &[],
         &[],
     );
     *personas.check_reply.lock().unwrap() =
         json!({"ok":true,"card_section":"Persona prompt","card_facts":{"prompt":"inherited"}});
-    send_recorded(&f, pair);
+    send_recorded(&f, &all_present_reply);
     let inherited = offer(
         &f,
         &mut records,
@@ -478,8 +570,40 @@ async fn catalog_install_persona_review_vectors() {
     assert_eq!(inherited["sections"][0]["value"], "");
     assert_eq!(
         inherited["sections"][0]["flows"],
-        json!([expected_flow(main, "present", &[(PARENT, "optional")])])
+        json!([
+            expected_flow(
+                &all_present_reply["flows"][0],
+                "present",
+                &[(MIXED_PARENT, "optional")]
+            ),
+            expected_flow(
+                &all_present_reply["flows"][1],
+                "present",
+                &[(MIXED_PARENT, "optional")]
+            ),
+        ])
     );
+    assert_eq!(all_present_reply["card_section"], "");
+    assert_eq!(all_present_reply["card_facts"], json!({}));
+
+    // A present flow whose installed bytes differ is refused by Automations.
+    // The review surfaces the existing consumer-refusal path verbatim.
+    send_recorded(&f, &refused_reply);
+    let refused = call(
+        &f,
+        &mut records,
+        "present-bytes-refused",
+        Principal::Direct,
+        SET,
+        request(MIXED_CHILD, "persona-refused"),
+    )
+    .await;
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } = refused else {
+        panic!("expected a consumer refusal, got {refused:?}");
+    };
+    assert_eq!(code, "consumer_refused");
+    assert_eq!(detail["module_id"], "basal");
+    assert_eq!(detail["refusals"], refused_reply["refusals"]);
 
     publish(
         "persona-review.json",
@@ -489,6 +613,7 @@ async fn catalog_install_persona_review_vectors() {
             &added["review_id"],
             &chain["review_id"],
             &dependency["review_id"],
+            &mixed_added["review_id"],
             &present["review_id"],
             &replacement["review_id"],
             &omitted["review_id"],
