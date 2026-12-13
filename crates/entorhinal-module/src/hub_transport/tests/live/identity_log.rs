@@ -936,6 +936,7 @@ async fn hub_catalog_install_target_waits_for_both_live_computers() {
         incarnations: [(pin.name.clone(), "legacy".into())].into(),
         closure: vec![pin.exact_pin()],
         pins: vec![pin],
+        ..Default::default()
     };
     let body = json!({"op":SET_OP,"selection":selection});
     let append = || async {

@@ -159,6 +159,14 @@ impl CatalogReview {
         reply
     }
 
+    pub fn connection_consumers(&self) -> impl Iterator<Item = &str> {
+        self.content["needs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["consumer"].as_str())
+    }
+
     pub fn check_expiry(&self, now: i64) -> Result<(), RegistryError> {
         if now >= self.expires_at_ms {
             return Err(review_expired());

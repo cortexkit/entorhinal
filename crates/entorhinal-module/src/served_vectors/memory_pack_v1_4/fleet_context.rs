@@ -1,7 +1,6 @@
 use super::*;
 use crate::catalog_agent::tests::install_target::replace;
 use entorhinal_core::catalog_install_target::{InstallPin, InstallSelection};
-use std::collections::BTreeMap;
 
 const XURL: &str = "xurl";
 const PERSONA: &str = "@cortexkit/persona";
@@ -52,7 +51,7 @@ fn selection(mut pins: Vec<CatalogPin>) -> InstallSelection {
     InstallSelection {
         pins: roots,
         closure: pins,
-        incarnations: BTreeMap::new(),
+        ..Default::default()
     }
 }
 

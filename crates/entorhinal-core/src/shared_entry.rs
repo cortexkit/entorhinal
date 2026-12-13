@@ -811,7 +811,9 @@ impl ProjectEntry {
         let install = crate::catalog_install_target::read(tx)?;
         install.digest()?;
         if before.is_some_and(|before| {
-            before.closure != install.closure || before.incarnations != install.incarnations
+            before.closure != install.closure
+                || before.incarnations != install.incarnations
+                || before.connect_refs != install.connect_refs
         }) {
             crate::catalog_install_target::advance_marker(tx)?;
         }

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SET_OP: &str = "catalog.install_target_set";
+pub const CONNECT_REF_OP: &str = "catalog.install.connect_ref";
 pub const INSTALL_SET: &str = "catalog.install_set";
 pub const CUTOVER: &str = "catalog.cutover";
 pub const LEGACY_INCARNATION: &str = "legacy";
@@ -319,6 +320,7 @@ pub struct InstallSelection {
     pub pins: Vec<InstallPin>,
     pub closure: Vec<CatalogPin>,
     pub incarnations: BTreeMap<String, String>,
+    pub connect_refs: BTreeMap<String, String>,
 }
 
 impl InstallSelection {
@@ -378,11 +380,14 @@ impl TryFrom<WireSelection> for InstallSelection {
             let incarnation = value
                 .as_object_mut()
                 .and_then(|pin| pin.remove("incarnation"));
-            let pin: CatalogPin = serde_json::from_value(value)?;
+            let (pin, connect_ref) = decode_lock_pin(value)?;
             if let Some(incarnation) = incarnation {
                 selection
                     .incarnations
                     .insert(pin.name.clone(), serde_json::from_value(incarnation)?);
+            }
+            if let Some(connect_ref) = connect_ref {
+                selection.connect_refs.insert(pin.name.clone(), connect_ref);
             }
             selection.closure.push(pin);
         }
@@ -396,7 +401,7 @@ impl From<InstallSelection> for WireSelection {
             .closure
             .iter()
             .map(|pin| {
-                let mut value = json!(pin);
+                let mut value = selection.lock_pin(pin);
                 if let Some(incarnation) = selection.incarnations.get(&pin.name) {
                     value["incarnation"] = json!(incarnation);
                 }
@@ -408,6 +413,15 @@ impl From<InstallSelection> for WireSelection {
             closure,
         }
     }
+}
+
+fn decode_lock_pin(mut value: Value) -> serde_json::Result<(CatalogPin, Option<String>)> {
+    let connect_ref = value
+        .as_object_mut()
+        .and_then(|pin| pin.remove("connect_ref"))
+        .map(serde_json::from_value)
+        .transpose()?;
+    Ok((serde_json::from_value(value)?, connect_ref))
 }
 
 fn invalid(message: &str) -> rusqlite::Error {
@@ -439,6 +453,28 @@ pub(crate) fn root_kind_name(kind: Kind) -> &'static str {
 }
 
 impl InstallSelection {
+    fn lock_pin(&self, pin: &CatalogPin) -> Value {
+        let mut value = json!(pin);
+        if let Some(connect_ref) = self.connect_refs.get(&pin.name) {
+            value["connect_ref"] = json!(connect_ref);
+        }
+        value
+    }
+
+    fn carry_connect_refs(&mut self, before: &Self) {
+        for pin in &self.closure {
+            if let Some(connect_ref) = before.connect_refs.get(&pin.name).filter(|_| {
+                before.closure.iter().any(|old| {
+                    old.name == pin.name && old.version == pin.version && old.source == pin.source
+                })
+            }) {
+                self.connect_refs
+                    .entry(pin.name.clone())
+                    .or_insert_with(|| connect_ref.clone());
+            }
+        }
+    }
+
     pub fn incarnation(&self, name: &str) -> &str {
         self.incarnations
             .get(name)
@@ -520,6 +556,18 @@ impl InstallSelection {
         }) {
             return Err(invalid("invalid computer install incarnation"));
         }
+        if self.connect_refs.iter().any(|(name, reference)| {
+            reference.len() != 32
+                || !reference
+                    .bytes()
+                    .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+                || self
+                    .closure
+                    .binary_search_by(|pin| pin.name.cmp(name))
+                    .is_err()
+        }) {
+            return Err(invalid("invalid computer install connect_ref"));
+        }
         let pins: Vec<_> = self
             .pins
             .iter()
@@ -581,7 +629,7 @@ impl InstallPinSet {
                 "INSERT INTO catalog_install_lock(name,pin,incarnation) VALUES(?1,?2,?3)",
                 params![
                     p.name,
-                    json!(p).to_string(),
+                    self.selection.lock_pin(p).to_string(),
                     self.selection.incarnation(&p.name)
                 ],
             )?;
@@ -667,22 +715,32 @@ pub(crate) fn read(conn: &Connection) -> rusqlite::Result<InstallSelection> {
     let rows = conn
         .prepare("SELECT name,pin,incarnation FROM catalog_install_lock ORDER BY name")?
         .query_map([], |r| {
-            let pin: CatalogPin = serde_json::from_str(&r.get::<_, String>(1)?)
+            let (pin, connect_ref) = serde_json::from_str(&r.get::<_, String>(1)?)
+                .and_then(decode_lock_pin)
                 .map_err(crate::shared_entry::decode_error)?;
             if pin.name != r.get::<_, String>(0)? {
                 return Err(invalid("computer install lock row name disagrees with pin"));
             }
-            Ok((pin, r.get::<_, String>(2)?))
+            Ok((pin, r.get::<_, String>(2)?, connect_ref))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let incarnations = rows
         .iter()
-        .map(|(pin, id)| (pin.name.clone(), id.clone()))
+        .map(|(pin, id, _)| (pin.name.clone(), id.clone()))
+        .collect();
+    let connect_refs = rows
+        .iter()
+        .filter_map(|(pin, _, reference)| {
+            reference
+                .as_ref()
+                .map(|reference| (pin.name.clone(), reference.clone()))
+        })
         .collect();
     Ok(InstallSelection {
         pins: read_pins(conn)?,
-        closure: rows.into_iter().map(|(pin, _)| pin).collect(),
+        closure: rows.into_iter().map(|(pin, _, _)| pin).collect(),
         incarnations,
+        connect_refs,
     })
 }
 
@@ -844,7 +902,9 @@ impl JournalWriter<'_> {
                 req.selection.validate_version_lengths()?;
                 let pin_digest = req.selection.digest()?;
                 let value = json!({"pin_digest":pin_digest});
-                if old.pins == req.selection.pins && old.closure == req.selection.closure {
+                if old.pins == req.selection.pins && old.closure == req.selection.closure
+                    && req.selection.connect_refs.iter().all(|(name, reference)| old.connect_refs.get(name) == Some(reference))
+                {
                     if let Some(approval) = approval {
                         let generation: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0) FROM registry_journal", [], |row| row.get(0))?;
                         approval.apply(tx, &pin_digest, &json!({"result":{"pin_digest":pin_digest,"generation":generation,"noop":true}}), now)?;
@@ -911,6 +971,7 @@ pub(crate) fn stamp_install(
             (pin.name.clone(), id.clone())
         })
         .collect();
+    selection.carry_connect_refs(old);
     Ok(op_id)
 }
 
@@ -963,6 +1024,8 @@ pub struct InstallGenerationFacts {
     pub requires: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub incarnations: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect_refs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skipped: BTreeMap<String, SkippedInstallPackage>,
     #[serde(skip)]
@@ -1076,7 +1139,7 @@ impl RegistryStore {
             };
             // The local closure contains only applied packages, but both digests
             // attest the full shared selection, including inapplicable packages.
-            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, skipped: graph.skipped, incarnation_digest: None };
+            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, incarnation_digest: None };
             tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id,incarnation_digest) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),installed_by,card_id,incarnation_digest]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the
@@ -1121,9 +1184,11 @@ impl RegistryStore {
                 return Err(CatalogWriteError::Refused("invalid_transition"));
             }
             let selection = read(tx).map_err(store_error)?;
-            let incarnation_digest: Option<String> = tx.query_row("SELECT incarnation_digest FROM catalog_generation WHERE generation_id=?1", [id], |r| r.get(0)).map_err(store_error)?;
+            let (incarnation_digest, facts): (Option<String>, String) = tx.query_row("SELECT incarnation_digest,install_pins FROM catalog_generation WHERE generation_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(store_error)?;
+            let facts: InstallGenerationFacts = serde_json::from_str(&facts).map_err(crate::shared_entry::decode_error).map_err(store_error)?;
             if generation.pin_digest != selection.digest().map_err(store_error)?
-                || incarnation_digest.as_deref() != Some(&selection.incarnation_digest()) {
+                || incarnation_digest.as_deref() != Some(&selection.incarnation_digest())
+                || facts.connect_refs != selection.connect_refs {
                 return Err(CatalogWriteError::Refused("plan_stale"));
             }
             finish_install_activation(tx, generation, now)

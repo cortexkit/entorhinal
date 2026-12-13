@@ -790,6 +790,8 @@ pub(super) struct Proposal {
     pub(super) third_party: Vec<CatalogPin>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     added: Vec<PreparedPackage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) approved_connect_refs: BTreeMap<String, String>,
 }
 
 impl Proposal {
@@ -847,11 +849,15 @@ impl Proposal {
                 detail: error.detail,
             })?;
         let edit = change.edit();
+        let mut selection = self.selection.clone();
+        selection
+            .connect_refs
+            .extend(self.approved_connect_refs.clone());
         writer.catalog_set_install_pins_approved(
             entorhinal_core::catalog_install_target::InstallPinRequest {
                 request_digest: digest,
                 request_key: change.request_key,
-                selection: self.selection.clone(),
+                selection,
                 base_pin_digest: self.base_pin_digest.clone(),
                 base_incarnation_digest: self.base_incarnation_digest.clone(),
                 confirmation_stamp: self.confirmation_stamp.clone(),
@@ -1159,6 +1165,7 @@ impl Work {
             update_review,
             third_party,
             added,
+            approved_connect_refs: BTreeMap::new(),
         })
     }
 
@@ -1372,6 +1379,7 @@ impl Work {
                 .is_some_and(|(g, facts)| {
                     g.pin_digest == digest
                         && facts.incarnation_digest.as_deref() == Some(&incarnation_digest)
+                        && facts.connect_refs == selection.connect_refs
                         && skipped_packages(&selection, &facts.requires, &catalog) == facts.skipped
                 })
             {
@@ -1587,6 +1595,7 @@ fn install_reply(
     generation: &CatalogGeneration,
     facts: &InstallGenerationFacts,
     kinds: &[Kind],
+    include_connect_ref: bool,
 ) -> Value {
     let mut reply = crate::catalog_agent::generation_reply(generation);
     let object = reply.as_object_mut().expect("generation is an object");
@@ -1619,6 +1628,7 @@ fn install_reply(
             .map_or(LEGACY_INCARNATION, String::as_str);
         let roots = facts.dependency_of.get(name);
         let own = facts.pins.iter().find(|pin| pin.name == name);
+        let connect_ref = facts.connect_refs.get(name).filter(|_| include_connect_ref);
         let proofs: Vec<_> = own.map_or_else(
             || {
                 facts
@@ -1630,6 +1640,9 @@ fn install_reply(
             |pin| vec![pin],
         );
         package["incarnation"] = json!(incarnation);
+        if let Some(connect_ref) = connect_ref {
+            package["connect_ref"] = json!(connect_ref);
+        }
         if let Some(roots) = roots {
             package["dependency_of"] = json!(roots);
         }
@@ -1706,6 +1719,7 @@ impl ProjectsHandler {
             } else if generation.state == "ready"
                 && generation.pin_digest == selected_digest
                 && facts.incarnation_digest.as_deref() == Some(&selected_incarnation)
+                && facts.connect_refs == snapshot.selection.connect_refs
             {
                 ready.push(summary);
             }
@@ -1868,6 +1882,24 @@ impl ProjectsHandler {
                     return Ok(Precheck::Reply(encode_result(review.reply())?));
                 };
                 let proof = approve.for_review(&review, previous.as_ref(), &detail)?;
+                if let Some(connect_ref) = &review.connect_ref {
+                    // Needs belong to the offered review. A recheck can stop
+                    // reporting them once the operator connects the provider.
+                    let consumers: BTreeSet<_> = review.connection_consumers().collect();
+                    let kinds: Vec<_> = detail
+                        .checks
+                        .iter()
+                        .filter(|check| consumers.contains(check.module_id.as_str()))
+                        .flat_map(|check| check.kinds.iter().copied())
+                        .collect();
+                    proposal.approved_connect_refs.extend(
+                        proposal
+                            .added
+                            .iter()
+                            .filter(|package| kinds.contains(&package.pin.kind))
+                            .map(|package| (package.pin.name.clone(), connect_ref.clone())),
+                    );
+                }
                 let mut request = request;
                 request.elicitation_id = Some(review.id);
                 Some(Box::new(ApprovedReview {
@@ -2072,7 +2104,7 @@ impl ProjectsHandler {
                 let generations = store.catalog_install_generations()?;
                 let (generation, facts) = generations.iter().find(|(g, _)| &g.generation_id == ack)
                     .ok_or_else(|| HandlerError::new("invalid_transition", "generation is no longer current"))?;
-                return encode_result(json!({"generation":install_reply(generation,facts,&kinds)}));
+                return encode_result(json!({"generation":install_reply(generation,facts,&kinds,false)}));
             }
             let snapshot = store.catalog_install_generation_snapshot()?;
             let generations = &snapshot.generations;
@@ -2080,11 +2112,11 @@ impl ProjectsHandler {
             let selection = snapshot.selection;
             let selected = selection.digest().map_err(entorhinal_core::RegistryError::from)?;
             let incarnations = selection.incarnation_digest();
-            let ready = generations.iter().filter(|(g, facts)| g.state == "ready" && g.pin_digest == selected && facts.incarnation_digest.as_deref() == Some(&incarnations));
+            let ready = generations.iter().filter(|(g, facts)| g.state == "ready" && g.pin_digest == selected && facts.incarnation_digest.as_deref() == Some(&incarnations) && facts.connect_refs == selection.connect_refs);
             let locked: Vec<_> = selection.closure.iter().filter(|pin| kinds.contains(&pin.kind)).map(|pin| {
                 json!({"name":pin.name,"incarnation":selection.incarnation(&pin.name)})
             }).collect();
-            let mut result = json!({"generation":snapshot.generation,"active":active.map(|(g,f)| install_reply(g,f,&kinds)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds)).collect::<Vec<_>>(), "locked":locked});
+            let mut result = json!({"generation":snapshot.generation,"active":active.map(|(g,f)| install_reply(g,f,&kinds,true)), "ready":ready.map(|(g,f)| install_reply(g,f,&kinds,true)).collect::<Vec<_>>(), "locked":locked});
             if let Some(code) = snapshot.error { result["pending_error"] = json!({"code":code}); }
             encode_result(result)
         })).await.map_err(|_| catalog_sql::expired(method))?;

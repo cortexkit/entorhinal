@@ -615,6 +615,10 @@ list. A missing advertisement or capability refuses the write with
 `peer_build_too_old` and the affected computer names (box IDs when unnamed).
 If an advertisement cannot be read or verified, retry the write after
 `hub_unavailable`; this does not establish that a computer needs an upgrade.
+Every member must also advertise `catalog.install.connect_ref` before an
+approved install or a snapshot can share a `connect_ref`. A member missing the
+capability makes Approve refuse with `peer_build_too_old`; the install does not
+proceed without the reference.
 With sharing off, the write is local and is not gated. A first hub bootstrap
 has just one member, the computer enabling sharing. Its `shared.snapshot`
 includes an existing local install selection and omits the install tables if
@@ -1068,6 +1072,16 @@ required consumer to acknowledge them; `active` is the set in use, and
 entries carry `installed_by` and, when there is a card, `card_id`; dependency
 entries carry `dependency_of`. An approved computer review adds its `review_id`
 as the generation's `card_id`.
+
+A package entry has a `connect_ref` only when the approved install review offered
+a connection for the package's consumer. The value is the same 32-character
+lowercase hexadecimal reference shown on the app's Connect row. The reference
+is shared, so the same package version receives it on every computer that
+reconciles the approved selection. A subsequent review that installs the same
+version with connection needs replaces the old reference. Each agent still
+needs its own approval to use the service key. See the
+[connection samples](../test-vectors/catalog-install-target-v1/connect-ref.json),
+captured by `catalog_install_target_connect_ref_round_trip`.
 
 Acknowledgement is idempotent and refuses a generation that is not ready or
 whose held status blocks activation. Both operations use local state only.

@@ -69,6 +69,7 @@ fn selection_body() -> Value {
         closure: vec![pin.exact_pin()],
         pins: vec![pin],
         incarnations: [(PERSONA.into(), STAMP.into())].into(),
+        ..Default::default()
     };
     json!({"op":"catalog.install_target_set","selection":selection})
 }
@@ -181,7 +182,7 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         let pin = InstallPin {name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
             source:entorhinal_core::catalog_pin_source::PinSource::Catalog(entorhinal_core::catalog_pin_source::CatalogDigests {manifest_sha256:"01".repeat(32),archive_sha256:"02".repeat(32),publisher_fingerprint:"03".repeat(32)}),
             installed_by:InstalledBy::Person,card_id:None,set_at_ms:700};
-        let selection = InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into()};
+        let selection = InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into(),..Default::default()};
         a.append_catalog_fixture("pack",json!({"op":"catalog.install_target_set","selection":selection})).await;
         let domains = json!({(DOMAIN):PACK});
         a.append_catalog_fixture("statement",json!({"op":"project_pack.default_set","request":{"statement_seq":3,"domains":domains,"projects":{}},
@@ -253,7 +254,7 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
         b.publish_node().await;
         b.catch_up_catalog_log().await;
 
-        let body = json!({"op":CUTOVER,"selection":InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into()},
+        let body = json!({"op":CUTOVER,"selection":InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into(),..Default::default()},
             "packs":{"pj-xurl":pack},"statement":[1,{(DOMAIN):PACK}]});
         let error = a.try_append_catalog_fixture("cutover-before-peer-upgrade", body.clone()).await.unwrap_err();
         assert_eq!(error.code,"peer_build_too_old");

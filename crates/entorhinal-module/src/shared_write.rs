@@ -2973,6 +2973,9 @@ impl ProjectsHandler {
                 result = recheck => result.map_err(|_| super::catalog_sql::expired("revalidate computer install target"))?.map_err(|_| stale())?,
             };
             latest.omit_connection_needs();
+            latest
+                .approved_connect_refs
+                .clone_from(&approved.approved_connect_refs);
             if latest != **approved {
                 return Err(stale());
             }

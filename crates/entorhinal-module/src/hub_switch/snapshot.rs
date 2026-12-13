@@ -280,7 +280,18 @@ fn gated_snapshot_ops(snapshot: &HubSnapshot) -> Vec<&'static str> {
     {
         ops.push(entorhinal_core::catalog_pin_source::SHARED_OP);
     }
+    if rows("catalog_install_lock").any(|row| {
+        row.get("pin")
+            .and_then(Value::as_str)
+            .is_some_and(pin_has_connect_ref)
+    }) {
+        ops.push(entorhinal_core::catalog_install_target::CONNECT_REF_OP);
+    }
     ops
+}
+
+pub(crate) fn pin_has_connect_ref(pin: &str) -> bool {
+    serde_json::from_str::<Value>(pin).is_ok_and(|pin| pin.get("connect_ref").is_some())
 }
 
 async fn transfer_inner<T: LogTransport, U: Trust + Send + Sync + 'static>(
