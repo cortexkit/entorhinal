@@ -106,6 +106,45 @@ fn wire_reply(outcome: HandlerOutcome) -> Value {
 }
 
 #[tokio::test]
+async fn catalog_install_target_approves_flow_with_real_node_advertisements() {
+    let world = World::new().await;
+    world
+        .peers
+        .0
+        .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+    let mut a = world.machine(A, &[]);
+    let b = world.machine(B, &[]);
+    let (_registry, consumer) = fleet_connect_fixture(a.machine.hub_handler(), [FLOW, PLAIN]).await;
+    for machine in [&a, &b] {
+        machine.enable_catalog_log();
+        machine.publish_node().await;
+    }
+
+    let request = add(FLOW);
+    consumer.set_connection_needs(true);
+    let review = wire_reply(a.call(DIRECT, SET_OP, request.clone()).await);
+    assert_eq!(review["result"]["state"], "review");
+    consumer.set_connection_needs(false);
+    let outcome = a.call(DIRECT, SET_OP, approve(&request, &review)).await;
+    assert!(
+        matches!(outcome, HandlerOutcome::Response(_)),
+        "{}",
+        refusal(outcome)
+    );
+    assert_eq!(module_result(outcome)["noop"], false);
+
+    b.catch_up_catalog_log().await;
+    let selection =
+        |machine: &ArchiveMachine| machine.machine.store().catalog_install_selection().unwrap();
+    let installed = selection(&a);
+    assert_eq!(installed.pins.len(), 1);
+    assert_eq!(installed.pins[0].name, FLOW);
+    assert_eq!(installed.pins[0].kind, entorhinal_catalog::Kind::Flow);
+    assert_eq!(selection(&b), installed);
+    ArchiveMachine::close_all([a, b]).await;
+}
+
+#[tokio::test]
 async fn catalog_install_target_connect_ref_refuses_old_peer() {
     let fleet = Fleet::new().await;
     advertise(&fleet.world, &fleet.b, OLD_OPS).await;

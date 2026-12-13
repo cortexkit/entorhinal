@@ -12,6 +12,7 @@ use entorhinal_core::move_store::MoveStep;
 use tokio::sync::{mpsc, oneshot};
 
 mod catalog_connect_ref;
+mod catalog_cutover;
 mod catalog_github;
 mod catalog_remove;
 mod catalog_use;

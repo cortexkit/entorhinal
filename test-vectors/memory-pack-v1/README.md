@@ -16,6 +16,22 @@ give their scope and omit `first_party`. `project-pack-v1.4-unresolved` records
 an older project-pack record with local archive bytes but no recorded closure,
 before the first background fetch pass resolves it on this computer.
 
+`cutover.json` records `context.project`, `context.session`, and
+`project.get_pack` on two computers advertising their real node records,
+before and after the background worker converts a versioned project pack
+to a name-only assignment backed by the shared install lock. All three
+replies still report `set` with the same version and hashes. The context
+replies retain the publisher object. No dependencies are reported in this
+fixture. The changes are:
+
+- On both computers, the context `stamp.generation` and `stamp.logPosition`
+  advance, as does `agent.generation` in the session reply.
+- On the writer, verification changes `status` from `null` to available and
+  unblocked. It also fetches the archive, so `project.get_pack` reports
+  `local: true`. The context replies still report `local: false` because the
+  selection has not activated locally. The peer receives the lock but not
+  the writer's verified status or archive.
+
 The v1.4 publisher object also changes the existing `project-pack-set-missing`,
 `project-pack-set-local`, `project-pack-set-blocked`, and `agent-part-via-persona`
 samples. Other existing samples are byte-identical.
@@ -43,4 +59,5 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_re
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- memory_pack_v1_4
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_write_served_samples_and_context
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --locked -- project_pack_preview_served_samples
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_install_target_cutover_preserves_project_pack_reads
 ```

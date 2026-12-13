@@ -1,8 +1,8 @@
-use super::*;
+use super::{project_unplace::advertise, *};
 use crate::catalog_install_target::remove::{PREVIEW, REMOVE};
 use crate::catalog_use::{SET, USED_BY};
-use crate::fleet_record::{self, Header, UnverifiedRecord};
-use crate::hub_write::{KvEntry, Transport};
+use crate::fleet_record::{self, UnverifiedRecord};
+use crate::hub_write::Transport;
 use crate::served_vectors::{published_file, refusal};
 use crate::tests::reserved;
 use entorhinal_catalog::Kind;
@@ -13,38 +13,39 @@ use entorhinal_core::catalog_install_target::{
 const PERSONA: &str = "@example/fleet-persona";
 const STAMP: &str = "fixture-incarnation-1";
 const PLEXUS: RouteKey = (105, 1);
+const FIXTURE_OPS: &[&str] = &[CUTOVER, INSTALL_SET];
 
-async fn advertise(world: &World, computer: &str, current: KvEntry) {
+async fn advertise_without_cutover(world: &World, machine: &ArchiveMachine, deadline: Instant) {
+    let computer = machine.box_id;
     let key = hub_moves::node_key(computer);
-    let advertisement = UnverifiedRecord::parse(&key, &current.value.unwrap()).unwrap();
-    let expected = current.revision;
+    let transport = LinkTransport(
+        world.broker.clone(),
+        machine.machine.handler.health.clone(),
+        computer,
+    );
+    let current = transport.kv_entry(&key, deadline).await.unwrap().unwrap();
+    let advertisement = UnverifiedRecord::parse(&key, &current.value.unwrap())
+        .unwrap()
+        .verify(&world.keys.public_hex())
+        .unwrap();
+    let mut node: hub_moves::Node =
+        serde_json::from_slice(&advertisement.open(world.keys.as_ref()).await.unwrap()).unwrap();
+    let ops = node.shared_ops.as_mut().unwrap();
+    assert!(ops.iter().any(|op| op == CUTOVER));
+    ops.retain(|op| op != CUTOVER);
+    let mut header = advertisement.header().clone();
+    header.entry_id = format!("{:032x}", current.revision + 1);
     let bytes = fleet_record::prepare(
         &signer(&world.keys),
         world.keys.as_ref(),
-        &Header {
-            kind: "node".into(),
-            key: key.clone(),
-            writer: computer.into(),
-            writer_ep: advertisement.header().writer_ep,
-            entry_id: format!("{:032x}", expected + 1),
-        },
-        &json!(hub_moves::Node {
-            v: 1,
-            box_id: computer.into(),
-            participants: vec![],
-            engram_hub_cuts: false,
-            shared_ops: Some(vec![CUTOVER.into(), INSTALL_SET.into()]),
-            install_pin_digest: None,
-            install_incarnation_digest: None,
-            install_trust_waiting: None,
-            written_at: 700
-        }),
+        &header,
+        &json!(node),
     )
     .await
     .unwrap();
     world
         .broker
-        .write(&key, expected, bytes.into_bytes())
+        .write(&key, current.revision, bytes.into_bytes())
         .unwrap();
 }
 
@@ -113,15 +114,12 @@ async fn catalog_remove_from_all_replans_at_head_and_peer_applies_the_after_imag
         }
         a.publish_node().await;
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        let a_transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
-        let a_node = a_transport.kv_entry(&hub_moves::node_key(A), deadline).await.unwrap().unwrap();
-        advertise(&world, A, a_node).await;
+        advertise(&world, &a, FIXTURE_OPS).await;
         a.append_catalog_fixture("persona", selection_body()).await;
         world.peers.0.send_replace([A,B].map(|id| anchor(id, &world.keys)).to_vec());
         a.refresh_catalog_roster().await;
         b.publish_node().await;
-        let b_transport = LinkTransport(world.broker.clone(), b.machine.handler.health.clone(), B);
-        let old_node = b_transport.kv_entry(&hub_moves::node_key(B), deadline).await.unwrap().unwrap();
+        advertise_without_cutover(&world, &b, deadline).await;
         b.catch_up_catalog_log().await;
         let params = json!({"package":PERSONA});
         let mut records = Vec::new();
@@ -130,7 +128,7 @@ async fn catalog_remove_from_all_replans_at_head_and_peer_applies_the_after_imag
         let old = json!({"package":PERSONA,"plan_digest":before["plan_digest"],"request_key":"old-peer"});
         let error = record(&mut records,"step_1_peer",REMOVE,&old,a.call(DIRECT,REMOVE,old.clone()).await,Some("peer_build_too_old"));
         assert_eq!(error["detail"]["op"], CUTOVER);
-        advertise(&world, B, old_node).await;
+        b.publish_node().await;
 
         let (entered, resume) = world.broker.log_send.hold(A);
         let racing = json!({"package":PERSONA,"plan_digest":before["plan_digest"],"request_key":"racing-remove"});
@@ -177,8 +175,7 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         b.enable_catalog_log();
         a.publish_node().await;
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        let a_transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
-        advertise(&world,A,a_transport.kv_entry(&hub_moves::node_key(A),deadline).await.unwrap().unwrap()).await;
+        advertise(&world, &a, FIXTURE_OPS).await;
         let pin = InstallPin {name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
             source:entorhinal_core::catalog_pin_source::PinSource::Catalog(entorhinal_core::catalog_pin_source::CatalogDigests {manifest_sha256:"01".repeat(32),archive_sha256:"02".repeat(32),publisher_fingerprint:"03".repeat(32)}),
             installed_by:InstalledBy::Person,card_id:None,set_at_ms:700};
@@ -192,8 +189,7 @@ async fn kind_defaults_two_computers_replan_keeps_explicit_clear() {
         world.peers.0.send_replace([A,B].map(|id| anchor(id, &world.keys)).to_vec());
         a.refresh_catalog_roster().await;
         b.publish_node().await;
-        let b_transport = LinkTransport(world.broker.clone(),b.machine.handler.health.clone(),B);
-        advertise(&world,B,b_transport.kv_entry(&hub_moves::node_key(B),deadline).await.unwrap().unwrap()).await;
+        advertise(&world, &b, FIXTURE_OPS).await;
         for id in ["pj-offline-project","pj-cleared-project"] {
             let root = a.machine.repo(id, &[]);
             let result = a.call(DIRECT,"register",json!({"projectId":id,"name":id,"roots":[root],"domain":DOMAIN})).await;
@@ -241,8 +237,7 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
         b.enable_catalog_log();
         a.publish_node().await;
         let deadline = Instant::now() + std::time::Duration::from_secs(15);
-        let transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
-        advertise(&world, A, transport.kv_entry(&hub_moves::node_key(A), deadline).await.unwrap().unwrap()).await;
+        advertise(&world, &a, FIXTURE_OPS).await;
         let pin = InstallPin { name:PACK.into(),version:"1.2.0".into(),kind:Kind::MemoryProfile,role:Some(MemoryRole::Project),
             source:entorhinal_core::catalog_pin_source::PinSource::Catalog(entorhinal_core::catalog_pin_source::CatalogDigests {manifest_sha256:"a".repeat(64),archive_sha256:"b".repeat(64),publisher_fingerprint:"c".repeat(64)}),installed_by:InstalledBy::Person,card_id:None,set_at_ms:700 };
         let pack = json!({"name":PACK,"version":"1.2.0","manifest_sha256":pin.source.catalog().unwrap().manifest_sha256,"archive_sha256":pin.source.catalog().unwrap().archive_sha256,"publisher_fingerprint":pin.source.catalog().unwrap().publisher_fingerprint});
@@ -252,6 +247,7 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
         world.peers.0.send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
         a.refresh_catalog_roster().await;
         b.publish_node().await;
+        advertise_without_cutover(&world, &b, deadline).await;
         b.catch_up_catalog_log().await;
 
         let body = json!({"op":CUTOVER,"selection":InstallSelection {closure:vec![pin.exact_pin()],pins:vec![pin],incarnations:[(PACK.into(),STAMP.into())].into(),..Default::default()},
@@ -265,8 +261,7 @@ async fn catalog_cutover_waits_for_peer_then_replays_on_both_computers() {
             assert_eq!(store.catalog_legacy_pack_count().unwrap(),1);
         }
         let before = [&a,&b].map(|machine| machine.machine.store().verify().unwrap().replay);
-        let transport = LinkTransport(world.broker.clone(), b.machine.handler.health.clone(), B);
-        advertise(&world, B, transport.kv_entry(&hub_moves::node_key(B), deadline).await.unwrap().unwrap()).await;
+        b.publish_node().await;
         a.append_catalog_fixture("cutover-after-peer-upgrade",body).await;
         b.catch_up_catalog_log().await;
         for (machine, baseline) in [&a,&b].into_iter().zip(before) {
