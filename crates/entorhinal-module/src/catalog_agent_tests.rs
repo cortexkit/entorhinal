@@ -252,9 +252,13 @@ pub(crate) struct FakeConsumers {
 
 impl FakeConsumers {
     pub(crate) fn set_connection_needs(&self, needs: bool) {
+        self.set_connection_needs_reply(needs.then(|| json!([{"provider":"notion"}])));
+    }
+
+    pub(crate) fn set_connection_needs_reply(&self, needs: Option<Value>) {
         let mut reply = json!({"ok":true,"card_section":"Verified flow section"});
-        if needs {
-            reply["needs"] = json!([{"provider":"notion"}]);
+        if let Some(needs) = needs {
+            reply["needs"] = needs;
         }
         *self.consumer.check_reply.lock().unwrap() = reply;
     }

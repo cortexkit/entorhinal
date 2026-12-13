@@ -85,6 +85,14 @@ account-local `entorhinal.changes` KV bucket (see `bus_changes.rs`); re-read
 capture with the handler. To regenerate it, set `ENTO_WRITE_SERVED_VECTORS=1`
 for that test and update `SHA256SUMS`.
 
+`connect-ref-resource.json` captures a review with two `mcp` connection needs
+on the same server host but different paths and a `notion` need with no resource.
+The handler preserves both URLs, omits the field on the Notion row, and shares
+the same `connect_ref` across all three rows. Only the reference and the review
+ID are normalized. Set `ENTO_WRITE_SERVED_VECTORS=1` for the
+`catalog_install_target_connect_ref_resource_review` test to regenerate this
+file, then update `SHA256SUMS`.
+
 Install-card and review section labels name consumer modules by their plain
 display names from the daemon's `catalog.list` entry (Rule 2), falling back to
 the module id when a module advertises none. `review_digest` covers those

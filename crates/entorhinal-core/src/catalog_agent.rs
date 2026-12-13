@@ -73,6 +73,44 @@ pub struct CheckedFlow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredConnectionNeed", into = "StoredConnectionNeed")]
+pub struct ConnectionNeed {
+    pub provider: String,
+    pub resource: Option<String>,
+}
+
+// Review and plan records stored provider-only needs as strings. Keep that
+// encoding so pending reviews without resources can still be read by older builds.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredConnectionNeed {
+    Provider(String),
+    Resource { provider: String, resource: String },
+}
+
+impl From<StoredConnectionNeed> for ConnectionNeed {
+    fn from(need: StoredConnectionNeed) -> Self {
+        let (provider, resource) = match need {
+            StoredConnectionNeed::Provider(provider) => (provider, None),
+            StoredConnectionNeed::Resource { provider, resource } => (provider, Some(resource)),
+        };
+        Self { provider, resource }
+    }
+}
+
+impl From<ConnectionNeed> for StoredConnectionNeed {
+    fn from(need: ConnectionNeed) -> Self {
+        match need.resource {
+            Some(resource) => Self::Resource {
+                provider: need.provider,
+                resource,
+            },
+            None => Self::Provider(need.provider),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumerCheck {
     pub module_id: String,
     pub kinds: Vec<Kind>,
@@ -82,7 +120,7 @@ pub struct ConsumerCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picks: Option<CardPicks>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub needs: Vec<String>,
+    pub needs: Vec<ConnectionNeed>,
     /// Structured data from a check that covered only this package.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_flow: Option<CheckedFlow>,
