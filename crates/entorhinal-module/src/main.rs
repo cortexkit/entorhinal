@@ -6147,6 +6147,7 @@ mod tests {
                 "agent.sessions_watch",
                 "assign_workspace",
                 "enumerate",
+                "project.computers",
                 "register",
                 "remove_root",
                 "resolve",
@@ -6173,6 +6174,10 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("phone"))));
+        assert!(phone
+            .iter()
+            .any(|entry| entry["name"] == "project.computers"
+                && entry["audience"] == json!(["app", "phone"])));
         assert!(value["capabilities"]["provides"]
             .as_array()
             .unwrap()

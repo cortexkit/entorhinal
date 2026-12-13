@@ -37,8 +37,8 @@ async fn project_computers_disabled_vector_and_commit_wake() {
         json!({"projectId":"pj-local","name":"Local notes","roots":[root]}),
     )
     .await;
-    handler.start_folder_presence();
-    wait_for_projects(&f, 1).await;
+    let idle = handler.start_folder_presence_observing_idle();
+    wait_for_idle(&idle).await;
 
     let (record, reply) = f.record(METHOD, json!({})).await;
     assert_eq!(
@@ -63,21 +63,17 @@ async fn project_computers_disabled_vector_and_commit_wake() {
         json!({"projectId":"pj-another","name":"Another project","roots":[another]}),
     )
     .await;
-    wait_for_projects(&f, 2).await;
+    // The worker had parked on the commit notification before registration.
+    // Its next idle event means it has processed the new folder.
+    wait_for_idle(&idle).await;
+    let reply = f.success(READER, METHOD, json!({})).await;
+    assert_eq!(reply["projects"][0]["projectId"], "pj-another");
+    assert_eq!(reply["projects"].as_array().unwrap().len(), 2);
     handler.stop_folder_presence().await;
 }
 
-async fn wait_for_projects(f: &Fixture, count: usize) {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let committed = f.handler.commits.notified();
-            let reply = f.success(READER, METHOD, json!({})).await;
-            if reply["projects"].as_array().unwrap().len() == count {
-                break;
-            }
-            committed.await;
-        }
-    })
-    .await
-    .expect("folder presence commit");
+async fn wait_for_idle(idle: &tokio::sync::Notify) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), idle.notified())
+        .await
+        .expect("folder presence worker did not settle");
 }

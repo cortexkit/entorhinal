@@ -1084,6 +1084,7 @@ mod tests {
                     .iter()
                     .chain(AGENT_SHARED_TABLES)
                     .chain(MEMBER_SHARED_TABLES)
+                    .chain(SELF_ATTESTED_SHARED_TABLES)
                     .map(|name| name.to_string())
                     .collect::<BTreeSet<_>>();
                 assert_eq!(

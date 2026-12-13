@@ -23,6 +23,8 @@ pub(super) struct Worker {
     sql: HubSql,
     commits: Arc<Notify>,
     log: Arc<Mutex<Option<Arc<dyn SharedLog>>>>,
+    #[cfg(test)]
+    idle: Arc<Notify>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,9 +44,12 @@ impl ProjectsHandler {
             sql: self.hub_sql(),
             commits: self.commits.clone(),
             log: self.hub_shared_log.clone(),
+            #[cfg(test)]
+            idle: Arc::default(),
         })
     }
 
+    #[cfg(not(test))]
     pub(super) fn start_folder_presence(&self) {
         let mut task = self.folder_presence_task.lock().unwrap();
         if task.is_none() {
@@ -52,6 +57,16 @@ impl ProjectsHandler {
                 *task = Some(tokio::spawn(worker.run()));
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_folder_presence_observing_idle(&self) -> Arc<Notify> {
+        let worker = self.folder_presence_worker().expect("local store fixture");
+        let idle = worker.idle.clone();
+        let mut task = self.folder_presence_task.lock().unwrap();
+        assert!(task.is_none());
+        *task = Some(tokio::spawn(worker.run()));
+        idle
     }
 
     pub(super) async fn stop_folder_presence(&self) {
@@ -77,6 +92,8 @@ impl Worker {
                 Ok(Pass::Progress) => backoff = INITIAL_BACKOFF,
                 Ok(Pass::Idle) => {
                     backoff = INITIAL_BACKOFF;
+                    #[cfg(test)]
+                    self.idle.notify_one();
                     commit.await;
                 }
                 Ok(Pass::Waiting) | Err(_) => {

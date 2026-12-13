@@ -916,6 +916,35 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("catalog_publisher_revocation"),
             Value::Null,
         ],
+        vec![
+            json!("table"),
+            json!("folder_presence"),
+            json!("folder_presence"),
+            json!(concat!(
+                "CREATE TABLE folder_presence (\n",
+                "    machine TEXT NOT NULL,\n",
+                "    subject_kind TEXT NOT NULL CHECK(subject_kind IN ('project', 'workspace')),\n",
+                "    subject_id TEXT NOT NULL,\n",
+                "    root_key TEXT CHECK(subject_kind='project' OR root_key IS NULL),\n",
+                "    PRIMARY KEY (machine, subject_kind, subject_id, root_key)\n",
+                ")"
+            )),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_folder_presence_1"),
+            json!("folder_presence"),
+            Value::Null,
+        ],
+        vec![
+            json!("index"),
+            json!("folder_presence_unkeyed"),
+            json!("folder_presence"),
+            json!(concat!(
+                "CREATE UNIQUE INDEX folder_presence_unkeyed ON folder_presence(machine, subject_kind, subject_id)\n",
+                "    WHERE root_key IS NULL"
+            )),
+        ],
     ]);
     expected_schema.retain(|item| {
         !item[2]
@@ -930,7 +959,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         vec![vec![json!(1), json!(0)]],
         "{name}: initial session registration revision"
     );
-    for table in ["pack_seed_attempt", "pack_seed_progress"] {
+    for table in ["pack_seed_attempt", "pack_seed_progress", "folder_presence"] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
     // SQLite rewrites these CREATE TABLE texts. Compare their retained
