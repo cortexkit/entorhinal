@@ -276,15 +276,18 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         link: Link<T, U>,
     ) -> Self {
         let link = Arc::new(link);
-        let membership = Arc::new(Membership::new(
-            link.transport.clone(),
-            sql.clone(),
-            AnchorSource {
-                own_box: box_id.to_string(),
-                peers: link.peers.clone(),
-                signer: link.signer.clone(),
-            },
-        ));
+        let membership = Arc::new(
+            Membership::new(
+                link.transport.clone(),
+                sql.clone(),
+                AnchorSource {
+                    own_box: box_id.to_string(),
+                    peers: link.peers.clone(),
+                    signer: link.signer.clone(),
+                },
+            )
+            .with_commit_wake(commits.clone()),
+        );
         let epoch = link.vault.control().map(|_| {
             Arc::new(EpochReader::new(
                 link.transport.clone(),

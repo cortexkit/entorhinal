@@ -25,6 +25,7 @@ pub(crate) const ARCHIVE: &str = "agent.archive_watch";
 pub(crate) const RESTORE: &str = "agent.restore_watch";
 pub(crate) const CATALOG: &str = "catalog.status_watch";
 pub(crate) const CATALOG_INSTALLED: &str = "catalog.installed_watch";
+pub(crate) const PROJECT_COMPUTERS: &str = "project.computers_watch";
 pub(crate) const SESSIONS: &str = "agent.sessions_watch";
 const NOTICE_LIMIT: usize = 192 * 1024;
 const HISTORY_LIMIT: usize = 256;
@@ -253,6 +254,7 @@ pub(super) fn is_watch(method: &str) -> bool {
             | RESTORE
             | CATALOG
             | CATALOG_INSTALLED
+            | PROJECT_COMPUTERS
             | SESSIONS
             | crate::role_leases::WATCH
     )
@@ -306,8 +308,9 @@ impl ProjectsHandler {
             // contracts: no ambient fields and the same where_many id checks.
             let catalog = request.method == CATALOG;
             let installed = request.method == CATALOG_INSTALLED;
-            if installed {
-                crate::catalog_installed::expect_empty(CATALOG_INSTALLED, request.params.clone())?;
+            let computers = request.method == PROJECT_COMPUTERS;
+            if installed || computers {
+                crate::catalog_installed::expect_empty(&request.method, request.params.clone())?;
             }
             let identity = if request.method == IDENTITY || catalog {
                 Some(decode::<IdentityRequest>(request.params.clone())?)
@@ -399,6 +402,8 @@ impl ProjectsHandler {
                         self.where_watch(transport, request).await
                     } else if installed {
                         self.catalog_installed_watch(transport).await
+                    } else if computers {
+                        self.project_computers_watch(transport).await
                     } else if let Some((request, receiver, initial)) = sessions {
                         self.sessions_watch(transport, request, receiver, initial).await
                     } else if let Some((request, kind)) = cut {
@@ -724,6 +729,26 @@ impl ProjectsHandler {
             #[cfg(test)]
             self.health.watch_waiting.notify_waiters();
             tokio::select! { _ = commits => {}, _ = installed => {}, _ = membership => {} }
+        }
+    }
+
+    async fn project_computers_watch(
+        &self,
+        transport: &impl WatchTransport,
+    ) -> Result<(), HandlerError> {
+        let mut seq = 0;
+        loop {
+            let changed = self.commits.notified();
+            tokio::pin!(changed);
+            // A commit while the transport is blocked must prompt another
+            // notice. The next notice covers all changes during the debounce.
+            changed.as_mut().enable();
+            let resync =
+                json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
+            self.notice(transport, resync.clone(), resync).await?;
+            seq += 1;
+            changed.await;
+            debounce(&self.commits).await;
         }
     }
 

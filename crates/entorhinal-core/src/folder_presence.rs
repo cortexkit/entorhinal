@@ -291,6 +291,7 @@ impl RegistryStore {
             }
             Ok(Ok(Computers {
                 generation: self.generation_from_connection(conn)?,
+                this_computer: daemon.map(str::to_owned),
                 projects: projects.into_iter().map(|(project_id, computers)| ProjectComputers { project_id, computers: computers.into_values().collect() }).collect(),
                 workspaces: workspaces.into_iter().map(|(workspace_id, computers)| WorkspaceComputers { workspace_id, computers }).collect(),
             }))
@@ -299,8 +300,11 @@ impl RegistryStore {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Computers {
     generation: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    this_computer: Option<String>,
     projects: Vec<ProjectComputers>,
     workspaces: Vec<WorkspaceComputers>,
 }

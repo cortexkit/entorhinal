@@ -1898,6 +1898,7 @@ mod tests {
             "resolve",
             "resolve_project_id",
             "project.computers",
+            "project.computers_watch",
             "resolve_remote",
             "resolve_root_key",
             "preview_attach_root",
@@ -2111,6 +2112,7 @@ mod tests {
                 "agent.sessions_watch",
                 "catalog.status_watch",
                 "catalog.installed_watch",
+                "project.computers_watch",
                 "role.lease",
             ])
         );

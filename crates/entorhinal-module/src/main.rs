@@ -3017,6 +3017,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (watches::CATALOG_INSTALLED, &["phone"]),
     ("enumerate", &["app", "phone"]),
     (folder_presence::METHOD, &["app", "phone"]),
+    (watches::PROJECT_COMPUTERS, &["app", "phone"]),
     ("project.get_domain", &["phone"]),
     ("project.get_pack", &["phone"]),
     ("project.kinds", &["phone"]),
@@ -3320,6 +3321,7 @@ fn manifest() -> ModuleManifest {
                 (watches::RESTORE, "Watch the current restore state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
                 (watches::CATALOG, "Watch pinned catalog status and freshness changes until cancelled or drained."),
                 (watches::CATALOG_INSTALLED, "Watch for changes to the installed catalog inventory on this computer."),
+                (watches::PROJECT_COMPUTERS, "Watch for changes that may affect the computers listed for projects and workspaces, until cancelled or drained."),
                 (watches::SESSIONS, "Watch an agent's session binding changes, including runner moves, until cancelled or drained."),
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
             ].into_iter().map(|(method, description)| {
@@ -3420,6 +3422,7 @@ fn manifest() -> ModuleManifest {
         (watches::RESTORE.to_owned(), OperationDelivery::WATCH),
         (watches::CATALOG.to_owned(), OperationDelivery::WATCH),
         (watches::CATALOG_INSTALLED.to_owned(), OperationDelivery::WATCH),
+        (watches::PROJECT_COMPUTERS.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
@@ -6155,6 +6158,7 @@ mod tests {
                 "assign_workspace",
                 "enumerate",
                 "project.computers",
+                "project.computers_watch",
                 "register",
                 "remove_root",
                 "resolve",
@@ -6181,10 +6185,14 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("phone"))));
-        assert!(phone
-            .iter()
-            .any(|entry| entry["name"] == "project.computers"
-                && entry["audience"] == json!(["app", "phone"])));
+        for name in ["project.computers", "project.computers_watch"] {
+            assert!(
+                phone
+                    .iter()
+                    .any(|entry| entry["name"] == name
+                        && entry["audience"] == json!(["app", "phone"]))
+            );
+        }
         assert!(value["capabilities"]["provides"]
             .as_array()
             .unwrap()

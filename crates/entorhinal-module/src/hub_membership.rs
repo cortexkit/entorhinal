@@ -23,7 +23,7 @@ use futures_util::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
-    sync::{watch, Mutex},
+    sync::{watch, Mutex, Notify},
     time::{timeout_at, Instant},
 };
 
@@ -664,6 +664,7 @@ pub(super) struct Membership<T> {
     scan: Mutex<Scan>,
     view: RwLock<View>,
     changed: watch::Sender<u64>,
+    commit_wake: Option<Arc<Notify>>,
 }
 
 impl<T: Transport> Membership<T> {
@@ -679,7 +680,13 @@ impl<T: Transport> Membership<T> {
             scan: Mutex::default(),
             view: RwLock::default(),
             changed: watch::channel(0).0,
+            commit_wake: None,
         }
+    }
+
+    pub(super) fn with_commit_wake(mut self, commits: Arc<Notify>) -> Self {
+        self.commit_wake = Some(commits);
+        self
     }
 
     pub(super) async fn discover(&self, head: u64, deadline: Instant) -> Result<(), HandlerError> {
@@ -836,13 +843,24 @@ impl<T: Transport> Membership<T> {
                     current,
                     through: Some(through),
                 };
+                drop(view);
                 if changed {
                     self.changed.send_modify(|generation| *generation += 1);
+                    // The cached roster can change a read without a journal
+                    // commit, for example when a computer leaves the roster.
+                    if let Some(wake) = &self.commit_wake {
+                        wake.notify_waiters();
+                    }
                 }
                 Ok(())
             }
             Err(error) => {
-                *self.view.write().unwrap() = View::default();
+                let old = std::mem::take(&mut *self.view.write().unwrap());
+                if old.through.is_some() {
+                    if let Some(wake) = &self.commit_wake {
+                        wake.notify_waiters();
+                    }
+                }
                 Err(error)
             }
         }

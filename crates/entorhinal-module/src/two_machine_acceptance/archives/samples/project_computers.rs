@@ -3,11 +3,61 @@ use crate::{
     folder_presence::{Pass, METHOD},
     hub_write::Transport,
     tool_provider::tests::response_body,
+    watches::PROJECT_COMPUTERS as WATCH,
 };
 use entorhinal_core::folder_presence::OP;
 
 async fn run(machine: &ArchiveMachine, op: &str, params: Value) -> Vec<u8> {
     response_body(machine.call(DIRECT, op, params).await)
+}
+
+async fn observe_remote_presence(a: &ArchiveMachine, peers: [&ArchiveMachine; 2]) {
+    let before: Value = serde_json::from_slice(&run(a, METHOD, json!({})).await).unwrap();
+    assert_eq!(
+        before["result"]["projects"][0]["computers"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let (send, mut notices) = mpsc::unbounded_channel();
+    let (resume, wait) = oneshot::channel();
+    let sink = Wire(send, Mutex::new(Some(wait)));
+    let request = body(WATCH, json!({}));
+    let handler = &a.machine.handler;
+    let client = async {
+        assert_eq!(
+            notices.recv().await.unwrap(),
+            json!({"kind":"resync","cursor":{"incarnation":handler.incarnation,"seq":0}})
+        );
+        for peer in peers {
+            assert_eq!(
+                peer.machine
+                    .handler
+                    .folder_presence_worker()
+                    .unwrap()
+                    .reconcile()
+                    .await
+                    .unwrap(),
+                Pass::Progress
+            );
+        }
+        a.catch_up_catalog_log().await;
+        // Both remote commits landed while the first frame was still blocked.
+        resume.send(()).unwrap();
+        assert_eq!(
+            notices.recv().await.unwrap(),
+            json!({"kind":"resync","cursor":{"incarnation":handler.incarnation,"seq":1}})
+        );
+    };
+    tokio::select! {
+        result = tokio::time::timeout(std::time::Duration::from_secs(10), client) => {
+            result.expect("project.computers_watch must report remote presence");
+        }
+        outcome = handler.serve_watch(&sink, &request, DIRECT) => {
+            panic!("project.computers_watch closed early: {outcome:?}");
+        }
+    }
 }
 
 pub(crate) async fn fleet_project_computers() -> (Vec<u8>, Vec<u8>) {
@@ -103,7 +153,7 @@ pub(crate) async fn fleet_project_computers() -> (Vec<u8>, Vec<u8>) {
     let reply: Value = serde_json::from_slice(&gated).unwrap();
     assert_eq!(
         reply["result"],
-        json!({"generation":before,"projects":[],"workspaces":[]})
+        json!({"generation":before,"thisComputer":A,"projects":[],"workspaces":[]})
     );
 
     super::project_unplace::advertise(&world, &b, &[OP]).await;
@@ -125,19 +175,7 @@ pub(crate) async fn fleet_project_computers() -> (Vec<u8>, Vec<u8>) {
     assert_eq!(worker.reconcile().await.unwrap(), Pass::Idle);
     assert_eq!(store.generation().unwrap(), before + 1);
     assert!(store.open_hub_attempts(OP).unwrap().is_empty());
-    for peer in [&b, &c] {
-        assert_eq!(
-            peer.machine
-                .handler
-                .folder_presence_worker()
-                .unwrap()
-                .reconcile()
-                .await
-                .unwrap(),
-            Pass::Progress
-        );
-    }
-    a.catch_up_catalog_log().await;
+    observe_remote_presence(&a, [&b, &c]).await;
     let rows = a.machine.rows("folder_presence");
     let before_removal: Value = serde_json::from_slice(&run(&a, METHOD, json!({})).await).unwrap();
     assert_eq!(
@@ -162,6 +200,7 @@ pub(crate) async fn fleet_project_computers() -> (Vec<u8>, Vec<u8>) {
         reply["result"],
         json!({
             "generation":store.generation().unwrap(),
+            "thisComputer":A,
             "projects":[
                 {"projectId":"pj-field","computers":[
                 {"machine":A,"name":"Studio Mac","rootKeys":["alpha","field"],"unkeyed":true},
