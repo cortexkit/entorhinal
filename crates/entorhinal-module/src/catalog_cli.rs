@@ -1,7 +1,9 @@
 use super::{
-    cli_path, cli_usage, CallFailure, CliCaller, Command, Value, AGENT_WRITE_NOTICE, EXIT_TRANSPORT,
+    cli_path, cli_usage, CallFailure, CliCaller, Command, Value, AGENT_WRITE_NOTICE, EXIT_REFUSED,
+    EXIT_TRANSPORT,
 };
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
+use crate::catalog_install_target::SET;
 use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE};
 use serde_json::json;
 
@@ -112,6 +114,91 @@ pub(super) async fn execute_release(
 
 pub(super) fn is_remove(method: &str) -> bool {
     method == REMOVE_ALL
+}
+
+pub(crate) async fn execute_computer_edit(
+    caller: &impl CliCaller,
+    command: &Command,
+    mut params: Value,
+    output: &mut impl std::io::Write,
+) -> Result<Value, (u8, String)> {
+    let _ = writeln!(output, "{AGENT_WRITE_NOTICE}");
+    let options = || super::placement_call_options(SET);
+    let review = caller
+        .call(SET, params.clone(), options())
+        .await
+        .map_err(CallFailure::display)?;
+    if review["state"] != "review" {
+        return Ok(review);
+    }
+
+    let print_error = |error| (EXIT_TRANSPORT, format!("print package review: {error}"));
+    write_computer_review(output, &review, command.json).map_err(print_error)?;
+    output.flush().map_err(print_error)?;
+    if review.get("picks").is_some() {
+        return Err((
+            EXIT_REFUSED,
+            "this package needs choices and must be approved in the Alfonso app".into(),
+        ));
+    }
+    let digest = review["review_digest"]
+        .as_str()
+        .filter(|value| entorhinal_catalog::is_hex(value, 64))
+        .ok_or_else(|| (EXIT_TRANSPORT, "invalid package review digest".into()))?;
+
+    writeln!(output, "Confirm the package change on this computer.").map_err(print_error)?;
+    output.flush().map_err(print_error)?;
+    // The digest identifies the review; the daemon still asks the operator to confirm.
+    params["approve"] = json!({"review_digest":digest});
+    match caller.call(SET, params, options()).await {
+        Err(CallFailure::ReviewChanged { message, review }) => {
+            write_computer_review(output, &review, command.json).map_err(print_error)?;
+            output.flush().map_err(print_error)?;
+            Err((
+                EXIT_REFUSED,
+                format!("review_changed: {message}; rerun the command to continue"),
+            ))
+        }
+        other => other.map_err(CallFailure::display),
+    }
+}
+
+fn write_computer_review(
+    output: &mut impl std::io::Write,
+    review: &Value,
+    raw: bool,
+) -> std::io::Result<()> {
+    if raw {
+        return writeln!(output, "{review:#}");
+    }
+    let text = |value: &Value| {
+        let mut text = super::text(value);
+        text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+        text
+    };
+    let subject = &review["subject"];
+    let publisher = &review["publisher"];
+    writeln!(
+        output,
+        "Package review: {}@{} ({})\nPublisher: {} ({})",
+        text(&subject["name"]),
+        text(&subject["version"]),
+        text(&subject["kind"]),
+        text(&publisher["scope"]),
+        text(&publisher["fingerprint"]),
+    )?;
+    for section in review["sections"].as_array().into_iter().flatten() {
+        writeln!(
+            output,
+            "{}:\n{}",
+            text(&section["label"]),
+            text(&section["value"])
+        )?;
+    }
+    for need in review["needs"].as_array().into_iter().flatten() {
+        writeln!(output, "Connection needed: {}", text(&need["provider"]))?;
+    }
+    Ok(())
 }
 
 pub(super) async fn execute_remove(
@@ -228,7 +315,7 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             (vec![], vec![name])
         };
         return Ok((
-            crate::catalog_install_target::SET.into(),
+            SET.into(),
             json!({"request_key":super::project_request_key()?,"add":add,"remove":remove}),
         ));
     }

@@ -29,6 +29,8 @@ use serde_json::{json, Value};
 
 #[path = "catalog_cli.rs"]
 mod catalog;
+#[cfg(test)]
+pub(super) use catalog::execute_computer_edit;
 #[path = "cli_usage.rs"]
 mod cli_usage;
 #[path = "retry_quote.rs"]
@@ -674,7 +676,7 @@ fn run_command(
 /// reads like the registry rejecting the request rather than the CLI addressing
 /// it wrongly.
 #[cfg(test)]
-fn build(command: &Command) -> Result<(String, Value), String> {
+pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     let cwd = super::current_directory::read_current_directory(std::env::current_dir)
         .map_err(|error| format!("{}: {}", error.code, error.message))?;
     build_at(command, &cwd)
@@ -1357,8 +1359,9 @@ fn is_agent_id(token: &str) -> bool {
 }
 
 #[derive(Debug)]
-enum CallFailure {
+pub(super) enum CallFailure {
     Refused { code: String, message: String },
+    ReviewChanged { message: String, review: Value },
     Transport(String),
     Unknown(String),
 }
@@ -1391,12 +1394,16 @@ impl CallFailure {
                 };
                 (EXIT_REFUSED, format!("{code}: {message}"))
             }
+            Self::ReviewChanged { message, review } => (
+                EXIT_REFUSED,
+                format!("review_changed: {message}\n  detail: {review}"),
+            ),
             Self::Transport(message) | Self::Unknown(message) => (EXIT_TRANSPORT, message),
         }
     }
 }
 
-fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
+pub(super) fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
     if error.outcome_cause() == Some(subc_client_rs::OutcomeUnknownCause::Deadline) {
         return CallFailure::Unknown("transport timeout: the write outcome is unknown".into());
     }
@@ -1410,10 +1417,17 @@ fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
             // A refusal's detail names what failed (for a move, the participant
             // module and its route or reply). Print it with the message so the
             // operator doesn't have to dig through logs.
-            let message = match body.detail.as_ref().filter(|d| !d.is_null()) {
-                Some(detail) if body.message.is_empty() => format!("detail: {detail}"),
-                Some(detail) => format!("{}\n  detail: {detail}", body.message),
-                None => body.message,
+            let detail = body.detail.filter(|d| !d.is_null());
+            let message = match (body.code.as_str(), detail) {
+                ("review_changed", Some(review)) => {
+                    return CallFailure::ReviewChanged {
+                        message: body.message,
+                        review,
+                    };
+                }
+                (_, Some(detail)) if body.message.is_empty() => format!("detail: {detail}"),
+                (_, Some(detail)) => format!("{}\n  detail: {detail}", body.message),
+                (_, None) => body.message,
             };
             CallFailure::Refused {
                 code: body.code,
@@ -1430,7 +1444,7 @@ fn call_failure(error: subc_client_rs::CallError) -> CallFailure {
 /// This seam takes the actual SDK options, so fixtures observe the timeout
 /// passed to transport rather than a second copy of the timeout policy.
 #[async_trait::async_trait]
-trait CliCaller: Sync {
+pub(super) trait CliCaller: Sync {
     async fn call(
         &self,
         method: &str,
@@ -2090,6 +2104,16 @@ fn call(
                 &mut std::io::stderr(),
             )
             .await
+        } else if method == super::catalog_install_target::SET {
+            catalog::execute_computer_edit(
+                &ConsumerCaller {
+                    consumer: &consumer,
+                },
+                command,
+                params,
+                &mut std::io::stderr(),
+            )
+            .await
         } else if catalog::is_remove(method) {
             catalog::execute_remove(
                 &ConsumerCaller {
@@ -2133,7 +2157,6 @@ fn call(
                     | "placement.backfill"
             ) || super::requires_folder_confirmation(method, &params)
                 || super::catalog_ops::WRITES.contains(&method)
-                || method == super::catalog_install_target::SET
                 || method == super::catalog_publish::PUBLISH
             {
                 eprintln!("{AGENT_WRITE_NOTICE}");
@@ -2258,7 +2281,7 @@ pub(super) fn project_log_test_wire(args: &[&str]) -> Vec<u8> {
     serde_json::to_vec(&json!({"method":method,"params":params})).unwrap()
 }
 
-fn unwrap_result(envelope: Value) -> Result<Value, (u8, String)> {
+pub(super) fn unwrap_result(envelope: Value) -> Result<Value, (u8, String)> {
     match envelope {
         Value::Object(mut map) => map.remove("result").ok_or_else(|| {
             let keys: Vec<&str> = map.keys().map(String::as_str).collect();

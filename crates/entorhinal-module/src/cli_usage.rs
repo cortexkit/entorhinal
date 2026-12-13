@@ -348,7 +348,7 @@ pub(super) const CATALOG: &[Verb; 7] = &[
         verb("list", "", "", "list the machine's configured package registries"),
     ]),
     verb("seed", "<bundle file>", "\n\n", "Seed verifies offline starter content and initial statuses only: no pins, grants or confirmation."),
-    verb("install", "--computer <name>[@<version>]", "", "install a computer-wide package after operator confirmation"),
+    verb("install", "--computer <name>[@<version>]", "", "install a computer-wide package after operator confirmation; use the Alfonso app if the package needs choices"),
     verb("remove", "(--computer <name> | --all <name>)", "", "remove a package after operator confirmation; --all lists and detaches its fleet uses"),
     verb("status", "--computer", "", "show local install generations and skipped packages"),
     verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after operator confirmation").without_json(),

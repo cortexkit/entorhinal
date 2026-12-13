@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "cli_tests.rs"]
+mod cli_tests;
 use crate::catalog_card_status::METHOD as STATUS;
 use crate::catalog_install_target::ReviewCommitProbe;
 use crate::fake_daemon::DaemonSnapshot;

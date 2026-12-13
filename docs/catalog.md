@@ -552,6 +552,11 @@ is required if those facts change. The prompt approves the exact closure once;
 it does not confer a standing publisher grant. There is no agent write or
 trusted-desktop bypass.
 
+The terminal shows any install review on stderr (as JSON with `--json`) before
+the computer's confirmation prompt; a review with choices must be approved in
+the Alfonso app. If the review changes, the command shows the replacement and
+exits without approving it; rerun the command to continue.
+
 Abilities can only be installed on the computer target, not for an Alfonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or
 `windows`), install planning refuses with `platform_unsupported`,
