@@ -234,7 +234,8 @@ the vault's generic `mcp` profile. Without `tools`, `actions` stays required.
 at `body.connector.actions`, as `plugin_connector_missing_actions` already does
 for neither. `plugin_tools_unknown_value` and `plugin_tools_not_a_string` refuse
 `manifest_invalid` at `body.connector.tools`: the member has the one value
-`"from_server"`. The registry never parses the connector file. Service
+`"from_server"`. The value is checked before the pairing with `actions`, so
+`plugin_tools_unknown_value_with_actions` also refuses at `body.connector.tools`. The registry never parses the connector file. Service
 Connections' install check refuses a package whose `tools` disagrees with its
 connector file, and a `from_server` connector above tier S2 or with a transport
 other than `mcp_remote`.

@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "e9afa8d396bf1db69dfa42e565e23f1c71330ca5aa38a83e9555cf8146ed75c4"
+        "c40f0f174fa53e32f6bb94459a893ea72b9dd26d89986eaeda617a0af0ec60ae"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -194,7 +194,7 @@ fn reproduce_readme() {
             let expected = match cols[1] {
                 "unknown-member.json" => continue,
                 // The README table below still lists the previous plugin.json hash.
-                "plugin.json" => "b6a32592e682de7cb48a314cf3ce0756fc831a1cd634a66dcd9eb83c6cd857fe",
+                "plugin.json" => "f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70",
                 // Role revision that adds publish-time contract checks.
                 "role.json" => "16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae",
                 // Record revision that adds the package version length cases.
@@ -429,7 +429,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "1f5279fc72c1fe656a744e9203febaccace9d50dc019dd333d06f0771429ca7c"
+        "ff2ed56a4fc7813aefe3216a647ba9693bd4d394415277724fac6108b72af442"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
@@ -440,8 +440,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
-    assert!(text.contains("03a60d8c8ec97ab2fa7cc1f7de535fb85e8f21f3"));
-    assert!(text.contains("ck-catalog-v1-plugin-from-server"));
+    assert!(text.contains("c1cabb48b3e625983c811d75e3e8a308f5b8bfd6"));
+    assert!(text.contains("ck-catalog-v1-plugin-from-server-r2"));
     assert!(text.contains("c145ab7fbc75a01fabfedc1d1d08a72fac3b7722"));
     assert!(text.contains("ck-catalog-v1-ability"));
     assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
@@ -1283,12 +1283,12 @@ fn role_publish_checks_shape_before_contract_and_tags() {
 fn reproduce_plugin() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("plugin.json")).unwrap()),
-        "b6a32592e682de7cb48a314cf3ce0756fc831a1cd634a66dcd9eb83c6cd857fe"
+        "f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70"
     );
     // The registry restricts connector publishers; the client checks the shape.
     reproduce_manifest_cases(
         "plugin.json",
-        41,
+        42,
         c::Kind::Plugin,
         Some("plugin_third_party_connector"),
     );
