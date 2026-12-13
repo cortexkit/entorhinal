@@ -1,14 +1,14 @@
 //! Reader and selection rules for registry-signed project pack defaults.
 
 use crate::record::{Manifest, MemoryRole};
-use crate::status::StatusKey;
+use crate::registry::RegistryRoot;
 use crate::{
     jcs, names, positive, shape, time, verify_signature, Refusal, RefusalCode, RollbackReason,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub const DOMAIN: &str = "ck-catalog-defaults/v1";
+pub const DOMAIN: &str = "ck-catalog-defaults/v2";
 const INVALID: RefusalCode = RefusalCode::StatementInvalid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,53 +118,8 @@ fn valid_time(s: &str) -> bool {
     (1..=days).contains(&part(8, 10)) && part(11, 13) < 24 && part(14, 16) < 60 && part(17, 19) < 60
 }
 
-/// Bind the start of the defaults signing window to the pinned key's signed
-/// genesis statement. Status holds may use a bare pin without this timestamp.
-pub fn bind_genesis(registry: &str, keys: &mut [StatusKey], link: &Value) -> Result<(), Refusal> {
-    const KEY_DOMAIN: &str = "ck-registry-key/v1";
-    let pin = keys
-        .first_mut()
-        .ok_or_else(|| Refusal::new(RefusalCode::KeyNotValid))?;
-    let canonical = jcs::to_string(&link["statement"]).map_err(|_| invalid("json"))?;
-    let statement = shape(
-        &canonical,
-        KEY_DOMAIN,
-        &["schema", "registry", "key_id", "public_key", "valid_from"],
-        &[],
-        INVALID,
-    )?;
-    if statement["registry"] != registry
-        || statement["key_id"] != pin.key_id
-        || statement["public_key"] != pin.public_key
-    {
-        return Err(Refusal::new(RefusalCode::KeyNotValid));
-    }
-    if !link["signature"].as_str().is_some_and(|signature| {
-        verify_signature(&pin.public_key, KEY_DOMAIN, &canonical, signature)
-    }) {
-        return Err(Refusal::new(RefusalCode::SignatureInvalid));
-    }
-    pin.valid_from = Some(
-        statement["valid_from"]
-            .as_str()
-            .filter(|time| valid_time(time))
-            .ok_or_else(|| invalid("valid_from"))?
-            .into(),
-    );
-    for pair in keys.windows(2) {
-        let valid_from = pair[1]
-            .valid_from
-            .as_deref()
-            .filter(|time| valid_time(time));
-        if valid_from.is_none() || pair[0].valid_from.as_deref() >= valid_from {
-            return Err(Refusal::new(RefusalCode::KeyNotValid));
-        }
-    }
-    Ok(())
-}
-
-/// Verify against a registry key chain that has already been checked against its pin.
-pub fn verify(body: &str, registry: &str, keys: &[StatusKey]) -> Result<VerifiedDefaults, Refusal> {
+/// Verify defaults directly against the endpoint's pinned root set.
+pub fn verify(body: &str, registry: &str, roots: &[RegistryRoot]) -> Result<VerifiedDefaults, Refusal> {
     let envelope = jcs::parse(body).map_err(|_| invalid("json"))?;
     let fields = envelope.as_object().ok_or_else(|| invalid("json"))?;
     for field in fields.keys() {
@@ -187,7 +142,7 @@ pub fn verify(body: &str, registry: &str, keys: &[StatusKey]) -> Result<Verified
         &[
             "schema",
             "registry",
-            "registry_key_id",
+            "root_id",
             "seq",
             "issued_at",
             "defaults",
@@ -198,12 +153,12 @@ pub fn verify(body: &str, registry: &str, keys: &[StatusKey]) -> Result<Verified
     if statement["registry"] != registry {
         return Err(Refusal::field(RefusalCode::RecordMismatch, "registry"));
     }
-    let key_id = statement["registry_key_id"]
+    let root_id = statement["root_id"]
         .as_str()
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| invalid("registry_key_id"))?;
+        .ok_or_else(|| invalid("root_id"))?;
     let seq = positive(&statement["seq"]).ok_or_else(|| invalid("seq"))?;
-    let issued_at = statement["issued_at"]
+    statement["issued_at"]
         .as_str()
         .filter(|s| valid_time(s))
         .ok_or_else(|| invalid("issued_at"))?;
@@ -217,15 +172,10 @@ pub fn verify(body: &str, registry: &str, keys: &[StatusKey]) -> Result<Verified
     }
     check_display_map(&statement, "titles", 40, &defaults)?;
     check_display_map(&statement, "summaries", 160, &defaults)?;
-    let key = keys
+    let key = roots
         .iter()
-        .rfind(|key| {
-            key.valid_from
-                .as_deref()
-                .is_none_or(|from| from <= issued_at)
-        })
-        .filter(|key| key.key_id == key_id)
-        .ok_or_else(|| Refusal::new(RefusalCode::KeyNotValid))?;
+        .find(|key| key.root_id == root_id)
+        .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
     let signature = envelope["signature"]
         .as_str()
         .filter(|signature| verify_signature(&key.public_key, DOMAIN, &canonical, signature))

@@ -9,6 +9,7 @@ pub mod jcs;
 pub mod names;
 pub mod publish;
 pub mod record;
+pub mod registry;
 pub mod resolver;
 pub mod semver;
 pub mod statements;
@@ -30,6 +31,7 @@ pub enum RefusalCode {
     RecordInvalid,
     SignatureInvalid,
     KeyUnknown,
+    SignerNotAllowed,
     KeyRevoked,
     KeyNotValid,
     RecordMismatch,
@@ -68,6 +70,7 @@ impl RefusalCode {
             Self::RecordInvalid => "record_invalid",
             Self::SignatureInvalid => "signature_invalid",
             Self::KeyUnknown => "key_unknown",
+            Self::SignerNotAllowed => "signer_not_allowed",
             Self::KeyRevoked => "key_revoked",
             Self::KeyNotValid => "key_not_valid",
             Self::RecordMismatch => "record_mismatch",

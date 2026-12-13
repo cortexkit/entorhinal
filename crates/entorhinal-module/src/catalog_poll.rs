@@ -29,6 +29,7 @@ const ERRORS: &[&str] = &[
     "storage_error",
     "store_error",
     "registry_unknown",
+    crate::catalog_trust::REGISTRY_ROOT_UNAVAILABLE,
     "registry_changed",
     "registry_url_invalid",
     "registry_not_allowlisted",
@@ -36,6 +37,8 @@ const ERRORS: &[&str] = &[
     "statement_invalid",
     "key_conflict",
     "key_not_valid",
+    "key_revoked",
+    "signer_not_allowed",
     "status_terminal",
     "json_too_large",
     "registry_transport",
@@ -56,6 +59,7 @@ const ERRORS: &[&str] = &[
 ];
 #[derive(Default)]
 pub(crate) struct Gauges {
+    pub(crate) builtin_root_unavailable: Arc<AtomicBool>,
     last_success: AtomicI64,
     succeeded: AtomicBool,
     last_error: AtomicU64,
@@ -91,6 +95,7 @@ impl Gauges {
         serde_json::json!({
             "catalogLastSuccessMs": succeeded.then_some(success),
             "catalogLastError": error.checked_sub(1).map(|i| ERRORS[i as usize]),
+            "catalogBuiltinRootUnavailable": self.builtin_root_unavailable.load(Ordering::Relaxed),
             "catalogConsecutiveFailures": self.failures.load(Ordering::Relaxed),
             "catalogScopesPolled": self.scopes.load(Ordering::Relaxed),
             "catalogKindDefaultsPending": self.kind_defaults_pending.load(Ordering::Relaxed),

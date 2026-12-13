@@ -1,4 +1,4 @@
-//! Publisher statements and the registry's cross-signed status-key chain.
+//! Publisher key certificates, rotations, and state change requests.
 use crate::status::State;
 use crate::{is_hex, jcs, names, positive, shape, time, verify_signature, Refusal, RefusalCode};
 use serde::{Deserialize, Serialize};
@@ -59,37 +59,6 @@ fn current(keys: &[ScopeKey], pk: &str) -> Result<(), Refusal> {
         return Err(Refusal::new(RefusalCode::KeyNotValid));
     }
     Ok(())
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RegistryKey {
-    pub key_id: String,
-    pub public_key: String,
-    pub statement: Option<String>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RegistryChain {
-    pub registry: String,
-    pub keys: Vec<RegistryKey>,
-}
-impl RegistryChain {
-    pub fn epoch(&self, id: &str) -> Option<usize> {
-        self.keys.iter().position(|k| k.key_id == id)
-    }
-    pub fn active_epoch(&self, at: &str) -> Option<usize> {
-        self.keys
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, k)| {
-                k.statement.as_ref().is_none_or(|s| {
-                    jcs::parse(s)
-                        .ok()
-                        .and_then(|v| v["valid_from"].as_str().map(|x| x <= at))
-                        .unwrap_or(false)
-                })
-            })
-            .map(|(i, _)| i)
-    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KeyRotation {
@@ -168,74 +137,6 @@ pub fn verify_key_cert(text: &str, sig: &str, root: &str) -> Result<KeyCert, Ref
         return Err(Refusal::new(RefusalCode::SignatureInvalid));
     }
     serde_json::from_value(s).map_err(|_| invalid("json"))
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RegistryKeyStatement {
-    pub schema: String,
-    pub registry: String,
-    pub key_id: String,
-    pub public_key: String,
-    pub valid_from: String,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum KeyApply {
-    Accepted,
-    Duplicate,
-}
-/// Validate against the newest held key; mutate the chain only on acceptance.
-pub fn apply_registry_key(
-    pin: &mut RegistryChain,
-    text: &str,
-    sig: &str,
-) -> Result<KeyApply, Refusal> {
-    let s = shape(
-        text,
-        "ck-registry-key/v1",
-        &["schema", "registry", "key_id", "public_key", "valid_from"],
-        &[],
-        INVALID,
-    )?;
-    for f in ["registry", "key_id"] {
-        if string(&s, f)?.is_empty() {
-            return Err(invalid(f));
-        }
-    }
-    let pk = key(&s, "public_key")?;
-    timestamp(&s, "valid_from")?;
-    if s["registry"] != pin.registry {
-        return Err(Refusal::field(RefusalCode::RecordMismatch, "registry"));
-    }
-    let bytes = canonical(&s)?;
-    if let Some(k) = pin.keys.iter().find(|k| s["key_id"] == k.key_id) {
-        // A bare pin authenticates only the key identity, not metadata received
-        // with it. Leave it bare: its predecessor may not be held locally.
-        return if k.statement.as_deref() == Some(&bytes)
-            || (k.statement.is_none() && k.public_key == pk)
-        {
-            Ok(KeyApply::Duplicate)
-        } else {
-            Err(Refusal::field(RefusalCode::KeyConflict, "key_id"))
-        };
-    }
-    if pin.keys.iter().any(|k| k.public_key == pk) {
-        return Err(Refusal::field(RefusalCode::KeyConflict, "public_key"));
-    }
-    let k = pin
-        .keys
-        .last()
-        .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
-    if !verify_signature(&k.public_key, "ck-registry-key/v1", &bytes, sig) {
-        return Err(Refusal::new(RefusalCode::SignatureInvalid));
-    }
-    let statement: RegistryKeyStatement = serde_json::from_value(s).map_err(|_| invalid("json"))?;
-
-    pin.keys.push(RegistryKey {
-        key_id: statement.key_id,
-        public_key: statement.public_key,
-        statement: Some(bytes),
-    });
-    Ok(KeyApply::Accepted)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

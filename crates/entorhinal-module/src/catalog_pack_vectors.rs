@@ -1,5 +1,6 @@
 //! Automation-pack samples use verified script-flow bytes and the real served
 //! generation, context and held-watch handlers. All identities and clocks are fixed.
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_trust::tests::{signed, vectors};
 use crate::HandlerError;
@@ -76,7 +77,7 @@ async fn catalog_packs_v1_records_match_published_files() {
     let registry = FakeRegistry::start().await;
     registry.serve_vectors();
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             "https://registry.example.invalid",
             &["@example".into()],
             false,

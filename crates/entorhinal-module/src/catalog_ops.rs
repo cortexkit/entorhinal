@@ -6,7 +6,7 @@ use super::{
     encode_result, HandlerError, ProjectsHandler, RouteKey,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use entorhinal_catalog::{key_fingerprint, names::map_name};
+use entorhinal_catalog::{is_hex, jcs, names::map_name, registry::{is_root_id, RegistryRoot}, sha256_hex};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -58,16 +58,14 @@ struct Add {
     scopes: Vec<String>,
     #[serde(default)]
     default: bool,
-    key_id: String,
-    public_key: String,
+    #[serde(default)]
+    roots: Vec<RegistryRoot>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Repin {
     url: String,
-    key_id: String,
-    public_key: String,
-    valid_from: Option<String>,
+    roots: Vec<RegistryRoot>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,22 +105,27 @@ fn canonical_url(text: &str) -> Result<String, HandlerError> {
         .trim_end_matches('/')
         .to_string())
 }
-fn key_summary(verb: &str, url: &str, id: &str, key: &str) -> Result<String, HandlerError> {
-    if id.is_empty() || id.chars().any(char::is_control) || url.chars().any(char::is_control) {
+fn validate_roots(roots: &mut [RegistryRoot]) -> Result<(), HandlerError> {
+    if roots.is_empty() || roots.iter().any(|root| !is_root_id(&root.root_id) || !is_hex(&root.public_key, 64)) {
         return Err(HandlerError::new(
             "invalid_params",
-            "key id and URL must be nonempty printable strings",
+            "provide root IDs starting with root- and 64 lowercase hex public keys",
         ));
     }
-    let fingerprint = key_fingerprint(key).ok_or_else(|| {
-        HandlerError::new(
-            "invalid_params",
-            "public_key must be 64 lower-case hex digits",
-        )
-    })?;
-    let summary = format!("{verb} {url} key {id} SHA256 {fingerprint}");
-    // Reserve the longest lifecycle prompt, so any added key can also be removed.
-    let remove = format!("Remove {url}, mappings and held state; key {id} SHA256 {fingerprint}");
+    roots.sort_unstable_by(|a, b| a.root_id.cmp(&b.root_id));
+    let mut keys = std::collections::BTreeSet::new();
+    if roots.windows(2).any(|p| p[0].root_id == p[1].root_id)
+        || roots.iter().any(|root| !keys.insert(&root.public_key))
+    {
+        return Err(HandlerError::new("key_conflict", "root IDs and public keys must be unique"));
+    }
+    Ok(())
+}
+fn root_summary(verb: &str, url: &str, roots: &[RegistryRoot]) -> Result<String, HandlerError> {
+    let canonical = jcs::to_string(&json!(roots)).map_err(super::invalid_params)?;
+    let fingerprint = sha256_hex(canonical.as_bytes());
+    let summary = format!("{verb} {url} roots SHA256 {fingerprint}");
+    let remove = format!("Remove {url} and mappings; roots SHA256 {fingerprint}");
     if summary.chars().count() > 200 || remove.chars().count() > 200 {
         return Err(HandlerError::new(
             "invalid_params",
@@ -151,11 +154,6 @@ pub(crate) fn whole_second(text: &str) -> Result<(), HandlerError> {
         ));
     }
     Ok(())
-}
-fn clock_second(now: i64) -> Result<String, HandlerError> {
-    DateTime::from_timestamp_millis(now)
-        .map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .ok_or_else(|| HandlerError::new("invalid_params", "clock is outside RFC 3339 range"))
 }
 impl ProjectsHandler {
     pub(super) fn catalog_registry_list(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
@@ -230,16 +228,25 @@ impl ProjectsHandler {
                         ));
                     }
                 }
-                let summary = key_summary("Add registry", &p.url, &p.key_id, &p.public_key)?;
+                if p.url == crate::catalog_trust::CORTEXKIT_REGISTRY.url {
+                    if !p.roots.is_empty() {
+                        return Err(HandlerError::new("registry_roots_compiled", "the built-in registry takes its roots from this build"));
+                    }
+                    p.roots = crate::catalog_trust::builtin_roots();
+                } else {
+                    validate_roots(&mut p.roots)?;
+                }
+                let summary = root_summary("Add registry", &p.url, &p.roots)?;
                 (Write::Add(p), summary)
             }
             REPIN => {
                 let mut p: Repin = parse(params)?;
                 p.url = canonical_url(&p.url)?;
-                if let Some(at) = &p.valid_from {
-                    whole_second(at)?;
+                if p.url == crate::catalog_trust::CORTEXKIT_REGISTRY.url {
+                    return Err(HandlerError::new("registry_roots_compiled", "the built-in registry takes its roots from this build"));
                 }
-                let summary = key_summary("Repin registry", &p.url, &p.key_id, &p.public_key)?;
+                validate_roots(&mut p.roots)?;
+                let summary = root_summary("Repin registry", &p.url, &p.roots)?;
                 (Write::Repin(p), summary)
             }
             REMOVE => {
@@ -255,15 +262,7 @@ impl ProjectsHandler {
                     .into_iter()
                     .find(|r| r.url == p.url)
                     .ok_or_else(|| HandlerError::new("registry_unknown", "unknown registry"))?;
-                let latest = registry.keys.last().ok_or_else(|| {
-                    HandlerError::new("registry_unknown", "registry has no pinned key")
-                })?;
-                let summary = key_summary("Remove", &p.url, &latest.key_id, &latest.public_key)?;
-                let summary = summary.replacen(
-                    &format!("Remove {} key", p.url),
-                    &format!("Remove {}, mappings and held state; key", p.url),
-                    1,
-                );
+                let summary = root_summary("Remove", &format!("{} and mappings;", p.url), &registry.roots)?;
                 (Write::Remove(p), summary)
             }
             _ => {
@@ -298,6 +297,7 @@ impl ProjectsHandler {
         }
         #[cfg(test)]
         let commit_hook = self.shared_commit_hook.clone();
+        let root_unavailable = self.health.catalog.builtin_root_unavailable.clone();
         crate::catalog_sql::until(deadline, "registry write", move || {
             // Cancellation of the async caller must not release either guard while SQLite writes.
             let (_writer, _confirmation) = (writer, guard);
@@ -310,16 +310,15 @@ impl ProjectsHandler {
                     &p.url,
                     &p.scopes,
                     p.default,
-                    &p.key_id,
-                    &p.public_key,
+                    &p.roots,
                     now,
                 )?,
                 Write::Repin(p) => {
-                    let at = p.valid_from.map(Ok).unwrap_or_else(|| clock_second(now))?;
-                    store.catalog_registry_repin(&p.url, &p.key_id, &p.public_key, &at)?;
+                    store.catalog_registry_repin(&p.url, &p.roots)?;
                 }
                 Write::Remove(p) => store.catalog_registry_remove(&p.url)?,
             }
+            crate::catalog_builtin::refresh_health(&store, &root_unavailable);
             encode_result(json!({"outcome":"ok"}))
         })
         .await

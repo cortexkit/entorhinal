@@ -3,7 +3,7 @@
 use crate::catalog::{read_registries, store_error, CatalogRegistry, CatalogWriteError};
 use crate::sql_integer::{to_i64, unsigned};
 use crate::{RegistryError, RegistryStore};
-use entorhinal_catalog::{defaults, status::StatusKey};
+use entorhinal_catalog::defaults;
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) const V33_CATALOG_DEFAULTS: &str = "
@@ -63,25 +63,19 @@ impl RegistryStore {
         })
     }
 
-    /// Re-read the current chain and sequence in the write transaction after the HTTP request.
+    /// Re-read the pinned roots and sequence after the HTTP request.
     pub fn accept_catalog_defaults(
         &self,
         expected: &CatalogRegistry,
         body: &str,
         etag: Option<&str>,
-        genesis: &serde_json::Value,
     ) -> Result<(), CatalogWriteError> {
         self.catalog_transaction(|tx| {
             let current = read_registries(tx).map_err(store_error)?.into_iter().find(|registry| {
                 registry.url == expected.url && registry.incarnation == expected.incarnation
                     && registry.scopes.iter().any(|scope| scope == SCOPE)
             }).ok_or(CatalogWriteError::Refused("registry_changed"))?;
-            let mut keys = current.keys.into_iter().map(|key| StatusKey {
-                key_id: key.key_id, public_key: key.public_key, valid_from: key.valid_from,
-            }).collect::<Vec<_>>();
-            defaults::bind_genesis(&current.url, &mut keys, genesis)
-                .map_err(|error| CatalogWriteError::Refused(error.code.as_str()))?;
-            let verified = defaults::verify(body, &current.url, &keys)
+            let verified = defaults::verify(body, &current.url, &current.roots)
                 .map_err(|error| CatalogWriteError::Refused(error.code.as_str()))?;
             if let Some(held) = held(tx, &current.url).map_err(store_error)? {
                 if !verified.advances(held.seq, &held.canonical)

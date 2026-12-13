@@ -342,18 +342,23 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
     };
     let mut params = json!({"url":url});
     let mut scopes = Vec::new();
+    let mut roots = Vec::new();
     let mut flags = command.args[2..].iter();
     while let Some(flag) = flags.next() {
         let field = match flag.as_str() {
             "--default" if verb == "add" => "default",
             "--scope" if verb == "add" => "scopes",
-            "--key-id" if verb != "remove" => "key_id",
-            "--public-key" if verb != "remove" => "public_key",
-            "--valid-from" if verb == "repin" => "valid_from",
+            "--root" if verb != "remove" => "roots",
             _ => return Err(fail()),
         };
         if field == "scopes" {
             scopes.push(flags.next().ok_or_else(fail)?.clone());
+        } else if field == "roots" {
+            let (id, public_key) = flags.next().and_then(|root| root.split_once(':')).ok_or_else(fail)?;
+            if !entorhinal_catalog::registry::is_root_id(id) || !entorhinal_catalog::is_hex(public_key, 64) {
+                return Err(fail());
+            }
+            roots.push(json!({"root_id":id,"public_key":public_key}));
         } else {
             if params.get(field).is_some() {
                 return Err(format!("duplicate {flag}"));
@@ -373,8 +378,12 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             params["scopes"] = json!(scopes);
         }
     }
-    if verb != "remove" && (params["key_id"].is_null() || params["public_key"].is_null()) {
-        return Err(fail());
+    if verb != "remove" {
+        let builtin = url.trim_end_matches('/') == crate::catalog_trust::CORTEXKIT_REGISTRY.url;
+        if roots.is_empty() && !builtin {
+            return Err(fail());
+        }
+        params["roots"] = json!(roots);
     }
     Ok((method.into(), params))
 }

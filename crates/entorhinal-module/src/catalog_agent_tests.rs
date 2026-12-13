@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::tests::{signed, vectors};
@@ -45,7 +46,7 @@ pub(crate) async fn target_for_fleet_test(handler: &mut crate::ProjectsHandler) 
     );
     let store = handler.with_store(|store| Ok(store.clone())).unwrap();
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             URL,
             &["@example".into()],
             false,
@@ -430,7 +431,7 @@ impl Fixture {
             Reply::bytes(feed.to_string()),
         );
         store
-            .catalog_registry_add(
+            .catalog_registry_add_test(
                 URL,
                 &["@example".into()],
                 false,

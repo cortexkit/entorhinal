@@ -342,8 +342,8 @@ pub(super) const ROLES: &[Verb] = &[
 
 pub(super) const CATALOG: &[Verb; 7] = &[
     group("registry", "manage the machine's package registries", &[
-        verb("add", "<url> (--scope <@scope>... | --default) --key-id <id> --public-key <64 hex>", "", "add a registry and pin its key after operator confirmation"),
-        verb("repin", "<url> --key-id <id> --public-key <64 hex> [--valid-from <RFC 3339 Z>]", "", "pin a new registry key after operator confirmation, retaining earlier keys"),
+        verb("add", "<url> (--scope <@scope>... | --default) [--root <root-id>:<64 hex>]...", "", "add a registry and pin its roots; omit roots only for the built-in registry"),
+        verb("repin", "<url> --root <root-id>:<64 hex> [--root <root-id>:<64 hex>]...", "", "replace the registry's active root set after operator confirmation"),
         verb("remove", "<url>", "", "remove a registry and clear its mappings and held state after operator confirmation"),
         verb("list", "", "", "list the machine's configured package registries"),
     ]),

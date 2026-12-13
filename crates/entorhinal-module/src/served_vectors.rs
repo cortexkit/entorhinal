@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -6058,7 +6059,7 @@ async fn catalog_install_generation_status_and_blob_samples() {
         checks: vec![],
     };
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             "https://registry.example.invalid",
             &["@example".into()],
             false,

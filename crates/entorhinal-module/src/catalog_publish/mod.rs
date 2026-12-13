@@ -405,18 +405,12 @@ impl Publisher {
             &allowlist,
             crate::catalog_network::Limits::MODULE,
         )?);
-        let keys = registries
+        let destination = registries
             .iter()
             .find(|r| r.url == registry)
-            .ok_or_else(|| error("registry_not_allowlisted", "registry is not configured"))?
-            .keys
-            .iter()
-            .map(|k| catalog::status::StatusKey {
-                key_id: k.key_id.clone(),
-                public_key: k.public_key.clone(),
-                valid_from: k.valid_from.clone(),
-            })
-            .collect::<Vec<_>>();
+            .ok_or_else(|| error("registry_not_allowlisted", "registry is not configured"))?;
+        crate::catalog_trust::require_roots(destination)?;
+        let keys = destination.status_keys();
         #[cfg(test)]
         let client = self.client.clone().unwrap_or(client);
         Ok(Destination {

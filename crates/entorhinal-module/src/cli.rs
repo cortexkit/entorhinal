@@ -257,7 +257,7 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
                 args.push(argument.clone());
                 args.push(value.clone());
             }
-            "--scope" | "--key-id" | "--public-key" | "--valid-from" | "--registry"
+            "--scope" | "--root" | "--registry"
                 if face == Face::Catalog =>
             {
                 let Some(value) = rest.next().filter(|v| !v.is_empty() && !v.starts_with('-'))
@@ -475,7 +475,7 @@ fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
                     Face::Roles => arg == "--reason",
                     Face::Catalog => matches!(
                         arg,
-                        "--scope" | "--key-id" | "--public-key" | "--valid-from" | "--registry"
+                        "--scope" | "--root" | "--registry"
                     ),
                     Face::Entorhinal => false,
                 };

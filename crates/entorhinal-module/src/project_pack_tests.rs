@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_network::{Limits, RegistryClient};
 use crate::catalog_trust::{
@@ -101,7 +102,7 @@ async fn registry_for(with_parents: bool) -> (FakeRegistry, Value) {
 pub(crate) fn connect(handler: &mut ProjectsHandler, registry: &FakeRegistry) {
     let store = handler.with_store(|s| Ok(s.clone())).unwrap();
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             URL,
             &["@example".into()],
             false,

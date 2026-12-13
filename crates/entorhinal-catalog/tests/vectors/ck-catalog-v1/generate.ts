@@ -222,7 +222,8 @@ export const TEST_CORTEXKIT_KEY_1 = testKey("TEST-ONLY @cortexkit publish key 1"
 export const TEST_CORTEXKIT_KEY_2 = testKey("TEST-ONLY @cortexkit publish key 2", "ck-catalog-v1 TEST-ONLY @cortexkit publish key 2. Published on purpose. Never trust anything it signs.")
 export const TEST_REGISTRY_KEY_1 = testKey("TEST-ONLY registry status key 1", "ck-catalog-v1 TEST-ONLY registry status key 1. Published on purpose. Never trust anything it signs.")
 export const TEST_REGISTRY_KEY_2 = testKey("TEST-ONLY registry status key 2", "ck-catalog-v1 TEST-ONLY registry status key 2. Published on purpose. Never trust anything it signs.")
-export const TEST_REGISTRY_KEY_3 = testKey("TEST-ONLY registry status key 3", "ck-catalog-v1 TEST-ONLY registry status key 3. Published on purpose. Never trust anything it signs.")
+export const TEST_REGISTRY_ROOT = testKey("TEST-ONLY registry root 1", "ck-catalog-v1 TEST-ONLY registry root 1. Published on purpose. Never trust anything it signs.")
+const TEST_REGISTRY_ROOT_2 = testKey("TEST-ONLY registry root 2", "ck-catalog-v1 TEST-ONLY registry root 2. Published on purpose. Never trust anything it signs.")
 
 // Signed objects are domain separated: the signature covers the ASCII domain
 // tag, one 0x00 byte, then the JCS bytes. JCS output never contains a raw 0x00
@@ -230,12 +231,12 @@ export const TEST_REGISTRY_KEY_3 = testKey("TEST-ONLY registry status key 3", "c
 // document never verifies as another.
 export const DOMAIN_RECORD = "ck-record/v1"
 export const DOMAIN_STATUS = "ck-status/v1"
-export const DOMAIN_REGISTRY_KEY = "ck-registry-key/v1"
+export const DOMAIN_REGISTRY_KEY = "ck-registry-key/v2"
 export const DOMAIN_KEY_ROTATION = "ck-key-rotation/v1"
 export const DOMAIN_KEY_CERT = "ck-key-cert/v1"
 export const DOMAIN_STATUS_REQUEST = "ck-status-request/v1"
 export const DOMAIN_STARTER_BUNDLE = "ck-starter-bundle/v1"
-export const DOMAIN_DEFAULTS = "ck-catalog-defaults/v1"
+export const DOMAIN_DEFAULTS = "ck-catalog-defaults/v2"
 
 export function signingInput(domain: string, canonical: string): Buffer {
   return Buffer.concat([Buffer.from(domain, "ascii"), Buffer.from([0]), Buffer.from(canonical, "utf8")])
@@ -1345,7 +1346,7 @@ function verifyPluginBody(
     const { connector, capability } = body
     if (scope !== "cortexkit") return { ok: false, code: "plugin_connector_publisher", field: "body.connector" }
     if (!isObject(connector)) return manifestInvalid("body.connector")
-    const connectorField = closedObjectField(connector, ["manifest", "auth", "actions"])
+    const connectorField = closedObjectField(connector, ["manifest", "auth"], ["actions", "tools"])
     if (connectorField) return manifestInvalid(`body.connector.${connectorField}`)
     if (!listedFile(files, connector.manifest)) return manifestInvalid("body.connector.manifest")
 
@@ -1366,12 +1367,17 @@ function verifyPluginBody(
       return manifestInvalid("body.connector.auth.key_provider")
     }
 
-    if (!isObject(actions)) return manifestInvalid("body.connector.actions")
-    const actionsField = closedObjectField(actions, ["reads", "writes"])
-    if (actionsField) return manifestInvalid(`body.connector.actions.${actionsField}`)
-    for (const key of ["reads", "writes"]) {
-      const count = actions[key]
-      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return manifestInvalid(`body.connector.actions.${key}`)
+    const hasTools = Object.hasOwn(connector, "tools")
+    if (hasTools && connector.tools !== "from_server") return manifestInvalid("body.connector.tools")
+    if (hasTools === Object.hasOwn(connector, "actions")) return manifestInvalid("body.connector.actions")
+    if (!hasTools) {
+      if (!isObject(actions)) return manifestInvalid("body.connector.actions")
+      const actionsField = closedObjectField(actions, ["reads", "writes"])
+      if (actionsField) return manifestInvalid(`body.connector.actions.${actionsField}`)
+      for (const key of ["reads", "writes"]) {
+        const count = actions[key]
+        if (typeof count !== "number" || !Number.isInteger(count) || count < 0) return manifestInvalid(`body.connector.actions.${key}`)
+      }
     }
 
     const result = verifyPublishedCapability("plugin", name, capability, files)
@@ -1442,6 +1448,13 @@ function pluginVectors() {
   const ok = { ok: true } as const
   const refusesTag = { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" } as const
   const refuse = (name: string, body: Record<string, unknown>, field: string, options?: Parameters<typeof sample>[3]) => sample(name, body, manifestInvalid(field), options)
+  const notion = { packageName: "@cortexkit/plugin-notion" }
+  const notionBody = (connector: Record<string, unknown>) => ({
+    ...empty, connector,
+    capability: { tag: "plugin:cortexkit.notion/v1", title: "Notion", summary: "Read and edit Notion pages.", guide: "GUIDE.md" },
+  })
+  const listedTools = { manifest: connector.manifest, auth, tools: "listed" }
+  const fromServer = { manifest: connector.manifest, auth: { ...auth, oauth_profile: "mcp" }, tools: "from_server" }
 
   return {
     schema: "ck-catalog-v1/plugin",
@@ -1488,6 +1501,11 @@ function pluginVectors() {
       refuse("plugin_unlisted_flow", { ...empty, flows: [flow] }, "body.flows[]"),
       refuse("plugin_duplicate_skill", { ...empty, skills: [skill, skill] }, "body.skills", { packages: requires }),
       refuse("plugin_duplicate_flow", { ...empty, flows: [flow, flow] }, "body.flows", { packages: requires }),
+      { ...sample("plugin_tools_from_server", notionBody(fromServer), ok, notion), browse_entry_plugin: { tools: "from_server" } },
+      refuse("plugin_tools_from_server_with_actions", notionBody({ ...connector, auth: fromServer.auth, tools: "from_server" }), "body.connector.actions", notion),
+      refuse("plugin_tools_unknown_value", notionBody(listedTools), "body.connector.tools", notion),
+      refuse("plugin_tools_not_a_string", notionBody({ ...listedTools, tools: true }), "body.connector.tools", notion),
+      refuse("plugin_tools_unknown_value_with_actions", notionBody({ ...listedTools, actions: connector.actions }), "body.connector.tools", notion),
     ],
   }
 }
@@ -2441,6 +2459,12 @@ type State = (typeof STATES)[number]
 // RFC 3339 in UTC with whole seconds and a literal Z, so that string order is time order.
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 const TEST_REGISTRY_KEY_ID = "test-registry-1"
+const TEST_REGISTRY_KEY_2_ID = "test-registry-2"
+const REGISTRY = "https://catalog.cortexkit.io"
+const OTHER_REGISTRY = "https://other.example.invalid"
+const TEST_REGISTRY_ROOT_ID = "root-1"
+const TEST_GENESIS_VALID_FROM = "2026-10-14T09:00:00Z"
+const TEST_PINNED_ROOTS = [{ root_id: TEST_REGISTRY_ROOT_ID, public_key: TEST_REGISTRY_ROOT.publicKeyHex }]
 
 // Which state may follow which. Withdrawal is reversible; a tombstone is
 // final; a revoked version can only be tombstoned afterwards.
@@ -2451,10 +2475,10 @@ const ALLOWED_NEXT: Record<State, State[]> = {
   tombstoned: ["tombstoned"],
 }
 
-export function statusRecord(pkg: VectorPackage, fields: { sequence: number; state: State; reason: string | null; compromise_from?: string | null; published_at: string; changed_at: string }) {
+export function statusRecord(pkg: VectorPackage, fields: { sequence: number; state: State; reason: string | null; compromise_from?: string | null; published_at: string; changed_at: string; registry_key_id?: string }) {
   return {
     schema: "ck-status/v1",
-    registry_key_id: TEST_REGISTRY_KEY_ID,
+    registry_key_id: fields.registry_key_id ?? TEST_REGISTRY_KEY_ID,
     name: pkg.manifest.name as string,
     version: pkg.manifest.version as string,
     archive_sha256: sha256Hex(pkg.archive),
@@ -2470,13 +2494,16 @@ export function statusRecord(pkg: VectorPackage, fields: { sequence: number; sta
 
 export type ApplyResult = { ok: true; result: "applied" | "duplicate" } | { ok: false; code: string; field?: string; reason?: string }
 
-// The client's reference status applier: shape, registry key, signature, the
-// pinned version it is about, then ordering against the record already held.
+export interface StatusTrust {
+  pinned_roots: RegistryRoot[]
+  online_keys: { key_id: string; public_key: string; compromised_from?: string }[]
+}
+
 export function applyStatus(
   held: string | null,
   incomingText: string,
   signatureHex: string,
-  registryKeys: Record<string, string>,
+  trust: StatusTrust,
   pinned: { name: string; version: string; archive_sha256: string },
 ): ApplyResult {
   let parsed: unknown
@@ -2490,6 +2517,7 @@ export function applyStatus(
   for (const key of Object.keys(s)) if (!STATUS_FIELDS.includes(key)) return { ok: false, code: "status_invalid", field: key }
   for (const key of STATUS_FIELDS) if (!Object.hasOwn(s, key)) return { ok: false, code: "status_invalid", field: key }
   if (s.schema !== "ck-status/v1") return { ok: false, code: "status_invalid", field: "schema" }
+  if (typeof s.registry_key_id !== "string" || s.registry_key_id === "") return { ok: false, code: "status_invalid", field: "registry_key_id" }
   if (!STATES.includes(s.state as State)) return { ok: false, code: "status_invalid", field: "state" }
   if (!Number.isSafeInteger(s.sequence) || (s.sequence as number) < 1) return { ok: false, code: "status_invalid", field: "sequence" }
   if (s.state === "available" ? !(s.reason === null || typeof s.reason === "string") : !(typeof s.reason === "string" && s.reason.length > 0)) {
@@ -2500,11 +2528,18 @@ export function applyStatus(
   }
   for (const key of ["published_at", "changed_at"]) if (typeof s[key] !== "string" || !TIMESTAMP.test(s[key] as string)) return { ok: false, code: "status_invalid", field: key }
   if (!isLowerHex(s.archive_sha256, 64) || !isLowerHex(s.publisher_key, 64)) return { ok: false, code: "status_invalid", field: "digest" }
-  const registryKey = registryKeys[s.registry_key_id as string]
+  const root = trust.pinned_roots.find((key) => key.root_id === s.registry_key_id)
+  const online = trust.online_keys.find((key) => key.key_id === s.registry_key_id)
+  const registryKey = root ?? online
   if (!registryKey) return { ok: false, code: "key_unknown" }
+  if ((s.state === "tombstoned") !== (root !== undefined)) return { ok: false, code: "signer_not_allowed" }
   const canonical = jcs(s)
-  if (!verifyHex(registryKey, signingInput(DOMAIN_STATUS, canonical), signatureHex)) return { ok: false, code: "signature_invalid" }
+  if (!verifyHex(registryKey.public_key, signingInput(DOMAIN_STATUS, canonical), signatureHex)) return { ok: false, code: "signature_invalid" }
   if (s.name !== pinned.name || s.version !== pinned.version || s.archive_sha256 !== pinned.archive_sha256) return { ok: false, code: "record_mismatch" }
+  // A compromised key can backdate a record. Only the exact record already
+  // held for this version survives; its own timestamps are not evidence.
+  if (canonical === held) return { ok: true, result: "duplicate" }
+  if (trust.online_keys.some((key) => key.key_id === s.registry_key_id && key.compromised_from !== undefined)) return { ok: false, code: "key_revoked" }
   if (held === null) return { ok: true, result: "applied" }
   const prior = JSON.parse(held) as Record<string, unknown>
   // Never go backwards: a lower sequence, or the same sequence with other
@@ -2512,7 +2547,7 @@ export function applyStatus(
   // registry) and is refused as feed_rollback; the caller logs every such
   // refusal.
   if ((s.sequence as number) < (prior.sequence as number)) return { ok: false, code: "feed_rollback", reason: "lower_sequence" }
-  if (s.sequence === prior.sequence) return canonical === held ? { ok: true, result: "duplicate" } : { ok: false, code: "feed_rollback", reason: "same_sequence_other_bytes" }
+  if (s.sequence === prior.sequence) return { ok: false, code: "feed_rollback", reason: "same_sequence_other_bytes" }
   if (!ALLOWED_NEXT[prior.state as State].includes(s.state as State)) return { ok: false, code: "status_terminal" }
   return { ok: true, result: "applied" }
 }
@@ -2589,7 +2624,7 @@ export function applyFeed(
   state: FeedClientState,
   mode: "full" | "after",
   reply: { status: 200; feed_seq: number; records: { id: string; record_text: string; signature: string }[] } | { status: 410; code: string },
-  registryKeys: Record<string, string>,
+  trust: StatusTrust,
   pins: Record<string, { name: string; version: string; archive_sha256: string }>,
 ): FeedOutcome {
   const fallback = mode === "after" ? "fetch_full_feed" : "done"
@@ -2602,7 +2637,7 @@ export function applyFeed(
   for (const r of reply.records) {
     const parsed = parseStrictJson(r.record_text) as { name: string; version: string }
     const key = `${parsed.name}@${parsed.version}`
-    const result = applyStatus(held[key] ?? null, r.record_text, r.signature, registryKeys, pins[key])
+    const result = applyStatus(held[key] ?? null, r.record_text, r.signature, trust, pins[key])
     if (result.ok && result.result === "applied") held[key] = jcs(parseStrictJson(r.record_text))
     results.push({ id: r.id, result })
   }
@@ -2617,13 +2652,15 @@ export function applyFeed(
 }
 
 function statusVectors() {
-  const registryKeys = { [TEST_REGISTRY_KEY_ID]: TEST_REGISTRY_KEY_1.publicKeyHex }
-  const P = "2026-10-14T09:00:00Z"
+  const { genesis, compromise, later } = testRegistryStatements()
+  const trust: StatusTrust = { pinned_roots: TEST_PINNED_ROOTS, online_keys: [genesis] }
+  const compromisedKeys = [genesis, compromise, later]
+  const P = TEST_GENESIS_VALID_FROM
   const s1 = statusRecord(SKILL_PACKAGE, { sequence: 1, state: "available", reason: null, published_at: P, changed_at: P })
   const s2 = statusRecord(SKILL_PACKAGE, { sequence: 2, state: "withdrawn", reason: "Withdrawn by the publisher: the script prints the wrong greeting", published_at: P, changed_at: "2026-10-15T10:00:00Z" })
   const s2b = statusRecord(SKILL_PACKAGE, { sequence: 2, state: "available", reason: null, published_at: P, changed_at: "2026-10-15T10:00:00Z" })
   const s3 = statusRecord(SKILL_PACKAGE, { sequence: 3, state: "available", reason: "Withdrawal reversed by the publisher", published_at: P, changed_at: "2026-10-16T08:00:00Z" })
-  const s4 = statusRecord(SKILL_PACKAGE, { sequence: 4, state: "tombstoned", reason: "Removed by the registry: malware", published_at: P, changed_at: "2026-10-17T12:00:00Z" })
+  const s4 = statusRecord(SKILL_PACKAGE, { sequence: 4, state: "tombstoned", reason: "Removed by the registry: malware", published_at: P, changed_at: "2026-10-17T12:00:00Z", registry_key_id: TEST_REGISTRY_ROOT_ID })
   const s5 = statusRecord(SKILL_PACKAGE, { sequence: 5, state: "available", reason: null, published_at: P, changed_at: "2026-10-18T12:00:00Z" })
   const F = "2026-10-21T09:00:00Z"
   const f1 = statusRecord(FLOW_PACKAGE, { sequence: 1, state: "available", reason: null, published_at: F, changed_at: F })
@@ -2635,9 +2672,9 @@ function statusVectors() {
     published_at: F,
     changed_at: "2026-10-22T09:00:00Z",
   })
-  const f3 = statusRecord(FLOW_PACKAGE, { sequence: 3, state: "tombstoned", reason: "Removed by the registry: malware", published_at: F, changed_at: "2026-10-23T09:00:00Z" })
+  const f3 = statusRecord(FLOW_PACKAGE, { sequence: 3, state: "tombstoned", reason: "Removed by the registry: malware", published_at: F, changed_at: "2026-10-23T09:00:00Z", registry_key_id: TEST_REGISTRY_ROOT_ID })
 
-  const sig = (record: unknown, domain = DOMAIN_STATUS, key = TEST_REGISTRY_KEY_1) => signCanonical(record, key, domain)
+  const sig = (record: ReturnType<typeof statusRecord>, domain = DOMAIN_STATUS, key = record.registry_key_id === TEST_REGISTRY_ROOT_ID ? TEST_REGISTRY_ROOT : TEST_REGISTRY_KEY_1) => signCanonical(record, key, domain)
   const records = { s1, s2, s2b, s3, s4, f1, f2, f3 }
   const signedRecords = Object.entries(records).map(([id, record]) => {
     const { canonical, signature } = sig(record)
@@ -2645,11 +2682,13 @@ function statusVectors() {
   })
   const skillPin = { name: "@example/hello-skill", version: "1.0.0", archive_sha256: sha256Hex(SKILL_PACKAGE.archive) }
   const flowPin = { name: "@example/hello-flow", version: "1.0.0", archive_sha256: sha256Hex(FLOW_PACKAGE.archive) }
-  type Case = { name: string; pinned: typeof skillPin; held: string | null; incoming_text: string; signature: string; expect: ApplyResult }
-  const c = (name: string, pinned: typeof skillPin, held: unknown, incoming: unknown, expect: ApplyResult, override?: { signature?: string; domain?: string; key?: TestKey }): Case => {
+  type Case = { name: string; pinned: typeof skillPin; held: string | null; incoming_text: string; signature: string; online_keys?: StatusTrust["online_keys"]; expect: ApplyResult }
+  const c = (name: string, pinned: typeof skillPin, held: unknown, incoming: ReturnType<typeof statusRecord>, expect: ApplyResult, override?: { signature?: string; domain?: string; key?: TestKey; online_keys?: StatusTrust["online_keys"] }): Case => {
     const s = sig(incoming, override?.domain, override?.key)
-    return { name, pinned, held: held === null ? null : jcs(held), incoming_text: s.canonical, signature: override?.signature ?? s.signature, expect }
+    return { name, pinned, held: held === null ? null : jcs(held), incoming_text: s.canonical, signature: override?.signature ?? s.signature, ...(override?.online_keys && { online_keys: override.online_keys }), expect }
   }
+  const onlineTombstone = { ...s4, registry_key_id: TEST_REGISTRY_KEY_ID }
+  const compromised = { online_keys: compromisedKeys }
   const cases: Case[] = [
     c("first_record", skillPin, null, s1, { ok: true, result: "applied" }),
     c("withdraw", skillPin, s1, s2, { ok: true, result: "applied" }),
@@ -2669,9 +2708,19 @@ function statusVectors() {
     c("revoked_without_compromise_from", flowPin, f1, { ...f2, compromise_from: null }, { ok: false, code: "status_invalid", field: "compromise_from" }),
     c("withdrawn_without_reason", skillPin, s1, { ...s2, reason: null }, { ok: false, code: "status_invalid", field: "reason" }),
     c("timestamp_with_offset", skillPin, s1, { ...s2, changed_at: "2026-10-15T12:00:00+02:00" }, { ok: false, code: "status_invalid", field: "changed_at" }),
+    c("root_signed_tombstone", skillPin, s3, s4, { ok: true, result: "applied" }),
+    c("online_signed_tombstone", skillPin, s3, onlineTombstone, { ok: false, code: "signer_not_allowed" }),
+    c("root_signed_available", skillPin, null, { ...s1, registry_key_id: TEST_REGISTRY_ROOT_ID }, { ok: false, code: "signer_not_allowed" }),
+    c("unknown_signer_before_role", skillPin, s3, { ...s4, registry_key_id: "root-9" }, { ok: false, code: "key_unknown" }),
+    c("signer_role_before_signature", skillPin, s3, onlineTombstone, { ok: false, code: "signer_not_allowed" }, { signature: flipFirstBit(sig(onlineTombstone).signature) }),
+    c("unheld_backdated_record_from_compromised_key", skillPin, s1, s2, { ok: false, code: "key_revoked" }, compromised),
+    c("held_record_from_compromised_key", skillPin, s2, s2, { ok: true, result: "duplicate" }, compromised),
+    c("compromise_before_sequence_rollback", skillPin, s3, s2, { ok: false, code: "key_revoked" }, compromised),
+    c("version_match_before_compromise", flowPin, null, s2, { ok: false, code: "record_mismatch" }, compromised),
+    c("replacement_online_key", skillPin, s2, { ...s2, registry_key_id: TEST_REGISTRY_KEY_2_ID, sequence: 3 }, { ok: true, result: "applied" }, { ...compromised, key: TEST_REGISTRY_KEY_2 }),
   ]
   for (const k of cases) {
-    const got = applyStatus(k.held, k.incoming_text, k.signature, registryKeys, k.pinned)
+    const got = applyStatus(k.held, k.incoming_text, k.signature, { ...trust, online_keys: k.online_keys ?? trust.online_keys }, k.pinned)
     if (JSON.stringify(got) !== JSON.stringify(k.expect)) throw new Error(`status case ${k.name}: got ${JSON.stringify(got)}`)
   }
 
@@ -2691,9 +2740,13 @@ function statusVectors() {
   return {
     schema: "ck-catalog-v1/status",
     signing: { domain_tag: DOMAIN_STATUS, signing_input: "ASCII domain tag, one 0x00 byte, then the UTF-8 JCS bytes of the parsed status record", algorithm: "Ed25519" },
+    apply_order: ["status_invalid", "key_unknown", "signer_not_allowed", "signature_invalid", "record_mismatch", "held record duplicate", "key_revoked", "feed_rollback", "status_terminal"],
+    trust,
     registry_keys: {
-      NOTE: "Status records are signed by the TEST-ONLY registry status key, never by a publisher key; the signed_by_publisher_key case shows a publisher signature refused. record_domain_signature shows the registry key's own signature refused under the ck-record/v1 tag.",
+      NOTE: "The TEST-ONLY registry root signs tombstones; TEST-ONLY online keys sign other states. Publisher keys never sign status records.",
+      [TEST_REGISTRY_ROOT_ID]: keyOut(TEST_REGISTRY_ROOT),
       [TEST_REGISTRY_KEY_ID]: keyOut(TEST_REGISTRY_KEY_1),
+      [TEST_REGISTRY_KEY_2_ID]: keyOut(TEST_REGISTRY_KEY_2),
     },
     allowed_next_state: ALLOWED_NEXT,
     records: signedRecords,
@@ -2832,7 +2885,7 @@ function statusVectors() {
       },
     ]
     for (const k of clientCases) {
-      const got = applyFeed(k.state, k.mode, k.reply, registryKeys, pins)
+      const got = applyFeed(k.state, k.mode, k.reply, trust, pins)
       if (jcs(got) !== jcs(k.expect)) throw new Error(`feed client case ${k.name}: got ${JSON.stringify(got)}`)
     }
     return {
@@ -2857,20 +2910,20 @@ function statusVectors() {
 // tag, then one 0x00 byte, then the JCS bytes of the parsed statement.
 export type StatementResult = { ok: true; result: string; next?: { sequence: number; state: State } } | { ok: false; code: string; field?: string }
 
-function parseStatement(text: string, schema: string, fields: string[]) {
+function parseStatement(text: string, schema: string, fields: string[], optionalFields: readonly string[] = []) {
   let parsed: unknown
   try {
     parsed = parseStrictJson(text)
   } catch {
     return { ok: false, code: "statement_invalid", field: "json" } as const
   }
-  return checkStatementShape(parsed, schema, fields)
+  return checkStatementShape(parsed, schema, fields, optionalFields)
 }
 
-export function checkStatementShape(parsed: unknown, schema: string, fields: readonly string[]): { ok: true; s: Record<string, unknown> } | { ok: false; code: "statement_invalid"; field: string } {
+export function checkStatementShape(parsed: unknown, schema: string, fields: readonly string[], optionalFields: readonly string[] = []): { ok: true; s: Record<string, unknown> } | { ok: false; code: "statement_invalid"; field: string } {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return { ok: false, code: "statement_invalid", field: "json" }
   const s = parsed as Record<string, unknown>
-  for (const key of Object.keys(s)) if (!fields.includes(key)) return { ok: false, code: "statement_invalid", field: key }
+  for (const key of Object.keys(s)) if (!fields.includes(key) && !optionalFields.includes(key)) return { ok: false, code: "statement_invalid", field: key }
   for (const key of fields) if (!Object.hasOwn(s, key)) return { ok: false, code: "statement_invalid", field: key }
   if (s.schema !== schema) return { ok: false, code: "statement_invalid", field: "schema" }
   return { ok: true, s }
@@ -2896,35 +2949,81 @@ function currentKeyCheck(keys: ScopeKey[], publicKey: string): StatementResult |
   return null
 }
 
-// ck-registry-key/v1: the registry introduces its next status key, signed by
-// the newest key the client already holds for that registry. The client's
-// key set starts from the key pinned with the allowlist entry and
-// grows only along this chain; old keys are kept for records already held.
-// Only that first key needs the user's approval on their device; chain successors
-// are pinned without it.
-export interface RegistryPin {
-  registry: string
-  keys: { key_id: string; public_key: string; statement: string | null }[]
+export interface RegistryRoot {
+  root_id: string
+  public_key: string
 }
 
+export interface RegistryTrust {
+  registry: string
+  pinned_roots: RegistryRoot[]
+}
+
+export type RegistryKeyStatement = {
+  schema: typeof DOMAIN_REGISTRY_KEY
+  registry: string
+  root_id: string
+  key_id: string
+  public_key: string
+  valid_from: string
+  compromised_from?: string
+}
+
+export interface RegistryPin extends RegistryTrust {
+  held_statements: RegistryKeyStatement[]
+}
+
+const REGISTRY_KEY_FIELDS = ["schema", "registry", "root_id", "key_id", "public_key", "valid_from"]
+
 export function applyRegistryKey(pin: RegistryPin, text: string, signatureHex: string): StatementResult {
-  const p = parseStatement(text, DOMAIN_REGISTRY_KEY, ["schema", "registry", "key_id", "public_key", "valid_from"])
+  const p = parseStatement(text, DOMAIN_REGISTRY_KEY, REGISTRY_KEY_FIELDS, ["compromised_from"])
   if (!p.ok) return p
   const s = p.s
   if (typeof s.registry !== "string" || s.registry === "") return invalid("registry")
+  if (typeof s.root_id !== "string" || !/^root-[a-z0-9-]{0,59}$/.test(s.root_id)) return invalid("root_id")
   if (typeof s.key_id !== "string" || s.key_id === "") return invalid("key_id")
   if (!isLowerHex(s.public_key, 64)) return invalid("public_key")
   if (!isTime(s.valid_from)) return invalid("valid_from")
+  if (Object.hasOwn(s, "compromised_from") && !isTime(s.compromised_from)) return invalid("compromised_from")
   if (s.registry !== pin.registry) return { ok: false, code: "record_mismatch", field: "registry" }
+  const root = pin.pinned_roots.find((key) => key.root_id === s.root_id)
+  if (!root) return { ok: false, code: "key_unknown" }
   const canonical = jcs(s)
-  // The same bytes as a statement already accepted are a no-op; other bytes
-  // under a held key id or for a held public key are a conflict.
-  const sameId = pin.keys.find((k) => k.key_id === s.key_id)
-  if (sameId) return sameId.statement === canonical ? { ok: true, result: "duplicate" } : { ok: false, code: "key_conflict", field: "key_id" }
-  if (pin.keys.some((k) => k.public_key === s.public_key)) return { ok: false, code: "key_conflict", field: "public_key" }
-  const current = pin.keys[pin.keys.length - 1]
-  if (!verifyHex(current.public_key, signingInput(DOMAIN_REGISTRY_KEY, canonical), signatureHex)) return { ok: false, code: "signature_invalid" }
+  if (!verifyHex(root.public_key, signingInput(DOMAIN_REGISTRY_KEY, canonical), signatureHex)) return { ok: false, code: "signature_invalid" }
+  if (pin.held_statements.some((held) => jcs(held) === canonical)) return { ok: true, result: "duplicate" }
+  if (s.key_id.startsWith("root-") || pin.held_statements.some((held) => held.key_id === s.key_id && held.public_key !== s.public_key)) {
+    return { ok: false, code: "key_conflict", field: "key_id" }
+  }
+  if (pin.pinned_roots.some((key) => key.public_key === s.public_key) || pin.held_statements.some((held) => held.public_key === s.public_key && held.key_id !== s.key_id)) {
+    return { ok: false, code: "key_conflict", field: "public_key" }
+  }
+  if (s.compromised_from !== undefined && pin.held_statements.some((held) =>
+    held.key_id === s.key_id && held.compromised_from !== undefined && held.compromised_from !== s.compromised_from)) {
+    return { ok: false, code: "key_conflict", field: "compromised_from" }
+  }
   return { ok: true, result: "accepted" }
+}
+
+function testRegistryStatements() {
+  const genesis: RegistryKeyStatement = {
+    schema: DOMAIN_REGISTRY_KEY, registry: REGISTRY, root_id: TEST_REGISTRY_ROOT_ID,
+    key_id: TEST_REGISTRY_KEY_ID, public_key: TEST_REGISTRY_KEY_1.publicKeyHex, valid_from: TEST_GENESIS_VALID_FROM,
+  }
+  const compromise: RegistryKeyStatement = { ...genesis, compromised_from: "2026-10-25T00:00:00Z" }
+  const later: RegistryKeyStatement = {
+    ...genesis, key_id: TEST_REGISTRY_KEY_2_ID, public_key: TEST_REGISTRY_KEY_2.publicKeyHex, valid_from: "2026-11-01T00:00:00Z",
+  }
+  return { genesis, compromise, later }
+}
+
+function testRegistryKeyReply() {
+  return {
+    schema: "ck-registry-keys/v2",
+    registry: REGISTRY,
+    keys: Object.values(testRegistryStatements()).map((statement) => ({
+      statement, signature: signCanonical(statement, TEST_REGISTRY_ROOT, DOMAIN_REGISTRY_KEY).signature,
+    })),
+  }
 }
 
 // ck-key-rotation/v1: a third-party scope's routine key rotation, signed by
@@ -3022,38 +3121,55 @@ function expectSame(label: string, got: unknown, expected: unknown) {
   if (jcs(got) !== jcs(expected)) throw new Error(`${label}: got ${JSON.stringify(got)}`)
 }
 
-function statementsVectors() {
-  // ── ck-registry-key/v1 ──
-  const REGISTRY = "https://registry.example.invalid"
-  const R1 = TEST_REGISTRY_KEY_1
-  const R2 = TEST_REGISTRY_KEY_2
-  const R3 = TEST_REGISTRY_KEY_3
-  const st2 = { schema: DOMAIN_REGISTRY_KEY, registry: REGISTRY, key_id: "test-registry-2", public_key: R2.publicKeyHex, valid_from: "2026-11-01T00:00:00Z" }
-  const st3 = { schema: DOMAIN_REGISTRY_KEY, registry: REGISTRY, key_id: "test-registry-3", public_key: R3.publicKeyHex, valid_from: "2027-05-01T00:00:00Z" }
-  const pin1: RegistryPin = { registry: REGISTRY, keys: [{ key_id: "test-registry-1", public_key: R1.publicKeyHex, statement: null }] }
-  const pin2: RegistryPin = { registry: REGISTRY, keys: [...pin1.keys, { key_id: "test-registry-2", public_key: R2.publicKeyHex, statement: jcs(st2) }] }
-  type RkCase = { name: string; note: string; pinned: RegistryPin; statement_text: string; signature: string; expect: StatementResult }
-  const rk = (name: string, note: string, pinned: RegistryPin, statement: Record<string, unknown>, key: TestKey, expect: StatementResult, o: { domain?: string; flip?: boolean } = {}): RkCase => {
-    const s = signedStatement(statement, key, o.domain ?? DOMAIN_REGISTRY_KEY)
-    return { name, note, pinned, statement_text: s.canonical, signature: o.flip ? flipFirstBit(s.signature) : s.signature, expect }
+function registryKeyVectors() {
+  const { genesis, compromise, later } = testRegistryStatements()
+  const empty: RegistryPin = { registry: REGISTRY, pinned_roots: TEST_PINNED_ROOTS, held_statements: [] }
+  const holdsGenesis: RegistryPin = { ...empty, held_statements: [genesis] }
+  const holdsCompromise: RegistryPin = { ...empty, held_statements: [genesis, compromise] }
+  const secondRoot = { ...later, root_id: "root-2" }
+  const twoRoots: RegistryPin = {
+    ...holdsGenesis, pinned_roots: [...TEST_PINNED_ROOTS, { root_id: "root-2", public_key: TEST_REGISTRY_ROOT_2.publicKeyHex }],
   }
-  const registryKeyCases: RkCase[] = [
-    rk("successor_signed_by_current", "key 2 introduced by pinned key 1", pin1, st2, R1, { ok: true, result: "accepted" }),
-    rk("next_link", "key 3 introduced by key 2, the newest key held", pin2, st3, R2, { ok: true, result: "accepted" }),
-    rk("same_statement_again", "the chain is served whole on every fetch; links already held are no-ops", pin2, st2, R1, { ok: true, result: "duplicate" }),
-    rk("skips_the_chain", "key 3 signed by key 1 while key 2 is the newest key held: only the chain counts", pin2, st3, R1, { ok: false, code: "signature_invalid" }),
-    rk("self_signed", "a key cannot introduce itself", pin1, st2, R2, { ok: false, code: "signature_invalid" }),
-    rk("bit_flip", "first signature byte XOR 0x01", pin1, st2, R1, { ok: false, code: "signature_invalid" }, { flip: true }),
-    rk("status_domain_tag", "signed under ck-status/v1 instead of ck-registry-key/v1", pin1, st2, R1, { ok: false, code: "signature_invalid" }, { domain: DOMAIN_STATUS }),
-    rk("other_registry", "a statement for another allowlisted registry", pin1, { ...st2, registry: "https://other.example.invalid" }, R1, { ok: false, code: "record_mismatch", field: "registry" }),
-    rk("key_id_reused", "a held key id with another key", pin2, { ...st3, key_id: "test-registry-2" }, R2, { ok: false, code: "key_conflict", field: "key_id" }),
-    rk("public_key_reused", "a held public key under a new id", pin1, { ...st2, public_key: R1.publicKeyHex }, R1, { ok: false, code: "key_conflict", field: "public_key" }),
-    rk("unknown_field", "", pin1, { ...st2, deadline: "2027-01-01T00:00:00Z" }, R1, { ok: false, code: "statement_invalid", field: "deadline" }),
-    rk("uppercase_public_key", "", pin1, { ...st2, public_key: R2.publicKeyHex.toUpperCase() }, R1, { ok: false, code: "statement_invalid", field: "public_key" }),
-    rk("timestamp_with_offset", "", pin1, { ...st2, valid_from: "2026-11-01T01:00:00+01:00" }, R1, { ok: false, code: "statement_invalid", field: "valid_from" }),
+  const rk = (name: string, pinned: RegistryPin, statement: Record<string, unknown>, expect: StatementResult, o: { key?: TestKey; flip?: boolean; statement_text?: string } = {}) => {
+    const bytes = statementOut(statement, DOMAIN_REGISTRY_KEY)
+    const signature = signCanonical(statement, o.key ?? TEST_REGISTRY_ROOT, DOMAIN_REGISTRY_KEY).signature
+    return { name, pinned, ...bytes, statement_text: o.statement_text ?? bytes.canonical, signature: o.flip ? flipFirstBit(signature) : signature, expect }
+  }
+  const accepted = { ok: true, result: "accepted" } as const
+  const duplicate = { ok: true, result: "duplicate" } as const
+  const cases = [
+    rk("genesis", empty, genesis, accepted),
+    rk("later_online_key", holdsGenesis, later, accepted),
+    rk("later_key_without_genesis", empty, later, accepted),
+    rk("second_pinned_root", twoRoots, secondRoot, accepted, { key: TEST_REGISTRY_ROOT_2 }),
+    rk("compromise_existing_key", holdsGenesis, compromise, accepted),
+    rk("compromise_before_genesis", empty, compromise, accepted),
+    rk("byte_identical_replay", holdsGenesis, genesis, duplicate),
+    rk("reformatted_replay", holdsGenesis, genesis, duplicate, { statement_text: JSON.stringify(genesis, null, 2) }),
+    rk("duplicate_json_member", empty, genesis, invalid("json"), { statement_text: `{"root_id":"root-2",${jcs(genesis).slice(1)}` }),
+    rk("unknown_field", empty, { ...genesis, extra: true }, invalid("extra")),
+    rk("other_registry", empty, { ...genesis, registry: OTHER_REGISTRY }, { ok: false, code: "record_mismatch", field: "registry" }),
+    rk("unpinned_root", holdsGenesis, secondRoot, { ok: false, code: "key_unknown" }, { key: TEST_REGISTRY_ROOT_2 }),
+    rk("bad_signature", empty, genesis, { ok: false, code: "signature_invalid" }, { flip: true }),
+    rk("bad_signature_on_replay", holdsGenesis, genesis, { ok: false, code: "signature_invalid" }, { flip: true }),
+    rk("held_id_other_key", holdsGenesis, { ...later, key_id: genesis.key_id }, { ok: false, code: "key_conflict", field: "key_id" }),
+    rk("held_key_other_id", holdsGenesis, { ...later, public_key: genesis.public_key }, { ok: false, code: "key_conflict", field: "public_key" }),
+    rk("reserved_root_id", empty, { ...genesis, key_id: "root-9" }, { ok: false, code: "key_conflict", field: "key_id" }),
+    rk("pinned_root_public_key", empty, { ...genesis, public_key: TEST_REGISTRY_ROOT.publicKeyHex }, { ok: false, code: "key_conflict", field: "public_key" }),
+    rk("different_compromise_time", holdsCompromise, { ...compromise, compromised_from: "2026-10-24T00:00:00Z" }, { ok: false, code: "key_conflict", field: "compromised_from" }),
   ]
-  for (const k of registryKeyCases) expectSame(`registry key case ${k.name}`, applyRegistryKey(k.pinned, k.statement_text, k.signature), k.expect)
+  for (const k of cases) expectSame(`registry key case ${k.name}`, applyRegistryKey(k.pinned, k.statement_text, k.signature), k.expect)
+  return {
+    fields: REGISTRY_KEY_FIELDS,
+    optional_fields: ["compromised_from"],
+    order: ["statement_invalid", "record_mismatch", "key_unknown", "signature_invalid", "duplicate", "key_conflict"],
+    request: "GET /v1/registry/keys",
+    reply: testRegistryKeyReply(),
+    cases,
+  }
+}
 
+function statementsVectors() {
   // ── ck-key-rotation/v1 ──
   const K1 = TEST_KEY_1
   const K2 = TEST_KEY_2
@@ -3120,7 +3236,7 @@ function statementsVectors() {
     cc("bounded_cert", "", cert1, ROOT, { ok: true, result: "certified" }),
     cc("open_ended_cert", "valid_until null: valid until a later cert or a revocation", cert2, ROOT, { ok: true, result: "certified" }),
     cc("self_certified", "signed by the certified key itself", cert1, C1, { ok: false, code: "signature_invalid" }),
-    cc("signed_by_registry_key", "the registry can never make a key trusted", cert1, R1, { ok: false, code: "signature_invalid" }),
+    cc("signed_by_registry_key", "the registry can never make a key trusted", cert1, TEST_REGISTRY_KEY_1, { ok: false, code: "signature_invalid" }),
     cc("signed_by_publisher_key", "", cert1, K1, { ok: false, code: "signature_invalid" }),
     cc("record_domain_tag", "root signature under ck-record/v1", cert1, ROOT, { ok: false, code: "signature_invalid" }, DOMAIN_RECORD),
     cc("other_scope", "the root certifies @cortexkit keys only", { ...cert1, scope: "example" }, ROOT, { ok: false, code: "statement_invalid", field: "scope" }),
@@ -3245,22 +3361,14 @@ function statementsVectors() {
       key_windows: "half open: valid_from is inside, valid_until is not",
     },
     keys: {
-      WARNING: "Every key below is TEST-ONLY with a published seed. Each role has its own keys: the root, the registry status keys, @cortexkit publish keys and third-party publisher keys.",
+      WARNING: "Every key below is TEST-ONLY with a published seed. Registry roots, online status keys, the publisher-certification root and publisher keys are separate.",
       root: keyOut(ROOT),
-      registry_status: [keyOut(R1), keyOut(R2), keyOut(R3)],
+      registry_roots: { [TEST_REGISTRY_ROOT_ID]: keyOut(TEST_REGISTRY_ROOT), "root-2": keyOut(TEST_REGISTRY_ROOT_2) },
+      registry_status: [keyOut(TEST_REGISTRY_KEY_1), keyOut(TEST_REGISTRY_KEY_2)],
       cortexkit_publish: [keyOut(C1), keyOut(C2)],
       publishers: [keyOut(K1), keyOut(K2), keyOut(K3)],
     },
-    "ck-registry-key/v1": {
-      fields: ["schema", "registry", "key_id", "public_key", "valid_from"],
-      served_as: "GET /v1/registry/keys: {schema: 'ck-registry-keys/v1', registry, keys: [{statement, signature}]} in chain order from the first introduced key",
-      rule: "each statement is signed by the newest key the client already holds for that registry, starting from the key pinned with the allowlist entry; a held key id or public key with other bytes is key_conflict; bytes already accepted are a duplicate",
-      chain: [
-        { ...statementOut(st2, DOMAIN_REGISTRY_KEY), signed_by: "test-registry-1", signature: signedStatement(st2, R1, DOMAIN_REGISTRY_KEY).signature },
-        { ...statementOut(st3, DOMAIN_REGISTRY_KEY), signed_by: "test-registry-2", signature: signedStatement(st3, R2, DOMAIN_REGISTRY_KEY).signature },
-      ],
-      cases: registryKeyCases,
-    },
+    [DOMAIN_REGISTRY_KEY]: registryKeyVectors(),
     "ck-key-rotation/v1": {
       fields: ["schema", "scope", "old_key", "new_key"],
       served_as: "{statement, old_signature, new_signature}; both signatures over the same signing input",
@@ -3589,7 +3697,7 @@ function starterBundleVectors() {
   const archiveFor = (items: TarEntry[]) => writeTar(items)
   const validArchive = archiveFor(entries)
   const packageByName = new Map(packageVectors.map((v) => [v.pkg.manifest.name as string, v.pkg]))
-  const registryKeys = { [TEST_REGISTRY_KEY_ID]: registry.publicKeyHex }
+  const statusTrust: StatusTrust = { pinned_roots: [], online_keys: [{ key_id: TEST_REGISTRY_KEY_ID, public_key: registry.publicKeyHex }] }
 
   type BundleArchiveRule = ArchiveRule | "member_unlisted"
   type BundleResult = { ok: true } | { ok: false; code?: string; field?: string; rule?: BundleArchiveRule; offset?: number; member?: string; typeflag?: string }
@@ -3687,7 +3795,7 @@ function starterBundleVectors() {
         null,
         jcs(document.status.record),
         document.status.signature,
-        registryKeys,
+        statusTrust,
         { name: row.name, version: row.version, archive_sha256: row.archive_sha256 },
       )
       if (!statusResult.ok) return refused(statusResult.code, "field" in statusResult ? { field: statusResult.field } : {})
@@ -4834,9 +4942,8 @@ function resolverVectors() {
 
 // ───────────────────────────── files ─────────────────────────────
 
-export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-retired.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
+export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-retired.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "defaults/defaults-v2.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
 export const IMPORTED_SHA256 = {
-  "defaults/defaults.json": "21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96",
   "refusals/refusals.json": "7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a",
 }
 const README = "README.md"
@@ -4848,44 +4955,96 @@ function asJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`
 }
 
-function defaultsDisplayTextVectors() {
-  const REGISTRY = "https://catalog.example.invalid"
-  const KEY_ID = "test-registry-1"
-  const KEY = TEST_REGISTRY_KEY_1
-  const genesis = {
-    schema: DOMAIN_REGISTRY_KEY,
-    registry: REGISTRY,
-    key_id: KEY_ID,
-    public_key: KEY.publicKeyHex,
-    valid_from: "2030-01-01T00:00:00Z",
-  }
-  const key_chain = {
-    schema: "ck-registry-keys/v1",
-    registry: REGISTRY,
-    keys: [{ statement: genesis, signature: signCanonical(genesis, KEY, DOMAIN_REGISTRY_KEY).signature }],
-  }
+const DEFAULT_RESEARCH = "@cortexkit/domain-research"
+const DEFAULT_SOFTWARE = "@cortexkit/domain-software"
+const DEFAULT_SWE_PACK = "@cortexkit/memory-swe"
 
-  const research = "@cortexkit/domain-research"
-  const software = "@cortexkit/domain-software"
-  const orphan = "@cortexkit/domain-other"
-  const base = {
+function defaultsStatement() {
+  return {
     schema: DOMAIN_DEFAULTS,
     registry: REGISTRY,
-    registry_key_id: KEY_ID,
+    root_id: TEST_REGISTRY_ROOT_ID,
     seq: 1,
-    issued_at: "2030-10-10T09:00:00Z",
-    defaults: { [software]: "@cortexkit/memory-swe", [research]: "@cortexkit/memory-research" },
+    issued_at: "2030-10-08T09:00:00Z",
+    defaults: { [DEFAULT_RESEARCH]: "@cortexkit/memory-research", [DEFAULT_SOFTWARE]: DEFAULT_SWE_PACK },
   }
+}
+
+function defaultsOut(statement: Record<string, unknown>, key = TEST_REGISTRY_ROOT, corrupt = false) {
+  const { canonical, signature: signed } = signCanonical(statement, key, DOMAIN_DEFAULTS)
+  const signature = corrupt ? flipFirstBit(signed) : signed
+  const body = JSON.stringify({ schema: DOMAIN_DEFAULTS, statement, signature })
+  return {
+    statement,
+    canonical,
+    signing_input_hex: signingInput(DOMAIN_DEFAULTS, canonical).toString("hex"),
+    signature,
+    root_id: statement.root_id,
+    public_key_hex: key.publicKeyHex,
+    http: {
+      status: 200,
+      headers: { "cache-control": "public, max-age=0, s-maxage=60", "content-type": "application/json", etag: `"${sha256Hex(body)}"` },
+      body,
+    },
+  }
+}
+
+function defaultsVectors() {
+  const base = defaultsStatement()
+  const clear = { ...base, seq: 2, issued_at: "2030-10-08T09:00:01Z", defaults: {} }
+  const notOptedIn = { ...base, seq: 3, issued_at: "2030-10-08T09:00:02Z", defaults: { [DEFAULT_RESEARCH]: DEFAULT_SWE_PACK } }
+  return {
+    schema: DOMAIN_DEFAULTS,
+    registry: REGISTRY,
+    pinned_roots: TEST_PINNED_ROOTS,
+    key_chain: testRegistryKeyReply(),
+    cases: {
+      two_domains: defaultsOut(base),
+      clear: defaultsOut(clear),
+      unset: {
+        http: {
+          status: 404, headers: { "content-type": "application/json" },
+          body: JSON.stringify({ error: { code: "defaults_unset", message: "defaults unset", detail: {} } }),
+        },
+      },
+      not_in_pack_default_for: {
+        ...defaultsOut(notOptedIn),
+        pack: {
+          ck_json: {
+            schema: "ck-package/v1", name: DEFAULT_SWE_PACK, version: "1.0.0", kind: "memory-profile",
+            summary: "Test project memory pack", license: "MIT", source: "https://example.test/memory-swe",
+            requires: { capabilities: [], packages: {} }, files: [], body: { role: "project", default_for: [DEFAULT_SOFTWARE] },
+          },
+          newest_non_blocked: true,
+          root_certified: true,
+        },
+        expect: { document: "accept", domain: DEFAULT_RESEARCH, default: null },
+      },
+    },
+    sequence: ["two_domains", "clear"],
+    replay: { held: "clear", candidate: "clear", expect: "duplicate" },
+    client_refusals: [
+      { name: "lower_seq", held: "clear", candidate: "two_domains", expect: "feed_rollback" },
+      { name: "same_seq_different_bytes", held: "clear", ...defaultsOut({ ...clear, defaults: base.defaults }), expect: "feed_rollback" },
+      { name: "unknown_field", ...defaultsOut({ ...base, extra: true }), expect: "statement_invalid" },
+      { name: "bad_signature", ...defaultsOut(base, TEST_REGISTRY_ROOT, true), expect: "signature_invalid" },
+      { name: "wrong_registry", ...defaultsOut({ ...base, registry: OTHER_REGISTRY }), expect: "record_mismatch" },
+      { name: "online_key", ...defaultsOut({ ...base, root_id: TEST_REGISTRY_KEY_2_ID }, TEST_REGISTRY_KEY_2), expect: "key_unknown" },
+    ],
+  }
+}
+
+function defaultsDisplayTextVectors() {
+  const software = DEFAULT_SOFTWARE
+  const orphan = "@cortexkit/domain-other"
+  const base = defaultsStatement()
   // One kind carries both display fields; the other carries neither.
   const accepted = {
     ...base,
     titles: { [software]: "Software engineering" },
     summaries: { [software]: "Project memory for software work." },
   }
-  const signDefaults = (statement: Record<string, unknown>) => signCanonical(statement, KEY, DOMAIN_DEFAULTS).signature
-  const { canonical, signature } = signCanonical(accepted, KEY, DOMAIN_DEFAULTS)
-  const body = JSON.stringify({ schema: DOMAIN_DEFAULTS, statement: accepted, signature })
-  const refusal = (name: string, statement: Record<string, unknown>) => ({ name, statement, signature: signDefaults(statement), expect: "refuse" })
+  const refusal = (name: string, statement: Record<string, unknown>) => ({ name, statement, signature: signCanonical(statement, TEST_REGISTRY_ROOT, DOMAIN_DEFAULTS).signature, expect: "statement_invalid" })
   const client_refusals = [
     refusal("title_too_long", { ...base, titles: { [software]: "a".repeat(41) } }),
     refusal("summary_too_long", { ...base, summaries: { [software]: "a".repeat(161) } }),
@@ -4912,31 +5071,15 @@ function defaultsDisplayTextVectors() {
   if (!(bad[8].summaries[software] as string).includes("\u2028")) throw new Error("display-text summary_with_line_separator fixture")
   if (!(bad[9].titles[software] as string).includes("\u202e")) throw new Error("display-text title_with_bidi_override fixture")
   for (const entry of client_refusals) {
-    if (!verifyHex(KEY.publicKeyHex, signingInput(DOMAIN_DEFAULTS, jcs(entry.statement)), entry.signature)) {
+    if (!verifyHex(TEST_REGISTRY_ROOT.publicKeyHex, signingInput(DOMAIN_DEFAULTS, jcs(entry.statement)), entry.signature)) {
       throw new Error(`display-text refusal ${entry.name}: signature did not verify`)
     }
   }
   return {
     schema: DOMAIN_DEFAULTS,
-    key_chain,
-    cases: {
-      with_titles: {
-        canonical,
-        signing_input_hex: signingInput(DOMAIN_DEFAULTS, canonical).toString("hex"),
-        signature,
-        registry_key_id: KEY_ID,
-        public_key_hex: KEY.publicKeyHex,
-        http: {
-          status: 200,
-          headers: {
-            "cache-control": "public, max-age=0, s-maxage=60",
-            "content-type": "application/json",
-            etag: `"${sha256Hex(body)}"`,
-          },
-          body,
-        },
-      },
-    },
+    registry: REGISTRY,
+    pinned_roots: TEST_PINNED_ROOTS,
+    cases: { with_titles: defaultsOut(accepted) },
     client_refusals,
   }
 }
@@ -4977,6 +5120,7 @@ export function generateFiles(readmeText: string): Record<string, string> {
     "resolver.json": asJson(resolverVectors()),
     "starter-bundle.json": asJson(starterBundleVectors()),
     "unknown-member.json": asJson(unknownMemberVectors()),
+    "defaults/defaults-v2.json": asJson(defaultsVectors()),
     "defaults/existing-project-keeps-record.json": asJson(existingProjectDefaultsVector()),
     "defaults/display-text.json": asJson(defaultsDisplayTextVectors()),
   }

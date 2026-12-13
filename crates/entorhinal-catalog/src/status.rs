@@ -48,9 +48,17 @@ pub struct Pin {
 pub struct StatusKey {
     pub key_id: String,
     pub public_key: String,
-    pub valid_from: Option<String>,
+    pub authority: StatusAuthority,
 }
-/// A record previously accepted by the caller, including its signer epoch.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatusAuthority {
+    Root,
+    Online { compromised: bool },
+    HeldOnly,
+}
+
+/// A record previously accepted by the caller, including its signer slot.
 /// Fields are private so callers cannot accidentally fabricate a verified hold.
 #[derive(Clone, Debug)]
 pub struct HeldStatus {
@@ -63,7 +71,7 @@ impl HeldStatus {
     pub(crate) fn from_bundle(text: &str) -> Result<Self, Refusal> {
         let (record, canonical) = parse(text)?;
         // The bundle signature authenticates this initial status without a
-        // registry key. Its placeholder index must not constrain later key epochs.
+        // registry key. The placeholder index does not name a signer.
         Ok(Self {
             record,
             canonical,
@@ -71,30 +79,22 @@ impl HeldStatus {
             bundle_attested: true,
         })
     }
-    /// Authenticate a saved status with its original registry signer. A later
-    /// successor may retire that signer for new records, but cannot undo a status
-    /// already accepted before retirement. Callers compare stored index columns
-    /// (sequence, timestamps and identity) with the authenticated record.
+    /// Authenticate a saved status with its original signer, including one that
+    /// is no longer authorized for new records. The caller checks the other
+    /// stored columns against the authenticated record.
     pub fn restore(
         text: &str,
         signature: &str,
-        chain: &[StatusKey],
+        keys: &[StatusKey],
         signer_index: usize,
     ) -> Result<Self, Refusal> {
         let (record, canonical) = parse(text)?;
-        let key = chain
+        let key = keys
             .get(signer_index)
             .filter(|key| key.key_id == record.registry_key_id)
             .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
         if !verify_signature(&key.public_key, "ck-status/v1", &canonical, signature) {
             return Err(Refusal::new(RefusalCode::SignatureInvalid));
-        }
-        if key
-            .valid_from
-            .as_deref()
-            .is_some_and(|at| record.changed_at.as_str() < at)
-        {
-            return Err(Refusal::new(RefusalCode::KeyNotValid));
         }
         Ok(Self {
             record,
@@ -195,33 +195,36 @@ pub fn apply_status(
     held: Option<&HeldStatus>,
     text: &str,
     sig: &str,
-    chain: &[StatusKey],
+    keys: &[StatusKey],
     pin: &Pin,
 ) -> Result<AppliedStatus, Refusal> {
     let (s, canonical) = parse(text)?;
-    let index = chain
+    let exact_hold = held.filter(|h| !h.bundle_attested && h.canonical == canonical);
+    let index = keys
         .iter()
-        .position(|k| k.key_id == s.registry_key_id)
+        .enumerate()
+        .position(|(index, key)| {
+            key.key_id == s.registry_key_id
+                && (key.authority != StatusAuthority::HeldOnly
+                    || exact_hold.is_some_and(|h| h.signer_index == index))
+        })
         .ok_or_else(|| Refusal::new(RefusalCode::KeyUnknown))?;
-    if !verify_signature(&chain[index].public_key, "ck-status/v1", &canonical, sig) {
-        return Err(Refusal::new(RefusalCode::SignatureInvalid));
-    }
-    let retirement = chain[index + 1..]
-        .iter()
-        .filter_map(|k| k.valid_from.as_deref())
-        .min();
-    if chain[index]
-        .valid_from
-        .as_deref()
-        .is_some_and(|at| s.changed_at.as_str() < at)
+    let key = &keys[index];
+    if key.authority != StatusAuthority::HeldOnly
+        && (s.state == State::Tombstoned) != (key.authority == StatusAuthority::Root)
     {
-        return Err(Refusal::new(RefusalCode::KeyNotValid));
+        return Err(Refusal::new(RefusalCode::SignerNotAllowed));
     }
-    if retirement.is_some_and(|at| s.changed_at.as_str() >= at) {
-        return Err(Refusal::new(RefusalCode::KeyNotValid));
+    if !verify_signature(&key.public_key, "ck-status/v1", &canonical, sig) {
+        return Err(Refusal::new(RefusalCode::SignatureInvalid));
     }
     if s.name != pin.name || s.version != pin.version || s.archive_sha256 != pin.archive_sha256 {
         return Err(Refusal::new(RefusalCode::RecordMismatch));
+    }
+    if held.is_none_or(|h| h.canonical != canonical)
+        && key.authority == (StatusAuthority::Online { compromised: true })
+    {
+        return Err(Refusal::new(RefusalCode::KeyRevoked));
     }
     let next = HeldStatus {
         record: s,
@@ -240,7 +243,7 @@ pub fn apply_status(
     })
 }
 
-/// Compare authenticated status records by sequence, timestamp and signer epoch.
+/// Compare authenticated status records by sequence and state.
 /// Bundles can initialize a missing status but cannot update an existing hold.
 /// Callers still enforce immutable version bindings.
 pub fn compare(held: Option<&HeldStatus>, next: &HeldStatus) -> Result<Apply, Refusal> {
@@ -256,17 +259,8 @@ pub fn compare(held: Option<&HeldStatus>, next: &HeldStatus) -> Result<Apply, Re
                 Err(Refusal::rollback(RollbackReason::SameSequenceOtherBytes))
             };
         }
-        if s.changed_at < prior.record.changed_at {
-            return Err(Refusal::rollback(RollbackReason::ChangedAtRegressed));
-        }
         if next.bundle_attested {
             return Err(Refusal::rollback(RollbackReason::KeyEpochRegressed));
-        }
-        if !prior.bundle_attested {
-            let index = next.signer_index;
-            if index < prior.signer_index {
-                return Err(Refusal::rollback(RollbackReason::KeyEpochRegressed));
-            }
         }
         if !prior.record.state.permits(s.state) {
             return Err(Refusal::new(RefusalCode::StatusTerminal));
@@ -498,7 +492,7 @@ mod restore_tests {
                 .as_str()
                 .unwrap()
                 .into(),
-            valid_from: None,
+            authority: StatusAuthority::Online { compromised: false },
         }];
         let canonical = doc["canonical"].as_str().unwrap();
         let signature = doc["signature"].as_str().unwrap();
@@ -539,14 +533,14 @@ mod restore_tests {
                 .as_str()
                 .unwrap()
                 .into(),
-            valid_from: None,
+            authority: StatusAuthority::HeldOnly,
         };
         let chain = [
             key,
             StatusKey {
                 key_id: "new".into(),
                 public_key: "ab".repeat(32),
-                valid_from: Some("2020-01-01T00:00:00Z".into()),
+                authority: StatusAuthority::Online { compromised: false },
             },
         ];
         let canonical = doc["canonical"].as_str().unwrap();

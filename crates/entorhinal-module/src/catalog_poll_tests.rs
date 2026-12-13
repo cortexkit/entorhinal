@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::catalog_agent::tests::install_target::replace_pins;
 use crate::catalog_network::{Limits, RegistryClient};
@@ -50,7 +51,7 @@ impl Fixture {
             "poll-skill",
         );
         store
-            .catalog_registry_add(
+            .catalog_registry_add_test(
                 REGISTRY,
                 &["@example".into()],
                 false,

@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::tests::{flow_stamp, reserved, scratch_descriptor};
 use crate::RouteAdmission;
@@ -272,7 +273,7 @@ async fn bundle_cannot_replace_held_registry_status_or_pin_its_sequence() {
     let v = vector();
     let url = "https://registry.example.invalid";
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             url,
             &["@cortexkit".into()],
             false,
@@ -344,7 +345,7 @@ async fn seeded_statuses_fence_lower_and_conflicting_online_feeds_after_restart(
     let v = vector();
     let url = "https://registry.example.invalid";
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             url,
             &["@cortexkit".into()],
             false,

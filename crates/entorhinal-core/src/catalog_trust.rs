@@ -72,9 +72,8 @@ impl RegistryStore {
                 let feed = tx.query_row("SELECT feed_seq FROM catalog_feed WHERE scope=?1 AND registry_url=?2", params![scope,url], |r| unsigned(r, 0)).optional().map_err(sql)?;
                 let (value, write) = action(&registry, &statuses, feed)?;
                 if let Some(keys) = write.keys {
-                    tx.execute("DELETE FROM catalog_registry_key WHERE registry_url=?1", [&url]).map_err(sql)?;
                     for key in keys {
-                        tx.execute("INSERT INTO catalog_registry_key VALUES(?1,?2,?3,?4,?5,?6)", params![url,key.chain_index,key.key_id,key.public_key,key.statement,key.valid_from]).map_err(sql)?;
+                        crate::catalog_registry_keys::write_key(tx, &url, &key).map_err(sql)?;
                     }
                 }
                 for row in &write.statuses {

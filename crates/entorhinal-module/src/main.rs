@@ -1690,6 +1690,7 @@ impl ModuleHandler for ProjectsHandler {
         let failed = self.health.store_failed.load(Ordering::Relaxed);
         let bus_outage = self.health.local_bus.outage();
         let bus_unreachable = bus_outage.as_ref().is_some_and(|outage| outage.degraded);
+        let registry_root_unavailable = self.health.catalog.builtin_root_unavailable.load(Ordering::Relaxed);
         let degraded = |summary| (HealthStatus::Degraded, Some(summary));
         let (status, summary) = if opening {
             degraded("Waiting for the previous run to release the agents and projects store.")
@@ -1715,6 +1716,8 @@ impl ModuleHandler for ProjectsHandler {
             degraded("The hub's agent locations were reset; an operator needs to re-seed the hub.")
         } else if self.health.hub.movement.seeding() {
             degraded("Copying shared records to a new hub.")
+        } else if registry_root_unavailable {
+            degraded("The built-in package registry has no pinned operator root in this build.")
         } else {
             (HealthStatus::Ok, None)
         };
@@ -1735,6 +1738,8 @@ impl ModuleHandler for ProjectsHandler {
             Some("hub_seeding".to_string())
         } else if self.health.hub.bucket_was_reset() {
             Some("hub_bucket_reset".to_string())
+        } else if registry_root_unavailable {
+            Some(catalog_trust::REGISTRY_ROOT_UNAVAILABLE.into())
         } else {
             None
         };
@@ -1748,6 +1753,7 @@ impl ModuleHandler for ProjectsHandler {
                     "storeReady": ready,
                     "catalogLastSuccessMs": catalog["catalogLastSuccessMs"],
                     "catalogLastError": catalog["catalogLastError"],
+                    "catalogBuiltinRootUnavailable": catalog["catalogBuiltinRootUnavailable"],
                     "catalogConsecutiveFailures": catalog["catalogConsecutiveFailures"],
                     "catalogScopesPolled": catalog["catalogScopesPolled"],
                     "generation": self.health.generation.load(Ordering::Relaxed),
@@ -3699,7 +3705,7 @@ fn install_store_with_time(
             *guard = Some(opened);
             if let Some(opened) = guard.as_ref() {
                 if !opened.is_foreign() {
-                    catalog_builtin::start(opened.clone(), catalog_sql);
+                    catalog_builtin::start(opened.clone(), catalog_sql, health.catalog.builtin_root_unavailable.clone());
                     catalog_seed::start(opened.clone(), catalog_sql);
                 }
             }

@@ -1,29 +1,3 @@
 Files copied byte for byte from test-vectors/ck-catalog-v1 in https://github.com/cortexkit/prefrontal.
-names.json comes from Git commit 7f78c8bd2703b636ccfb6185d05f5905fc5befaf (tag ck-catalog-v1-plugin-r2).
-plugin.json comes from Git commit c1cabb48b3e625983c811d75e3e8a308f5b8bfd6 (tag ck-catalog-v1-plugin-from-server-r2).
-  plugin.json SHA-256: f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70
-ability-package.json comes from Git commit c145ab7fbc75a01fabfedc1d1d08a72fac3b7722 (tag ck-catalog-v1-ability).
-  ability-package.json SHA-256: 298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95
-resolver.json and starter-bundle.json come from Git commit 06cdaff97893207e28a6ad196e74020b70524a8a (tag ck-catalog-v1-plugin).
-persona-v2.json comes from Git commit 1f5974faaabb3a10c9bc03483a856c53f7d4a146 (tag ck-catalog-v1-persona-options).
-generate.ts and generate.test.ts come from Git commit 03a60d8c8ec97ab2fa7cc1f7de535fb85e8f21f3 (tag ck-catalog-v1-plugin-from-server).
-README.md comes from Git commit c1cabb48b3e625983c811d75e3e8a308f5b8bfd6 (tag ck-catalog-v1-plugin-from-server-r2).
-skill-retired.json comes from Git commit c527246fc64c3c967878c05fba2d539357b25fd (tag ck-catalog-v1-skill-retired).
-  skill-retired.json SHA-256: eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f
-refusals/ (refusals.json, refusals.test.ts) comes from Git commit d67a0e4c6c4dcead9e3535b358f1af8145390d7c (tag ck-catalog-v1-publish-refusals).
-defaults/defaults.json and defaults/existing-project-keeps-record.json come from Git commit 7832941fa0e8cb3795f452aee63f9022f79d2116 (tag ck-catalog-defaults-v1).
-defaults/display-text.json and defaults/reference.ts come from Git commit 98d34414cdd3ddda392c11d6454191880ea4bfc9 (tag ck-catalog-defaults-v1-display-text-r3).
-defaults/reference.test.ts comes from Git commit 03a60d8c8ec97ab2fa7cc1f7de535fb85e8f21f3 (tag ck-catalog-v1-plugin-from-server).
-card-proof.json comes from Git commit 3afba4a90d2ec2ecf039a7001f7997925b58bbb4 (tag ck-catalog-v1-card-picks-r2).
-  card-proof.json SHA-256: 9bbecce313cdf4e41019061b15d74e066d52386c7660d1a146558aa35cef6ab1
-card-picks.json comes from Git commit 03a60d8c8ec97ab2fa7cc1f7de535fb85e8f21f3 (tag ck-catalog-v1-plugin-from-server).
-  card-picks.json SHA-256: 73d6c552213fa486f7ba0a1555e5235fd59918f5b8f203c754c52a79075fb884
-unknown-member.json and record.json come from Git commit fe9a6b1f529b8d2a538bee9fce1fb967d9f1f986 (tag ck-catalog-v1-version-length).
-  unknown-member.json SHA-256: 1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d
-  record.json SHA-256: 8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9
-role.json comes from Git commit fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35 (tag ck-catalog-v1-unknown-member).
-  role.json SHA-256: 16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae
-github-skills.json comes from Git commit 677f5a6eb0474e6fe6011db1798817e30e6b05d7 (tag ck-catalog-v1-github-skills).
-  github-skills.json SHA-256: fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e
-The remaining vendored files come from Git commit 0d2f79dc814d05a9509412ac693a72356e05f61a.
-To regenerate a vector, use generate.ts from the Git commit that supplied that vector.
+Git commit eb198537ab341c4a4e3e871bba7ad9d3fe07f94f (tag ck-catalog-v1-root-set).
+To regenerate a vector, use generate.ts from that commit.

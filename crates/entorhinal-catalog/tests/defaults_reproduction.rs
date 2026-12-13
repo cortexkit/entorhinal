@@ -1,58 +1,17 @@
 use entorhinal_catalog::defaults::{self, PackCandidate};
 use entorhinal_catalog::record::Manifest;
-use entorhinal_catalog::statements::{apply_registry_key, RegistryChain, RegistryKey};
-use entorhinal_catalog::{jcs, signing_input, status::StatusKey, verify_signature, RefusalCode};
+use entorhinal_catalog::registry::RegistryRoot;
+use entorhinal_catalog::{signing_input, verify_signature, RefusalCode};
 use serde_json::{json, Value};
 
 const REGISTRY: &str = "https://catalog.cortexkit.io";
-const GENESIS: &str = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("vectors/ck-catalog-v1/defaults/defaults.json")).unwrap()
+    serde_json::from_str(include_str!("vectors/ck-catalog-v1/defaults/defaults-v2.json")).unwrap()
 }
 
-fn key_chain(vectors: &Value) -> Vec<StatusKey> {
-    let chain = &vectors["key_chain"];
-    assert_eq!(chain["schema"], "ck-registry-keys/v1");
-    assert_eq!(chain["registry"], REGISTRY);
-    let links = chain["keys"].as_array().unwrap();
-    let genesis = jcs::to_string(&links[0]["statement"]).unwrap();
-    assert_eq!(links[0]["statement"]["public_key"], GENESIS);
-    assert_eq!(links[0]["statement"]["key_id"], "test-status");
-    assert!(verify_signature(
-        GENESIS,
-        "ck-registry-key/v1",
-        &genesis,
-        links[0]["signature"].as_str().unwrap()
-    ));
-    let mut anchored = RegistryChain {
-        registry: REGISTRY.into(),
-        keys: vec![RegistryKey {
-            key_id: "test-status".into(),
-            public_key: GENESIS.into(),
-            statement: Some(genesis),
-        }],
-    };
-    for link in &links[1..] {
-        apply_registry_key(
-            &mut anchored,
-            &jcs::to_string(&link["statement"]).unwrap(),
-            link["signature"].as_str().unwrap(),
-        )
-        .unwrap();
-    }
-    anchored
-        .keys
-        .into_iter()
-        .map(|key| {
-            let statement = jcs::parse(key.statement.as_deref().unwrap()).unwrap();
-            StatusKey {
-                key_id: key.key_id,
-                public_key: key.public_key,
-                valid_from: statement["valid_from"].as_str().map(str::to_owned),
-            }
-        })
-        .collect()
+fn pinned_roots(vectors: &Value) -> Vec<RegistryRoot> {
+    serde_json::from_value(vectors["pinned_roots"].clone()).unwrap()
 }
 
 fn body(vectors: &Value, case: &str) -> String {
@@ -73,7 +32,7 @@ fn candidate<'a>(pack: &Value, manifest: &'a Manifest) -> PackCandidate<'a> {
 #[test]
 fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
     let v = vectors();
-    let keys = key_chain(&v);
+    let keys = pinned_roots(&v);
     let mut held = None::<defaults::VerifiedDefaults>;
     for case in v["sequence"].as_array().unwrap() {
         let name = case.as_str().unwrap();
@@ -143,7 +102,7 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
             "unknown_field" => RefusalCode::StatementInvalid,
             "bad_signature" => RefusalCode::SignatureInvalid,
             "wrong_registry" => RefusalCode::RecordMismatch,
-            "key_not_valid_at_issued_at" => RefusalCode::KeyNotValid,
+            "online_key" => RefusalCode::KeyUnknown,
             name => panic!("missing expectations for {name}"),
         };
         assert_eq!(result.unwrap_err().code, expected, "{}", refusal["name"]);
@@ -153,17 +112,11 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
 #[test]
 fn catalog_defaults_reproduce_display_text_vectors() {
     const REGISTRY: &str = "https://catalog.example.invalid";
-    const PUBLIC_KEY: &str = "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446";
     let vectors: Value = serde_json::from_str(include_str!(
         "vectors/ck-catalog-v1/defaults/display-text.json"
     ))
     .unwrap();
-    let mut keys = [StatusKey {
-        key_id: "test-registry-1".into(),
-        public_key: PUBLIC_KEY.into(),
-        valid_from: None,
-    }];
-    defaults::bind_genesis(REGISTRY, &mut keys, &vectors["key_chain"]["keys"][0]).unwrap();
+    let keys = pinned_roots(&vectors);
 
     let accepted = &vectors["cases"]["with_titles"];
     let reply = body(&vectors, "with_titles");
@@ -230,7 +183,7 @@ fn catalog_defaults_existing_project_vector_has_an_eligible_replacement() {
     let held = defaults::verify(
         &body(&v, example["defaults_case"].as_str().unwrap()),
         REGISTRY,
-        &key_chain(&v),
+        &pinned_roots(&v),
     )
     .unwrap();
     let domain = example["project"]["domain"].as_str().unwrap();

@@ -1,7 +1,11 @@
 //! Catalog trust configuration is machine-local and never journaled or replayed.
 use crate::{RegistryError, RegistryStore};
+use crate::catalog_registry_keys::{read_keys, replace_roots};
+use entorhinal_catalog::{registry::RegistryRoot, status::StatusKey};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
+
+pub use crate::catalog_registry_keys::RegistryKey;
 
 pub(crate) const V11_CATALOG: &str = r#"
 CREATE TABLE catalog_registry(url TEXT PRIMARY KEY, added_at_ms INTEGER NOT NULL,
@@ -53,14 +57,6 @@ impl std::fmt::Display for CatalogWriteError {
 impl std::error::Error for CatalogWriteError {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct RegistryKey {
-    pub chain_index: i64,
-    pub key_id: String,
-    pub public_key: String,
-    pub statement: Option<String>,
-    pub valid_from: Option<String>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CatalogRegistry {
     pub url: String,
     pub added_at_ms: i64,
@@ -68,7 +64,14 @@ pub struct CatalogRegistry {
     #[serde(skip_serializing)]
     pub incarnation: String,
     pub scopes: Vec<String>,
+    pub roots: Vec<RegistryRoot>,
+    #[serde(skip_serializing)]
     pub keys: Vec<RegistryKey>,
+}
+impl CatalogRegistry {
+    pub fn status_keys(&self) -> Vec<StatusKey> {
+        self.keys.iter().map(|key| key.status_key(&self.roots)).collect()
+    }
 }
 impl RegistryStore {
     pub(crate) fn catalog_transaction<T>(
@@ -99,12 +102,11 @@ impl RegistryStore {
         url: &str,
         scopes: &[String],
         is_default: bool,
-        key_id: &str,
-        public_key: &str,
+        roots: &[RegistryRoot],
         now: i64,
     ) -> Result<(), CatalogWriteError> {
         self.catalog_transaction(|tx| {
-            add_registry(tx, url, scopes, is_default, key_id, public_key, now)?;
+            add_registry(tx, url, scopes, is_default, roots, now)?;
             for scope in scopes {
                 tx.execute(
                     "DELETE FROM catalog_registry_opt_out WHERE scope=?1",
@@ -123,14 +125,20 @@ impl RegistryStore {
         &self,
         url: &str,
         scope: &str,
-        key_id: &str,
-        public_key: &str,
+        roots: &[RegistryRoot],
         now: i64,
     ) -> Result<bool, CatalogWriteError> {
         if self.is_foreign() {
             return Ok(false);
         }
         self.catalog_transaction(|tx| {
+            let existing: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_registry WHERE url=?1)", [url], |row| row.get(0),
+            ).map_err(store_error)?;
+            if existing {
+                replace_roots(tx, url, roots)?;
+                return Ok(false);
+            }
             let skip: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM catalog_scope_map WHERE scope=?1)
@@ -142,24 +150,23 @@ impl RegistryStore {
             if skip {
                 return Ok(false);
             }
-            add_registry(tx, url, &[scope.to_owned()], false, key_id, public_key, now)?;
+            add_registry(tx, url, &[scope.to_owned()], false, roots, now)?;
             Ok(true)
         })
     }
     pub fn catalog_registry_repin(
         &self,
         url: &str,
-        key_id: &str,
-        public_key: &str,
-        valid_from: &str,
+        roots: &[RegistryRoot],
     ) -> Result<(), CatalogWriteError> {
         self.catalog_transaction(|tx| {
-            let index: Option<i64> = tx.query_row("SELECT MAX(chain_index) FROM catalog_registry_key WHERE registry_url=?1", [url], |r| r.get(0)).map_err(store_error)?;
-            let Some(index) = index else { return Err(CatalogWriteError::Refused("registry_unknown")); };
-            let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_registry_key WHERE registry_url=?1 AND (key_id=?2 OR public_key=?3))", params![url,key_id,public_key], |r| r.get(0)).map_err(store_error)?;
-            if conflict { return Err(CatalogWriteError::Refused("key_conflict")); }
-            tx.execute("INSERT INTO catalog_registry_key VALUES(?1,?2,?3,?4,NULL,?5)", params![url,index+1,key_id,public_key,valid_from]).map_err(store_error)?;
-            Ok(())
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM catalog_registry WHERE url=?1)", [url], |row| row.get(0),
+            ).map_err(store_error)?;
+            if !exists {
+                return Err(CatalogWriteError::Refused("registry_unknown"));
+            }
+            replace_roots(tx, url, roots)
         })
     }
     pub fn catalog_registry_remove(&self, url: &str) -> Result<(), CatalogWriteError> {
@@ -216,8 +223,7 @@ fn add_registry(
     url: &str,
     scopes: &[String],
     is_default: bool,
-    key_id: &str,
-    public_key: &str,
+    roots: &[RegistryRoot],
     now: i64,
 ) -> Result<(), CatalogWriteError> {
     let exists = |sql: &str, value: &str| -> Result<bool, CatalogWriteError> {
@@ -264,11 +270,7 @@ fn add_registry(
         )
         .map_err(store_error)?;
     }
-    tx.execute(
-        "INSERT INTO catalog_registry_key VALUES(?1,0,?2,?3,NULL,NULL)",
-        params![url, key_id, public_key],
-    )
-    .map_err(store_error)?;
+    replace_roots(tx, url, roots)?;
     Ok(())
 }
 pub(crate) fn read_registries(
@@ -285,6 +287,7 @@ pub(crate) fn read_registries(
                 is_default: r.get(2)?,
                 incarnation: r.get(3)?,
                 scopes: vec![],
+                roots: vec![],
                 keys: vec![],
             })
         })?
@@ -294,7 +297,9 @@ pub(crate) fn read_registries(
             .prepare("SELECT scope FROM catalog_scope_map WHERE registry_url=?1 ORDER BY scope")?
             .query_map([&registry.url], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        registry.keys = conn.prepare("SELECT chain_index,key_id,public_key,statement,valid_from FROM catalog_registry_key WHERE registry_url=?1 ORDER BY chain_index")?.query_map([&registry.url], |r| Ok(RegistryKey { chain_index:r.get(0)?, key_id:r.get(1)?, public_key:r.get(2)?, statement:r.get(3)?, valid_from:r.get(4)? }))?.collect::<rusqlite::Result<_>>()?;
+        registry.keys = read_keys(conn, &registry.url)?;
+        registry.roots = registry.keys.iter().filter_map(RegistryKey::pinned_root).collect();
+        registry.roots.sort_unstable_by(|a, b| a.root_id.cmp(&b.root_id));
     }
     Ok(registries)
 }

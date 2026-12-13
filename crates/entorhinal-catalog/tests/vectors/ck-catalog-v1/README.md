@@ -4,10 +4,10 @@ These vectors freeze the byte-level parts of the CK catalog contract v1: the
 package-name to Basal-id mapping and scope claims, the signed `ck-record/v1`,
 the strict ustar archive reader, the signed `ck-status/v1` and the status
 feed, the signed key and status statements, the resolver, the signed
-`ck-starter-bundle/v1` and the signed `ck-catalog-defaults/v1`. The CK registry
-(the TypeScript registry producer) and Entorhinal (Rust) MUST both reproduce
-these bytes and outcomes exactly, and each pins this directory at a named
-prefrontal commit.
+`ck-starter-bundle/v1` and the signed `ck-catalog-defaults/v2`. The CK registry
+in `cortexkit-cloud` (CLOUD, the TypeScript producer) and Entorhinal (Rust) MUST
+both reproduce these bytes and outcomes exactly, and each pins this directory
+at a specific commit of the `prefrontal` repository.
 
 After the install-target cutover, Prefrontal no longer answers per-agent
 catalog CHECK requests or uses their single-head closure and flow or memory
@@ -21,11 +21,11 @@ reads use `catalog-install-target-v1`.
 > accept them outside these vectors.
 >
 > Each role has its own keys, so no case passes because two roles share one:
-> a TEST-ONLY `@cortexkit` root key, three TEST-ONLY registry status keys,
-> two TEST-ONLY `@cortexkit` publish keys and three TEST-ONLY third-party
-> publisher keys. `statements.json` → `keys` lists all of them; `record.json`
-> and `status.json` list the ones they use. The imported defaults sample uses
-> CLOUD's separate test status keys, even though its registry URL is real.
+> two TEST-ONLY registry roots, two TEST-ONLY online status keys, a separate
+> TEST-ONLY `@cortexkit` publisher-certification root, two TEST-ONLY
+> `@cortexkit` publish keys and three TEST-ONLY third-party publisher keys.
+> `statements.json` → `keys` lists these keys; `record.json` and `status.json`
+> list the ones they use.
 
 ## Files
 
@@ -42,19 +42,19 @@ reads use `catalog-install-target-v1`.
 | `card-picks.json` | The automation pack's install-card pick lists, approval and decline answers, refusals, approved status, and Basal's binding request. |
 | `record.json` | JCS (RFC 8785) cases, three real packages (a skill with a script, a script flow and a module flow) as members, `ck.json` text and ustar archive bytes, their `ck-record/v1` records with canonical JCS text, SHA-256, the exact signing input and the Ed25519 signature, then verification cases with expected outcomes. Standalone body cases pin flow script/module exclusivity, memory-profile roles and `default_for`, and persona v2 roots and package references. |
 | `archive.json` | The strict ustar reader: one valid skill archive with its SHA-256 and members, then one case per refusal (bad header checksum, wrong magic or version, base-256 size, missing terminator, non-zero bytes after the terminator, pax and GNU headers, links, directory entries, `..` and other bad paths, a path over 255 bytes, duplicates and case collisions, a truncated member, a missing `ck.json`, more than 1,000 members), each with its expected `archive_invalid` rule and offset; valid script-flow and module-flow archive cases; and the pure path rules (`path_invalid`, `path_too_long`, `path_not_ustar`). |
-| `status.json` | Signed `ck-status/v1` records for one skill version (published, withdrawn, withdrawal reversed, tombstoned, plus a conflicting second record) and one flow version (published, revoked by key compromise, tombstoned), the client's apply cases (sequence order, `feed_rollback` for a lower sequence or the same sequence with other bytes, terminal states, signature and domain, a publisher-signed record, unknown registry key), the status feed (`feed_seq`, `?after=` replies including `feed_after_unavailable`, and the client's poll outcomes including `feed_rollback` and the full-feed fallback), the compromise-from time rule and the per-kind effect table. |
-| `statements.json` | The signed statements: `ck-registry-key/v1` (the registry status key chain), `ck-key-rotation/v1` (both signatures), `ck-key-cert/v1` (signed by the TEST-ONLY root, with key-window cases) and `ck-status-request/v1` (withdraw and unwithdraw with `after_sequence`), each with valid and negative cases. |
+| `status.json` | Signed `ck-status/v1` records for a skill and a flow, with root-signed tombstones. Client apply cases cover signer roles, compromised online keys, sequence and terminal-state rules, and signature and domain checks. Includes status feed replies and poll outcomes, publisher compromise-time cases, and the per-kind effect table. |
+| `statements.json` | `ck-registry-key/v2` (root-signed online key statements), `ck-key-rotation/v1` (both signatures), `ck-key-cert/v1` (publisher certification, with key-window cases) and `ck-status-request/v1` (withdraw and unwithdraw with `after_sequence`), each with valid and negative cases. |
 | `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals, including memory-profile roles and agent slot occupancy. |
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
 | `unknown-member.json` | Generated here, not imported: `ck.json` manifests refused for unknown members, each naming its dotted path: a flow manifest carrying the record's `flow_version` at top level, an unknown flow body member, an unknown member in a `files` element, and the two inputs that still yield `json` (truncated bytes, and valid JSON whose top level is not an object). |
-| `defaults/defaults.json` | CLOUD's byte-for-byte signed registry defaults vectors, with the key chain, HTTP replies and client refusals. |
+| `defaults/defaults-v2.json` | Locally generated `ck-catalog-defaults/v2` statements and HTTP replies, with the pinned test root, its online key statements, sequence and replay cases, and client refusals. |
 | `defaults/existing-project-keeps-record.json` | Prefrontal's client-only case: a later eligible default does not change a pack the project has already recorded. |
-| `defaults/display-text.json` | Generated here, not imported: one accepted list where one kind carries both display fields and another carries neither, plus refusals for each bad display field. |
+| `defaults/display-text.json` | Root-signed v2 defaults: one accepted list where one kind carries both display fields and another carries neither, plus refusals for bad display fields. |
 | `refusals/refusals.json` | CLOUD's byte-for-byte publish-refusal vectors: six 422 `manifest_invalid` replies with the full request and reply. |
 | `refusals/refusals.test.ts` | Pins the six refusal field spellings and their 422 `manifest_invalid` replies. |
 | `generate.ts` | The generator and reference implementations. |
-| `generate.test.ts` | Checks the generated files and the pinned checksums of CLOUD's imports. |
-| `defaults/reference.ts` and `defaults/reference.test.ts` | The reference reader and defaults client checks. |
+| `generate.test.ts` | Checks the generated files, the pinned checksum of CLOUD's publish-refusal import, and root-set signing and application. |
+| `defaults/reference.ts` and `defaults/reference.test.ts` | The v2 online-key reply reader and root-verified defaults client checks. |
 
 ## Automation packs update (2026-11-13)
 
@@ -90,13 +90,53 @@ agent-only memory profile, the refusal of a base pack as a root, and the
 refusal of a second pack in an agent's memory slot. Every pre-existing
 vector retains its bytes.
 
-## Catalog defaults (`ck-catalog-defaults/v1`)
+## Registry root set
+
+Each pinned root is `{root_id, public_key}`. A root ID starts with `root-`
+and uses at most 64 bytes of lowercase ASCII letters, digits or hyphens.
+The registry roots sign online key statements, tombstones and defaults;
+online keys sign the other status states. All signatures in these cases use
+Ed25519 in 128 lowercase hex digits.
+
+`statements.json` → `ck-registry-key/v2` includes the `GET /v1/registry/keys`
+reply (`ck-registry-keys/v2`, oldest statement first). Each case supplies its
+pinned roots, held statements, canonical JCS, signing input and expected
+outcome. The first failing check wins:
+
+- `genesis` names the existing online key with its original `valid_from`.
+  `later_online_key` adds its successor; `later_key_without_genesis` shows a
+  successor needs no prior statement. `second_pinned_root` uses another root
+  in the pinned set without a co-signature.
+- `compromise_existing_key` marks an already held key compromised.
+  `compromise_before_genesis` adds a key already compromised.
+- `duplicate_json_member` and `unknown_field` refuse `statement_invalid`.
+  `other_registry` refuses `record_mismatch`; `unpinned_root` refuses
+  `key_unknown` even with a valid signature from that root.
+- `bad_signature` and `bad_signature_on_replay` refuse `signature_invalid`.
+  With a valid signature, `byte_identical_replay` and `reformatted_replay`
+  are no-ops because their JCS bytes match the held statement.
+- `held_id_other_key`, `held_key_other_id`, `reserved_root_id`,
+  `pinned_root_public_key` and `different_compromise_time` refuse `key_conflict`.
+
+`status.json` → `apply_cases` includes `root_signed_tombstone` (accepted),
+`online_signed_tombstone` and `root_signed_available` (both `signer_not_allowed`).
+In status verification the signer-role check comes after `key_unknown` and
+before `signature_invalid`, as shown by `unknown_signer_before_role` and
+`signer_role_before_signature`. After signature and pin matching, a record
+already held is a no-op; an unheld record from a compromised online key
+refuses `key_revoked` before sequence checks. The same backdated record
+appears in `unheld_backdated_record_from_compromised_key` (refused) and
+`held_record_from_compromised_key` (kept). `version_match_before_compromise`
+and `compromise_before_sequence_rollback` pin that order; `replacement_online_key`
+shows the new online key can re-sign the status.
+
+## Catalog defaults (`ck-catalog-defaults/v2`)
 
 One registry-wide document names CortexKit's default project memory pack for
 each kind of work. `GET /v1/registry/defaults` serves `{schema, statement,
-signature}`. The statement has exactly `schema`, `registry`, `registry_key_id`,
+signature}`. The statement requires `schema`, `registry`, `root_id`,
 `seq`, `issued_at` and `defaults`. Both `schema` fields are
-`ck-catalog-defaults/v1`. `seq` is a positive safe integer and `issued_at` is
+`ck-catalog-defaults/v2`. `seq` is a positive safe integer and `issued_at` is
 an RFC 3339 timestamp in whole seconds, in UTC with `Z`. The `defaults` object
 maps canonical `@scope/domain` names to canonical `@scope/pack` names. A
 missing kind has no default. An empty object clears the list.
@@ -111,11 +151,12 @@ in them must name a domain in `defaults`. Omit an empty map instead of
 sending one. Readers show them only and never match a kind with them.
 
 Verify the lowercase 128-digit hex Ed25519 signature over
-`ASCII("ck-catalog-defaults/v1") || 0x00 || JCS(statement)`. The same signature
-does not verify with the `ck-status/v1` prefix. Verify the
-`ck-registry-keys/v1` chain from the pinned registry key. Use the status key
-active at `issued_at` and require its ID to match `registry_key_id`. Refuse
-unknown fields, a wrong registry, a bad signature or a key not active then.
+`ASCII("ck-catalog-defaults/v2") || 0x00 || JCS(statement)` with the pinned root
+named by `root_id`. The same signature does not verify with the `ck-status/v1`
+or v1 defaults prefix. Refuse an unknown field, a wrong registry or a bad
+signature. A signer not in the pinned root set refuses `key_unknown`, even if
+the signer is a known online key. No online key statement is needed to verify
+a defaults list.
 
 Keep the last accepted statement. Refuse a lower `seq` or the same `seq`
 with different canonical statement bytes as `feed_rollback`. An identical
@@ -131,16 +172,19 @@ has no default and the rest of the statement stands. A default can fill in a
 project with no recorded pack. It never moves a project that already has a
 record. Only the person on an approving device can change that record.
 
-`defaults/defaults.json` is copied without changes from
-`cortexkit-cloud` commit `4bbb4a2be833986923ff7c51ccc2ae98a8eec9c9`, at
-`test-vectors/catalog-defaults-v1/defaults.json`. Its `sequence` applies
-`cases.two_domains` (`seq: 1`) and then `cases.clear` (`seq: 2`). `cases.unset`
-is the 404 reply. `cases.not_in_pack_default_for` is a signed client-acceptance
-case: the supplied pack is root-certified and its newest non-blocked manifest
-does not list the mapped kind. The client accepts the document but uses no
-default for that kind. `client_refusals` lists the two rollback cases and the
-four other refusals above. A refusal either names a case to replay or carries
-its own `statement` and `signature`.
+`defaults/defaults-v2.json` replaces the byte-for-byte CLOUD v1 import with
+locally generated cases. CLOUD re-records its own v2 samples from its real
+routes. Here `sequence` applies `two_domains` (`seq: 1`) and then `clear`
+(`seq: 2`); `replay` shows an identical `clear` is a no-op. `unset` is the 404
+reply. `not_in_pack_default_for` is accepted, but the client uses no default
+for the mapped kind because the root-certified pack's newest non-blocked
+manifest does not list it. `client_refusals` covers `lower_seq`,
+`same_seq_different_bytes`, `unknown_field`, `bad_signature`, `wrong_registry`
+and `online_key`. `defaults/display-text.json` has the accepted `with_titles`
+case and the display refusals `title_too_long`, `summary_too_long`,
+`title_with_newline`, `summary_with_trailing_space`, `title_not_string`,
+`title_orphan_domain`, `empty_titles`, `title_with_c1_control`,
+`summary_with_line_separator` and `title_with_bidi_override`.
 
 `defaults/existing-project-keeps-record.json` is generated here, not imported
 from CLOUD. `defaults_case` names the reply received after the project has
@@ -379,8 +423,8 @@ In `card-picks.json`, `expect` shows the outcome for the accompanying `request` 
 ## How they were generated
 
 One script writes the local vectors and updates `SHA256SUMS` and the checksum
-table with Bun and `node:crypto`. It checks the imported CLOUD vectors' pinned
-checksums but never rewrites their bytes:
+table with Bun and `node:crypto`. It checks the pinned checksum of the imported
+CLOUD publish-refusal vectors but never rewrites their bytes:
 
 ```sh
 bun test-vectors/ck-catalog-v1/generate.ts          # rewrite the files
@@ -395,9 +439,9 @@ bun test-vectors/ck-catalog-v1/generate.ts --check  # exit 1 on drift
   implementation never has to format a non-integer.
 - **Signatures** are Ed25519 (RFC 8032, deterministic) from `node:crypto`, over
   `domain tag || 0x00 || JCS bytes`. The domain tag is the document's schema
-  string: `ck-record/v1`, `ck-status/v1`, `ck-registry-key/v1`,
-  `ck-key-rotation/v1`, `ck-key-cert/v1` or `ck-status-request/v1`. The
-  signing input is printed in hex next to each signed document.
+  string, for example `ck-record/v1`, `ck-status/v1`, `ck-registry-key/v2`
+  or `ck-catalog-defaults/v2`. Signatures are encoded as 128 lowercase hex
+  digits. The vectors include the signing input in hex.
 - **Archives** come from the small ustar writer in `generate.ts`: regular files
   only, mode 0644, uid and gid 0, mtime 0, `ck.json` first. `archive.json` →
   `writer` spells out every header byte. Two archive cases (exactly 1,000 and
@@ -434,7 +478,7 @@ the check fails if either list is stale.
 | names.json | `28114b9ad491cb17626cefab98d6ded35ec090979493c5aa50cf429e8a8fa48f` |
 | persona-v2.json | `1a027f4521fefc23fb9477b5899208dadddf0411973dc82da8087c67e446ed16` |
 | role.json | `16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae` |
-| plugin.json | `6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1` |
+| plugin.json | `f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70` |
 | github-skills.json | `fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e` |
 | skill-retired.json | `eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f` |
 | ability-package.json | `298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95` |
@@ -442,13 +486,13 @@ the check fails if either list is stale.
 | card-picks.json | `73d6c552213fa486f7ba0a1555e5235fd59918f5b8f203c754c52a79075fb884` |
 | record.json | `8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9` |
 | archive.json | `c5f094673fb42bd3b2793bd15459a4cc19f624ab154378ef6e17aa927c45be40` |
-| status.json | `6e07ced5fe7178ccd76cca415644f8bf36ef44e532f0155a70345de939d6644b` |
-| statements.json | `378800f2f608175e8d4d96cf8c1f82d2451ac3887d63e6d211b33f921ce2d4b6` |
+| status.json | `8de064d7d6fd5e43bfe9f89b1fc3c149bf457aa857036b914679f0fbf0437d37` |
+| statements.json | `4a891bf81ae3ff968439a335779fef5cc07ece5ebaa39cf4bc95b390cbdb4748` |
 | resolver.json | `7249687e29060f7374e91b8ee3e9fc5e8bac2bf4d9091ab4dcf2c051a2a9a3eb` |
 | starter-bundle.json | `0a7360f1440f6b0c1d60d971aabc5f7255e1cfa7a4bdc17702d67f61a175a0b2` |
 | unknown-member.json | `1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d` |
+| defaults/defaults-v2.json | `bde44bee6eac0991f1669818ed03520239708100c9b121c3b63f9b7597d4e4f1` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
-| defaults/display-text.json | `a7b376d9b3eb37b6cdf2ef74736fd9976f79dd2a538d18f360a874eabad514fd` |
-| defaults/defaults.json | `21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96` |
+| defaults/display-text.json | `1a76b792ca4bf921262b0cf3707e0dc4d06a13258eed16495d3f93827e013352` |
 | refusals/refusals.json | `7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a` |
 <!-- sha256:end -->

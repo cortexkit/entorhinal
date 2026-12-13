@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::fake_registry::{hold_paused_clock, FakeRegistry, Reply};
 use base64::Engine;
@@ -117,10 +118,10 @@ async fn scoped_fetch_never_contacts_other_registry() {
     let (root, descriptor) = crate::tests::scratch_descriptor("catalog-network-scopes");
     let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
     store
-        .catalog_registry_add(&a.url, &["@a".into()], false, "k", "pk", 0)
+        .catalog_registry_add_test(&a.url, &["@a".into()], false, "k", "pk", 0)
         .unwrap();
     store
-        .catalog_registry_add(&b.url, &["@b".into()], false, "k", "pk", 0)
+        .catalog_registry_add_test(&b.url, &["@b".into()], false, "k", "pk", 0)
         .unwrap();
     a.serve(
         "/v1/scopes/a/packages",
@@ -569,7 +570,7 @@ fn module_factory_passes_default_limits_and_module_clock() {
     let (root, descriptor) = crate::tests::scratch_descriptor("catalog-module-client");
     let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             "https://a.test",
             &["@a".into()],
             false,

@@ -41,17 +41,17 @@ fn chain() -> Vec<StatusKey> {
         StatusKey {
             key_id: "r1".into(),
             public_key: c::hex(&key(1).verifying_key().to_bytes()),
-            valid_from: None,
+            authority: status::StatusAuthority::Online { compromised: false },
         },
         StatusKey {
             key_id: "r2".into(),
             public_key: c::hex(&key(2).verifying_key().to_bytes()),
-            valid_from: Some("2026-09-01T00:00:00Z".into()),
+            authority: status::StatusAuthority::Online { compromised: false },
         },
         StatusKey {
             key_id: "r3".into(),
             public_key: c::hex(&key(3).verifying_key().to_bytes()),
-            valid_from: Some("2026-07-01T00:00:00Z".into()),
+            authority: status::StatusAuthority::Online { compromised: false },
         },
     ]
 }
@@ -214,48 +214,16 @@ fn tar_header_checksum_is_verified() {
     );
 }
 #[test]
-fn status_key_epoch_cannot_regress() {
-    // Clear activation times so key time-window checks do not mask epoch rollback.
-    let mut chain = chain();
-    for key in &mut chain {
-        key.valid_from = None;
-    }
-    let a = status_record("r3", 2, "2026-05-01T00:00:00Z");
-    let held = status::apply_status(None, &a.to_string(), &sig(&a, &key(3)), &chain, &pin())
-        .unwrap()
-        .held;
-    let b = status_record("r2", 3, "2026-06-01T00:00:00Z");
-    let e = status::apply_status(
-        Some(&held),
-        &b.to_string(),
-        &sig(&b, &key(2)),
-        &chain,
-        &pin(),
-    )
-    .unwrap_err();
-    assert_eq!(e.code, RefusalCode::FeedRollback);
-    assert_eq!(e.reason, Some(c::RollbackReason::KeyEpochRegressed));
-}
-#[test]
-fn retired_status_keys_are_not_valid() {
-    let chain = chain();
-    for (id, n) in [("r1", 1), ("r2", 2)] {
-        let v = status_record(id, 4, "2026-07-01T00:00:00Z");
-        assert_eq!(
-            status::apply_status(None, &v.to_string(), &sig(&v, &key(n)), &chain, &pin())
-                .unwrap_err()
-                .code,
-            RefusalCode::KeyNotValid
-        );
-    }
-    let v = status_record("r3", 4, "2026-07-01T00:00:00Z");
-    assert_eq!(
-        status::apply_status(None, &v.to_string(), &sig(&v, &key(3)), &chain, &pin())
-            .unwrap()
-            .held
-            .signer_index(),
-        2
-    );
+fn status_sequences_do_not_depend_on_signer_slot_or_changed_at() {
+    let keys = chain();
+    let first = status_record("r3", 2, "2026-05-01T00:00:00Z");
+    let held = status::apply_status(None, &first.to_string(), &sig(&first, &key(3)), &keys, &pin())
+        .unwrap().held;
+    let next = status_record("r1", 3, "2026-04-01T00:00:00Z");
+    let next = status::apply_status(Some(&held), &next.to_string(), &sig(&next, &key(1)), &keys, &pin())
+        .unwrap().held;
+    assert_eq!(next.record().sequence, 3);
+    assert_eq!(next.signer_index(), 0);
 }
 #[test]
 fn record_refusal_order_is_preserved() {
@@ -679,12 +647,13 @@ fn statement_and_status_shape_refusals_are_typed() {
                 .code,
             RefusalCode::StatementInvalid
         );
-        let mut registry = c::statements::RegistryChain {
+        let mut registry = c::registry::RegistryKeys {
             registry: "https://example.invalid".into(),
-            keys: vec![],
+            pinned_roots: vec![],
+            held_statements: vec![],
         };
         assert_eq!(
-            c::statements::apply_registry_key(&mut registry, text, "")
+            c::registry::apply_registry_key(&mut registry, text, "")
                 .unwrap_err()
                 .code,
             RefusalCode::StatementInvalid

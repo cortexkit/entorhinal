@@ -1,57 +1,45 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { DOMAIN_STATUS, jcs, signingInput, TEST_REGISTRY_KEY_1, VECTOR_DIR, verifyHex } from "../generate"
+import { DOMAIN_STATUS, jcs, signingInput, TEST_REGISTRY_KEY_2, TEST_REGISTRY_ROOT, VECTOR_DIR, verifyHex } from "../generate"
 import { applyDefaults, defaultFor, DOMAIN_DEFAULTS, readRegistryKeys, recordProjectDefault } from "./reference"
 import type { PackCandidate } from "./reference"
 
 type Reply = { status: number; body: string }
-type Signed = { canonical: string; signing_input_hex: string; signature: string; registry_key_id: string; public_key_hex: string; http: Reply }
+type Signed = { canonical: string; signing_input_hex: string; signature: string; root_id: string; public_key_hex: string; http: Reply }
 type Step = "two_domains" | "clear"
 type PackCase = Signed & { pack: PackCandidate; expect: { document: string; domain: string; default: null } }
 type Refusal = { name: string; expect: string; held?: Step } &
   ({ candidate: Step } | { statement: Record<string, unknown>; signature: string })
 
 const load = (name: string) => JSON.parse(readFileSync(join(VECTOR_DIR, "defaults", name), "utf8"))
-const sample = load("defaults.json") as {
+const sample = load("defaults-v2.json") as {
   schema: string
   key_chain: Parameters<typeof readRegistryKeys>[0]
   cases: Record<Step, Signed> & { unset: { http: Reply }; not_in_pack_default_for: PackCase }
   sequence: Step[]
-  client_refusals: Refusal[]
+  replay: { held: Step; candidate: Step; expect: string }
+  client_refusals: (Refusal & { http?: Reply })[]
 }
 
-// Pinned independently of the response; this key is CLOUD's public test key.
-const anchor = {
+// Pin the test root independently of anything the registry sends.
+const trust = {
   registry: "https://catalog.cortexkit.io",
-  key_id: "test-status",
-  public_key: "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+  pinned_roots: [{ root_id: "root-1", public_key: TEST_REGISTRY_ROOT.publicKeyHex }],
 }
-const trust = readRegistryKeys(sample.key_chain, anchor)
-if (!trust) throw new Error("CLOUD registry key chain did not verify")
 
 const display = load("display-text.json") as {
   schema: string
-  key_chain: Parameters<typeof readRegistryKeys>[0]
   cases: Record<"with_titles", Signed>
   client_refusals: Refusal[]
 }
-
-// Pinned independently of the response; this key is the generator's TEST-ONLY registry key.
-const displayAnchor = {
-  registry: "https://catalog.example.invalid",
-  key_id: "test-registry-1",
-  public_key: TEST_REGISTRY_KEY_1.publicKeyHex,
-}
-const displayTrust = readRegistryKeys(display.key_chain, displayAnchor)
-if (!displayTrust) throw new Error("display-text key chain did not verify")
 
 const research = "@cortexkit/domain-research"
 const software = "@cortexkit/domain-software"
 const swe = "@cortexkit/memory-swe"
 
 function accept(reply: Reply, held: Parameters<typeof applyDefaults>[0] = null) {
-  const result = applyDefaults(held, reply, trust!)
+  const result = applyDefaults(held, reply, trust)
   if (!result.ok || !result.held) throw new Error(`expected a stored defaults statement: ${JSON.stringify(result)}`)
   return result.held
 }
@@ -61,28 +49,37 @@ function signedReply(statement: unknown, signature: string): Reply {
 }
 
 describe(DOMAIN_DEFAULTS, () => {
-  test("verifies the signed CLOUD cases under the defaults domain, never the status domain", () => {
-    expect(sample.schema).toBe(DOMAIN_DEFAULTS)
+  test("verifies the signed cases under the v2 defaults domain, never v1 or the status domain", () => {
+    expect(sample.schema).toBe("ck-catalog-defaults/v2")
     for (const vector of [sample.cases.two_domains, sample.cases.clear, sample.cases.not_in_pack_default_for]) {
       const envelope = JSON.parse(vector.http.body)
       const held = accept(vector.http)
       expect(jcs(envelope.statement)).toBe(vector.canonical)
       expect(held.canonical).toBe(vector.canonical)
       expect(envelope.signature).toBe(vector.signature)
-      const key = trust.keys.find((key) => key.key_id === vector.registry_key_id)
+      expect(envelope.statement.root_id).toBe(vector.root_id)
+      expect(envelope.statement).not.toHaveProperty("registry_key_id")
+      const key = trust.pinned_roots.find((key) => key.root_id === vector.root_id)
       expect(key?.public_key).toBe(vector.public_key_hex)
-      const input = signingInput(DOMAIN_DEFAULTS, held.canonical)
+      const input = Buffer.from(`ck-catalog-defaults/v2\0${held.canonical}`, "utf8")
       expect(input.toString("hex")).toBe(vector.signing_input_hex)
+      expect(vector.signature).toMatch(/^[a-f0-9]{128}$/)
       expect(verifyHex(vector.public_key_hex, input, envelope.signature)).toBe(true)
+      expect(verifyHex(vector.public_key_hex, signingInput("ck-catalog-defaults/v1", held.canonical), envelope.signature)).toBe(false)
       expect(verifyHex(vector.public_key_hex, signingInput(DOMAIN_STATUS, held.canonical), envelope.signature)).toBe(false)
     }
   })
 
-  test("authenticates the key chain against the pinned genesis key", () => {
-    expect(readRegistryKeys(sample.key_chain, { ...anchor, public_key: "00".repeat(32) })).toBeNull()
+  test("authenticates independent online statements against the pinned root, including compromise", () => {
+    const reply = sample.key_chain
+    expect(readRegistryKeys(reply, trust)?.held_statements.map(({ key_id, compromised_from }) => [key_id, compromised_from])).toEqual([
+      ["test-registry-1", undefined], ["test-registry-1", "2026-10-25T00:00:00Z"], ["test-registry-2", undefined],
+    ])
+    expect(readRegistryKeys({ ...reply, keys: reply.keys.slice(-1) }, trust)?.held_statements).toEqual([reply.keys.at(-1)!.statement])
+    expect(readRegistryKeys(reply, { ...trust, pinned_roots: [] })).toBeNull()
     const edited = structuredClone(sample.key_chain)
     edited.keys[1]!.signature = "00".repeat(64)
-    expect(readRegistryKeys(edited, anchor)).toBeNull()
+    expect(readRegistryKeys(edited, trust)).toBeNull()
   })
 
   test("requires the exact envelope and statement fields and valid field types", () => {
@@ -92,7 +89,7 @@ describe(DOMAIN_DEFAULTS, () => {
     expect(applyDefaults(null, reply, trust)).toEqual({ ok: false, code: "statement_invalid", field: "extra" })
     for (const [field, value] of [
       ["schema", DOMAIN_STATUS], ["seq", 0], ["seq", "1"], ["seq", 1.5], ["issued_at", "2030-02-30T09:00:00Z"],
-      ["registry_key_id", ""], ["defaults", undefined], ["defaults", []], ["defaults", { software: swe }], ["defaults", { [software]: true }],
+      ["root_id", ""], ["root_id", undefined], ["registry_key_id", "root-1"], ["defaults", undefined], ["defaults", []], ["defaults", { software: swe }], ["defaults", { [software]: true }],
     ] as const) {
       const malformed = signedReply({ ...envelope.statement, [field]: value }, envelope.signature)
       expect(applyDefaults(null, malformed, trust)).toEqual({ ok: false, code: "statement_invalid", field: value === 1.5 ? "json" : field })
@@ -101,7 +98,7 @@ describe(DOMAIN_DEFAULTS, () => {
     expect(applyDefaults(null, proto, trust)).toEqual({ ok: false, code: "statement_invalid", field: "__proto__" })
   })
 
-  test("applies CLOUD's sequence, clears defaults, and treats an identical replay as a duplicate", () => {
+  test("applies the sequence, clears defaults, and treats an identical replay as a duplicate", () => {
     expect(sample.sequence).toEqual(["two_domains", "clear"])
     const populated = accept(sample.cases[sample.sequence[0]!].http)
     expect(populated.seq).toBe(1)
@@ -110,7 +107,11 @@ describe(DOMAIN_DEFAULTS, () => {
     const cleared = accept(clearing, populated)
     expect(cleared.seq).toBe(2)
     expect(cleared.defaults).toEqual({})
-    expect(applyDefaults(cleared, clearing, trust)).toEqual({ ok: true, result: "duplicate", held: cleared })
+    expect(accept(sample.cases[sample.replay.held].http)).toEqual(cleared)
+    expect(sample.replay.expect).toBe("duplicate")
+    const result = applyDefaults(cleared, sample.cases[sample.replay.candidate].http, trust)
+    expect(result).toEqual({ ok: true, result: "duplicate", held: cleared })
+    if (result.ok) expect(result.held).toBe(cleared)
   })
 
   const refusalResults = {
@@ -119,20 +120,29 @@ describe(DOMAIN_DEFAULTS, () => {
     unknown_field: { ok: false, code: "statement_invalid", field: "extra" },
     bad_signature: { ok: false, code: "signature_invalid" },
     wrong_registry: { ok: false, code: "record_mismatch", field: "registry" },
-    key_not_valid_at_issued_at: { ok: false, code: "key_not_valid" },
+    online_key: { ok: false, code: "key_unknown" },
   } as const
-  test("includes all six CLOUD client refusals", () => {
+  test("includes the defaults v2 client refusals", () => {
     expect(sample.client_refusals.map(({ name }) => name)).toEqual(Object.keys(refusalResults))
   })
   for (const vector of sample.client_refusals) {
     test(`refuses ${vector.name}`, () => {
       const held = vector.held ? accept(sample.cases[vector.held].http) : null
-      const candidate = "candidate" in vector ? sample.cases[vector.candidate].http : signedReply(vector.statement, vector.signature)
+      const candidate = "candidate" in vector ? sample.cases[vector.candidate].http : vector.http!
       const expected = refusalResults[vector.name as keyof typeof refusalResults]
-      expect(vector.expect).toBe(expected.code === "feed_rollback" ? expected.code : "refuse")
+      expect(vector.expect).toBe(expected.code)
       expect(applyDefaults(held, candidate, trust)).toEqual(expected)
     })
   }
+
+  test("a valid signature by an authorized online key does not authorize defaults", () => {
+    const vector = sample.client_refusals.find(({ name }) => name === "online_key")!
+    const { statement, signature } = JSON.parse(vector.http!.body)
+    const online = readRegistryKeys(sample.key_chain, trust)?.held_statements.find(({ key_id }) => key_id === statement.root_id)
+    expect(online?.public_key).toBe(TEST_REGISTRY_KEY_2.publicKeyHex)
+    expect(verifyHex(TEST_REGISTRY_KEY_2.publicKeyHex, signingInput(DOMAIN_DEFAULTS, jcs(statement)), signature)).toBe(true)
+    expect(applyDefaults(null, vector.http!, trust)).toEqual({ ok: false, code: "key_unknown" })
+  })
 
   test("keeps a stored statement on a 404 defaults_unset", () => {
     const reply = sample.cases.unset.http
@@ -193,7 +203,7 @@ describe(DOMAIN_DEFAULTS, () => {
     expect(project.pack).toEqual(vector.expect.project_pack)
   })
 
-  test("a list without display text verifies exactly as today", () => {
+  test("a list without display text verifies", () => {
     const held = accept(sample.cases.two_domains.http)
     expect(held.titles).toBeUndefined()
     expect(held.summaries).toBeUndefined()
@@ -203,13 +213,13 @@ describe(DOMAIN_DEFAULTS, () => {
     expect(display.schema).toBe(DOMAIN_DEFAULTS)
     const vector = display.cases.with_titles
     const envelope = JSON.parse(vector.http.body)
-    const result = applyDefaults(null, vector.http, displayTrust)
+    const result = applyDefaults(null, vector.http, trust)
     if (!result.ok || !result.held) throw new Error(`expected a stored display-text statement: ${JSON.stringify(result)}`)
     const held = result.held
     expect(jcs(envelope.statement)).toBe(vector.canonical)
     expect(held.canonical).toBe(vector.canonical)
     expect(envelope.signature).toBe(vector.signature)
-    const key = displayTrust.keys.find((entry) => entry.key_id === vector.registry_key_id)
+    const key = trust.pinned_roots.find((entry) => entry.root_id === vector.root_id)
     expect(key?.public_key).toBe(vector.public_key_hex)
     const input = signingInput(DOMAIN_DEFAULTS, held.canonical)
     expect(input.toString("hex")).toBe(vector.signing_input_hex)
@@ -222,7 +232,7 @@ describe(DOMAIN_DEFAULTS, () => {
   })
 
   test("treats titles and summaries as display text only", () => {
-    const result = applyDefaults(null, display.cases.with_titles.http, displayTrust)
+    const result = applyDefaults(null, display.cases.with_titles.http, trust)
     if (!result.ok || !result.held) throw new Error(`expected a stored display-text statement: ${JSON.stringify(result)}`)
     const held = result.held
     const { pack } = sample.cases.not_in_pack_default_for
@@ -231,7 +241,7 @@ describe(DOMAIN_DEFAULTS, () => {
     expect(defaultFor(held, research, pack)).toBeNull()
     const envelope = JSON.parse(display.cases.with_titles.http.body)
     const retitled = signedReply({ ...envelope.statement, titles: { [software]: "Something else" } }, envelope.signature)
-    expect(applyDefaults(null, retitled, displayTrust)).toEqual({ ok: false, code: "signature_invalid" })
+    expect(applyDefaults(null, retitled, trust)).toEqual({ ok: false, code: "signature_invalid" })
   })
 
   test("refuses every bad display-text list", () => {
@@ -249,9 +259,9 @@ describe(DOMAIN_DEFAULTS, () => {
     }
     expect(display.client_refusals.map(({ name }) => name)).toEqual(Object.keys(fields))
     for (const vector of display.client_refusals) {
-      expect(vector.expect).toBe("refuse")
+      expect(vector.expect).toBe("statement_invalid")
       const reply = signedReply(vector.statement, vector.signature)
-      expect(applyDefaults(null, reply, displayTrust)).toEqual({ ok: false, code: "statement_invalid", field: fields[vector.name] })
+      expect(applyDefaults(null, reply, trust)).toEqual({ ok: false, code: "statement_invalid", field: fields[vector.name] })
     }
   })
 })

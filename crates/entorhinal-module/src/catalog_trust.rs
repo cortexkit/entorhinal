@@ -31,8 +31,6 @@ pub(crate) fn uses_cortexkit_root(scope: &str, root: Option<&str>) -> bool {
 pub struct BuiltinRegistry {
     pub url: &'static str,
     pub scope: &'static str,
-    pub key_id: &'static str,
-    pub public_key: &'static str,
 }
 
 /// Compiled in so first-party packages work without operator setup, just as
@@ -41,9 +39,27 @@ pub struct BuiltinRegistry {
 pub const CORTEXKIT_REGISTRY: BuiltinRegistry = BuiltinRegistry {
     url: "https://catalog.cortexkit.io",
     scope: "@cortexkit",
-    key_id: "genesis",
-    public_key: "57e7fcba3ee643f26196fc3f36174515e2aa01e4e0b00bda0e8f42d62cba36a4",
 };
+
+// Set root-1 to the public half of signing:catalog-operator:1 before release.
+// An empty set fails closed; published test keys must never be pinned here.
+const CORTEXKIT_REGISTRY_ROOTS: &[(&str, &str)] = &[];
+
+pub(super) fn builtin_roots() -> Vec<entorhinal_catalog::registry::RegistryRoot> {
+    CORTEXKIT_REGISTRY_ROOTS.iter().map(|(id, key)| entorhinal_catalog::registry::RegistryRoot {
+        root_id: (*id).into(),
+        public_key: (*key).into(),
+    }).collect()
+}
+
+pub(super) const REGISTRY_ROOT_UNAVAILABLE: &str = "registry_root_unavailable";
+
+pub(super) fn require_roots(registry: &CatalogRegistry) -> Result<(), CatalogError> {
+    if registry.roots.is_empty() {
+        return Err(CatalogError::new(REGISTRY_ROOT_UNAVAILABLE, "registry has no pinned operator root"));
+    }
+    Ok(())
+}
 impl From<Refusal> for NetworkError {
     fn from(error: Refusal) -> Self {
         CatalogError::from(error).into()
@@ -81,26 +97,10 @@ fn strict(bytes: &[u8]) -> Result<Value, CatalogError> {
 fn document(value: &Value) -> Result<String, CatalogError> {
     jcs::to_string(value).map_err(|_| CatalogError::new("invalid_reply", "invalid signed document"))
 }
-fn chain(registry: &CatalogRegistry) -> Vec<status::StatusKey> {
-    registry
-        .keys
-        .iter()
-        .map(|key| status::StatusKey {
-            key_id: key.key_id.clone(),
-            public_key: key.public_key.clone(),
-            valid_from: key.valid_from.clone(),
-        })
-        .collect()
-}
 fn identity(expected: &CatalogRegistry, current: &CatalogRegistry) -> Result<(), CatalogError> {
     if expected.url != current.url
         || expected.incarnation != current.incarnation
-        || !expected
-            .keys
-            .iter()
-            .zip(&current.keys)
-            .all(|(a, b)| a.key_id == b.key_id && a.public_key == b.public_key)
-        || current.keys.len() < expected.keys.len()
+        || expected.roots != current.roots
     {
         return Err(CatalogError::new(
             "registry_changed",
@@ -139,7 +139,7 @@ pub(super) fn restore(
         status::HeldStatus::restore(
             &row.canonical,
             &row.signature,
-            &chain(registry),
+            &registry.status_keys(),
             row.signer_index,
         )?
     };
@@ -193,7 +193,7 @@ fn accept(
     {
         return Err(mismatch("archive_sha256"));
     }
-    let applied = status::apply_status(held.as_ref(), text, sig, &chain(registry), pin)?;
+    let applied = status::apply_status(held.as_ref(), text, sig, &registry.status_keys(), pin)?;
     if let Some(prior) = held {
         if prior.record().published_at != applied.held.record().published_at {
             return Err(mismatch("published_at"));
@@ -332,13 +332,13 @@ impl CatalogTrust {
         self
     }
     pub async fn refresh_registry_keys(&mut self) -> Result<(), NetworkError> {
-        self.refresh_registry_key_links().await.map(drop)
-    }
-
-    async fn refresh_registry_key_links(&mut self) -> Result<Value, NetworkError> {
+        use entorhinal_catalog::registry::{apply_registry_key, KeyApply, RegistryKeys, KEYS_SCHEMA};
+        require_roots(&self.registry)?;
         let bytes = self.client.fetch_json("v1/registry/keys").await?;
         let reply = strict(&bytes)?;
-        if reply["schema"] != "ck-registry-keys/v1" {
+        if reply["schema"] != KEYS_SCHEMA
+            || !reply.as_object().is_some_and(|fields| fields.len() == 3)
+        {
             return Err(CatalogError::new("invalid_reply", "registry key schema").into());
         }
         if reply["registry"] != self.registry.url {
@@ -348,7 +348,6 @@ impl CatalogTrust {
             .as_array()
             .ok_or_else(|| CatalogError::new("invalid_reply", "missing registry keys"))?
             .clone();
-        let genesis = links.first().cloned().unwrap_or(Value::Null);
         let expected = self.registry.clone();
         let scope = self.scope.clone();
         // Accepted prefix links survive a later refusal. The refusal is returned
@@ -358,57 +357,40 @@ impl CatalogTrust {
             store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, _, _| {
                 identity(&expected, current)?;
                 let mut next = current.clone();
-                let mut pure = statements::RegistryChain {
+                let mut pure = RegistryKeys {
                     registry: current.url.clone(),
-                    keys: current
+                    pinned_roots: current.roots.clone(),
+                    held_statements: current
                         .keys
                         .iter()
-                        .map(|k| statements::RegistryKey {
-                            key_id: k.key_id.clone(),
-                            public_key: k.public_key.clone(),
-                            statement: k.statement.clone(),
-                        })
+                        .flat_map(|key| key.statements.iter().cloned())
                         .collect(),
                 };
-                let anchor = links.iter().rposition(|link| {
-                    current
-                        .keys
-                        .iter()
-                        .any(|key| link["statement"]["key_id"] == key.key_id)
-                });
                 let mut refusal = None;
-                for (position, link) in links.iter().enumerate() {
+                for link in &links {
                     let result = (|| {
                         let text = document(&link["statement"])?;
-                        let sig = link["signature"].as_str().ok_or_else(|| {
-                            CatalogError::new("statement_invalid", "missing registry key signature")
-                        })?;
-                        let known = next
-                            .keys
-                            .iter()
-                            .position(|k| link["statement"]["key_id"] == k.key_id);
-                        if known.is_none() && anchor.is_some_and(|a| position < a) {
+                        let sig = link["signature"].as_str().unwrap_or("");
+                        if apply_registry_key(&mut pure, &text, sig)? == KeyApply::Duplicate {
                             return Ok(());
                         }
-                        if known.is_some() {
-                            statements::apply_registry_key(&mut pure, &text, sig)?;
+                        let statement = pure.held_statements.last().expect("accepted statement");
+                        // Legacy identities and removed roots still occupy their signer slots.
+                        if next.keys.iter().any(|key| {
+                            (key.key_id == statement.key_id || key.public_key == statement.public_key)
+                                && !(key.key_id == statement.key_id && key.public_key == statement.public_key && key.root_active.is_none())
+                        }) {
+                            return Err(Refusal::new(RefusalCode::KeyConflict).into());
+                        }
+                        if let Some(key) = next.keys.iter_mut().find(|k| k.key_id == statement.key_id) {
+                            key.statements.push(statement.clone());
                         } else {
-                            statements::apply_registry_key(&mut pure, &text, sig)?;
-                            let statement: statements::RegistryKeyStatement =
-                                serde_json::from_value(link["statement"].clone()).map_err(
-                                    |_| {
-                                        CatalogError::new(
-                                            "statement_invalid",
-                                            "invalid registry statement",
-                                        )
-                                    },
-                                )?;
                             next.keys.push(RegistryKey {
-                                chain_index: next.keys.len() as i64,
-                                key_id: statement.key_id,
-                                public_key: statement.public_key,
-                                statement: pure.keys.last().and_then(|k| k.statement.clone()),
-                                valid_from: Some(statement.valid_from),
+                                signer_index: next.keys.len(),
+                                key_id: statement.key_id.clone(),
+                                public_key: statement.public_key.clone(),
+                                root_active: None,
+                                statements: vec![statement.clone()],
                             });
                         }
                         Ok::<_, CatalogError>(())
@@ -424,7 +406,7 @@ impl CatalogTrust {
                 Ok((
                     (next.clone(), refusal),
                     TrustWrite {
-                        keys: Some(next.keys),
+                        keys: (next.keys != current.keys).then_some(next.keys),
                         ..Default::default()
                     },
                 ))
@@ -443,7 +425,7 @@ impl CatalogTrust {
             }
             return Err(e.into());
         }
-        Ok(genesis)
+        Ok(())
     }
     pub async fn scope_keys(
         &self,
@@ -772,6 +754,7 @@ impl CatalogTrust {
         Ok(verified)
     }
     pub(crate) async fn poll_defaults(&mut self) -> Result<(), NetworkError> {
+        require_roots(&self.registry)?;
         let store = self.store()?;
         let expected = self.registry.clone();
         let etag = sql(&self.sql, move || {
@@ -790,12 +773,10 @@ impl CatalogTrust {
         }
         let body = String::from_utf8(reply.bytes)
             .map_err(|_| CatalogError::new("statement_invalid", "defaults reply is not UTF-8"))?;
-        // A refused key link can hide a newer epoch. Do not use the older chain.
-        let genesis = self.refresh_registry_key_links().await?;
         let store = self.store()?;
         let expected = self.registry.clone();
         sql(&self.sql, move || {
-            store.accept_catalog_defaults(&expected, &body, reply.etag.as_deref(), &genesis)?;
+            store.accept_catalog_defaults(&expected, &body, reply.etag.as_deref())?;
             Ok(())
         })
         .await?;
@@ -803,8 +784,7 @@ impl CatalogTrust {
     }
 
     pub async fn apply_scope_feed(&mut self) -> Result<FeedApply, NetworkError> {
-        // A refused chain link leaves the registry's current signing epoch
-        // unresolved. Do not accept a feed under a potentially retired key.
+        // A refused key list may be missing a valid compromise statement.
         self.refresh_registry_keys().await?;
         let store = self.store()?;
         let scope = self.scope.clone();

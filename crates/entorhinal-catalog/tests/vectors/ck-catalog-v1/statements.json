@@ -6,7 +6,7 @@
     "key_windows": "half open: valid_from is inside, valid_until is not"
   },
   "keys": {
-    "WARNING": "Every key below is TEST-ONLY with a published seed. Each role has its own keys: the root, the registry status keys, @cortexkit publish keys and third-party publisher keys.",
+    "WARNING": "Every key below is TEST-ONLY with a published seed. Registry roots, online status keys, the publisher-certification root and publisher keys are separate.",
     "root": {
       "WARNING": "TEST-ONLY KEY. The seed is published. Never trust anything signed by it outside these vectors.",
       "label": "TEST-ONLY @cortexkit root key",
@@ -15,6 +15,26 @@
       "seed_hex": "c8e0b6c495e584c18e8c5e4b88b7fd3cace2701d169e2c1f1929e4b70ee0b0f5",
       "public_key_hex": "2627e86928debd3e5f5a37687443683a643269ff32567a4cde4a962d9dccd82c",
       "fingerprint": "aca385bc90addb9ed31a17b7b192396ab122815a4c5ed77069dda807a91c48c4"
+    },
+    "registry_roots": {
+      "root-1": {
+        "WARNING": "TEST-ONLY KEY. The seed is published. Never trust anything signed by it outside these vectors.",
+        "label": "TEST-ONLY registry root 1",
+        "seed_derivation": "SHA-256 of the UTF-8 bytes of seed_text",
+        "seed_text": "ck-catalog-v1 TEST-ONLY registry root 1. Published on purpose. Never trust anything it signs.",
+        "seed_hex": "e246ddcb8101d0f4a2a9cbf144e91c7040a184f01d593e80e6e2755e5af20958",
+        "public_key_hex": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+        "fingerprint": "6e398538adcaa34a1ca6023448d27e23132fab6981e4d6e3cb63121539503865"
+      },
+      "root-2": {
+        "WARNING": "TEST-ONLY KEY. The seed is published. Never trust anything signed by it outside these vectors.",
+        "label": "TEST-ONLY registry root 2",
+        "seed_derivation": "SHA-256 of the UTF-8 bytes of seed_text",
+        "seed_text": "ck-catalog-v1 TEST-ONLY registry root 2. Published on purpose. Never trust anything it signs.",
+        "seed_hex": "acd167cb3df3dbd686df5a1a7758c8572cfa747c831cad35489d9e72fcbcc6e0",
+        "public_key_hex": "2c52d4ab754ee4ebbcd609987fcfa20e3d1234a89d8f9983469f543484bdf9d9",
+        "fingerprint": "c2227de244df4b3fc8667527cbf66ed84e5053a57796f3d209030e3241e220e9"
+      }
     },
     "registry_status": [
       {
@@ -34,15 +54,6 @@
         "seed_hex": "64b816da76c14becd7571b872a8363445535da43ca16d39793a5ed56548a96c4",
         "public_key_hex": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
         "fingerprint": "0f59150e719807a8e2f73faa42cf48458d2f540a28ec7254e3f3257fa191b03c"
-      },
-      {
-        "WARNING": "TEST-ONLY KEY. The seed is published. Never trust anything signed by it outside these vectors.",
-        "label": "TEST-ONLY registry status key 3",
-        "seed_derivation": "SHA-256 of the UTF-8 bytes of seed_text",
-        "seed_text": "ck-catalog-v1 TEST-ONLY registry status key 3. Published on purpose. Never trust anything it signs.",
-        "seed_hex": "53ed220ce82aa72dd5bddd4c8d78d7a573cc045165bfe2e707e8cb8e7869f818",
-        "public_key_hex": "d1e8267cb6f09a5b54be727ae457f5f831b47cb46d03b27a3d2ee1e9ed5ffdd7",
-        "fingerprint": "0e9942285fe717f771efa9cd2f42ee2ba7afc0169cc161c3ca544906f5eba398"
       }
     ],
     "cortexkit_publish": [
@@ -95,217 +106,447 @@
       }
     ]
   },
-  "ck-registry-key/v1": {
+  "ck-registry-key/v2": {
     "fields": [
       "schema",
       "registry",
+      "root_id",
       "key_id",
       "public_key",
       "valid_from"
     ],
-    "served_as": "GET /v1/registry/keys: {schema: 'ck-registry-keys/v1', registry, keys: [{statement, signature}]} in chain order from the first introduced key",
-    "rule": "each statement is signed by the newest key the client already holds for that registry, starting from the key pinned with the allowlist entry; a held key id or public key with other bytes is key_conflict; bytes already accepted are a duplicate",
-    "chain": [
+    "optional_fields": [
+      "compromised_from"
+    ],
+    "order": [
+      "statement_invalid",
+      "record_mismatch",
+      "key_unknown",
+      "signature_invalid",
+      "duplicate",
+      "key_conflict"
+    ],
+    "request": "GET /v1/registry/keys",
+    "reply": {
+      "schema": "ck-registry-keys/v2",
+      "registry": "https://catalog.cortexkit.io",
+      "keys": [
+        {
+          "statement": {
+            "schema": "ck-registry-key/v2",
+            "registry": "https://catalog.cortexkit.io",
+            "root_id": "root-1",
+            "key_id": "test-registry-1",
+            "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+            "valid_from": "2026-10-14T09:00:00Z"
+          },
+          "signature": "075fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208"
+        },
+        {
+          "statement": {
+            "schema": "ck-registry-key/v2",
+            "registry": "https://catalog.cortexkit.io",
+            "root_id": "root-1",
+            "key_id": "test-registry-1",
+            "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+            "valid_from": "2026-10-14T09:00:00Z",
+            "compromised_from": "2026-10-25T00:00:00Z"
+          },
+          "signature": "0a27d59f4861f39ae3512f7862e993c1f009971f5153a6fa3a8539d9bc42fe8f1438dc4725f1fe13f362cdffd686c9041323b6bb37472e586be01b824c2c900d"
+        },
+        {
+          "statement": {
+            "schema": "ck-registry-key/v2",
+            "registry": "https://catalog.cortexkit.io",
+            "root_id": "root-1",
+            "key_id": "test-registry-2",
+            "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
+            "valid_from": "2026-11-01T00:00:00Z"
+          },
+          "signature": "721ba9134130a91777eb5639b6f642a98814cfcb7d417938ae32d6aa8f168e436d85486555fbec62c829a93fd1a96f63a6f7b7c1b33ec4701742934851ef160f"
+        }
+      ]
+    },
+    "cases": [
       {
+        "name": "genesis",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": []
+        },
         "statement": {
-          "schema": "ck-registry-key/v1",
-          "registry": "https://registry.example.invalid",
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "768866b7157116b283f2e8716855f6775d864c41647da3a94f4174d726ac0361",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "075fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208",
+        "expect": {
+          "ok": true,
+          "result": "accepted"
+        }
+      },
+      {
+        "name": "later_online_key",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
+              "key_id": "test-registry-1",
+              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+              "valid_from": "2026-10-14T09:00:00Z"
+            }
+          ]
+        },
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
           "key_id": "test-registry-2",
           "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
           "valid_from": "2026-11-01T00:00:00Z"
         },
-        "canonical": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "canonical_sha256": "9c11ad2f00acc1a59a44719b7d1825548faa3ceb83f36c14c4a78e5c22493386",
-        "signing_input_hex": "636b2d72656769737472792d6b65792f7631007b226b65795f6964223a22746573742d72656769737472792d32222c227075626c69635f6b6579223a2233313535316535393565646235663630613061623461663339626238373038346337323834313431346532393839333538326262333634613430353261613430222c227265676973747279223a2268747470733a2f2f72656769737472792e6578616d706c652e696e76616c6964222c22736368656d61223a22636b2d72656769737472792d6b65792f7631222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
-        "signed_by": "test-registry-1",
-        "signature": "54a4f4eb763dfa2196b51b8b419df105bd87ae663ba88d97c79c41a5c75e654570fa2f17b4e5df794ef2ba306e63f558c2326ffed8a3bc69a82fa9f0c5dcb80e"
+        "canonical": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "canonical_sha256": "33fff87cf2182f890ac435f648d0eb1af0639297944beada2c1426451b140abe",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d32222c227075626c69635f6b6579223a2233313535316535393565646235663630613061623461663339626238373038346337323834313431346532393839333538326262333634613430353261613430222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "signature": "721ba9134130a91777eb5639b6f642a98814cfcb7d417938ae32d6aa8f168e436d85486555fbec62c829a93fd1a96f63a6f7b7c1b33ec4701742934851ef160f",
+        "expect": {
+          "ok": true,
+          "result": "accepted"
+        }
       },
       {
+        "name": "later_key_without_genesis",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": []
+        },
         "statement": {
-          "schema": "ck-registry-key/v1",
-          "registry": "https://registry.example.invalid",
-          "key_id": "test-registry-3",
-          "public_key": "d1e8267cb6f09a5b54be727ae457f5f831b47cb46d03b27a3d2ee1e9ed5ffdd7",
-          "valid_from": "2027-05-01T00:00:00Z"
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-2",
+          "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
+          "valid_from": "2026-11-01T00:00:00Z"
         },
-        "canonical": "{\"key_id\":\"test-registry-3\",\"public_key\":\"d1e8267cb6f09a5b54be727ae457f5f831b47cb46d03b27a3d2ee1e9ed5ffdd7\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2027-05-01T00:00:00Z\"}",
-        "canonical_sha256": "06dcd5e217c5dc2b945444a7260c045f7e7fbf4b86c97c55bdeca9fd3a8d0966",
-        "signing_input_hex": "636b2d72656769737472792d6b65792f7631007b226b65795f6964223a22746573742d72656769737472792d33222c227075626c69635f6b6579223a2264316538323637636236663039613562353462653732376165343537663566383331623437636234366430336232376133643265653165396564356666646437222c227265676973747279223a2268747470733a2f2f72656769737472792e6578616d706c652e696e76616c6964222c22736368656d61223a22636b2d72656769737472792d6b65792f7631222c2276616c69645f66726f6d223a22323032372d30352d30315430303a30303a30305a227d",
-        "signed_by": "test-registry-2",
-        "signature": "297184a28fab8d39ea5915583adcc0fbe238f44e3e4837ce9a0a5dba5fd9347c0be259f0df885c37e58ac9138590316f76e497d21d759185fa209f8c0468500c"
-      }
-    ],
-    "cases": [
-      {
-        "name": "successor_signed_by_current",
-        "note": "key 2 introduced by pinned key 1",
-        "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
-            {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
-            }
-          ]
-        },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "54a4f4eb763dfa2196b51b8b419df105bd87ae663ba88d97c79c41a5c75e654570fa2f17b4e5df794ef2ba306e63f558c2326ffed8a3bc69a82fa9f0c5dcb80e",
+        "canonical": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "canonical_sha256": "33fff87cf2182f890ac435f648d0eb1af0639297944beada2c1426451b140abe",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d32222c227075626c69635f6b6579223a2233313535316535393565646235663630613061623461663339626238373038346337323834313431346532393839333538326262333634613430353261613430222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "signature": "721ba9134130a91777eb5639b6f642a98814cfcb7d417938ae32d6aa8f168e436d85486555fbec62c829a93fd1a96f63a6f7b7c1b33ec4701742934851ef160f",
         "expect": {
           "ok": true,
           "result": "accepted"
         }
       },
       {
-        "name": "next_link",
-        "note": "key 3 introduced by key 2, the newest key held",
+        "name": "second_pinned_root",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
             },
             {
-              "key_id": "test-registry-2",
-              "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
-              "statement": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}"
+              "root_id": "root-2",
+              "public_key": "2c52d4ab754ee4ebbcd609987fcfa20e3d1234a89d8f9983469f543484bdf9d9"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
+              "key_id": "test-registry-1",
+              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+              "valid_from": "2026-10-14T09:00:00Z"
             }
           ]
         },
-        "statement_text": "{\"key_id\":\"test-registry-3\",\"public_key\":\"d1e8267cb6f09a5b54be727ae457f5f831b47cb46d03b27a3d2ee1e9ed5ffdd7\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2027-05-01T00:00:00Z\"}",
-        "signature": "297184a28fab8d39ea5915583adcc0fbe238f44e3e4837ce9a0a5dba5fd9347c0be259f0df885c37e58ac9138590316f76e497d21d759185fa209f8c0468500c",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-2",
+          "key_id": "test-registry-2",
+          "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
+          "valid_from": "2026-11-01T00:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-2\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "canonical_sha256": "483f1b0d5feb28efba8be998e028502b4c612b493453d334795b9a13ab2b2a1b",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d32222c227075626c69635f6b6579223a2233313535316535393565646235663630613061623461663339626238373038346337323834313431346532393839333538326262333634613430353261613430222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d32222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-2\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "signature": "4012ba67ad854de132ae7233c389a6f4b57d29198c68d686f21a2702e37a093744dc8e9ffa45f4509927eb66c2a38440964c65aa15e7fadb6a2445a3e056620a",
         "expect": {
           "ok": true,
           "result": "accepted"
         }
       },
       {
-        "name": "same_statement_again",
-        "note": "the chain is served whole on every fetch; links already held are no-ops",
+        "name": "compromise_existing_key",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
               "key_id": "test-registry-1",
               "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
-            },
-            {
-              "key_id": "test-registry-2",
-              "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
-              "statement": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}"
+              "valid_from": "2026-10-14T09:00:00Z"
             }
           ]
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "54a4f4eb763dfa2196b51b8b419df105bd87ae663ba88d97c79c41a5c75e654570fa2f17b4e5df794ef2ba306e63f558c2326ffed8a3bc69a82fa9f0c5dcb80e",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z",
+          "compromised_from": "2026-10-25T00:00:00Z"
+        },
+        "canonical": "{\"compromised_from\":\"2026-10-25T00:00:00Z\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "54ef4cacabc1f15fe5d2678d8b48455dadfab7f9f90f6806db086d071bec2797",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b22636f6d70726f6d697365645f66726f6d223a22323032362d31302d32355430303a30303a30305a222c226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"compromised_from\":\"2026-10-25T00:00:00Z\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "0a27d59f4861f39ae3512f7862e993c1f009971f5153a6fa3a8539d9bc42fe8f1438dc4725f1fe13f362cdffd686c9041323b6bb37472e586be01b824c2c900d",
+        "expect": {
+          "ok": true,
+          "result": "accepted"
+        }
+      },
+      {
+        "name": "compromise_before_genesis",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": []
+        },
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z",
+          "compromised_from": "2026-10-25T00:00:00Z"
+        },
+        "canonical": "{\"compromised_from\":\"2026-10-25T00:00:00Z\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "54ef4cacabc1f15fe5d2678d8b48455dadfab7f9f90f6806db086d071bec2797",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b22636f6d70726f6d697365645f66726f6d223a22323032362d31302d32355430303a30303a30305a222c226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"compromised_from\":\"2026-10-25T00:00:00Z\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "0a27d59f4861f39ae3512f7862e993c1f009971f5153a6fa3a8539d9bc42fe8f1438dc4725f1fe13f362cdffd686c9041323b6bb37472e586be01b824c2c900d",
+        "expect": {
+          "ok": true,
+          "result": "accepted"
+        }
+      },
+      {
+        "name": "byte_identical_replay",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
+              "key_id": "test-registry-1",
+              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+              "valid_from": "2026-10-14T09:00:00Z"
+            }
+          ]
+        },
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "768866b7157116b283f2e8716855f6775d864c41647da3a94f4174d726ac0361",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "075fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208",
         "expect": {
           "ok": true,
           "result": "duplicate"
         }
       },
       {
-        "name": "skips_the_chain",
-        "note": "key 3 signed by key 1 while key 2 is the newest key held: only the chain counts",
+        "name": "reformatted_replay",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
               "key_id": "test-registry-1",
               "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
-            },
-            {
-              "key_id": "test-registry-2",
-              "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
-              "statement": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}"
+              "valid_from": "2026-10-14T09:00:00Z"
             }
           ]
         },
-        "statement_text": "{\"key_id\":\"test-registry-3\",\"public_key\":\"d1e8267cb6f09a5b54be727ae457f5f831b47cb46d03b27a3d2ee1e9ed5ffdd7\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2027-05-01T00:00:00Z\"}",
-        "signature": "be3503f8358d908bc1e9cfc80d443e651e74fc6d406bc5e0f98b7fcfe49d2a8a446d582716a46d08c61ec0590c0652bef535027e00e877f1b96049498bf73306",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "768866b7157116b283f2e8716855f6775d864c41647da3a94f4174d726ac0361",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\n  \"schema\": \"ck-registry-key/v2\",\n  \"registry\": \"https://catalog.cortexkit.io\",\n  \"root_id\": \"root-1\",\n  \"key_id\": \"test-registry-1\",\n  \"public_key\": \"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\n  \"valid_from\": \"2026-10-14T09:00:00Z\"\n}",
+        "signature": "075fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208",
         "expect": {
-          "ok": false,
-          "code": "signature_invalid"
+          "ok": true,
+          "result": "duplicate"
         }
       },
       {
-        "name": "self_signed",
-        "note": "a key cannot introduce itself",
+        "name": "duplicate_json_member",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
             }
-          ]
+          ],
+          "held_statements": []
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "33ee1d23857c5c1bb52e6f48cf5829790df310d74fcf54fc821592eae00d15a53b4df2217cc72b1c5fd94b06c60550ed0cdf32e662682367a447023d00125b0c",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "768866b7157116b283f2e8716855f6775d864c41647da3a94f4174d726ac0361",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"root_id\":\"root-2\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "075fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208",
         "expect": {
           "ok": false,
-          "code": "signature_invalid"
+          "code": "statement_invalid",
+          "field": "json"
         }
       },
       {
-        "name": "bit_flip",
-        "note": "first signature byte XOR 0x01",
+        "name": "unknown_field",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
             }
-          ]
+          ],
+          "held_statements": []
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "55a4f4eb763dfa2196b51b8b419df105bd87ae663ba88d97c79c41a5c75e654570fa2f17b4e5df794ef2ba306e63f558c2326ffed8a3bc69a82fa9f0c5dcb80e",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z",
+          "extra": true
+        },
+        "canonical": "{\"extra\":true,\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "ce35deb71624f5862dffc5d980dbf8ef1364ba4494db3f6b92b5cb3140a78710",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226578747261223a747275652c226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"extra\":true,\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "0a6d6bc08acf8804e125170454ee545e8394e1788db9a8c2afa211385443298d0528a222d30484ef1051ccd3446592ec099c8301d6139f5e1a31f4c13f15f001",
         "expect": {
           "ok": false,
-          "code": "signature_invalid"
-        }
-      },
-      {
-        "name": "status_domain_tag",
-        "note": "signed under ck-status/v1 instead of ck-registry-key/v1",
-        "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
-            {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
-            }
-          ]
-        },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "a48a8c21510aebaddf0ebcaddb7bd0554ed7c09490a3c063c27eac0b1fe98edbeb270ae20dbc4f1192bdf19d7098eacb6f402c51dd22b5fbf151f800aa56fc04",
-        "expect": {
-          "ok": false,
-          "code": "signature_invalid"
+          "code": "statement_invalid",
+          "field": "extra"
         }
       },
       {
         "name": "other_registry",
-        "note": "a statement for another allowlisted registry",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
             }
-          ]
+          ],
+          "held_statements": []
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://other.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "822d732d7ab91be79bffb8df707917ceb64590edc04f8e4437a9efc176f7cabf28ae9f2363f7a0707754ff0ad65fafee49b7ea931ff1d283bdcce619e9d4d30c",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://other.example.invalid",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://other.example.invalid\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "68a4f27e67a46bce2cfc63639495952de011de86a12e15a2309283f171647d9d",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f6f746865722e6578616d706c652e696e76616c6964222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://other.example.invalid\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "23c3ea81309105bd3e545803436a81626b4912d898e8acb3e07c8fa093fbcf919ed901f25ddbf0aad8403fe40c65ae799dc6dbb6a3fc6fb2ae4eaa3c1a06b203",
         "expect": {
           "ok": false,
           "code": "record_mismatch",
@@ -313,25 +554,147 @@
         }
       },
       {
-        "name": "key_id_reused",
-        "note": "a held key id with another key",
+        "name": "unpinned_root",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
               "key_id": "test-registry-1",
               "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
-            },
-            {
-              "key_id": "test-registry-2",
-              "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
-              "statement": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}"
+              "valid_from": "2026-10-14T09:00:00Z"
             }
           ]
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"d1e8267cb6f09a5b54be727ae457f5f831b47cb46d03b27a3d2ee1e9ed5ffdd7\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2027-05-01T00:00:00Z\"}",
-        "signature": "0bcf90fe8a44bc1e9383d05978013666d085023032c768c8eeb44a2e81f86182c57ea378ef1b15660dd67cc8bfb0c6dcb8f5a614c8bb3109e1c3b0ed8ca51202",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-2",
+          "key_id": "test-registry-2",
+          "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
+          "valid_from": "2026-11-01T00:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-2\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "canonical_sha256": "483f1b0d5feb28efba8be998e028502b4c612b493453d334795b9a13ab2b2a1b",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d32222c227075626c69635f6b6579223a2233313535316535393565646235663630613061623461663339626238373038346337323834313431346532393839333538326262333634613430353261613430222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d32222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-2\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "signature": "4012ba67ad854de132ae7233c389a6f4b57d29198c68d686f21a2702e37a093744dc8e9ffa45f4509927eb66c2a38440964c65aa15e7fadb6a2445a3e056620a",
+        "expect": {
+          "ok": false,
+          "code": "key_unknown"
+        }
+      },
+      {
+        "name": "bad_signature",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": []
+        },
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "768866b7157116b283f2e8716855f6775d864c41647da3a94f4174d726ac0361",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "065fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208",
+        "expect": {
+          "ok": false,
+          "code": "signature_invalid"
+        }
+      },
+      {
+        "name": "bad_signature_on_replay",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
+              "key_id": "test-registry-1",
+              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+              "valid_from": "2026-10-14T09:00:00Z"
+            }
+          ]
+        },
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "768866b7157116b283f2e8716855f6775d864c41647da3a94f4174d726ac0361",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "065fc49a80eebb2a059f33be2ec74b7f336b8054826c1d62c36f5028026ca90d6106287fbb357c1446a8c2101b2025640371a4f5ee30af9c00ed00236b61f208",
+        "expect": {
+          "ok": false,
+          "code": "signature_invalid"
+        }
+      },
+      {
+        "name": "held_id_other_key",
+        "pinned": {
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
+            {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
+              "key_id": "test-registry-1",
+              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+              "valid_from": "2026-10-14T09:00:00Z"
+            }
+          ]
+        },
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40",
+          "valid_from": "2026-11-01T00:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "canonical_sha256": "fc4e9e61d21be62e5d74ddceba7ccb80cc567a2c4c90047524db92ee1a2f4188",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2233313535316535393565646235663630613061623461663339626238373038346337323834313431346532393839333538326262333634613430353261613430222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "signature": "a7bd8a0903471948996a15c4ac8721e8cb43852d8e58ff896e59fddd3e7cbdb67b647d862e1580de0e28bec87f9c473f2ad7395a5492c840f8f59aa3801a8c04",
         "expect": {
           "ok": false,
           "code": "key_conflict",
@@ -339,20 +702,39 @@
         }
       },
       {
-        "name": "public_key_reused",
-        "note": "a held public key under a new id",
+        "name": "held_key_other_id",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
               "key_id": "test-registry-1",
               "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "valid_from": "2026-10-14T09:00:00Z"
             }
           ]
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "7c58ddb8116defb1af57a4e937853c0374c30efcb83b05653a66f053a80216538759cf338b558ecf35ecc67244b69ad3681b37dcd74a05302782839c113a840a",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-2",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-11-01T00:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-2\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "canonical_sha256": "37572042aca66a750b07bd07851492ac9fa41c015332775881344f7727404679",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d32222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31312d30315430303a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
+        "signature": "a0560c87a6f67dfb23ee5a01adaf83667bdc1290fac53f7a5a2e533c55d85af18e659de7fdc1f68441c29e3889b24e89e6771824df500f4c2a643debe38deb02",
         "expect": {
           "ok": false,
           "code": "key_conflict",
@@ -360,66 +742,115 @@
         }
       },
       {
-        "name": "unknown_field",
-        "note": "",
+        "name": "reserved_root_id",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
             }
-          ]
+          ],
+          "held_statements": []
         },
-        "statement_text": "{\"deadline\":\"2027-01-01T00:00:00Z\",\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "bc9ed5444ee58a02663edbaa2bd1a934c2a94dd6eb5bf4f5e8f967c2f2623943ec18af9216730305a1d6d0797e15a98466158653405d3aab4a09092641be3b0b",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "root-9",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"root-9\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "16f7fae3da1c7bfb3e3534aaecde136a2fbb283e0aece897ebbe517423ab1c46",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22726f6f742d39222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"root-9\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "31c06240a1689b75ac98919d0873bf4fe2544cc399ba5c296294603bdd9a3b028f0d58b6a1516d25747780369baae874820c70f3b32e5c3bb04da7e59229e704",
         "expect": {
           "ok": false,
-          "code": "statement_invalid",
-          "field": "deadline"
+          "code": "key_conflict",
+          "field": "key_id"
         }
       },
       {
-        "name": "uppercase_public_key",
-        "note": "",
+        "name": "pinned_root_public_key",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
-              "key_id": "test-registry-1",
-              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
             }
-          ]
+          ],
+          "held_statements": []
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551E595EDB5F60A0AB4AF39BB87084C72841414E29893582BB364A4052AA40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T00:00:00Z\"}",
-        "signature": "c8c93086d086a10fd232a175cbd5abd1ff84c6c66f4a5bb1f05891067fee3e53ea0b7921a63546d876e33563a8d29ff505df2b350f1c20eb41b339e8319b090d",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+          "valid_from": "2026-10-14T09:00:00Z"
+        },
+        "canonical": "{\"key_id\":\"test-registry-1\",\"public_key\":\"76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "4d4f140c1e68facc1a78ba4507ee95062282555562c9b47adceb333baf9015f5",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2237366236396430643261393131653133613639363863393335623161383938643066373066356335303963306566393238366335363033333063343538653466222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"key_id\":\"test-registry-1\",\"public_key\":\"76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "89f1a24298d95cd1868b713eceed6318d191a2b6196994b5451db0bfdb86a3cac0d8496b6ac6e23cd406f7a7986082a53d46f8daf3bb3ba531a80351d8b22c07",
         "expect": {
           "ok": false,
-          "code": "statement_invalid",
+          "code": "key_conflict",
           "field": "public_key"
         }
       },
       {
-        "name": "timestamp_with_offset",
-        "note": "",
+        "name": "different_compromise_time",
         "pinned": {
-          "registry": "https://registry.example.invalid",
-          "keys": [
+          "registry": "https://catalog.cortexkit.io",
+          "pinned_roots": [
             {
+              "root_id": "root-1",
+              "public_key": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f"
+            }
+          ],
+          "held_statements": [
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
               "key_id": "test-registry-1",
               "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
-              "statement": null
+              "valid_from": "2026-10-14T09:00:00Z"
+            },
+            {
+              "schema": "ck-registry-key/v2",
+              "registry": "https://catalog.cortexkit.io",
+              "root_id": "root-1",
+              "key_id": "test-registry-1",
+              "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+              "valid_from": "2026-10-14T09:00:00Z",
+              "compromised_from": "2026-10-25T00:00:00Z"
             }
           ]
         },
-        "statement_text": "{\"key_id\":\"test-registry-2\",\"public_key\":\"31551e595edb5f60a0ab4af39bb87084c72841414e29893582bb364a4052aa40\",\"registry\":\"https://registry.example.invalid\",\"schema\":\"ck-registry-key/v1\",\"valid_from\":\"2026-11-01T01:00:00+01:00\"}",
-        "signature": "cc33ebab85b4406449dd037a6f74de1c2e1a0a6146307878095c2b52d65b74ca2604d898a11fdba6fc2cf35bc15aebea33ed73960a0558a311789701bb3ec406",
+        "statement": {
+          "schema": "ck-registry-key/v2",
+          "registry": "https://catalog.cortexkit.io",
+          "root_id": "root-1",
+          "key_id": "test-registry-1",
+          "public_key": "96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446",
+          "valid_from": "2026-10-14T09:00:00Z",
+          "compromised_from": "2026-10-24T00:00:00Z"
+        },
+        "canonical": "{\"compromised_from\":\"2026-10-24T00:00:00Z\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "canonical_sha256": "a4b80a1e9d3df61ca942a24f0aa60a9339ce453e0895505be2732adb992c2ea0",
+        "signing_input_hex": "636b2d72656769737472792d6b65792f7632007b22636f6d70726f6d697365645f66726f6d223a22323032362d31302d32345430303a30303a30305a222c226b65795f6964223a22746573742d72656769737472792d31222c227075626c69635f6b6579223a2239363935316164346339636538393838336236666132353739303164323161666564343266613834303833616239316366346230383963396339373137343436222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d72656769737472792d6b65792f7632222c2276616c69645f66726f6d223a22323032362d31302d31345430393a30303a30305a227d",
+        "statement_text": "{\"compromised_from\":\"2026-10-24T00:00:00Z\",\"key_id\":\"test-registry-1\",\"public_key\":\"96951ad4c9ce89883b6fa257901d21afed42fa84083ab91cf4b089c9c9717446\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-registry-key/v2\",\"valid_from\":\"2026-10-14T09:00:00Z\"}",
+        "signature": "12206c41f4df283b0bfa5ca7b0a8cd2e2839d8b1e4979f029fd565ab92e02f4aa44bf37ec9b6c9e33b38edf91f81e936f11dec7ce34690f5bdd89d6899efc402",
         "expect": {
           "ok": false,
-          "code": "statement_invalid",
-          "field": "valid_from"
+          "code": "key_conflict",
+          "field": "compromised_from"
         }
       }
     ]

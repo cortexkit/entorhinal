@@ -176,41 +176,16 @@ fn package_members(v: &Value) -> Vec<Member<'_>> {
 }
 #[test]
 fn reproduce_readme() {
-    let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
-        c::sha256_hex(&readme),
-        "c40f0f174fa53e32f6bb94459a893ea72b9dd26d89986eaeda617a0af0ec60ae"
+        c::sha256_hex(fs::read(dir().join("README.md")).unwrap()),
+        "479c548abf8589158d9541ab5bbbc85470ce7ca782a5747c8e766c03c338e08c"
     );
-    let text = String::from_utf8(readme).unwrap();
-    let mut checked = 0;
-    for line in text
-        .lines()
-        .filter(|l| l.starts_with("| ") && l.contains(".json |"))
-    {
-        let cols: Vec<_> = line.split('|').map(str::trim).collect();
-        if cols[2].starts_with('`') {
-            let path = dir().join(cols[1]);
-            // SOURCE.txt names the tags for files updated after this README.
-            let expected = match cols[1] {
-                "unknown-member.json" => continue,
-                // The README table below still lists the previous plugin.json hash.
-                "plugin.json" => "f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70",
-                // Role revision that adds publish-time contract checks.
-                "role.json" => "16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae",
-                // Record revision that adds the package version length cases.
-                "record.json" => "8941aeebcf3f6d02fdc2f7bd19fd7eec2198e36011ea1440b8075e318fb3fea9",
-                _ => cols[2].trim_matches('`'),
-            };
-            assert_eq!(
-                c::sha256_hex(fs::read(path).unwrap()),
-                expected,
-                "{}",
-                cols[1]
-            );
-            checked += 1;
-        }
+    let sums = fs::read_to_string(dir().join("SHA256SUMS")).unwrap();
+    assert_eq!(c::sha256_hex(sums.as_bytes()), "bb299e4bca54e1d6667050cf426187d5d98e5e8fc440a91a6f26f251fd221f5a");
+    for line in sums.lines() {
+        let (expected, path) = line.split_once("  ").unwrap();
+        assert_eq!(c::sha256_hex(fs::read(dir().join(path)).unwrap()), expected, "{path}");
     }
-    assert_eq!(checked, 19);
 }
 #[test]
 fn reproduce_card_picks_pin() {
@@ -429,46 +404,23 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "ff2ed56a4fc7813aefe3216a647ba9693bd4d394415277724fac6108b72af442"
+        "236a43024951eeffd72ce6d3999b02ba4017be1a9bad250dcbc44ff483675a60"
     );
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
-    assert!(text.contains("ck-catalog-v1-publish-refusals"));
-    assert!(text.contains("1f5974faaabb3a10c9bc03483a856c53f7d4a146"));
-    assert!(text.contains("ck-catalog-v1-persona-options"));
-    assert!(text.contains("06cdaff97893207e28a6ad196e74020b70524a8a"));
-    assert!(text.contains("ck-catalog-v1-plugin"));
-    assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
-    assert!(text.contains("ck-catalog-v1-plugin-r2"));
-    assert!(text.contains("c1cabb48b3e625983c811d75e3e8a308f5b8bfd6"));
-    assert!(text.contains("ck-catalog-v1-plugin-from-server-r2"));
-    assert!(text.contains("c145ab7fbc75a01fabfedc1d1d08a72fac3b7722"));
-    assert!(text.contains("ck-catalog-v1-ability"));
-    assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
-    assert!(text.contains("ck-catalog-defaults-v1-display-text-r3"));
-    assert!(text.contains("3afba4a90d2ec2ecf039a7001f7997925b58bbb4"));
-    assert!(text.contains("ck-catalog-v1-card-picks-r2"));
-    assert!(text.contains("fb2ec9e522e65f26e60eb7c0a1f9fc73e9a7bd35"));
-    assert!(text.contains("ck-catalog-v1-unknown-member"));
-    assert!(text.contains("fe9a6b1f529b8d2a538bee9fce1fb967d9f1f986"));
-    assert!(text.contains("ck-catalog-v1-version-length"));
-    assert!(text.contains("677f5a6eb0474e6fe6011db1798817e30e6b05d7"));
-    assert!(text.contains("ck-catalog-v1-github-skills"));
-    assert!(text.contains("c527246fc64c3c967878c05fba2d539357b25fd"));
-    assert!(text.contains("ck-catalog-v1-skill-retired"));
+    assert!(text.contains("eb198537ab341c4a4e3e871bba7ad9d3fe07f94f (tag ck-catalog-v1-root-set)"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "aeac50a4f7798cc78b21de14cb4210dc219990864e4110eb8cbb5dbb9b45727e"
+        "7c24a590a982f894551382dfef4e6074a4d7c3da036bd3a07e4cf8042163a9c9"
     );
 }
 #[test]
 fn reproduce_generator_test() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.test.ts")).unwrap()),
-        "9d9449dc65569a690947f47c6ba78ec05171e09f30e917c1ae5422f0a614d87f"
+        "bbe8d6bdab2d8df525e45b414d50e440c9d009c1c77d91ca4ddf0418ba563106"
     );
 }
 #[test]
@@ -739,20 +691,24 @@ fn reproduce_statements() {
         .iter()
         .map(signing_key)
         .collect();
-    let registries: Vec<_> = a(&v["keys"]["registry_status"])
-        .iter()
-        .map(signing_key)
-        .collect();
     for k in a(&v["keys"]["cortexkit_publish"]) {
         signing_key(k);
     }
-    let r = &v["ck-registry-key/v1"];
-    for (i, doc) in a(&r["chain"]).iter().enumerate() {
-        signed(doc, "statement", &registries[i], "signature");
+    let r = &v[c::registry::KEY_DOMAIN];
+    assert_eq!(r["reply"]["schema"], c::registry::KEYS_SCHEMA);
+    let roots = &r["cases"][0]["pinned"]["pinned_roots"];
+    let mut pin = c::registry::RegistryKeys {
+        registry: s(&r["reply"]["registry"]).into(),
+        pinned_roots: serde_json::from_value(roots.clone()).unwrap(),
+        held_statements: vec![],
+    };
+    for doc in a(&r["reply"]["keys"]) {
+        let text = c::jcs::to_string(&doc["statement"]).unwrap();
+        assert_eq!(c::registry::apply_registry_key(&mut pin, &text, s(&doc["signature"])).unwrap(), c::registry::KeyApply::Accepted);
     }
     for case in a(&r["cases"]) {
         let mut pin = serde_json::from_value(case["pinned"].clone()).unwrap();
-        let got = statements::apply_registry_key(
+        let got = c::registry::apply_registry_key(
             &mut pin,
             s(&case["statement_text"]),
             s(&case["signature"]),
@@ -844,16 +800,58 @@ fn held(text: &str, records: &[Value], chain: &[status::StatusKey]) -> status::H
         .held
 }
 #[test]
+fn reproduce_status_online_signed_tombstone() {
+    let vectors = load("status.json");
+    let case = a(&vectors["apply_cases"])
+        .iter()
+        .find(|case| case["name"] == "online_signed_tombstone")
+        .unwrap();
+    let online = &vectors["trust"]["online_keys"][0];
+    let keys = [status::StatusKey {
+        key_id: s(&online["key_id"]).into(),
+        public_key: s(&online["public_key"]).into(),
+        authority: status::StatusAuthority::Online { compromised: false },
+    }];
+    let got = status::apply_status(
+        None,
+        s(&case["incoming_text"]),
+        s(&case["signature"]),
+        &keys,
+        &serde_json::from_value(case["pinned"].clone()).unwrap(),
+    )
+    .map(|applied| json!({"result":applied.result}));
+    assert_eq!(outcome(got), case["expect"]);
+}
+
+#[test]
 fn reproduce_status() {
     let v = load("status.json");
-    let key = signing_key(&v["registry_keys"]["test-registry-1"]);
-    let chain = vec![status::StatusKey {
-        key_id: "test-registry-1".into(),
-        public_key: c::hex(&key.verifying_key().to_bytes()),
-        valid_from: None,
-    }];
+    let trust = |online: &Value| {
+        let mut keys = Vec::new();
+        for root in a(&v["trust"]["pinned_roots"]) {
+            keys.push(status::StatusKey {
+                key_id: s(&root["root_id"]).into(),
+                public_key: s(&root["public_key"]).into(),
+                authority: status::StatusAuthority::Root,
+            });
+        }
+        for key in a(online) {
+            let id = s(&key["key_id"]);
+            if keys.iter().any(|k| k.key_id == id) { continue; }
+            keys.push(status::StatusKey {
+                key_id: id.into(),
+                public_key: s(&key["public_key"]).into(),
+                authority: status::StatusAuthority::Online {
+                    compromised: a(online).iter().any(|k| k["key_id"] == id && k.get("compromised_from").is_some()),
+                },
+            });
+        }
+        keys
+    };
+    let chain = trust(&v["trust"]["online_keys"]);
     let records = a(&v["records"]);
     for doc in records {
+        let key = signing_key(&v["registry_keys"][s(&doc["record"]["registry_key_id"])]);
         signed(doc, "record", &key, "signature");
     }
     for (from, next) in v["allowed_next_state"].as_object().unwrap() {
@@ -869,11 +867,12 @@ fn reproduce_status() {
     }
     for case in a(&v["apply_cases"]) {
         let held = case["held"].as_str().map(|t| held(t, records, &chain));
+        let keys = case.get("online_keys").map_or_else(|| chain.clone(), trust);
         let got = status::apply_status(
             held.as_ref(),
             s(&case["incoming_text"]),
             s(&case["signature"]),
-            &chain,
+            &keys,
             &serde_json::from_value(case["pinned"].clone()).unwrap(),
         )
         .map(|a| json!({"result":a.result}));

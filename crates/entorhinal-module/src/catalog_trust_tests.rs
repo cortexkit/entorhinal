@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::fake_registry::{FakeRegistry, Reply};
 use base64::Engine;
@@ -74,7 +75,7 @@ impl Fixture {
         fake.serve_vectors();
         let store = RegistryStore::open(&descriptor).unwrap();
         store
-            .catalog_registry_add(
+            .catalog_registry_add_test(
                 URL,
                 &["@example".into(), "@cortexkit".into()],
                 false,
@@ -1012,7 +1013,7 @@ async fn in_flight_verification_rechecks_status_repin_and_registry_identity() {
             _ => {
                 store.catalog_registry_remove(URL).unwrap();
                 store
-                    .catalog_registry_add(
+                    .catalog_registry_add_test(
                         URL,
                         &["@example".into()],
                         false,
@@ -1340,7 +1341,7 @@ async fn same_clock_same_key_readd_refuses_old_incarnation() {
     entered.notified().await;
     store.catalog_registry_remove(URL).unwrap();
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             URL,
             &["@example".into()],
             false,

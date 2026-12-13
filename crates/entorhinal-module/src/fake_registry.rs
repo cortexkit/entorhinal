@@ -224,17 +224,11 @@ impl FakeRegistry {
             }).collect::<Vec<_>>();
             self.serve(path,Reply::bytes(serde_json::to_vec(&json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":expected["feed_seq"],"records":entries})).unwrap()));
         }
-        let statements: Value = serde_json::from_str(include_str!(
-            "../../entorhinal-catalog/tests/vectors/ck-catalog-v1/statements.json"
-        ))
-        .unwrap();
-        let keys = statements["ck-registry-key/v1"]["chain"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|s| json!({"statement":s["statement"],"signature":s["signature"]}))
-            .collect::<Vec<_>>();
-        self.serve("/v1/registry/keys",Reply::bytes(serde_json::to_vec(&json!({"schema":"ck-registry-keys/v1","registry":"https://registry.example.invalid","keys":keys})).unwrap()));
+        let url = "https://registry.example.invalid";
+        let keys = ["test-registry-1", "test-registry-2"].map(|id| {
+            registry_key(url, id, status["registry_keys"][id]["public_key_hex"].as_str().unwrap(), None)
+        });
+        self.serve("/v1/registry/keys", Reply::bytes(key_list(url, &keys).to_string()));
         self.serve(
             "/v1/scopes/example",
             Reply::bytes(
@@ -246,5 +240,65 @@ impl FakeRegistry {
                     .unwrap(),
             ),
         );
+    }
+}
+
+pub(crate) fn key_list(registry: &str, keys: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::json!({"schema":entorhinal_catalog::registry::KEYS_SCHEMA,"registry":registry,"keys":keys})
+}
+
+pub(crate) fn root() -> entorhinal_catalog::registry::RegistryRoot {
+    let vectors = crate::catalog_trust::tests::vectors("status");
+    serde_json::from_value(vectors["trust"]["pinned_roots"][0].clone()).unwrap()
+}
+
+pub(crate) fn registry_key(
+    registry: &str, id: &str, public_key: &str, compromise: Option<&str>,
+) -> serde_json::Value {
+    use crate::catalog_trust::tests::{signed, vectors};
+    use serde_json::json;
+    let root = &vectors("status")["registry_keys"]["root-1"];
+    let mut statement = json!({
+        "schema":entorhinal_catalog::registry::KEY_DOMAIN,
+        "registry":registry,"root_id":"root-1","key_id":id,"public_key":public_key,
+        "valid_from":"2026-10-14T09:00:00Z"
+    });
+    if let Some(at) = compromise {
+        statement["compromised_from"] = at.into();
+    }
+    let doc = signed(statement, root);
+    json!({"statement":doc["record"],"signature":doc["signature"]})
+}
+
+pub(crate) trait CatalogTestStore {
+    fn catalog_registry_add_test(
+        &self, url: &str, scopes: &[String], default: bool, key_id: &str, public_key: &str, now: i64,
+    ) -> Result<(), entorhinal_core::catalog::CatalogWriteError>;
+}
+
+impl CatalogTestStore for entorhinal_core::RegistryStore {
+    fn catalog_registry_add_test(
+        &self, url: &str, scopes: &[String], default: bool, key_id: &str, public_key: &str, now: i64,
+    ) -> Result<(), entorhinal_core::catalog::CatalogWriteError> {
+        use entorhinal_core::{catalog::{CatalogWriteError, RegistryKey}, catalog_trust::TrustWrite};
+        self.catalog_registry_add(url, scopes, default, &[root()], now)?;
+        if !entorhinal_catalog::is_hex(public_key, 64) { return Ok(()); }
+        let link = registry_key(url, key_id, public_key, None);
+        let scope = scopes.first().map_or("@test", String::as_str);
+        self.catalog_trust_transaction::<_, CatalogWriteError>(scope, |row, _, _| {
+            assert_eq!(row.url, url);
+            let mut keys = entorhinal_catalog::registry::RegistryKeys {
+                registry: row.url.clone(), pinned_roots: row.roots.clone(), held_statements: vec![],
+            };
+            entorhinal_catalog::registry::apply_registry_key(
+                &mut keys, &link["statement"].to_string(), link["signature"].as_str().unwrap(),
+            ).unwrap();
+            Ok(((), TrustWrite {
+                keys: Some(vec![RegistryKey {
+                    signer_index: row.keys.len(), key_id: key_id.into(), public_key: public_key.into(),
+                    root_active: None, statements: keys.held_statements,
+                }]), ..Default::default()
+            }))
+        })
     }
 }

@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
 
@@ -66,7 +67,7 @@ pub(super) fn configure_first_party(f: &mut Fixture) {
     }
     store.catalog_registry_remove(URL).unwrap();
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             URL,
             &["@example".into(), "@cortexkit".into()],
             false,

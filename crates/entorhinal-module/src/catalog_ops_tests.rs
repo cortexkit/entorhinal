@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
@@ -125,7 +126,7 @@ async fn registry_direct_flow_decline_and_sync_guards() {
     assert_eq!(code(f.call(ADD, add()).await), "operator_declined");
     assert!(f.store().catalog_registries().unwrap().is_empty());
     f.store()
-        .catalog_registry_add("https://a.test", &["@a".into()], false, "k1", KEY, 0)
+        .catalog_registry_add_test("https://a.test", &["@a".into()], false, "k1", KEY, 0)
         .unwrap();
     assert_eq!(
         code(
@@ -621,7 +622,7 @@ async fn catalog_member_respects_range_and_tombstones() {
 
     let store = f.store();
     store
-        .catalog_registry_add("https://a.test", &["@example".into()], false, "k1", KEY, 1)
+        .catalog_registry_add_test("https://a.test", &["@example".into()], false, "k1", KEY, 1)
         .unwrap();
     let when = "2026-01-01T00:00:00Z";
     let canonical = json!({"name":"@example/brief","version":"1.0.0","state":"tombstoned",
@@ -700,7 +701,7 @@ async fn repin_retirement_boundary_uses_persisted_whole_second() {
     ] {
         let f = Fixture::new(Ok(()));
         f.store()
-            .catalog_registry_add(
+            .catalog_registry_add_test(
                 "https://a.test",
                 &["@example".into()],
                 false,

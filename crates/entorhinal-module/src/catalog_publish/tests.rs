@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
@@ -178,7 +179,7 @@ impl Fixture {
         let (root, descriptor) = scratch_descriptor("catalog-publish");
         let store = entorhinal_core::RegistryStore::open(&descriptor).unwrap();
         store
-            .catalog_registry_add(
+            .catalog_registry_add_test(
                 REGISTRY,
                 &["@example".into()],
                 false,

@@ -1,13 +1,23 @@
 //! Startup supplies an ordinary registry row; verification has no built-in bypass.
-use crate::{catalog_trust::CORTEXKIT_REGISTRY, move_driver::SqlOperations};
+use crate::{catalog_trust::{builtin_roots, CORTEXKIT_REGISTRY}, move_driver::SqlOperations};
 use entorhinal_core::RegistryStore;
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+
+pub(super) fn refresh_health(store: &RegistryStore, unavailable: &AtomicBool) {
+    if let Ok(rows) = store.catalog_registries() {
+        unavailable.store(
+            rows.iter().any(|row| row.url == CORTEXKIT_REGISTRY.url && row.roots.is_empty()),
+            Ordering::Relaxed,
+        );
+    }
+}
 
 /// The writer may be busy or fail independently of project identity. Run off the
 /// HELLO/health path and retry only at the next start, without withholding reads.
 pub(super) fn start(
     store: RegistryStore,
     sql: &Arc<SqlOperations>,
+    unavailable: Arc<AtomicBool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if store.is_foreign() {
         return None;
@@ -18,8 +28,7 @@ pub(super) fn start(
         if let Err(error) = store.catalog_registry_bootstrap(
             registry.url,
             registry.scope,
-            registry.key_id,
-            registry.public_key,
+            &builtin_roots(),
             crate::unix_millis(),
         ) {
             let error = crate::catalog_blob::CatalogError::from(error);
@@ -38,6 +47,7 @@ pub(super) fn start(
                 "built-in registry unavailable; preserving operator configuration and retrying at next startup"
             );
         }
+        refresh_health(&store, &unavailable);
     })))
 }
 

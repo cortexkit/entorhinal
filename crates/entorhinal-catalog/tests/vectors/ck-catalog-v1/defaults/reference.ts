@@ -1,19 +1,15 @@
-import { applyRegistryKey, checkStatementShape, DOMAIN_DEFAULTS, DOMAIN_REGISTRY_KEY, jcs, mapName, parseStrictJson, signingInput, verifyHex } from "../generate"
-import type { RegistryPin } from "../generate"
+import { applyRegistryKey, checkStatementShape, DOMAIN_DEFAULTS, jcs, mapName, parseStrictJson, signingInput, verifyHex } from "../generate"
+import type { RegistryKeyStatement, RegistryPin, RegistryTrust } from "../generate"
 
 export { DOMAIN_DEFAULTS }
-const STATEMENT_FIELDS = ["schema", "registry", "registry_key_id", "seq", "issued_at", "defaults"]
+const STATEMENT_FIELDS = ["schema", "registry", "root_id", "seq", "issued_at", "defaults"]
 const OPTIONAL_STATEMENT_FIELDS = ["titles", "summaries"]
-const KEY_FIELDS = ["schema", "registry", "key_id", "public_key", "valid_from"] as const
 
 interface RegistryKeyChain {
   schema: string
   registry: string
-  keys: { statement: Record<(typeof KEY_FIELDS)[number], string>; signature: string }[]
+  keys: { statement: RegistryKeyStatement; signature: string }[]
 }
-
-type ActiveKey = { key_id: string; public_key: string; valid_from: string }
-type VerifiedKeys = { registry: string; keys: ActiveKey[] }
 
 function isTime(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return false
@@ -21,27 +17,15 @@ function isTime(value: unknown): value is string {
   return Number.isFinite(date.getTime()) && date.toISOString() === value.replace("Z", ".000Z")
 }
 
-export function readRegistryKeys(chain: RegistryKeyChain, anchor: { registry: string; key_id: string; public_key: string }): VerifiedKeys | null {
-  const registry = anchor.registry
-  if (chain.schema !== "ck-registry-keys/v1" || chain.registry !== registry || !chain.keys.length) return null
-  const pin: RegistryPin = { registry, keys: [] }
-  const keys: ActiveKey[] = []
-  for (const { statement, signature } of chain.keys) {
-    if (!isTime(statement.valid_from)) return null
-    const canonical = jcs(statement)
-    const prior = keys.at(-1)
-    if (prior) {
-      if (statement.valid_from <= prior.valid_from || !applyRegistryKey(pin, canonical, signature).ok) return null
-    } else {
-      // A valid self-signature is not a trust anchor. Match the pinned genesis key first.
-      if (!checkStatementShape(statement, DOMAIN_REGISTRY_KEY, KEY_FIELDS).ok || statement.registry !== registry ||
-          statement.key_id !== anchor.key_id || statement.public_key !== anchor.public_key ||
-          !verifyHex(anchor.public_key, signingInput(DOMAIN_REGISTRY_KEY, canonical), signature)) return null
-    }
-    keys.push({ key_id: statement.key_id, public_key: statement.public_key, valid_from: statement.valid_from })
-    pin.keys.push({ key_id: statement.key_id, public_key: statement.public_key, statement: canonical })
+export function readRegistryKeys(reply: RegistryKeyChain, trust: RegistryTrust): RegistryPin | null {
+  if (reply.schema !== "ck-registry-keys/v2" || reply.registry !== trust.registry || !Array.isArray(reply.keys)) return null
+  const pin: RegistryPin = { ...trust, held_statements: [] }
+  for (const { statement, signature } of reply.keys) {
+    const result = applyRegistryKey(pin, jcs(statement), signature)
+    if (!result.ok) return null
+    if (result.result === "accepted") pin.held_statements.push(statement)
   }
-  return { registry, keys }
+  return pin
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -109,7 +93,7 @@ type DefaultsResult =
   | { ok: true; result: "applied" | "duplicate" | "unset"; held: HeldDefaults | null }
   | { ok: false; code: string; field?: string }
 
-export function applyDefaults(held: HeldDefaults | null, response: { status: number; body: string }, trust: VerifiedKeys): DefaultsResult {
+export function applyDefaults(held: HeldDefaults | null, response: { status: number; body: string }, trust: RegistryTrust): DefaultsResult {
   let body: unknown
   try {
     body = parseStrictJson(response.body)
@@ -125,9 +109,9 @@ export function applyDefaults(held: HeldDefaults | null, response: { status: num
   if (!envelope.ok) return envelope
   const parsed = checkDefaultsShape(envelope.s.statement)
   if (!parsed.ok) return parsed
-  const { registry, registry_key_id, seq, issued_at, defaults, titles, summaries } = parsed.s
+  const { registry, root_id, seq, issued_at, defaults, titles, summaries } = parsed.s
   if (registry !== trust.registry) return { ok: false, code: "record_mismatch", field: "registry" }
-  if (typeof registry_key_id !== "string" || registry_key_id === "") return { ok: false, code: "statement_invalid", field: "registry_key_id" }
+  if (typeof root_id !== "string" || root_id === "") return { ok: false, code: "statement_invalid", field: "root_id" }
   if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) return { ok: false, code: "statement_invalid", field: "seq" }
   if (!isTime(issued_at)) return { ok: false, code: "statement_invalid", field: "issued_at" }
   if (!isDefaultsMap(defaults)) return { ok: false, code: "statement_invalid", field: "defaults" }
@@ -136,8 +120,8 @@ export function applyDefaults(held: HeldDefaults | null, response: { status: num
   const summaryCheck = checkDisplayMap(summaries, "summaries", SUMMARY_MAX_BYTES, defaults)
   if (!summaryCheck.ok) return { ok: false, code: "statement_invalid", field: summaryCheck.field }
 
-  const key = trust.keys.findLast((candidate) => candidate.valid_from <= issued_at)
-  if (key?.key_id !== registry_key_id) return { ok: false, code: "key_not_valid" }
+  const key = trust.pinned_roots.find((candidate) => candidate.root_id === root_id)
+  if (!key) return { ok: false, code: "key_unknown" }
   const canonical = jcs(parsed.s)
   const signature = envelope.s.signature
   if (typeof signature !== "string" || !verifyHex(key.public_key, signingInput(DOMAIN_DEFAULTS, canonical), signature)) {

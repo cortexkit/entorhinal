@@ -1,3 +1,4 @@
+use crate::fake_registry::CatalogTestStore as _;
 use super::*;
 
 #[path = "persona_review_tests.rs"]
@@ -213,7 +214,7 @@ fn load_recorded() -> std::collections::BTreeMap<&'static str, Value> {
 
 fn defaults_chain() -> Value {
     serde_json::from_str(include_str!(
-        "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/defaults/defaults.json"
+        "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/defaults/defaults-v2.json"
     ))
     .unwrap()
 }
@@ -415,7 +416,7 @@ async fn recorded_fixture() -> (Fixture, FakeRegistry) {
         store.catalog_registry_remove(&url).unwrap();
     }
     store
-        .catalog_registry_add(
+        .catalog_registry_add_test(
             "https://catalog.cortexkit.io",
             &["@cortexkit".into()],
             false,

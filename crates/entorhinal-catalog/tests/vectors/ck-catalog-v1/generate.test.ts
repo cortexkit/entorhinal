@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, FLOW_PACKAGE, githubSkillContentHash, githubSkillReferenceField, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyManifest, verifyRecord } from "./generate"
-import type { GithubSkillFile, RegistryVersion } from "./generate"
+import { applyRegistryKey, applyStatus, TEST_REGISTRY_KEY_1, TEST_REGISTRY_ROOT, verifyHex } from "./generate"
+import type { GithubSkillFile, RegistryKeyStatement, RegistryPin, RegistryVersion, StatusTrust } from "./generate"
 
 const committed = (name: string) => readFileSync(join(VECTOR_DIR, name), "utf8")
 
@@ -64,6 +65,96 @@ describe("ck-catalog-v1 test vectors", () => {
     expect(staleSum("README.md")).not.toBe(committed("README.md"))
     expect(driftedFiles(staleSum)).toEqual(["README.md"])
     expect(driftedFiles((file) => file === "SHA256SUMS" ? `${committed(file)} ` : committed(file))).toEqual(["SHA256SUMS"])
+  })
+})
+
+describe("ck-catalog registry root set", () => {
+  test("the genesis names the original online signer without changing its old status signature", () => {
+    const statements = JSON.parse(committed("statements.json"))
+    expect(statements).not.toHaveProperty("ck-registry-key/v1")
+    const { reply, cases } = statements["ck-registry-key/v2"] as {
+      reply: { schema: string; registry: string; keys: { statement: RegistryKeyStatement; signature: string }[] }
+      cases: { name: string; statement: RegistryKeyStatement; canonical: string; signing_input_hex: string; signature: string }[]
+    }
+    expect(reply.schema).toBe("ck-registry-keys/v2")
+    expect(reply.registry).toBe("https://catalog.cortexkit.io")
+    const genesis = cases.find(({ name }) => name === "genesis")!
+    expect(genesis.statement).toEqual({
+      schema: "ck-registry-key/v2", registry: reply.registry, root_id: "root-1",
+      key_id: "test-registry-1", public_key: TEST_REGISTRY_KEY_1.publicKeyHex, valid_from: "2026-10-14T09:00:00Z",
+    })
+    expect(reply.keys[0]).toEqual({ statement: genesis.statement, signature: genesis.signature })
+    expect(genesis.canonical).toBe(jcs(genesis.statement))
+    const input = Buffer.from(`ck-registry-key/v2\0${genesis.canonical}`, "utf8")
+    expect(genesis.signing_input_hex).toBe(input.toString("hex"))
+    expect(genesis.signature).toMatch(/^[a-f0-9]{128}$/)
+    expect(verifyHex(TEST_REGISTRY_ROOT.publicKeyHex, input, genesis.signature)).toBe(true)
+    expect(verifyHex(TEST_REGISTRY_KEY_1.publicKeyHex, input, genesis.signature)).toBe(false)
+    const { records } = JSON.parse(committed("status.json"))
+    const original = records.find(({ id }: { id: string }) => id === "s1")
+    expect(original.record.registry_key_id).toBe(genesis.statement.key_id)
+    expect(original.signature).toBe("bbcf57f2860c880266f59c0e168c1a60e4a48be6b63a057f67c2749c840b34ef83ad9f6bbef062690c2da9a927ffb5c116cec8addc83a65ba42c1571dd52630c")
+    expect(verifyHex(genesis.statement.public_key, Buffer.from(original.signing_input_hex, "hex"), original.signature)).toBe(true)
+  })
+
+  test("the root must authenticate even a replay, and a valid signature does not excuse a conflict", () => {
+    const { cases } = JSON.parse(committed("statements.json"))["ck-registry-key/v2"] as {
+      cases: { name: string; pinned: RegistryPin; statement_text: string; canonical: string; signature: string }[]
+    }
+    const named = (name: string) => cases.find((vector) => vector.name === name)!
+    const replay = named("byte_identical_replay")
+    const reformatted = named("reformatted_replay")
+    const bad = named("bad_signature_on_replay")
+    expect(reformatted.statement_text).not.toBe(replay.statement_text)
+    expect(reformatted.canonical).toBe(replay.canonical)
+    expect(reformatted.signature).toBe(replay.signature)
+    for (const vector of [replay, reformatted]) {
+      expect(applyRegistryKey(vector.pinned, vector.statement_text, vector.signature)).toEqual({ ok: true, result: "duplicate" })
+    }
+    expect(bad.statement_text).toBe(replay.statement_text)
+    expect(applyRegistryKey(bad.pinned, bad.statement_text, bad.signature)).toEqual({ ok: false, code: "signature_invalid" })
+    const alias = named("pinned_root_public_key")
+    expect(verifyHex(TEST_REGISTRY_ROOT.publicKeyHex, signingInput("ck-registry-key/v2", alias.canonical), alias.signature)).toBe(true)
+    expect(applyRegistryKey(alias.pinned, alias.statement_text, alias.signature)).toEqual({ ok: false, code: "key_conflict", field: "public_key" })
+  })
+
+  test("status checks the signer role after membership and before signature", () => {
+    const sample = JSON.parse(committed("status.json")) as {
+      trust: StatusTrust
+      apply_order: string[]
+      apply_cases: { name: string; held: string | null; incoming_text: string; signature: string; pinned: Parameters<typeof applyStatus>[4] }[]
+    }
+    expect(sample.apply_order.slice(0, 5)).toEqual(["status_invalid", "key_unknown", "signer_not_allowed", "signature_invalid", "record_mismatch"])
+    const evaluate = (name: string) => {
+      const { held, incoming_text, signature, pinned } = sample.apply_cases.find((vector) => vector.name === name)!
+      return applyStatus(held, incoming_text, signature, sample.trust, pinned)
+    }
+    expect(evaluate("root_signed_tombstone")).toEqual({ ok: true, result: "applied" })
+    expect(evaluate("online_signed_tombstone")).toEqual({ ok: false, code: "signer_not_allowed" })
+    expect(evaluate("root_signed_available")).toEqual({ ok: false, code: "signer_not_allowed" })
+    expect(evaluate("unknown_signer_before_role")).toEqual({ ok: false, code: "key_unknown" })
+    expect(evaluate("signer_role_before_signature")).toEqual({ ok: false, code: "signer_not_allowed" })
+  })
+
+  test("a compromised signer cannot introduce the same backdated record that another client already holds", () => {
+    const statements = JSON.parse(committed("statements.json"))["ck-registry-key/v2"]
+    const compromise = statements.cases.find(({ name }: { name: string }) => name === "compromise_before_genesis")
+    expect(applyRegistryKey(compromise.pinned, compromise.statement_text, compromise.signature)).toEqual({ ok: true, result: "accepted" })
+    const sample = JSON.parse(committed("status.json"))
+    const unheld = sample.apply_cases.find(({ name }: { name: string }) => name === "unheld_backdated_record_from_compromised_key")
+    const held = sample.apply_cases.find(({ name }: { name: string }) => name === "held_record_from_compromised_key")
+    expect(held.incoming_text).toBe(unheld.incoming_text)
+    expect(held.signature).toBe(unheld.signature)
+    expect(held.held).toBe(unheld.incoming_text)
+    expect(JSON.parse(unheld.incoming_text).changed_at < compromise.statement.compromised_from).toBe(true)
+    const trust = { ...sample.trust, online_keys: [compromise.statement] }
+    expect(applyStatus(unheld.held, unheld.incoming_text, unheld.signature, trust, unheld.pinned)).toEqual({ ok: false, code: "key_revoked" })
+    expect(applyStatus(held.held, held.incoming_text, held.signature, trust, held.pinned)).toEqual({ ok: true, result: "duplicate" })
+    const replacement = sample.apply_cases.find(({ name }: { name: string }) => name === "replacement_online_key")
+    const previous = JSON.parse(replacement.held)
+    const current = JSON.parse(replacement.incoming_text)
+    expect(current).toEqual({ ...previous, registry_key_id: "test-registry-2", sequence: previous.sequence + 1 })
+    expect(applyStatus(replacement.held, replacement.incoming_text, replacement.signature, { ...trust, online_keys: replacement.online_keys }, replacement.pinned)).toEqual({ ok: true, result: "applied" })
   })
 })
 
