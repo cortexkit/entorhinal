@@ -34,6 +34,16 @@ async fn bind_peer(
     harness: &str,
     scope: Option<ScopeStamp>,
 ) {
+    bind_as(&machine.machine.handler, key, harness, "callosum", scope).await;
+}
+
+async fn bind_as(
+    handler: &crate::ProjectsHandler,
+    key: RouteKey,
+    harness: &str,
+    module: &str,
+    scope: Option<ScopeStamp>,
+) {
     let mut request = RouteBindRequest::new(
         RouteHandle::detached(key.0, key.1),
         subc_protocol::RouteTarget::ToolProvider {
@@ -41,18 +51,23 @@ async fn bind_peer(
         },
         subc_protocol::BindIdentity::new(harness, "test"),
     )
-    .with_principal(reserved("callosum"));
+    .with_principal(reserved(module));
     if let Some(scope) = scope {
         request = request.with_scope(scope);
     }
-    machine.machine.handler.on_bind(&request).await;
+    handler.on_bind(&request).await;
 }
 
 async fn bind_app(machine: &ArchiveMachine) {
-    bind_peer(
-        machine,
+    bind_app_handler(&machine.machine.handler).await;
+}
+
+async fn bind_app_handler(handler: &crate::ProjectsHandler) {
+    bind_as(
+        handler,
         APP,
         FINGERPRINT,
+        "callosum",
         Some(device_scope(FederatedPeerClass::App)),
     )
     .await;
@@ -80,6 +95,17 @@ impl OperatorConfirmer for Capture {
         _: &str,
     ) -> Result<(), OperatorConfirmError> {
         panic!("a paired desktop must not use the trusted local desktop confirmation path");
+    }
+}
+
+struct ChangeDuringConfirmation<F>(F);
+
+#[async_trait]
+impl<F: Fn() + Send + Sync> OperatorConfirmer for ChangeDuringConfirmation<F> {
+    async fn confirm_operator(&self, _: &str, key: RouteKey) -> Result<(), OperatorConfirmError> {
+        assert_eq!(key, APP);
+        (self.0)();
+        Ok(())
     }
 }
 
@@ -437,6 +463,138 @@ async fn presence_cases() -> Vec<u8> {
     records.bytes()
 }
 
+async fn project_placement_cases() -> Vec<u8> {
+    let world = World::new().await;
+    world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+    let mut a = world.machine(A, &[]);
+    a.enable_catalog_log();
+    a.publish_node().await;
+    bind_app(&a).await;
+    let confirm = Arc::new(Capture::default());
+    a.machine.handler.operator_confirmer = confirm.clone();
+    let mut records = Records::default();
+    let root = a.machine.repo("field-notes", &[]);
+    let workspace_root = a.machine.repo("garden", &[]);
+    records.alias_value(&root, "/holder/field-notes");
+    records.alias_value(&workspace_root, "/holder/garden");
+
+    let folder = call(&mut records, &a, APP, "register", json!({
+        "projectId":"pj-field-notes","name":"Field Notes","roots":[root],"requestKey":"field-notes",
+    })).await;
+    assert_eq!(folder["result"]["roots"], json!([root]));
+    assert_eq!(folder["result"]["folderApprovals"][0]["state"], "approved");
+    let first = call(
+        &mut records,
+        &a,
+        APP,
+        "register",
+        json!({
+            "projectId":"pj-planting","name":"Planting Plan","roots":[],"requestKey":"planting",
+        }),
+    )
+    .await;
+    assert_eq!(first["result"]["roots"], json!([]));
+    assert!(first["result"].get("workspaceId").is_none());
+    let placed = call(&mut records, &a, APP, "assign_workspace", json!({
+        "projectId":"pj-planting","workspaceId":"wk-garden","workspaceName":"Garden","requestKey":"planting-place",
+    })).await;
+    assert_eq!(placed["result"]["workspaceId"], "wk-garden");
+    assert_eq!(
+        a.machine.store().enumerate(None).unwrap().workspaces[0].name,
+        "Garden"
+    );
+
+    let set = call(
+        &mut records,
+        &a,
+        APP,
+        "set_workspace_root",
+        json!({
+            "workspaceId":"wk-garden","root":workspace_root,"requestKey":"garden-root-set",
+        }),
+    )
+    .await;
+    assert_eq!(set["result"]["root"], workspace_root);
+    assert_eq!(set["result"]["approval"]["state"], "approved");
+    let cleared = call(
+        &mut records,
+        &a,
+        APP,
+        "set_workspace_root",
+        json!({
+            "workspaceId":"wk-garden","root":null,"requestKey":"garden-root-clear",
+        }),
+    )
+    .await;
+    assert!(cleared["result"]["root"].is_null());
+    assert!(cleared["result"].get("approval").is_none());
+    let unplaced = call(
+        &mut records,
+        &a,
+        APP,
+        "assign_workspace",
+        json!({
+            "projectId":"pj-planting","workspaceId":null,"requestKey":"planting-unplace",
+        }),
+    )
+    .await;
+    assert!(unplaced["result"]["workspaceId"].is_null());
+    let summaries = confirm.0.lock().unwrap().clone();
+    assert_eq!(summaries.len(), 6);
+    assert!(summaries[2].contains("new workspace \"Garden\" (\"wk-garden\")"));
+    assert!(summaries[4].starts_with("Clear the root of workspace \"Garden\""));
+    assert!(summaries[5].starts_with("Take project \"Planting Plan\""));
+    assert!(summaries
+        .iter()
+        .all(|summary| summary.ends_with("; asked from ‹Asking desktop›")));
+    ArchiveMachine::close_all([a]).await;
+    records.bytes()
+}
+
+async fn project_placement_refusals() -> Vec<u8> {
+    let world = World::new().await;
+    world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+    let mut a = world.machine(A, &[]);
+    a.enable_catalog_log();
+    a.publish_node().await;
+    bind_app(&a).await;
+    let mut records = Records::default();
+    let request = json!({"projectId":"pj-declined","name":"A Project","roots":[]});
+    for (error, code) in [
+        (OperatorConfirmError::Declined, "operator_declined"),
+        (
+            OperatorConfirmError::PresenceUnavailableWithReason("no_key"),
+            "operator_presence_unavailable",
+        ),
+    ] {
+        a.machine.handler.operator_confirmer = Arc::new(Prompt::Refuse(error));
+        let reply = refuse(&mut records, &a, APP, "register", request.clone(), code).await;
+        if code == "operator_presence_unavailable" {
+            assert_eq!(reply["detail"]["reason"], "no_key");
+        }
+    }
+    let scope = ScopeStamp::new(reserved("callosum"), "device", 1, ScopeKind::Federated);
+    bind_peer(&a, PEER, FINGERPRINT, Some(scope)).await;
+    refuse(
+        &mut records,
+        &a,
+        PEER,
+        "register",
+        request,
+        "write_not_permitted",
+    )
+    .await;
+    assert!(a
+        .machine
+        .store()
+        .enumerate(None)
+        .unwrap()
+        .projects
+        .is_empty());
+    ArchiveMachine::close_all([a]).await;
+    records.bytes()
+}
+
 async fn paired_presence_refusal(error: OperatorConfirmError, reason: &str) {
     let world = World::new().await;
     let mut a = world.machine(A, &[]);
@@ -503,8 +661,192 @@ async fn paired_app_actions_served_vectors() {
             ("folders.json", folder_cases().await),
             ("move.json", move_cases().await),
             ("presence.json", presence_cases().await),
+            (
+                "project-placement-refusals-v1.1.json",
+                project_placement_refusals().await,
+            ),
+            (
+                "project-placement-v1.1.json",
+                project_placement_cases().await,
+            ),
         ]),
     );
+}
+
+#[tokio::test]
+async fn paired_app_actions_rootless_registration_confirms_on_asking_route() {
+    let world = World::new().await;
+    world.peers.0.send_replace(vec![anchor(A, &world.keys)]);
+    let mut a = world.machine(A, &[]);
+    a.enable_catalog_log();
+    a.publish_node().await;
+    bind_app(&a).await;
+    let confirm = Arc::new(Capture::default());
+    a.machine.handler.operator_confirmer = confirm.clone();
+    let reply = a
+        .call(
+            APP,
+            "register",
+            json!({"projectId":"pj-rootless","name":"Rootless","roots":[],"requestKey":"paired-rootless"}),
+        )
+        .await;
+    assert!(matches!(reply, HandlerOutcome::Response(_)), "{reply:?}");
+    let summaries = confirm.0.lock().unwrap().clone();
+    assert_eq!(summaries.len(), 1);
+    assert!(summaries[0].ends_with("; asked from ‹Asking desktop›"));
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test]
+async fn paired_app_actions_project_writes_refuse_unattested_routes_and_invalid_changes() {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    let confirm = Arc::new(Capture::default());
+    a.machine.handler.operator_confirmer = confirm.clone();
+    let methods = [
+        (
+            "register",
+            json!({"projectId":"invalid-id","name":"Invalid","roots":[]}),
+        ),
+        (
+            "assign_workspace",
+            json!({"projectId":"pj-missing","workspaceId":"wk-garden"}),
+        ),
+        (
+            "set_workspace_root",
+            json!({"workspaceId":"wk-missing","root":null}),
+        ),
+    ];
+    // The harness and a federated scope alone do not attest a paired app.
+    let claimless = ScopeStamp::new(reserved("callosum"), "device", 1, ScopeKind::Federated);
+    bind_peer(&a, PEER, FINGERPRINT, Some(claimless)).await;
+    let module_route = (PEER.0 + 1, PEER.1);
+    let module_stamp = ScopeStamp::new(reserved("prefrontal"), "device", 1, ScopeKind::Federated)
+        .with_attributes(device_scope(FederatedPeerClass::App).attributes);
+    bind_as(
+        &a.machine.handler,
+        module_route,
+        FINGERPRINT,
+        "prefrontal",
+        Some(module_stamp),
+    )
+    .await;
+    for route in [PEER, module_route] {
+        for (method, params) in &methods {
+            let reply = a.call(route, method, params.clone()).await;
+            assert!(
+                matches!(&reply, HandlerOutcome::Error { code, .. } if code == "write_not_permitted"),
+                "{method}: {reply:?}"
+            );
+        }
+    }
+    bind_app(&a).await;
+    let generation = a.machine.store().generation().unwrap();
+    for ((method, params), code) in
+        methods
+            .into_iter()
+            .zip(["reserved_project_id_namespace", "not_found", "not_found"])
+    {
+        let reply = a.call(APP, method, params).await;
+        assert_eq!(
+            crate::served_vectors::refusal(reply)["code"],
+            code,
+            "{method}"
+        );
+    }
+    assert!(confirm.0.lock().unwrap().is_empty());
+    assert_eq!(a.machine.store().generation().unwrap(), generation);
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn paired_app_actions_assignment_refuses_a_workspace_created_during_confirmation() {
+    let mut a = Machine::new("paired-stale-assignment");
+    a.call(
+        "register",
+        json!({"projectId":"pj-planting","name":"Planting Plan"}),
+    )
+    .await
+    .unwrap();
+    bind_app_handler(&a.handler).await;
+    let store = a.store();
+    let writer = a.handler.writer.clone();
+    a.handler.operator_confirmer = Arc::new(ChangeDuringConfirmation(move || {
+        let _lock = writer
+            .try_lock()
+            .expect("prompt must leave the writer unlocked");
+        store
+            .with_principal("test")
+            .create_workspace_at(
+                entorhinal_core::CreateWorkspaceRequest {
+                    workspace_id: "wk-garden".into(),
+                    name: "Another Garden".into(),
+                },
+                701,
+            )
+            .unwrap();
+    }));
+    let reply = a.bytes_on(APP, "assign_workspace", json!({
+        "projectId":"pj-planting","workspaceId":"wk-garden","workspaceName":"Garden","requestKey":"stale-placement",
+    })).await;
+    assert_eq!(reply.unwrap_err(), "operator_approval_stale");
+    let state = a.store().enumerate(None).unwrap();
+    assert!(state.projects[0].workspace_id.is_none());
+    assert_eq!(state.workspaces[0].name, "Another Garden");
+    a.handler.operator_confirmer = Arc::new(crate::agent_ops::tests::Yes);
+    a.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn paired_app_actions_clear_root_refuses_a_root_changed_during_confirmation() {
+    let mut a = Machine::new("paired-stale-clear");
+    a.call(
+        "register",
+        json!({"projectId":"pj-planting","name":"Planting Plan","workspaceId":"wk-garden"}),
+    )
+    .await
+    .unwrap();
+    let root = a.repo("original-root", &[]);
+    let replacement = a.repo("replacement-root", &[]);
+    a.call(
+        "set_workspace_root",
+        json!({"workspaceId":"wk-garden","root":root}),
+    )
+    .await
+    .unwrap();
+    bind_app_handler(&a.handler).await;
+    let store = a.store();
+    let new_root = replacement.clone();
+    let writer = a.handler.writer.clone();
+    a.handler.operator_confirmer = Arc::new(ChangeDuringConfirmation(move || {
+        let _lock = writer
+            .try_lock()
+            .expect("prompt must leave the writer unlocked");
+        store
+            .set_workspace_root(entorhinal_core::SetWorkspaceRootRequest {
+                workspace_id: "wk-garden".into(),
+                root: Some(new_root.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+    }));
+    let reply = a
+        .bytes_on(
+            APP,
+            "set_workspace_root",
+            json!({
+                "workspaceId":"wk-garden","root":null,"requestKey":"stale-clear",
+            }),
+        )
+        .await;
+    assert_eq!(reply.unwrap_err(), "operator_approval_stale");
+    let state = a.store().enumerate(None).unwrap();
+    assert_eq!(
+        state.workspaces[0].root.as_deref(),
+        Some(replacement.as_str())
+    );
+    a.handler.operator_confirmer = Arc::new(crate::agent_ops::tests::Yes);
+    a.close().await;
 }
 
 #[tokio::test]
@@ -549,6 +891,9 @@ async fn paired_app_actions_flow_scope_and_computer_status() {
         ARCHIVE_CANCEL,
         "add_root",
         "remove_root",
+        "register",
+        "assign_workspace",
+        "set_workspace_root",
     ] {
         let blocked = a.call(APP, op, json!({})).await;
         assert!(

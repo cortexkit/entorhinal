@@ -82,7 +82,10 @@ mod where_notify;
 pub use binding::*;
 pub use mutations::*;
 pub use ownership::{ResolveRemoteReply, ResolveRemoteStatus, SetOwnedRemotesRequest};
-pub use project_unplace::{WorkspaceAssignmentRequest, UNPLACE_PROJECT_OP};
+pub use project_unplace::{
+    WorkspaceAssignmentPlan, WorkspaceAssignmentPrecheck, WorkspaceAssignmentRequest,
+    UNPLACE_PROJECT_OP,
+};
 pub use root_keys::{
     AttachRootPreview, AttachRootRequest, RefreshRootKeyRequest, ResolveRootKeyReply,
     ResolveRootKeyRequest, RootKey,

@@ -1,0 +1,58 @@
+[
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "register",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_declined",
+      "message": "the operator declined this write at the prompt"
+    },
+    "request": {
+      "name": "A Project",
+      "projectId": "pj-declined",
+      "roots": []
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "register",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "reason": "no_key"
+      },
+      "message": "The confirmation prompt got no answer or couldn't be shown."
+    },
+    "request": {
+      "name": "A Project",
+      "projectId": "pj-declined",
+      "roots": []
+    }
+  },
+  {
+    "computer": "A",
+    "op": "register",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "code": "write_not_permitted",
+      "message": "'register' is accepted only from the operator (ck); this route was opened by reserved:callosum"
+    },
+    "request": {
+      "name": "A Project",
+      "projectId": "pj-declined",
+      "roots": []
+    }
+  }
+]

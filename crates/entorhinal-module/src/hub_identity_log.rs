@@ -500,6 +500,16 @@ pub(super) trait SharedLog: Send + Sync {
     ) -> Result<tokio::task::JoinHandle<()>, HandlerError>;
     async fn applied(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn catch_up(&self, deadline: Instant) -> Result<(), HandlerError>;
+    async fn require_capability_for_write(
+        &self,
+        _op: &str,
+        _deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        Err(HandlerError::new(
+            "hub_not_ready",
+            "hub membership barrier has not passed",
+        ))
+    }
     async fn append_target(
         &self,
         _append: TargetAppend<'_>,
@@ -527,6 +537,14 @@ pub(super) trait SharedLog: Send + Sync {
 impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLog<T, U> {
     fn membership_roster(&self) -> Option<(i64, Vec<crate::hub_membership::PeerAnchor>)> {
         Some((self.base, self.membership.cached_roster()?))
+    }
+
+    async fn require_capability_for_write(
+        &self,
+        op: &str,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        self.require_shared_op(op, deadline).await
     }
 
     async fn resume_join(

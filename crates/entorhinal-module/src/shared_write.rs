@@ -10,7 +10,7 @@ use entorhinal_core::project_pack::{
 use entorhinal_core::workspace_approval::{
     self, WorkspaceRootPlan, WorkspaceRootPrecheck, WorkspaceRootWrite,
 };
-use entorhinal_core::RegistryStore;
+use entorhinal_core::{RegistryStore, WorkspaceAssignmentPlan, WorkspaceAssignmentPrecheck};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -1903,7 +1903,10 @@ enum Write {
         Option<Box<entorhinal_core::project_pack::Plan>>,
     ),
     Document(entorhinal_core::SetWorkspaceDocumentRequest),
-    Assign(WorkspaceAssignmentRequest),
+    Assign(
+        WorkspaceAssignmentRequest,
+        Option<Box<WorkspaceAssignmentPlan>>,
+    ),
     Upgrade(UpgradeImplicitRequest),
     Remove(RemoveRequest),
     Seed(SeedImportRequest),
@@ -1978,9 +1981,10 @@ impl Write {
                     None,
                 )
             }
-            "assign_workspace" => {
-                Self::Assign(serde_json::from_value(params).map_err(invalid_params)?)
-            }
+            "assign_workspace" => Self::Assign(
+                serde_json::from_value(params).map_err(invalid_params)?,
+                None,
+            ),
             "upgrade_implicit" => {
                 Self::Upgrade(serde_json::from_value(params).map_err(invalid_params)?)
             }
@@ -2045,7 +2049,7 @@ impl Write {
             Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
-            Self::Assign(r) => {
+            Self::Assign(r, _) => {
                 return store
                     .shared_request_cache(r.journal_op(), r.request_key.as_deref())
                     .map_err(storage_error);
@@ -2138,7 +2142,8 @@ impl Write {
                     approval.apply(&writer, change, membership, now)
                 })
             }
-            Self::Assign(r) => writer.assign_workspace_request_at(r, now),
+            Self::Assign(r, Some(plan)) => r.commit(writer, *plan, now),
+            Self::Assign(r, None) => writer.assign_workspace_request_at(r, now),
             Self::Upgrade(r) => writer.upgrade_implicit_at(r, now),
             Self::Remove(r) => writer.remove_at(r, now),
             Self::Seed(r) => writer.seed_import_at(r, now),
@@ -2423,10 +2428,10 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         let target = request.method == super::catalog_install_target::SET;
         let phone = target && super::catalog_install_target::admit_target_write(&admission)?;
-        let paired_folder = super::paired_app::FOLDER_WRITES.contains(&request.method.as_str())
+        let paired_project = super::paired_app::PROJECT_WRITES.contains(&request.method.as_str())
             && admission.paired_app_device().is_some();
         let direct = !agent_write
-            && (paired_folder
+            && (paired_project
                 || ((phone || matches!(admission.principal, Some(Principal::Direct)))
                     && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
                         || request.method == super::user_profile::SET
@@ -2446,6 +2451,7 @@ impl ProjectsHandler {
         }
         if !direct && !agent_write {
             authorize_write(&request.method, admission.principal.as_ref())?;
+            admission.admit_unpaired_assignment(&request.method)?;
         }
         let principal = if matches!(&consent, Some(Write::SeedDomain(..))) {
             super::project_pack::admit_seed(super::project_kind::SEED, &admission)?;
@@ -2792,11 +2798,7 @@ impl ProjectsHandler {
                 let method = request.method.clone();
                 let params = request.params.clone();
                 let clock = self.clock;
-                let summary_suffix = if paired_folder {
-                    admission.paired_app_suffix()
-                } else {
-                    String::new()
-                };
+                let summary_suffix = paired_project.then(|| admission.paired_app_suffix());
                 hub_or_local_sql(
                     store.as_ref(),
                     &hub_sql,
@@ -2805,7 +2807,11 @@ impl ProjectsHandler {
                     move |store| {
                         if let Some(Write::Folder(write, _)) = &check {
                             return Ok(
-                                match write.precheck_with_suffix(store, clock(), &summary_suffix)? {
+                                match write.precheck_with_suffix(
+                                    store,
+                                    clock(),
+                                    summary_suffix.as_deref().unwrap_or(""),
+                                )? {
                                     FolderPrecheck::Cached(body) => {
                                         (AgentPrecheck::Cached(body), None)
                                     }
@@ -2819,13 +2825,31 @@ impl ProjectsHandler {
                             );
                         }
                         if let Some(Write::WorkspaceRoot(write, _)) = &check {
-                            return Ok(match write.precheck(store)? {
+                            let precheck = if let Some(suffix) = &summary_suffix {
+                                write.precheck_with_suffix(store, suffix)?
+                            } else {
+                                write.precheck(store)?
+                            };
+                            return Ok(match precheck {
                                 WorkspaceRootPrecheck::Cached(body) => {
                                     (AgentPrecheck::Cached(body), None)
                                 }
                                 WorkspaceRootPrecheck::Ready(plan) => (
                                     AgentPrecheck::Ready(plan.summary().to_owned()),
                                     Some(Write::WorkspaceRoot(write.clone(), Some(plan))),
+                                ),
+                            });
+                        }
+                        if let (Some(Write::Assign(write, _)), Some(suffix)) =
+                            (&check, &summary_suffix)
+                        {
+                            return Ok(match write.precheck(store, clock(), suffix)? {
+                                WorkspaceAssignmentPrecheck::Cached(body) => {
+                                    (AgentPrecheck::Cached(body), None)
+                                }
+                                WorkspaceAssignmentPrecheck::Ready(plan) => (
+                                    AgentPrecheck::Ready(plan.summary().to_owned()),
+                                    Some(Write::Assign(write.clone(), Some(plan))),
                                 ),
                             });
                         }
@@ -2872,6 +2896,24 @@ impl ProjectsHandler {
             if let Some(checked) = checked_approval {
                 // The prompt keeps the checked plan, not a lease on SQLite.
                 drop(store.take());
+                if paired_project && hub {
+                    self.health.hub.require_not_seeding()?;
+                    let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+                        HandlerError::new("hub_not_ready", "hub identity writer is not installed")
+                    })?;
+                    let required = match &prepared {
+                        Some(Write::Folder(_, Some(plan))) if plan.writes_rootless_project() => {
+                            Some(entorhinal_core::PROJECT_ROOTLESS_OP)
+                        }
+                        Some(Write::Assign(_, Some(plan))) if plan.removes_placement() => {
+                            Some(entorhinal_core::UNPLACE_PROJECT_OP)
+                        }
+                        _ => None,
+                    };
+                    if let Some(op) = required {
+                        log.require_capability_for_write(op, early_deadline).await?;
+                    }
+                }
                 #[cfg(test)]
                 if let Some(barrier) = &self.confirmation_admission_barrier {
                     barrier.wait().await;
@@ -2884,7 +2926,7 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
-                let confirm = if !paired_folder
+                let confirm = if !paired_project
                     && (matches!(
                         install_source,
                         InstallApprovalSource::FedPhone | InstallApprovalSource::DesktopSkipped

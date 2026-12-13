@@ -1,10 +1,13 @@
+use std::cell::RefCell;
+
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
+    agent::{OperatorApproval, PlacementConfirmation, PlacementPlan, OPERATOR_SUMMARY_LIMIT},
     mutations::{append, domain, Action},
-    AssignWorkspaceRequest, JournalWriter, RegistryError,
+    AssignWorkspaceRequest, JournalWriter, RegistryError, RegistryStore,
 };
 
 pub const UNPLACE_PROJECT_OP: &str = "project.unplace";
@@ -36,6 +39,203 @@ impl WorkspaceAssignmentRequest {
             UNPLACE_PROJECT_OP
         }
     }
+
+    pub fn precheck(
+        &self,
+        store: &RegistryStore,
+        now: i64,
+        suffix: &str,
+    ) -> Result<WorkspaceAssignmentPrecheck, RegistryError> {
+        if let Some(body) =
+            store.shared_request_cache(self.journal_op(), self.request_key.as_deref())?
+        {
+            return Ok(WorkspaceAssignmentPrecheck::Cached(body));
+        }
+        let placement = RefCell::new(None);
+        let state = RefCell::new(None);
+        let mut writer = store.with_principal("direct");
+        writer.probe = Some(&placement);
+        writer.assign_workspace_checked(self.clone(), now, AssignmentCheck::Probe(&state))?;
+        let state = state
+            .into_inner()
+            .expect("assignment probe captures the reviewed state");
+        let placement = placement.into_inner();
+        let mut summary = state.summary();
+        if let Some(placement) = &placement {
+            if state.destination.is_some() {
+                summary.push_str("; ");
+                summary.push_str(&placement.summary);
+            }
+        }
+        summary.push_str(suffix);
+        if summary.chars().count() > OPERATOR_SUMMARY_LIMIT {
+            return Err(domain(
+                "operator_summary_too_long",
+                "project and workspace do not fit in one presence prompt",
+            ));
+        }
+        Ok(WorkspaceAssignmentPrecheck::Ready(Box::new(
+            WorkspaceAssignmentPlan {
+                state,
+                placement,
+                summary,
+            },
+        )))
+    }
+
+    pub fn commit(
+        self,
+        writer: JournalWriter<'_>,
+        plan: WorkspaceAssignmentPlan,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        let confirmation = plan
+            .placement
+            .map_or(PlacementConfirmation::NoPrompt, |placement| {
+                PlacementConfirmation::Approved(OperatorApproval::for_placement(placement))
+            });
+        writer
+            .with_confirmation(confirmation)
+            .assign_workspace_checked(self, now, AssignmentCheck::Approved(&plan.state))
+    }
+}
+
+pub enum WorkspaceAssignmentPrecheck {
+    Cached(Vec<u8>),
+    Ready(Box<WorkspaceAssignmentPlan>),
+}
+
+#[derive(Clone)]
+pub struct WorkspaceAssignmentPlan {
+    state: AssignmentState,
+    placement: Option<PlacementPlan>,
+    summary: String,
+}
+
+impl WorkspaceAssignmentPlan {
+    pub fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    pub fn removes_placement(&self) -> bool {
+        self.state.source.is_some() && self.state.destination.is_none()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AssignmentState {
+    project_id: String,
+    project_name: String,
+    created_at: i64,
+    source: Option<AssignmentWorkspace>,
+    destination: Option<AssignmentWorkspace>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct AssignmentWorkspace {
+    id: String,
+    name: String,
+    created_at: Option<i64>,
+}
+
+impl AssignmentWorkspace {
+    pub(crate) fn read(conn: &Connection, id: &str, name: Option<&str>) -> rusqlite::Result<Self> {
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT name,created_at FROM workspace WHERE workspace_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (name, created_at) = row.map_or_else(
+            || (name.unwrap_or(id).to_owned(), None),
+            |(name, at)| (name, Some(at)),
+        );
+        Ok(Self {
+            id: id.into(),
+            name,
+            created_at,
+        })
+    }
+
+    pub(crate) fn label(&self) -> String {
+        let new = if self.created_at.is_none() {
+            "new "
+        } else {
+            ""
+        };
+        format!("{new}workspace {:?} ({:?})", self.name, self.id)
+    }
+}
+
+impl AssignmentState {
+    fn summary(&self) -> String {
+        let project = format!("project {:?} ({:?})", self.project_name, self.project_id);
+        match (&self.source, &self.destination) {
+            (_, Some(destination)) => format!("Place {project} in {}", destination.label()),
+            (Some(source), None) => format!("Take {project} out of {}", source.label()),
+            (None, None) => format!("Clear workspace placement for {project}"),
+        }
+    }
+}
+
+pub(crate) enum AssignmentCheck<'a> {
+    None,
+    Probe(&'a RefCell<Option<AssignmentState>>),
+    Approved(&'a AssignmentState),
+}
+
+impl AssignmentCheck<'_> {
+    pub(crate) fn review(
+        &self,
+        conn: &Connection,
+        project_id: &str,
+        current: Option<&str>,
+        target: Option<(&str, Option<&str>)>,
+    ) -> Result<(), RegistryError> {
+        if matches!(self, Self::None) {
+            return Ok(());
+        }
+        let (project_name, created_at) = conn.query_row(
+            "SELECT name,created_at FROM project WHERE project_id=?1",
+            [project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let state = AssignmentState {
+            project_id: project_id.into(),
+            project_name,
+            created_at,
+            source: current
+                .map(|id| AssignmentWorkspace::read(conn, id, None))
+                .transpose()?,
+            destination: target
+                .map(|(id, name)| AssignmentWorkspace::read(conn, id, name))
+                .transpose()?,
+        };
+        match self {
+            Self::Probe(probe) => *probe.borrow_mut() = Some(state),
+            Self::Approved(plan) if **plan != state => return Err(stale()),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(crate) fn verify<T>(&self, result: Result<T, RegistryError>) -> Result<T, RegistryError> {
+        result.map_err(|error| {
+            if matches!(self, Self::Approved(_)) && matches!(error, RegistryError::Domain { .. }) {
+                stale()
+            } else {
+                error
+            }
+        })
+    }
+}
+
+fn stale() -> RegistryError {
+    domain(
+        "operator_approval_stale",
+        "the project or workspace placement changed after operator confirmation",
+    )
 }
 
 impl JournalWriter<'_> {
@@ -51,8 +251,17 @@ impl JournalWriter<'_> {
         req: WorkspaceAssignmentRequest,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.assign_workspace_checked(req, now, AssignmentCheck::None)
+    }
+
+    fn assign_workspace_checked(
+        &self,
+        req: WorkspaceAssignmentRequest,
+        now: i64,
+        check: AssignmentCheck<'_>,
+    ) -> Result<Vec<u8>, RegistryError> {
         if let Some(workspace_id) = req.workspace_id {
-            return self.assign_workspace_at(
+            return self.assign_workspace_at_checked(
                 AssignWorkspaceRequest {
                     project_id: req.project_id,
                     workspace_id,
@@ -61,6 +270,7 @@ impl JournalWriter<'_> {
                     actor: req.actor,
                 },
                 now,
+                check,
             );
         }
 
@@ -68,15 +278,16 @@ impl JournalWriter<'_> {
         let key = req.request_key.as_deref();
         let actor = req.actor.as_deref().unwrap_or("module");
         self.mutation(UNPLACE_PROJECT_OP, key, |tx| {
-            let current: Option<String> = tx
+            let current: Option<String> = check.verify(tx
                 .query_row(
                     "SELECT pw.workspace_id FROM project p LEFT JOIN project_workspace pw USING(project_id) WHERE p.project_id=?1",
                     [&project_id],
                     |row| row.get(0),
                 )
                 .optional()?
-                .ok_or_else(|| domain("not_found", &project_id))?;
-            self.admit_unplace(tx, &project_id, current.as_deref())?;
+                .ok_or_else(|| domain("not_found", &project_id)))?;
+            check.review(tx, &project_id, current.as_deref(), None)?;
+            check.verify(self.admit_unplace(tx, &project_id, current.as_deref()).map_err(Into::into))?;
 
             let payload = json!({"projectId":project_id});
             let value = json!({"projectId":project_id,"workspaceId":null});
