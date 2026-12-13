@@ -115,6 +115,17 @@ async fn offered(f: &Fixture, request: Value) -> Value {
 }
 
 #[tokio::test]
+async fn catalog_hire_review_publisher_marks_only_root_certified_signers() {
+    let f = fixture().await;
+    let input = request(PERSONA, "certified-review", None);
+    let certified = offered(&f, input.clone()).await;
+    assert_eq!(certified["publisher"]["first_party"], true);
+    assert_eq!(offered(&f, input).await, certified);
+    let outside = offered(&f, request(OUTSIDE, "outside-review", None)).await;
+    assert!(outside["publisher"].get("first_party").is_none());
+}
+
+#[tokio::test]
 async fn catalog_hire_refused_install_creates_no_alfonso() {
     let f = fixture().await;
     *f.consumers.consumer.check_reply.lock().unwrap() =
@@ -298,6 +309,11 @@ async fn catalog_install_target_reviews_admit_skill_flow_and_persona_roots() {
         let reply = body["result"].clone();
         assert_eq!(reply["state"], "review", "{kind}: {body}");
         assert_eq!(reply["subject"]["kind"], kind);
+        if kind == "persona" {
+            assert_eq!(reply["publisher"]["first_party"], true);
+        } else {
+            assert!(reply["publisher"].get("first_party").is_none());
+        }
         assert!(f
             .store()
             .catalog_install_selection()

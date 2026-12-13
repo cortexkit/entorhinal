@@ -160,7 +160,7 @@ impl ProjectsHandler {
             (row, write, proposal, detail)
         } else {
             let connect_ref = mint_connect_ref()?;
-            let proposal = match timeout_at(
+            let mut proposal = match timeout_at(
                 deadline,
                 work.propose(change.clone(), now, Some(&connect_ref), deadline),
             )
@@ -183,11 +183,15 @@ impl ProjectsHandler {
                     return super::pending_review_reply(false);
                 }
             }
-            let mut detail = proposal
+            let detail = proposal
                 .review_detail
-                .as_deref()
-                .expect("add has a review")
-                .clone();
+                .as_deref_mut()
+                .expect("add has a review");
+            // The tool uses a text-only consent card, not the app review.
+            for check in &mut detail.checks {
+                check.review_flow = None;
+            }
+            let mut detail = detail.clone();
             detail.packages = proposal.added.clone();
             if !detail
                 .packages

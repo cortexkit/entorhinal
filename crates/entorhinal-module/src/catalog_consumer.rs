@@ -3,7 +3,7 @@ use crate::log_client::{LogTransport, SubcConnector, TransportError};
 use crate::{HandlerError, WRITER_MODULE};
 use async_trait::async_trait;
 use entorhinal_catalog::Kind;
-use entorhinal_core::catalog_agent::{CardPicks, ConsumerCheck, PreparedPackage};
+use entorhinal_core::catalog_agent::{CardPicks, CheckedFlow, ConsumerCheck, PreparedPackage};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +24,7 @@ pub const CAPABILITIES: &[&str] = &[SKILL, PERSONA, FLOW, MEMORY_PROFILE, ROLE, 
 pub const SERVICE: &str = "catalog-consumer";
 const ROLE_NOT_PROVIDED: &str = "role_not_provided";
 const CARD_FACTS_MAX_BYTES: usize = 16_384;
+const FLOW_ENTRY_MAX_BYTES: usize = 16 * 1024;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
         SKILL => Some(Kind::Skill),
@@ -106,6 +107,7 @@ pub struct Consumer {
     module: String,
     display_name: String,
     kinds: Vec<Kind>,
+    declares_flow: bool,
     route: Arc<dyn LogTransport>,
 }
 pub(super) struct InstalledCatalog(CatalogList);
@@ -189,6 +191,7 @@ impl InstalledCatalog {
                 module: module.clone(),
                 display_name,
                 kinds,
+                declares_flow: declared_kinds(entry).any(|kind| kind == Kind::Flow),
                 route,
             });
         }
@@ -289,8 +292,9 @@ pub async fn check_with_ref(
     let mut checks = Vec::new();
     let mut has_picks = false;
     for consumer in consumers {
+        let checked = subset(consumer, packages);
         let mut params = with_agent(
-            json!({"plan_id":plan_id,"packages":wire_packages(&subset(consumer,packages))}),
+            json!({"plan_id":plan_id,"packages":wire_packages(&checked)}),
             agent_id,
         );
         if let Some(connect_ref) = connect_ref {
@@ -358,6 +362,7 @@ pub async fn check_with_ref(
         // a module advertises no display name.
         let display_name =
             (consumer.display_name != consumer.module).then(|| consumer.display_name.clone());
+        let review_flow = check_flows(&reply, consumer, &checked, connect_ref.is_some())?;
         checks.push(ConsumerCheck {
             module_id: consumer.module.clone(),
             kinds: consumer.kinds.clone(),
@@ -365,10 +370,84 @@ pub async fn check_with_ref(
             card_facts,
             picks,
             needs: check_needs(&reply, &consumer.module)?,
+            review_flow,
             display_name,
         });
     }
     Ok(checks)
+}
+
+fn check_flows(
+    reply: &Value,
+    consumer: &Consumer,
+    checked: &[&PreparedPackage],
+    for_review: bool,
+) -> Result<Option<CheckedFlow>, HandlerError> {
+    let Some(flows) = reply.get("flows") else {
+        return Ok(None);
+    };
+    let module = &consumer.module;
+    let malformed = || HandlerError {
+        code: "consumer_contract_violation".into(),
+        message: format!("{module} returned invalid structured flows"),
+        detail: Some(json!({"module_id":module,"field":"flows"})),
+    };
+    if !consumer.declares_flow {
+        return Err(malformed());
+    }
+    let mut identities = BTreeSet::new();
+    let mut review_flow = None;
+    for entry in flows.as_array().ok_or_else(malformed)? {
+        let name = entry["name"].as_str().ok_or_else(malformed)?;
+        let version = entry["version"].as_str().ok_or_else(malformed)?;
+        let flow = &entry["flow"];
+        if !has_field_count(entry, 3)
+            || !valid_flow(flow)
+            || !checked
+                .iter()
+                .any(|package| package.pin.name == name && package.pin.version == version)
+            || !identities.insert((name, version))
+            || entorhinal_catalog::jcs::to_string(entry)
+                .map_err(|_| malformed())?
+                .len()
+                > FLOW_ENTRY_MAX_BYTES
+        {
+            return Err(malformed());
+        }
+        if for_review && matches!(checked, [package] if package.pin.kind == Kind::Flow) {
+            review_flow = Some(CheckedFlow {
+                name: name.into(),
+                version: version.into(),
+                flow: flow.clone(),
+            });
+        }
+    }
+    Ok(review_flow)
+}
+
+fn has_field_count(value: &Value, count: usize) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.len() == count)
+}
+
+fn valid_flow(flow: &Value) -> bool {
+    let text = ["title", "purpose", "explanation", "runs"];
+    let lists = ["can_read", "can_change", "warnings"];
+    let text_row = |value: &Value, first: &str, second: &str| {
+        has_field_count(value, 2) && value[first].is_string() && value[second].is_string()
+    };
+    has_field_count(flow, text.len() + lists.len() + 2)
+        && text.iter().all(|field| flow[*field].is_string())
+        && lists.iter().all(|field| {
+            flow[*field]
+                .as_array()
+                .is_some_and(|values| values.iter().all(Value::is_string))
+        })
+        && flow["extra"]
+            .as_array()
+            .is_some_and(|values| values.iter().all(|row| text_row(row, "label", "value")))
+        && text_row(&flow["source"], "language", "text")
 }
 
 fn check_needs(reply: &Value, module: &str) -> Result<Vec<String>, HandlerError> {

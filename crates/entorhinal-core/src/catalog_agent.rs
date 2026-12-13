@@ -66,6 +66,13 @@ impl PreparedPackage {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedFlow {
+    pub name: String,
+    pub version: String,
+    pub flow: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsumerCheck {
     pub module_id: String,
     pub kinds: Vec<Kind>,
@@ -76,10 +83,26 @@ pub struct ConsumerCheck {
     pub picks: Option<CardPicks>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<String>,
+    /// Structured data from a check that covered only this package.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_flow: Option<CheckedFlow>,
     /// Plain display name from the daemon's `catalog.list` entry, stored only
     /// when it differs from the module id. Labels fall back to the module id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+}
+
+impl ConsumerCheck {
+    pub fn flow_for(&self, subject: &CatalogPin) -> Option<&Value> {
+        self.review_flow
+            .as_ref()
+            .filter(|flow| {
+                subject.kind == Kind::Flow
+                    && flow.name == subject.name
+                    && flow.version == subject.version
+            })
+            .map(|flow| &flow.flow)
+    }
 }
 
 /// Rule 2 names a module by its plain display name, never its inner id.
@@ -92,8 +115,15 @@ fn display_name(check: &ConsumerCheck) -> &str {
         .unwrap_or(&check.module_id)
 }
 
-/// Display rows shared by the install card and the app review.
+/// Text display rows for the install card.
 pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
+    catalog_sections(checks, None)
+}
+
+fn catalog_sections(
+    checks: &[ConsumerCheck],
+    review_subject: Option<&CatalogPin>,
+) -> Result<Value, RegistryError> {
     if checks.iter().any(|c| c.card_section.trim().is_empty()) {
         return Err(crate::mutations::domain(
             "consumer_contract_violation",
@@ -120,7 +150,11 @@ pub fn catalog_facts(checks: &[ConsumerCheck]) -> Result<Value, RegistryError> {
                 .collect();
             kinds.sort_unstable();
             kinds.dedup();
-            json!({"label":format!("{} ({})", kinds.join(", "), display_name(check)), "value":check.card_section})
+            let mut row = json!({"label":format!("{} ({})", kinds.join(", "), display_name(check)), "value":check.card_section});
+            if let Some(flow) = review_subject.and_then(|subject| check.flow_for(subject)) {
+                row["flow"] = flow.clone();
+            }
+            row
         })
         .collect();
     Ok(Value::Array(rows))

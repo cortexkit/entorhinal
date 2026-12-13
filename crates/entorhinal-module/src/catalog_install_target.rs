@@ -84,6 +84,13 @@ impl Change {
     ) -> Result<Self, HandlerError> {
         Self::decode(json!({"request_key":request_key,"add":[{"name":name,"version":version}]}))
     }
+    fn review_subject(&self) -> Option<&str> {
+        self.update
+            .as_ref()
+            .map(|update| update.name.as_str())
+            .or_else(|| self.add.first().map(|add| add.name.as_str()))
+    }
+
     fn summary(
         &self,
         before: &InstallSelection,
@@ -877,6 +884,18 @@ impl Proposal {
             }
         }
     }
+
+    fn review_flows(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.review_detail
+            .iter()
+            .flat_map(|detail| &detail.checks)
+            .filter_map(|check| {
+                check
+                    .review_flow
+                    .as_ref()
+                    .map(|flow| (check.module_id.as_str(), &flow.flow))
+            })
+    }
 }
 
 pub(super) enum Precheck {
@@ -1081,17 +1100,15 @@ impl Work {
         let mut proof_checks = json!(checks);
         // A provider can connect while the operator prompt is open.
         for check in proof_checks.as_array_mut().expect("checks are an array") {
-            check
-                .as_object_mut()
-                .expect("check is an object")
-                .remove("needs");
+            let check = check.as_object_mut().expect("check is an object");
+            check.remove("needs");
+            // The whole-generation check can cover a different subset than the review.
+            check.remove("review_flow");
         }
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
-        let review_detail = if change.add.is_empty() && change.update.is_none() {
-            None
-        } else {
-            let checks = if added.is_empty() {
+        let review_detail = if let Some(subject) = change.review_subject() {
+            let mut checks = if added.is_empty() {
                 vec![]
             } else if all_added {
                 checks
@@ -1106,12 +1123,23 @@ impl Work {
                 )
                 .await?
             };
+            let subject = packages.iter().find(|package| package.pin.name == subject);
+            for check in &mut checks {
+                if subject
+                    .and_then(|subject| check.flow_for(&subject.pin))
+                    .is_none()
+                {
+                    check.review_flow = None;
+                }
+            }
             Some(Box::new(PreparedPlan {
                 packages: packages.clone(),
                 checks,
                 moves: Value::Null,
                 connect_ref: connect_ref.map(str::to_owned),
             }))
+        } else {
+            None
         };
         let third_party: Vec<_> = packages
             .iter()
@@ -1802,9 +1830,9 @@ impl ProjectsHandler {
                     .transpose()?;
                 let previous = offered.map(|(_, review)| review);
                 let subject = change
-                    .update
-                    .as_ref()
-                    .map_or_else(|| change.add[0].name.clone(), |update| update.name.clone());
+                    .review_subject()
+                    .expect("review has a subject")
+                    .to_owned();
                 let update = proposal.update_review.clone();
                 let detail = detail.clone();
                 let clock = self.clock;

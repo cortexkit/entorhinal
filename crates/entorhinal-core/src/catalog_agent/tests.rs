@@ -368,6 +368,7 @@ fn consumer_check(
         card_facts: None,
         picks: None,
         needs: Vec::new(),
+        review_flow: None,
         display_name: display_name.map(str::to_owned),
     }
 }
