@@ -34,8 +34,8 @@ pub use names::*;
 pub(crate) use reads::resolve_in as resolve_agent_in;
 pub(crate) use store::load_row;
 pub use store::{
-    valid_agent_id, AgentMutationError, AgentPrecheck, AgentRow, OperatorApproval,
-    PlacementConfirmation, StoredAgentAvatar, OPERATOR_SUMMARY_LIMIT,
+    check_vault_github_write, valid_agent_id, AgentMutationError, AgentPrecheck, AgentRow,
+    OperatorApproval, PlacementConfirmation, StoredAgentAvatar, OPERATOR_SUMMARY_LIMIT,
 };
 pub use supervisors::SET_OP as SET_SUPERVISOR_OP;
 pub use validate::*;

@@ -2633,6 +2633,12 @@ impl ProjectsHandler {
             )
             .await?;
         }
+        if hub
+            && request.method == agent_ops::SET_GITHUB_IDENTITY
+            && principal == "reserved:claustrum"
+        {
+            entorhinal_core::agent::check_vault_github_write(request.params.clone())?;
+        }
         if hub && request.method != "agent.create" {
             if let Some(write) = &prepared {
                 let (key, digest) = hub_request(&request, write)?;

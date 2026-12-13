@@ -42,6 +42,8 @@ mod project_kinds;
 mod agent_list;
 #[path = "served_vectors/agent_supervisor.rs"]
 mod agent_supervisor;
+#[path = "served_vectors/github_identity_vault.rs"]
+mod github_identity_vault;
 
 #[path = "served_vectors/hub_join_history.rs"]
 mod hub_join_history;

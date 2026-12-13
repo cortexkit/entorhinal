@@ -10,7 +10,9 @@ use super::{
     validate_workspace_id, AgentAvatar, AgentChangeEntry, AgentNameClaim, AgentRegistryError,
     GithubIdentity, NormalizedAgentName,
 };
-use crate::{JournalWriter, RegistryError, RegistryStore};
+use crate::{mutations::Action, JournalWriter, RegistryError, RegistryStore};
+
+const VAULT_PRINCIPAL: &str = "reserved:claustrum";
 
 /// A refusal ready for the module's ErrorWithDetail envelope. Store errors are
 /// kept distinct from unknown identities and domain refusals.
@@ -383,6 +385,18 @@ impl Mutation {
             Self::Merge(r) => (&r.request_key, &r.actor),
         }
     }
+
+    fn vault_app_id(&self) -> Result<Option<i64>, AgentMutationError> {
+        match self {
+            Self::Github(_, Some(GithubIdentity::App { app_id, .. })) => Ok(Some(*app_id)),
+            Self::Github(..) => Err(AgentMutationError::new(
+                "caller_forbidden",
+                "the Credential Vault can only set a GitHub App identity",
+            )),
+            _ => Ok(None),
+        }
+    }
+
     fn target(&self) -> Option<&str> {
         match self {
             Self::Create(_) => None,
@@ -396,6 +410,13 @@ impl Mutation {
             Self::Merge(r) => Some(&r.agent_id),
         }
     }
+}
+
+/// Apply the vault's request restriction before returning a cached hub reply.
+/// The writer checks the live agent and its current binding in the transaction.
+pub fn check_vault_github_write(params: Value) -> Result<(), AgentMutationError> {
+    Mutation::decode("agent.set_github_identity", params)?.vault_app_id()?;
+    Ok(())
 }
 
 fn placement(conn: &Connection, project: &str) -> Result<String, AgentMutationError> {
@@ -699,6 +720,28 @@ struct Prepared {
     release: bool,
     applied: bool,
     old_name: Option<String>,
+}
+
+fn check_vault_app_update(row: &AgentRow, app_id: i64) -> Result<(), AgentMutationError> {
+    let detail = match &row.github_identity {
+        None => return Ok(()),
+        Some(GithubIdentity::App {
+            app_id: current, ..
+        }) if *current == app_id => return Ok(()),
+        Some(GithubIdentity::App {
+            app_id: current, ..
+        }) => {
+            json!({"agent_id":row.agent_id,"current_kind":"app","current_app_id":current})
+        }
+        Some(GithubIdentity::UserToken { .. }) => {
+            json!({"agent_id":row.agent_id,"current_kind":"user_token"})
+        }
+    };
+    Err(AgentMutationError::new(
+        "github_identity_conflict",
+        "agent already has a different GitHub identity",
+    )
+    .with_detail(detail))
 }
 
 fn validate(
@@ -1150,6 +1193,9 @@ impl JournalWriter<'_> {
         }
         take_hire_create(op, &mut params, self.principal)?;
         let request = Mutation::decode(op, params)?;
+        if self.principal == VAULT_PRINCIPAL {
+            request.vault_app_id()?;
+        }
         let key = request
             .meta()
             .0
@@ -1239,6 +1285,11 @@ impl JournalWriter<'_> {
         }
         let hire = take_hire_create(op, &mut params, self.principal)?;
         let request = Mutation::decode(op, params)?;
+        let vault_app_id = if self.principal == VAULT_PRINCIPAL {
+            request.vault_app_id()?
+        } else {
+            None
+        };
         let (_, actor) = request.meta();
         let key = required_key(&request)?;
         self.mutation_with_error(op, Some(key), |tx| {
@@ -1251,6 +1302,21 @@ impl JournalWriter<'_> {
                 _ => None,
             };
             let mut prepared = validate(tx, &request, now, avatar_generation)?;
+            if let Some(app_id) = vault_app_id {
+                let previous = prepared
+                    .previous
+                    .as_ref()
+                    .expect("GitHub writes target an agent");
+                check_vault_app_update(previous, app_id)?;
+                if prepared.row.github_identity == previous.github_identity {
+                    return Ok(Action {
+                        changed: false,
+                        seq: None,
+                        value: json!({"github_identity":previous.github_identity,"changed":false}),
+                        payload: Value::Null,
+                    });
+                }
+            }
             let hire_agent = if let Some(hire) = &hire {
                 let id = crate::catalog_agent::checked_hire_create_id(tx, key, &hire.digest, now)?;
                 if hire
@@ -1285,8 +1351,11 @@ impl JournalWriter<'_> {
                     ));
                 }
             }
-            let (row, claims, value, old_name) =
+            let (row, claims, mut value, old_name) =
                 prepared.apply(tx, self, &request, now, hire_agent.as_deref().or(agent_id))?;
+            if vault_app_id.is_some() {
+                value["changed"] = json!(true);
+            }
             let mut entry = AgentChangeEntry::new(op, row, claims);
             if old_name.is_some() {
                 entry.old_display_name = old_name;
@@ -2725,6 +2794,71 @@ mod tests {
             60,
         );
         assert_eq!(row(&f, &a).name, "New");
+    }
+
+    #[test]
+    fn github_identity_vault_previews_only_changed_hub_entries() {
+        use crate::remote_apply::RemoteEntry;
+        use std::{cell::RefCell, rc::Rc};
+
+        let f = fixture("github-vault-hub");
+        let id = assistant(&f, "Agent", "create");
+        let author = "ab".repeat(16);
+        f.store
+            .apply_entry("identity_log.enable", "{}", "operator", None, |tx| {
+                tx.execute(
+                    "UPDATE identity_log_state SET state='enabled',hub_log_base=0 WHERE id=1",
+                    [],
+                )?;
+                tx.execute("INSERT INTO self_identity VALUES(1,?1,1)", [&author])?;
+                Ok(())
+            })
+            .unwrap();
+        let writer = f.store.with_principal(VAULT_PRINCIPAL);
+        let op = "agent.set_github_identity";
+        let app = json!({"kind":"app","app_id":1,"app_slug":"app","credential_ref":"ref","coauthor_line":"line"});
+        let mut params = json!({"agent_id":id,"github_identity":app,"request_key":"set"});
+        let captured = Rc::new(RefCell::new(None));
+        let slot = captured.clone();
+        let error = f.store.preview_hub_write(
+            "vault-set".into(),
+            move |entry, reply| *slot.borrow_mut() = Some((entry, reply)),
+            || writer.agent_mutation(op, params.clone(), 30),
+        );
+        assert_eq!(error.unwrap_err().code, "hub_write_preview");
+        let (entry, reply) = captured.take().unwrap();
+        assert_eq!(reply["result"]["changed"], true);
+        assert!(row(&f, &id).github_identity.is_none());
+        let remote = RemoteEntry {
+            position: f.store.identity_log_status().unwrap().last_applied_position + 1,
+            entry_id: "vault-set".into(),
+            author,
+            signer: "test".into(),
+            key_id: "test".into(),
+            envelope_version: 1,
+            kind: "change".into(),
+            entry,
+        };
+        f.store
+            .apply_hub_remote_entry(&remote, 0, b"fixture")
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(row(&f, &id).github_identity).unwrap(),
+            app
+        );
+
+        let head = f.store.generation().unwrap();
+        params["request_key"] = json!("repeat");
+        let noop = f
+            .store
+            .preview_hub_write(
+                "vault-repeat".into(),
+                |_, _| panic!("a vault no-op must not produce a hub entry"),
+                || writer.agent_mutation(op, params, 31),
+            )
+            .unwrap();
+        assert_eq!(result(&noop)["changed"], false);
+        assert_eq!(f.store.generation().unwrap(), head);
     }
 
     #[test]

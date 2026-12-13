@@ -1013,9 +1013,10 @@ fn requires_folder_confirmation(method: &str, params: &Value) -> bool {
 }
 
 /// Admit most project and workspace mutations from the operator (`Direct`)
-/// or executive, but unconfirmed identity mutations only from the
-/// executive relay. The async serving path separately confirms eligible Direct
-/// identity writes. Workspace correction is Direct-only and never executive.
+/// or executive, but unconfirmed identity mutations normally only from the
+/// executive relay. The Credential Vault can also set a GitHub App binding.
+/// The async serving path separately confirms eligible Direct identity writes.
+/// Workspace correction is Direct-only and never executive.
 /// Enabling the shared log is an operator decision, never an executive write.
 ///
 /// This stops a module that has no business writing here from changing the
@@ -1120,16 +1121,21 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
                 format!("{method} requires the operator (ck), with confirmation"),
             ));
         }
+        let github = method == agent_ops::SET_GITHUB_IDENTITY;
         return match principal {
-            Some(Principal::Reserved { module_id }) if module_id == WRITER_MODULE => Ok(()),
+            Some(Principal::Reserved { module_id })
+                if module_id == WRITER_MODULE || (github && module_id == "claustrum") => Ok(()),
             Some(Principal::Direct) => Err(HandlerError::new(
                 "direct_identity_write_not_admitted",
                 format!("'{method}' must be called through {WRITER_MODULE}'s relay; Direct agent identity writes are not admitted"),
             )),
-            other => Err(HandlerError::new(
-                "write_not_permitted",
-                format!("'{method}' changes agent identity and is accepted only from reserved:{WRITER_MODULE}; this route was opened by {}", principal_label(other)),
-            )),
+            other => {
+                let vault = if github { " or reserved:claustrum" } else { "" };
+                Err(HandlerError::new(
+                    "write_not_permitted",
+                    format!("'{method}' changes agent identity and is accepted only from reserved:{WRITER_MODULE}{vault}; this route was opened by {}", principal_label(other)),
+                ))
+            }
         };
     }
     if !MUTATING_METHODS.contains(&method) {
@@ -1338,9 +1344,10 @@ impl ProjectsHandler {
 
     /// Whether a request on this route may run `method`. A flow-scoped route may
     /// not write at all. Project writes are admitted from `Direct` (the `ck`
-    /// command-line clients) or the executive, as before. Agent identity writes are admitted
-    /// here only from the executive (`reserved:prefrontal`): every local
-    /// process, including an agent's shell, reaches entorhinal as `Direct`.
+    /// command-line clients) or the executive. Agent identity writes are admitted
+    /// here from the executive (`reserved:prefrontal`), except that the Credential
+    /// Vault (`reserved:claustrum`) may also set a GitHub App binding. Every
+    /// local process, including an agent's shell, reaches entorhinal as `Direct`.
     /// The one way a `Direct` caller writes agent identity is `write_wait`,
     /// which asks the operator to approve confirmable methods at a presence
     /// prompt first. Nothing else skips this refusal.
@@ -3539,7 +3546,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.update_tag" => "Change an agent's tag. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
         "agent.set_labels" => "Replace an agent's labels. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
         "agent.set_avatar" => "Set an agent's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
-        "agent.set_github_identity" => "Bind or clear an agent's GitHub identity. Accepted only from the executive.",
+        "agent.set_github_identity" => "Bind or clear an agent's GitHub identity from the executive. The Credential Vault can bind a GitHub App to a live agent without replacing a different identity.",
         "agent.set_supervisor" => "Set or clear a head's workspace supervisor. Direct callers require operator confirmation.",
         "agent.dispose" => "Retire an agent; its id stays reserved. Executive or Direct with operator confirmation.",
         "agent.dispose_many" => "Retire up to 50 agents with one operator confirmation. Direct only. Already retired or merged agents are reported without writing; live agents write separate agent.dispose entries.",

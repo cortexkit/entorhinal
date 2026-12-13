@@ -15,7 +15,7 @@ parsing and re-serializing them. Each success result has `github_identity`,
 `agent_generation`, `generation`, and `incarnation`. A project-bound agent also
 has the camel-case `projectId`; agents without a project omit it.
 
-## Records, in order
+## Read records, in order
 
 1. **App, all fields**: live head Mira (`agent_0000000000000001`) has
    `kind: "app"`, `app_id: 314159`, `app_slug: "fern-bot"`,
@@ -75,22 +75,40 @@ success `result` with a test-local, two-variant, `kind`-tagged serde enum using
 nulls, project binding, and the three refusal codes and details. A reply-shape
 change therefore requires an explicit update to the published decoder boundary.
 
+## Vault writes
+
+`vault-writes.json` records `agent.set_github_identity` through the same served
+path. It uses the same record format: exact success bytes and structured
+refusals. The Credential Vault (`reserved:claustrum`) can set an App on a live
+agent with no GitHub identity, or update the binding for the same App ID. A
+changed binding returns `changed: true`; an identical binding with a fresh
+request key returns `changed: false` without appending to the journal or hub.
+Reusing the key of a changed write replays its saved reply. A no-op is not
+cached: it is evaluated again and carries the current registry `generation`.
+
+The recorded refusals cover a different App ID, a pre-existing user-token
+binding, attempts to submit a user token or clear a binding, retired and merged
+agents, and a call from `reserved:plexus`. `github_identity_conflict` identifies
+the agent and the existing identity kind; `current_app_id` appears only when the
+stored identity is an App. The existing identity is left unchanged.
+
 ## Reproduce and verify
 
-From the repository root, regenerate only this JSON file:
+From the repository root, regenerate either JSON file by its exact test name:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors::github_identity_records_match_published_file -- --exact --nocapture
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors::github_identity_vault::github_identity_vault_writes_match_published_file -- --exact --nocapture
 ```
 
 On PowerShell, set `$env:ENTO_WRITE_SERVED_VECTORS = '1'` before the cargo
-command and remove it afterwards. Without that variable, run both named checks:
+command and remove it afterwards. Without that variable, check both vectors:
 
 ```sh
 cargo test --workspace --all-targets --locked served_vectors::github_identity_
 ```
 
-`SHA256SUMS` covers the JSON and this README, with filenames relative to this
+`SHA256SUMS` covers both JSON files and this README, with filenames relative to this
 directory. After regeneration or a README edit, refresh it from the repository
 root:
 
@@ -99,7 +117,7 @@ python3 - <<'PY'
 import hashlib
 from pathlib import Path
 root = Path('test-vectors/agent-github-identity-v1')
-names = ['github-identity.json', 'README.md']
+names = ['github-identity.json', 'README.md', 'vault-writes.json']
 root.joinpath('SHA256SUMS').write_text(''.join(
     f'{hashlib.sha256(root.joinpath(name).read_bytes()).hexdigest()}  {name}\n'
     for name in names), encoding='utf-8')

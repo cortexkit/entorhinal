@@ -84,6 +84,7 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |
 | Other project and workspace writes, including `attach_derived_parent` | Generally `Direct` (the `ck` commands) or `reserved:prefrontal`; see [the module surface](docs/module-surface.md#projects) for exceptions |
 | Agent identity writes | `reserved:prefrontal`, or `Direct` where admitted. Trusted Alfonso Desktop skips the prompt for `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and `agent.set_avatar`; `ck` and agent shells still prompt, as does retirement from any `Direct` route. |
+| `agent.set_github_identity` | `reserved:prefrontal`, or `reserved:claustrum` to bind a GitHub App on a live agent or update the binding for the same app ID. |
 | Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes) | `Direct`, most after a presence prompt |
 | `agent.move` | `Direct` or paired Alfonso Desktop after confirmation, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
 | `agent.move_abort`, `agent.archive`, `agent.archive_cancel` | `Direct`, orchestrator, or paired Alfonso Desktop; paired desktops always confirm, on the asking computer. Only `Direct` can retry a stuck move abort. |

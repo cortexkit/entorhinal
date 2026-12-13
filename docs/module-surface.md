@@ -544,8 +544,10 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 - Retirement, merge and archive refuse `has_reports` with `detail.reports`
   (live project and workspace head IDs) while a workspace head has reports.
   Hirees do not block these operations on their project head.
-- `agent.set_github_identity`, `agent.merge` and `agent.import` are admitted
-  from the executive only. Direct gets
+- `agent.merge` and `agent.import` are admitted from the executive only.
+  `agent.set_github_identity` is also admitted from the Credential Vault
+  (`reserved:claustrum`), with the limits in its row below. For these three
+  operations, Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.
 - `agent.dispose_many {request_key, agent_ids, actor?}` is Direct only, with one
   operator confirmation for up to 50 agents. The batch refuses an empty list,
@@ -592,7 +594,7 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 | `agent.update_tag` | mutate | Change an agent's tag. |
 | `agent.set_labels` | mutate | Replace an agent's labels. |
 | `agent.set_avatar` | mutate | Set an agent's avatar. `version` is required: a missing or null `version` refuses `invalid_request`, naming the field. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). Avatars recorded before versions existed still replay and read back without a `version`. |
-| `agent.set_github_identity` | mutate | Bind or clear an agent's GitHub identity. |
+| `agent.set_github_identity {agent_id, github_identity, request_key, actor?}` | mutate | The executive can bind or clear an agent's GitHub identity. The Credential Vault can only set a `kind: "app"` identity on a live agent, and only if the identity is unset or has the same `app_id`. `user_token` and `null` from the vault refuse `caller_forbidden`. Replacing a different identity refuses `github_identity_conflict` with `detail: {agent_id, current_kind, current_app_id?}`. Vault successes return `changed`; `false` means the binding was already identical and neither the journal nor the hub was written. |
 | `agent.set_supervisor {agent_id, supervisor_agent_id, request_key}` | mutate | Set or clear a head's supervisor; use explicit `null` to clear. The change feed records `agent.set_supervisor` with the full after-image. |
 | `agent.dispose` | mutate | Retire an agent; its id stays reserved. |
 | `agent.dispose_many` | mutate | Retire several live agents with one confirmation; report already-retired agents without writing. |

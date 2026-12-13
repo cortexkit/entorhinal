@@ -235,6 +235,8 @@ impl Drop for ConfirmationGuard {
     }
 }
 
+pub(super) const SET_GITHUB_IDENTITY: &str = "agent.set_github_identity";
+
 pub(super) const MUTATING_METHODS: &[&str] = &[
     "agent.repair_workspaces",
     "agent.apply_avatar_manifest",
@@ -243,7 +245,7 @@ pub(super) const MUTATING_METHODS: &[&str] = &[
     "agent.update_tag",
     "agent.set_labels",
     "agent.set_avatar",
-    "agent.set_github_identity",
+    SET_GITHUB_IDENTITY,
     "agent.set_supervisor",
     "agent.dispose",
     DISPOSE_MANY,
@@ -1182,6 +1184,7 @@ pub(crate) mod tests {
         vec![
             Some(reserved(WRITER_MODULE)),
             Some(Principal::Direct),
+            Some(reserved("claustrum")),
             Some(reserved("callosum")),
             Some(reserved("aft")),
             Some(Principal::Unverified),
@@ -1340,13 +1343,15 @@ pub(crate) mod tests {
             for principal in principals() {
                 f.bind(principal.clone(), false);
                 for method in MUTATING_METHODS {
-                    if principal == Some(reserved(WRITER_MODULE))
+                    if (principal == Some(reserved(WRITER_MODULE))
                         && !matches!(
                             *method,
                             "agent.repair_workspaces"
                                 | "agent.apply_avatar_manifest"
                                 | DISPOSE_MANY
-                        )
+                        ))
+                        || (*method == SET_GITHUB_IDENTITY
+                            && principal == Some(reserved("claustrum")))
                     {
                         assert!(f.handler.admit(method, CALLER).is_ok());
                         continue;
