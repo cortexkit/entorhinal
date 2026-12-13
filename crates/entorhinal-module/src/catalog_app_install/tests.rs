@@ -15,8 +15,8 @@ const FIRST_PARTY: &str = "@cortexkit/alpha-skill";
 const APPROVE_REVIEW_WITH_PICKS: &str = "catalog.app_install_review_presence";
 
 #[derive(Default)]
-struct AppConfirmation {
-    calls: Mutex<Vec<(Option<String>, String, RouteKey)>>,
+pub(super) struct AppConfirmation {
+    pub(super) calls: Mutex<Vec<(Option<String>, String, RouteKey)>>,
     refusal: Mutex<Option<OperatorConfirmError>>,
 }
 
@@ -55,7 +55,7 @@ impl OperatorConfirmer for AppConfirmation {
     }
 }
 
-fn configure_first_party(f: &mut Fixture) {
+pub(super) fn configure_first_party(f: &mut Fixture) {
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
     let status_key = &statements["keys"]["registry_status"][0];

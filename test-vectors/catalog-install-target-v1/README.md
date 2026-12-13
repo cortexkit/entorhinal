@@ -26,6 +26,29 @@ test to compare the capture with the handler. To regenerate it, set
 `pending.json` captures the refusal to start a new review while another review
 with picks is pending, and the waiting reply for an already-offered review.
 
+`ability-review.json` captures an exact-version install review for
+`@cortexkit/ability-install-check` 1.0.0, then a separate review whose request
+omits `version`. The registry adds 1.0.1 before the unpinned request is approved.
+The same edit and request key now resolve to 1.0.1, so Approve returns
+`review_changed` with the widened review and no confirmation prompt. Approving
+the replacement digest confirms the install and returns `{generation, noop,
+pin_digest}`. The consumer's `catalog.install_generation` reply shows the
+ability in the ready generation with the replacement review's `card_id`.
+
+The fake Cerebellum sends the vendored check replies unchanged (excluding the
+file's final newline). Entorhinal's check requests match the recorded package
+name, version, kind, and root flag. The manifest and archive SHA-256 values
+differ because Entorhinal serves synthetic packages signed by the test-certified
+publisher. Entorhinal also sends `publisher_fingerprint`, `range`, `trust`,
+`capabilities`, `has_scripts`, and `root_certified` on each package. The outer
+parameters use Entorhinal's own `plan_id` and include a `connect_ref`, which the
+recorded requests do not have. Only the generated review IDs and install
+incarnation ID are normalized in the served vectors.
+
+Run the `catalog_install_target_ability_review_served_vectors` test to compare
+the capture with the handler. To regenerate it, set `ENTO_WRITE_SERVED_VECTORS=1`
+for that test and update `SHA256SUMS`.
+
 `version-holds.json` captures `pin_conflict` for a held root and a held
 dependency, and the approval that leaves an already selected version unchanged.
 Run `catalog_install_target_holds_versions_and_approves_unchanged` with
