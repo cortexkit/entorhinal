@@ -431,19 +431,29 @@ fn has_field_count(value: &Value, count: usize) -> bool {
         .is_some_and(|object| object.len() == count)
 }
 
+/// Access lists are never empty: a consumer with nothing to report sends
+/// `["Nothing"]`, so the desktop never receives an incomplete view.
+fn non_empty_access(list: &Value) -> bool {
+    list.as_array().is_some_and(|values| {
+        !values.is_empty()
+            && values
+                .iter()
+                .all(|value| value.as_str().is_some_and(|text| !text.trim().is_empty()))
+    })
+}
+
 fn valid_flow(flow: &Value) -> bool {
     let text = ["title", "purpose", "explanation", "runs"];
-    let lists = ["can_read", "can_change", "warnings"];
+    let access = ["can_read", "can_change"];
     let text_row = |value: &Value, first: &str, second: &str| {
         has_field_count(value, 2) && value[first].is_string() && value[second].is_string()
     };
-    has_field_count(flow, text.len() + lists.len() + 2)
+    has_field_count(flow, text.len() + access.len() + 3)
         && text.iter().all(|field| flow[*field].is_string())
-        && lists.iter().all(|field| {
-            flow[*field]
-                .as_array()
-                .is_some_and(|values| values.iter().all(Value::is_string))
-        })
+        && access.iter().all(|field| non_empty_access(&flow[*field]))
+        && flow["warnings"]
+            .as_array()
+            .is_some_and(|values| values.iter().all(Value::is_string))
         && flow["extra"]
             .as_array()
             .is_some_and(|values| values.iter().all(|row| text_row(row, "label", "value")))
