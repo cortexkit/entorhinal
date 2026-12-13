@@ -73,11 +73,17 @@ struct SinglePlan {
     roots: Vec<RootSnapshot>,
     parent_files: Vec<Option<String>>,
     placement: Option<crate::agent::PlacementPlan>,
+    workspace: Option<crate::project_unplace::AssignmentWorkspace>,
+    writes_rootless_project: bool,
 }
 
 impl FolderPlan {
     pub fn summary(&self) -> Option<&str> {
         self.summary.as_deref()
+    }
+
+    pub fn writes_rootless_project(&self) -> bool {
+        matches!(&self.checked, CheckedFolders::Single(plan) if plan.writes_rootless_project)
     }
 }
 
@@ -330,8 +336,8 @@ pub fn quote_folder(root: &str) -> String {
     quoted
 }
 
-pub(crate) fn folder_summary(prefix: &str, root: &str) -> Option<String> {
-    prompt::fit(prefix, "", &[vec![prompt::Folder::new("", root, "")]])
+pub(crate) fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> {
+    prompt::fit(prefix, suffix, &[vec![prompt::Folder::new("", root, "")]])
 }
 
 fn root_folders<'a>(
@@ -563,6 +569,20 @@ impl FolderWrite {
         self.precheck_with_home(store, now, summary_suffix, prompt::home_paths)
     }
 
+    fn register_workspace(
+        &self,
+        conn: &Connection,
+    ) -> rusqlite::Result<Option<crate::project_unplace::AssignmentWorkspace>> {
+        match self {
+            Self::Register(req) => req
+                .workspace_id
+                .as_deref()
+                .map(|id| crate::project_unplace::AssignmentWorkspace::read(conn, id, None))
+                .transpose(),
+            _ => Ok(None),
+        }
+    }
+
     fn precheck_with_home(
         &self,
         store: &RegistryStore,
@@ -580,12 +600,20 @@ impl FolderWrite {
         request.normalize()?;
         let mut copy = store.read(crate::read_connection::copy_snapshot)?;
         let tx = copy.transaction()?;
+        let workspace = if summary_suffix.is_empty() {
+            None
+        } else {
+            request.register_workspace(&tx)?
+        };
         let paths = request.roots(store, &tx)?;
         let roots = read_roots(&tx, &paths)?;
         let placement = RefCell::new(None);
         let mut writer = store.with_principal("direct");
         writer.probe = Some(&placement);
         let action = request.run_in(&writer, &tx, &roots, now)?;
+        let writes_rootless_project = matches!(request, Self::Register(_))
+            && action.changed
+            && action.value["rootless"] == true;
         let target = request.target(&tx, paths, &action)?;
         let parent_files = target
             .parents
@@ -607,7 +635,10 @@ impl FolderWrite {
             (Self::Approve { .. }, _) => "Approve for",
             (Self::ApproveProjects(_), _) => unreachable!("batch has its own summary"),
         };
-        let prefix = format!("{action} project {:?}", target.name);
+        let mut prefix = format!("{action} project {:?}", target.name);
+        if let Some(workspace) = &workspace {
+            prefix.push_str(&format!(" in {}", workspace.label()));
+        }
         let mut suffix = placement
             .as_ref()
             .map_or_else(String::new, |plan| format!("; {}", plan.summary));
@@ -632,6 +663,8 @@ impl FolderWrite {
                 roots,
                 parent_files,
                 placement,
+                workspace,
+                writes_rootless_project,
             })),
         })))
     }
@@ -654,6 +687,9 @@ impl FolderWrite {
         request.normalize().map_err(stale_on_domain)?;
         let op = request.op();
         let body = writer.mutation(op, request.request_key(), |tx| {
+            if plan.workspace.is_some() && request.register_workspace(tx)? != plan.workspace {
+                return Err(stale());
+            }
             let paths = request.roots(writer, tx).map_err(stale_on_domain)?;
             let roots =
                 revalidate_roots(tx, &paths, &plan.target, &plan.project_before, &plan.roots)?;
@@ -1041,7 +1077,7 @@ mod tests {
     fn folder_presence_prompt_quotes_folders_as_typed() {
         // A Windows path must read with single backslashes, on every OS.
         assert_eq!(
-            folder_summary(r#"Register project "P": "#, r"C:\Users\a\repo").as_deref(),
+            folder_summary(r#"Register project "P": "#, r"C:\Users\a\repo", "").as_deref(),
             Some(r#"Register project "P": "C:\Users\a\repo""#)
         );
         assert_eq!(quote_folder("a\"b\nc"), r#""a\"b\nc""#);
@@ -1053,7 +1089,7 @@ mod tests {
         let shortened = r#""C:\…\Projects\long-name""#;
         let prefix = "x".repeat(crate::agent::OPERATOR_SUMMARY_LIMIT - shortened.chars().count());
         assert_eq!(
-            folder_summary(&prefix, &path),
+            folder_summary(&prefix, &path, ""),
             Some(format!("{prefix}{shortened}"))
         );
     }

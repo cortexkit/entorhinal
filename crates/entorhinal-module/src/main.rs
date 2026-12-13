@@ -1400,6 +1400,7 @@ impl ProjectsHandler {
             catalog_install_target::admit_target_write(&admission)?;
         } else {
             authorize_write(method, admission.principal.as_ref())?;
+            admission.admit_unpaired_assignment(method)?;
         }
         if self
             .health
@@ -2981,6 +2982,7 @@ fn printed_manifest() -> serde_json::Result<String> {
 /// module serves.
 const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("add_root", &["app"]),
+    ("assign_workspace", &["app"]),
     (archive_ops::ARCHIVE, &["app"]),
     (archive_ops::ARCHIVE_CANCEL, &["app"]),
     (archive_ops::ARCHIVE_STATUS, &["app"]),
@@ -3006,10 +3008,12 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("project.get_domain", &["phone"]),
     ("project.get_pack", &["phone"]),
     ("project.kinds", &["phone"]),
+    ("register", &["app"]),
     ("remove_root", &["app"]),
     // Lets a paired desktop find which registered root contains a folder on
     // the holder (`matchedRoot`), without parsing another system's paths.
     ("resolve", &["app"]),
+    ("set_workspace_root", &["app"]),
     ("user.get", &["phone"]),
     ("user.set", &["phone"]),
 ];
@@ -3165,12 +3169,12 @@ fn manifest() -> ModuleManifest {
                 management_operation(
                     "assign_workspace",
                     ManagementOperationKind::Mutate,
-                    "Move a registered project to a different workspace, or clear its placement with a null workspaceId.",
+                    "Move a project to a workspace or clear its placement. Paired desktops confirm on the asking computer.",
                 ),
                 management_operation(
                     "set_workspace_root",
                     ManagementOperationKind::Mutate,
-                    "Direct only: set and approve a workspace root with operator confirmation, or clear it without a prompt.",
+                    "Set and approve a workspace root, or clear it with a null root. Clearing prompts only for a paired desktop.",
                 ),
                 management_operation(
                     workspace_approval::APPROVE,
@@ -6132,13 +6136,29 @@ mod tests {
                 "agent.session_for_harness",
                 "agent.sessions",
                 "agent.sessions_watch",
+                "assign_workspace",
                 "enumerate",
+                "register",
                 "remove_root",
                 "resolve",
+                "set_workspace_root",
             ]
             .into_iter()
             .collect()
         );
+        for name in ["register", "assign_workspace", "set_workspace_root"] {
+            assert!(phone
+                .iter()
+                .any(|entry| { entry["name"] == name && entry["audience"] == json!(["app"]) }));
+            assert!(
+                value["provides"][0]["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|op| op["name"] == name && op["kind"] == "mutate"),
+                "{name}"
+            );
+        }
         assert!(phone.iter().any(|entry| entry["name"] == "enumerate"
             && entry["audience"]
                 .as_array()

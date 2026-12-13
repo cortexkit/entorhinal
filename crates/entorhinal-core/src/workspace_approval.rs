@@ -92,7 +92,7 @@ fn workspace(conn: &Connection, id: &str) -> rusqlite::Result<Option<Workspace>>
 pub struct WorkspaceRootPlan {
     summary: String,
     workspace: Workspace,
-    root: String,
+    root: Option<String>,
     identity: Option<FolderIdentity>,
 }
 
@@ -196,22 +196,31 @@ impl WorkspaceRootWrite {
         }
     }
 
-    fn target<'a>(&'a self, before: &'a Workspace) -> Result<&'a str, RegistryError> {
+    fn target<'a>(&'a self, before: &'a Workspace) -> Result<Option<&'a str>, RegistryError> {
         let root = match self {
             Self::Set(req) => req.root.as_deref(),
-            Self::Approve(_) => before.root.as_deref(),
+            Self::Approve(_) => Some(before.root.as_deref().ok_or_else(|| {
+                domain(
+                    "workspace_root_not_set",
+                    "the workspace has no root to approve",
+                )
+            })?),
+        };
+        if let Some(root) = root {
+            validate_root(root)?;
         }
-        .ok_or_else(|| {
-            domain(
-                "workspace_root_not_set",
-                "the workspace has no root to approve",
-            )
-        })?;
-        validate_root(root)?;
         Ok(root)
     }
 
     pub fn precheck(&self, store: &RegistryStore) -> Result<WorkspaceRootPrecheck, RegistryError> {
+        self.precheck_with_suffix(store, "")
+    }
+
+    pub fn precheck_with_suffix(
+        &self,
+        store: &RegistryStore,
+        suffix: &str,
+    ) -> Result<WorkspaceRootPrecheck, RegistryError> {
         if let Some(body) = store.shared_request_cache(self.op(), self.request_key())? {
             return Ok(WorkspaceRootPrecheck::Cached(body));
         }
@@ -219,8 +228,8 @@ impl WorkspaceRootWrite {
         let before = store
             .read(|conn| workspace(conn, &id))?
             .ok_or_else(|| domain("not_found", &id))?;
-        let root = self.target(&before)?.to_owned();
-        let identity = FolderIdentity::read(&root);
+        let root = self.target(&before)?.map(str::to_owned);
+        let identity = root.as_deref().and_then(FolderIdentity::read);
         let action = match (self, &identity) {
             (Self::Set(_), Some(_)) => "Set and approve the root of",
             (Self::Set(_), None) => "Set the root (without approval) of",
@@ -232,13 +241,28 @@ impl WorkspaceRootWrite {
                 ))
             }
         };
-        let summary = folder_summary(&format!("{action} workspace {:?}: ", before.name), &root)
-            .ok_or_else(|| {
-                domain(
-                    "operator_summary_too_long",
-                    "workspace and folder do not fit in one presence prompt",
-                )
-            })?;
+        let summary = match (root.as_deref(), before.root.as_deref()) {
+            (Some(root), _) => folder_summary(
+                &format!("{action} workspace {:?}: ", before.name),
+                root,
+                suffix,
+            ),
+            (None, Some(root)) => folder_summary(
+                &format!("Clear the root of workspace {:?}: ", before.name),
+                root,
+                suffix,
+            ),
+            (None, None) => {
+                let summary = format!("Clear the root of workspace {:?}{suffix}", before.name);
+                (summary.chars().count() <= crate::agent::OPERATOR_SUMMARY_LIMIT).then_some(summary)
+            }
+        }
+        .ok_or_else(|| {
+            domain(
+                "operator_summary_too_long",
+                "workspace and folder do not fit in one presence prompt",
+            )
+        })?;
         Ok(WorkspaceRootPrecheck::Ready(Box::new(WorkspaceRootPlan {
             summary,
             workspace: before,
@@ -268,12 +292,22 @@ impl WorkspaceRootWrite {
             };
             let current = workspace(tx, &id)?.ok_or_else(stale)?;
             if current != plan.workspace
-                || self.target(&current).is_err()
-                || FolderIdentity::read(&plan.root) != plan.identity
+                || self.target(&current).map_err(|_| stale())? != plan.root.as_deref()
+                || plan.root.as_deref().and_then(FolderIdentity::read) != plan.identity
             {
                 return Err(stale());
             }
-            let root_changed = current.root.as_deref() != Some(plan.root.as_str());
+            let Some(root) = plan.root.as_deref() else {
+                let Self::Set(req) = self else {
+                    return Err(stale());
+                };
+                let req = SetWorkspaceRootRequest {
+                    workspace_id: id,
+                    ..req.clone()
+                };
+                return writer.set_workspace_root_in(tx, &req, current.root, now);
+            };
+            let root_changed = current.root.as_deref() != Some(root);
             let mut approved_seq = current.approved_seq.filter(|_| {
                 !root_changed
                     && plan
@@ -306,7 +340,7 @@ impl WorkspaceRootWrite {
                     tx,
                     ApprovalChange {
                         workspace_id: id.clone(),
-                        root: plan.root.clone(),
+                        root: root.to_owned(),
                         file_id: plan
                             .identity
                             .as_ref()

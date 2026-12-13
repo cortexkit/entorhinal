@@ -1105,8 +1105,17 @@ impl super::JournalWriter<'_> {
 
     pub fn assign_workspace_at(
         &self,
+        req: AssignWorkspaceRequest,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.assign_workspace_at_checked(req, now, crate::project_unplace::AssignmentCheck::None)
+    }
+
+    pub(crate) fn assign_workspace_at_checked(
+        &self,
         mut req: AssignWorkspaceRequest,
         now: i64,
+        check: crate::project_unplace::AssignmentCheck<'_>,
     ) -> Result<Vec<u8>, RegistryError> {
         req.workspace_id = validate_workspace_id(&req.workspace_id)?;
         let key = req.request_key.clone();
@@ -1138,7 +1147,7 @@ impl super::JournalWriter<'_> {
                     .optional()?
                     .is_none()
                 {
-                    return Err(domain("not_found", &req.project_id));
+                    return check.verify(Err(domain("not_found", &req.project_id)));
                 };
                 let current = tx
                     .query_row(
@@ -1147,12 +1156,13 @@ impl super::JournalWriter<'_> {
                         |r| r.get::<_, String>(0),
                     )
                     .optional()?;
+                check.review(tx, &req.project_id, current.as_deref(), Some((&req.workspace_id, req.workspace_name.as_deref())))?;
                 // Re-assigning to the same workspace stays a no-op and appends
                 // NOTHING to the journal. Recording it would grow the journal on
                 // repeated calls and make every rebuild replay work that changes
                 // no state.
                 if current.as_deref() == Some(req.workspace_id.as_str()) {
-                    self.admit_carry(tx, &[])?;
+                    check.verify(self.admit_carry(tx, &[]).map_err(Into::into))?;
                     return Ok(Action {
                         changed: false,
                         seq: None,
@@ -1163,17 +1173,20 @@ impl super::JournalWriter<'_> {
                 // Placing or moving the project carries its live heads' and
                 // hirees' name claims into the target workspace. Every name is
                 // checked, and the confirmation too, before anything is written.
-                super::agent::supervisors::ensure_project_links_stay_in_workspace(
-                    tx,
-                    &req.project_id,
-                    &req.workspace_id,
-                )?;
-                let carries = vec![super::agent::plan_carry(
-                    tx,
-                    &req.project_id,
-                    &req.workspace_id,
-                )?];
-                self.admit_carry(tx, &carries)?;
+                let carries = check.verify((|| {
+                    super::agent::supervisors::ensure_project_links_stay_in_workspace(
+                        tx,
+                        &req.project_id,
+                        &req.workspace_id,
+                    )?;
+                    let carries = vec![super::agent::plan_carry(
+                        tx,
+                        &req.project_id,
+                        &req.workspace_id,
+                    )?];
+                    self.admit_carry(tx, &carries)?;
+                    Ok(carries)
+                })())?;
                 let seq = append(
                     tx,
                     "assign_workspace",
@@ -1247,23 +1260,34 @@ impl super::JournalWriter<'_> {
             let Some(current) = current else {
                 return Err(domain("not_found", &req.workspace_id));
             };
-            // A root change with no approval work appends only if the path changes.
-            if current == req.root {
-                return Ok(Action {
-                    changed: false,
-                    seq: None,
-                    value: json!({"workspaceId": req.workspace_id, "root": req.root}),
-                    payload: serde_json::to_value(&req)
-                        .map_err(|e| domain("encode_failed", e.to_string()))?,
-                });
-            }
-            let (seq, payload) = self.write_workspace_root(tx, &req, now)?;
-            Ok(Action {
-                changed: true,
-                seq: Some(seq),
+            self.set_workspace_root_in(tx, &req, current, now)
+        })
+    }
+
+    pub(crate) fn set_workspace_root_in(
+        &self,
+        tx: &Transaction<'_>,
+        req: &SetWorkspaceRootRequest,
+        current: Option<String>,
+        now: i64,
+    ) -> Result<Action, RegistryError> {
+        // This helper only records the path change. WorkspaceRootWrite handles
+        // approval separately, including when setting the same path again.
+        if current == req.root {
+            return Ok(Action {
+                changed: false,
+                seq: None,
                 value: json!({"workspaceId": req.workspace_id, "root": req.root}),
-                payload,
-            })
+                payload: serde_json::to_value(req)
+                    .map_err(|e| domain("encode_failed", e.to_string()))?,
+            });
+        }
+        let (seq, payload) = self.write_workspace_root(tx, req, now)?;
+        Ok(Action {
+            changed: true,
+            seq: Some(seq),
+            value: json!({"workspaceId": req.workspace_id, "root": req.root}),
+            payload,
         })
     }
 

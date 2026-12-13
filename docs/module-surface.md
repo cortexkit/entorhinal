@@ -301,9 +301,9 @@ prints “nothing to seed” and does not prompt.
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
 | `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct and app callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
-| `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. |
-| `assign_workspace` | mutate | Move a registered project to a different workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
-| `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write after confirmation, or clear it with `root: null` without a prompt. |
+| `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. |
+| `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
+| `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without a prompt. Paired desktop confirms both set and clear. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
 | `unapprove_workspace_root` | mutate | Revoke approval for `{workspaceId}` without changing its root. |
 | `set_owned_remotes` | mutate | Replace a root's owned remote names, or reset to `origin` with null. |
@@ -326,10 +326,16 @@ prints “nothing to seed” and does not prompt.
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
 
+A paired desktop uses the same daemon-stamped federated app route as `add_root`.
+Invalid writes are refused before prompting. Confirmation happens on the asking
+computer without a trusted-desktop shortcut. Folder paths are interpreted on
+the holding computer.
+
 To register a rootless project, send `{name, roots: [], workspaceId?}` without
 `derivedRootParents`. Pass an existing `workspaceId` to place it immediately,
 or omit it and call `assign_workspace` with `workspaceId` and `workspaceName`
-to put the first project in a newly named workspace. The Direct confirmation
+to put the first project in a newly named workspace. Each of the two writes
+requires its own confirmation from a paired desktop. The Direct confirmation
 rules still apply, including the trusted Alfonso Desktop bypass. `register`
 and `enumerate` include `rootless: true` for a rootless project and omit
 it otherwise. Registration returns empty `roots` and `folderApprovals`;
@@ -1047,8 +1053,9 @@ Rules are in [agent-move-contract.md](agent-move-contract.md); the guide is
 
 A paired desktop sends the operation to the computer holding the agent. Its
 route binds as `reserved:callosum` with a daemon-stamped federated `app` scope.
-The bind harness does not grant access. This adds access
-to the move, archive and folder operations listed here, not to other writes.
+The bind harness does not grant access. This adds access to the move and archive
+operations listed here and the paired writes listed under [Projects](#projects),
+not to other writes.
 Each new write needs confirmation on the asking desktop; the trusted local
 desktop exception does not apply. Flow-scoped writes stay refused.
 `operator_declined` means no approval was given; `operator_presence_unavailable`

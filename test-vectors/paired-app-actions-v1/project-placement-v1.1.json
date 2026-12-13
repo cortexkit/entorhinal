@@ -1,0 +1,161 @@
+[
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "register",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "derivedRootParents": [],
+        "folderApprovals": [
+          {
+            "root": "/holder/field-notes",
+            "state": "approved"
+          }
+        ],
+        "generation": 5,
+        "implicitAliasCollisions": [],
+        "name": "Field Notes",
+        "noop": false,
+        "projectId": "pj-field-notes",
+        "roots": [
+          "/holder/field-notes"
+        ],
+        "warnings": []
+      }
+    },
+    "request": {
+      "name": "Field Notes",
+      "projectId": "pj-field-notes",
+      "requestKey": "field-notes",
+      "roots": [
+        "/holder/field-notes"
+      ]
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "register",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "derivedRootParents": [],
+        "folderApprovals": [],
+        "generation": 7,
+        "implicitAliasCollisions": [],
+        "name": "Planting Plan",
+        "noop": false,
+        "projectId": "pj-planting",
+        "rootless": true,
+        "roots": [],
+        "warnings": []
+      }
+    },
+    "request": {
+      "name": "Planting Plan",
+      "projectId": "pj-planting",
+      "requestKey": "planting",
+      "roots": []
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "assign_workspace",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "generation": 9,
+        "noop": false,
+        "projectId": "pj-planting",
+        "workspaceId": "wk-garden"
+      }
+    },
+    "request": {
+      "projectId": "pj-planting",
+      "requestKey": "planting-place",
+      "workspaceId": "wk-garden",
+      "workspaceName": "Garden"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "set_workspace_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "approval": {
+          "journalSeq": 11,
+          "state": "approved"
+        },
+        "generation": 11,
+        "noop": false,
+        "root": "/holder/garden",
+        "workspaceId": "wk-garden"
+      }
+    },
+    "request": {
+      "requestKey": "garden-root-set",
+      "root": "/holder/garden",
+      "workspaceId": "wk-garden"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "set_workspace_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "generation": 12,
+        "noop": false,
+        "root": null,
+        "workspaceId": "wk-garden"
+      }
+    },
+    "request": {
+      "requestKey": "garden-root-clear",
+      "root": null,
+      "workspaceId": "wk-garden"
+    }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "assign_workspace",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "generation": 14,
+        "noop": false,
+        "projectId": "pj-planting",
+        "workspaceId": null
+      }
+    },
+    "request": {
+      "projectId": "pj-planting",
+      "requestKey": "planting-unplace",
+      "workspaceId": null
+    }
+  }
+]

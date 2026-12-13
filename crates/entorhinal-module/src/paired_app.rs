@@ -1,10 +1,16 @@
-use crate::{archive_ops, move_admission, move_ops, RouteAdmission};
-use subc_protocol::scope::FederatedPeerClass;
+use crate::{archive_ops, move_admission, move_ops, HandlerError, RouteAdmission};
+use subc_protocol::scope::{FederatedPeerClass, ScopeKind};
 
-pub(super) const FOLDER_WRITES: &[&str] = &["add_root", "remove_root"];
+pub(super) const PROJECT_WRITES: &[&str] = &[
+    "add_root",
+    "remove_root",
+    "register",
+    "assign_workspace",
+    "set_workspace_root",
+];
 
 pub(super) fn is_write(method: &str) -> bool {
-    FOLDER_WRITES.contains(&method)
+    PROJECT_WRITES.contains(&method)
         || matches!(
             method,
             move_admission::MOVE
@@ -15,6 +21,22 @@ pub(super) fn is_write(method: &str) -> bool {
 }
 
 impl RouteAdmission {
+    pub(super) fn admit_unpaired_assignment(&self, method: &str) -> Result<(), HandlerError> {
+        // The local Prefrontal relay is allowed to assign workspaces. A
+        // federated module cannot use that allowance to bypass confirmation.
+        if method == "assign_workspace"
+            && self.scope.as_ref().is_some_and(|scope| {
+                scope.kind == ScopeKind::Federated || scope.attributes.federated.is_some()
+            })
+        {
+            return Err(HandlerError::new(
+                "write_not_permitted",
+                "federated assign_workspace requires a paired desktop",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn paired_app_device(&self) -> Option<&str> {
         self.paired_peer()
             .filter(|facts| facts.peer_class == FederatedPeerClass::App)
