@@ -611,8 +611,10 @@ include all unapproved pins; this clears as the computer prepares the generation
 
 When a hub is selected, all verified live computers must advertise
 `catalog.install_target_set` in their signed `node.<box>` record's `shared_ops`
-list. A missing, unreadable or older advertisement refuses the write with
+list. A missing advertisement or capability refuses the write with
 `peer_build_too_old` and the affected computer names (box IDs when unnamed).
+If an advertisement cannot be read or verified, retry the write after
+`hub_unavailable`; this does not establish that a computer needs an upgrade.
 With sharing off, the write is local and is not gated. A first hub bootstrap
 has just one member, the computer enabling sharing. Its `shared.snapshot`
 includes an existing local install selection and omits the install tables if

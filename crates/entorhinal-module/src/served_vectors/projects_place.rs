@@ -1287,9 +1287,9 @@ async fn rootless_default_pack_matches_published_file() {
 #[tokio::test]
 async fn rootless_fleet_matches_published_file() {
     let params = json!({"name":"Personal","roots":[],"workspaceId":"wk-personal"});
-    let (gate, repeat) = Box::pin(crate::two_machine_acceptance::rootless_fleet_outcomes(
-        params.clone(),
-    ))
+    let (gate, unavailable, repeat) = Box::pin(
+        crate::two_machine_acceptance::rootless_fleet_outcomes(params.clone()),
+    )
     .await;
     let mut f = Place::new("rootless-fleet-vectors").await;
     f.record_outcome(
@@ -1304,11 +1304,25 @@ async fn rootless_fleet_matches_published_file() {
         "same-derived-id-received-from-shared-log",
         DIRECT,
         "register",
-        params,
+        params.clone(),
         Some("project_id_occupied"),
         repeat,
     );
     f.publish("rootless-sharing.json");
+
+    let retry = f.record_outcome(
+        "peer-capabilities-unavailable",
+        DIRECT,
+        "register",
+        params,
+        Some("hub_unavailable"),
+        unavailable,
+    );
+    assert_eq!(
+        retry["detail"],
+        json!({"class":"transient","op":"project.rootless","computers":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]})
+    );
+    f.publish("rootless-sharing-unavailable.json");
 }
 
 #[tokio::test]

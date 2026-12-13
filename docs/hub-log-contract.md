@@ -93,6 +93,15 @@ position. The request key lets a retry recover the original reply rather than
 performing the mutation again. A contended writer can refuse
 `identity_log_contended`. With sharing off, writes stay local.
 
+Some shared operations require every current member to advertise a capability
+in its signed `node.<box>` record. If the hub cannot read or verify a member's
+advertisement, the write refuses with `hub_unavailable` and
+`detail: {class: "transient", op, computers}`. The named computers are those
+whose support could not be checked; retry rather than asking them to upgrade.
+Only when the checks complete without errors can a missing advertisement or
+capability cause `peer_build_too_old` (or `fleet_not_ready` for setting a
+supervisor or clearing project placement). See the [served refusal example](../test-vectors/projects-place-v1/rootless-sharing-unavailable.json).
+
 Tests: `hub_snapshot_registration_binding_recovers_after_publish_and_reports_replaced_checkout`,
 `hub_snapshot_tool_consent_settles_after_publish_and_restart`.
 

@@ -364,7 +364,7 @@ impl Worker {
                 if let Ok(Err(error)) = result {
                     if !matches!(
                         error.code.as_str(),
-                        "hub_not_ready" | "peer_build_too_old" | "head_moved"
+                        "hub_not_ready" | "hub_unavailable" | "peer_build_too_old" | "head_moved"
                     ) {
                         tracing::warn!(code = %error.code, "kind default reconciliation will retry");
                     }

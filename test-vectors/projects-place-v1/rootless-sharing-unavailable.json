@@ -1,0 +1,3 @@
+[
+  {"case":"peer-capabilities-unavailable","request":{"method":"register","params":{"name":"Personal","roots":[],"workspaceId":"wk-personal"}},"principal":{"kind":"direct"},"reply":{"code":"hub_unavailable","detail":{"class":"transient","computers":["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],"op":"project.rootless"},"message":"could not verify shared operation support for some computers"}}
+]

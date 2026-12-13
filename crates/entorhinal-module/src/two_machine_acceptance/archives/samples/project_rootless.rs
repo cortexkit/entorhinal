@@ -1,8 +1,10 @@
 use super::{project_unplace::advertise, *};
-use crate::tool_provider::tests::response_body;
+use crate::{hub_write::Transport, served_vectors::refusal, tool_provider::tests::response_body};
 use entorhinal_core::PROJECT_ROOTLESS_OP;
 
-pub(crate) async fn rootless_fleet_outcomes(params: Value) -> (HandlerOutcome, HandlerOutcome) {
+pub(crate) async fn rootless_fleet_outcomes(
+    params: Value,
+) -> (HandlerOutcome, HandlerOutcome, HandlerOutcome) {
     let world = World::new().await;
     world
         .peers
@@ -40,6 +42,38 @@ pub(crate) async fn rootless_fleet_outcomes(params: Value) -> (HandlerOutcome, H
     assert!(source.enumerate(None).unwrap().projects.is_empty());
 
     advertise(&world, &b, &[PROJECT_ROOTLESS_OP]).await;
+    advertise(&world, &a, &[]).await;
+    *world.broker.fail_fence.lock().unwrap() = Some((A, hub_moves::node_key(B)));
+    let unavailable = a.call(DIRECT, "register", params.clone()).await;
+    assert_eq!(source.generation().unwrap(), generation);
+    assert!(source.enumerate(None).unwrap().projects.is_empty());
+
+    advertise(&world, &a, &[PROJECT_ROOTLESS_OP]).await;
+    let key = hub_moves::node_key(B);
+    let transport = LinkTransport(world.broker.clone(), a.machine.handler.health.clone(), A);
+    let current = transport
+        .kv_entry(&key, Instant::now() + std::time::Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut envelope: Value = serde_json::from_slice(&current.value.unwrap()).unwrap();
+    envelope["sig"] = json!("0".repeat(128));
+    world
+        .broker
+        .write(
+            &key,
+            current.revision,
+            entorhinal_catalog::jcs::to_string(&envelope)
+                .unwrap()
+                .into_bytes(),
+        )
+        .unwrap();
+    let bad_signature = refusal(a.call(DIRECT, "register", params.clone()).await);
+    assert_eq!(bad_signature["code"], "hub_unavailable", "{bad_signature}");
+    assert_eq!(bad_signature["detail"]["computers"], json!([B]));
+    assert_eq!(source.generation().unwrap(), generation);
+
+    advertise(&world, &b, &[PROJECT_ROOTLESS_OP]).await;
     let created: Value = serde_json::from_slice(&response_body(
         a.call(DIRECT, "register", params.clone()).await,
     ))
@@ -71,5 +105,5 @@ pub(crate) async fn rootless_fleet_outcomes(params: Value) -> (HandlerOutcome, H
     assert_eq!(target.generation().unwrap(), generation);
     drop((source, target));
     ArchiveMachine::close_all([a, b]).await;
-    (gate, repeat)
+    (gate, unavailable, repeat)
 }

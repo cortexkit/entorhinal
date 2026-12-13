@@ -959,6 +959,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             })
             .await?;
         let mut computers = Vec::new();
+        let mut unknown = Vec::new();
         let self_id = bootstrap.then(|| self.box_id.to_string());
         for ((box_id, episode), name) in members.into_iter().zip(names) {
             // The seeding computer cannot sign a node advertisement before it
@@ -967,29 +968,62 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 continue;
             }
             let key = crate::hub_moves::node_key(&box_id);
-            let supports = async {
-                let bytes = self.kv_fence_entry(&key, deadline).await.ok()??.value?;
+            let supports: Result<bool, HandlerError> = async {
+                let Some(bytes) = self
+                    .kv_fence_entry(&key, deadline)
+                    .await?
+                    .and_then(|entry| entry.value)
+                else {
+                    return Ok(false);
+                };
                 let record = self
                     .verify_kv(&key, &bytes, Sight::FirstOrAfterGap, deadline)
-                    .await
-                    .ok()?;
+                    .await?;
                 let header = record.record.header();
-                let node = serde_json::from_value::<crate::hub_moves::Node>(record.body).ok()?;
-                Some(
-                    header.kind == "node"
-                        && header.writer == box_id
-                        && header.writer_ep == episode
-                        && node.valid_advertisement(&box_id)
-                        && node
-                            .shared_ops
-                            .is_some_and(|ops| ops.iter().any(|name| name == op)),
-                )
+                let node: crate::hub_moves::Node =
+                    serde_json::from_value(record.body).map_err(crate::invalid_params)?;
+                if header.kind != "node"
+                    || header.writer != box_id
+                    || !node.valid_advertisement(&box_id)
+                {
+                    return Err(HandlerError::new(
+                        "record_invalid",
+                        "invalid node advertisement",
+                    ));
+                }
+                if header.writer_ep != episode {
+                    return Err(HandlerError::new(
+                        "member_episode_invalid",
+                        "node advertisement is not from the current membership episode",
+                    ));
+                }
+                Ok(node
+                    .shared_ops
+                    .is_some_and(|ops| ops.iter().any(|name| name == op)))
             }
-            .await
-            .unwrap_or(false);
-            if !supports {
-                computers.push(name);
+            .await;
+            match supports {
+                Ok(true) => (),
+                Ok(false) => computers.push(name),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "identity_log",
+                        %box_id,
+                        code = %error.code,
+                        message = %error.message,
+                        "could not verify member's shared operation support"
+                    );
+                    unknown.push(name);
+                }
             }
+        }
+        if !unknown.is_empty() {
+            unknown.sort_unstable();
+            return Err(HandlerError {
+                code: "hub_unavailable".into(),
+                message: "could not verify shared operation support for some computers".into(),
+                detail: Some(serde_json::json!({"class":"transient","op":op,"computers":unknown})),
+            });
         }
         if computers.is_empty() {
             return Ok(());
@@ -1375,6 +1409,7 @@ where
         Box::pin(async move {
             let saved_op = op(&saved)?;
             if let Err(error) = self.log.check_shared_op(saved_op, deadline).await {
+                // Propagate hub failures without saving a refusal for the request key.
                 if matches!(
                     saved_op,
                     entorhinal_core::catalog_use::ENTRY_OP
