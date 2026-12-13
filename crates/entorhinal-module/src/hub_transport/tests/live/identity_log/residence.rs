@@ -1150,7 +1150,7 @@ async fn hub_residence_create_restarts_pending_and_preserves_session_precedence(
     old_handler.stop_hub_residence().await;
     crate::tests::stop_catch_up(&old_handler).await;
     drop((old_handler, log, local_store));
-    let mut restarted = ProjectsHandler::with_runtime(A.into(), || 800);
+    let mut restarted = live_handler(A.into(), || 800);
     restarted.feed_clock = Arc::new(FrozenFeedClock);
     *restarted.store.lock().unwrap() = Some(store(&rig._processes, "box-a"));
     rig.a = Node {
@@ -1217,7 +1217,7 @@ async fn hub_residence_where_many_keeps_own_holder_during_restart() {
     let (entered, waiting) = oneshot::channel();
     let (release, released) = oneshot::channel();
     *leaf.head_gate.lock().unwrap() = Some((entered, released));
-    let mut restarted = ProjectsHandler::with_runtime(A.into(), || 700);
+    let mut restarted = live_handler(A.into(), || 700);
     restarted.feed_clock = Arc::new(FrozenFeedClock);
     *restarted.store.lock().unwrap() = Some(store(&rig._processes, "box-a"));
     let node = Node {

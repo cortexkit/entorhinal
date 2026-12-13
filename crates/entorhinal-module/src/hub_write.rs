@@ -30,6 +30,7 @@ use crate::{
 };
 
 const MAX_LOG_REBASES: usize = 5;
+const SQL_JOB_CAP: Duration = Duration::from_secs(2);
 pub(super) const PROJECTION_SNAPSHOT_KIND: &str = "shared.snapshot";
 
 /// A hub task may own this across network waits. Only the SQL job owns a store.
@@ -38,6 +39,8 @@ pub(super) struct HubSql {
     slot: Weak<Mutex<Option<RegistryStore>>>,
     operations: Arc<SqlOperations>,
     refusal: Option<Arc<crate::store_open::Refusal>>,
+    #[cfg(test)]
+    test_job_cap: Option<Duration>,
 }
 
 impl HubSql {
@@ -49,7 +52,22 @@ impl HubSql {
             slot: Arc::downgrade(slot),
             operations,
             refusal: None,
+            #[cfg(test)]
+            test_job_cap: None,
         }
+    }
+
+    pub(super) fn for_scratch(&self, slot: &Arc<Mutex<Option<RegistryStore>>>) -> Self {
+        let sql = Self::new(slot, Arc::default());
+        #[cfg(test)]
+        let sql = sql.with_test_job_cap(self.test_job_cap);
+        sql
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_test_job_cap(mut self, cap: Option<Duration>) -> Self {
+        self.test_job_cap = cap;
+        self
     }
 
     pub(super) fn with_refusal(mut self, refusal: Arc<crate::store_open::Refusal>) -> Self {
@@ -129,9 +147,10 @@ impl HubSql {
     ) -> Result<R, HandlerError> {
         let now = Instant::now();
         let remaining = caller.saturating_duration_since(now);
-        let deadline = now
-            + (remaining - remaining.min(Duration::from_millis(25)) / 2)
-                .min(Duration::from_secs(2));
+        let cap = SQL_JOB_CAP;
+        #[cfg(test)]
+        let cap = self.test_job_cap.unwrap_or(cap);
+        let deadline = now + (remaining - remaining.min(Duration::from_millis(25)) / 2).min(cap);
         let slot = self.slot.clone();
         let refusal = self.refusal.clone();
         let mut job = tokio::task::spawn_blocking(self.operations.tracked(move || {

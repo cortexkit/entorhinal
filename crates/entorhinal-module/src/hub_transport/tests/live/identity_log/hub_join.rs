@@ -903,7 +903,7 @@ async fn live_report_digest_decline_and_resume() {
     node.handler.stop_hub_tail().await;
     *node.handler.store.lock().unwrap() = None;
     let descriptor = store_descriptor(&local._processes, "box-a");
-    let restarted = ProjectsHandler::with_runtime(A.into(), || 700);
+    let restarted = live_handler(A.into(), || 700);
     let store = RegistryStore::open(&descriptor).unwrap();
     *restarted.store.lock().unwrap() = Some(store);
     direct(&restarted);
@@ -1014,7 +1014,7 @@ async fn live_report_digest_decline_and_resume() {
     restarted.stop_hub_tail().await;
     drop(store);
     drop(restarted);
-    let after = ProjectsHandler::with_runtime(A.into(), || 900);
+    let after = live_handler(A.into(), || 900);
     *after.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
     assert_eq!(
         result(served(&after, hub_join::STATUS, json!({})).await),
@@ -1744,7 +1744,7 @@ async fn key_committed_after_adoption(restart: bool) {
         node.handler.stop_hub_tail().await;
         *node.handler.store.lock().unwrap() = None;
         let descriptor = store_descriptor(&local._processes, "box-a");
-        let restarted = ProjectsHandler::with_runtime(A.into(), || 700);
+        let restarted = live_handler(A.into(), || 700);
         *restarted.store.lock().unwrap() = Some(RegistryStore::open(&descriptor).unwrap());
         direct(&restarted);
         let leaf = chosen_leaf(&mut fleet, &restarted, "adopted-rotation-restart").await;
