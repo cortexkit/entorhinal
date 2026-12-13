@@ -95,13 +95,27 @@ impl CatalogReview {
         if let Some(update) = &spec.update {
             content["update"] = update.clone();
         }
+        let mut needs: Vec<_> = prepared
+            .checks
+            .iter()
+            .flat_map(|check| {
+                check.needs.iter().map(|need| {
+                    (
+                        need.provider.as_str(),
+                        check.module_id.as_str(),
+                        need.resource.as_deref(),
+                    )
+                })
+            })
+            .collect();
+        needs.sort_unstable();
+        needs.dedup();
         let digest = match saved_digest {
             Some(digest) => digest,
             None => {
                 // Bind both the visible fields and the inputs consumers will
                 // later read as approval proof.
                 let mut prepared = json!(prepared);
-                // Connecting a provider does not change what the person approves.
                 let prepared_fields = prepared
                     .as_object_mut()
                     .expect("prepared plan is an object");
@@ -118,6 +132,17 @@ impl CatalogReview {
                     check.remove("review_flow");
                 }
                 let mut proof = json!({"agent_id":agent,"review":content,"prepared":prepared});
+                // Provider-only needs may disappear once connected, so they
+                // do not affect approval. Bind the exact server URLs instead.
+                let resource_needs: Vec<_> = needs
+                    .iter()
+                    .filter_map(|&(provider, consumer, resource)| {
+                        Some(json!({"provider":provider,"consumer":consumer,"resource":resource?}))
+                    })
+                    .collect();
+                if !resource_needs.is_empty() {
+                    proof["needs"] = json!(resource_needs);
+                }
                 if let Some(hire) = &spec.hire {
                     proof["project_id"] = json!(hire.project_id);
                 }
@@ -130,22 +155,19 @@ impl CatalogReview {
         // without changing the digest used to resume a checked install.
         content["subject"]["kind"] = json!(package.pin.kind);
         if let Some(connect_ref) = &prepared.connect_ref {
-            let mut needs: Vec<_> = prepared
-                .checks
-                .iter()
-                .flat_map(|check| {
-                    check
-                        .needs
-                        .iter()
-                        .map(|provider| (provider, &check.module_id))
-                })
-                .collect();
-            needs.sort_unstable();
-            needs.dedup();
             if !needs.is_empty() {
-                content["needs"] = Value::Array(needs.into_iter().map(|(provider, consumer)| {
-                    json!({"provider":provider,"consumer":consumer,"connect_ref":connect_ref})
-                }).collect());
+                content["needs"] = Value::Array(
+                    needs
+                        .into_iter()
+                        .map(|(provider, consumer, resource)| {
+                            let mut row = json!({"provider":provider,"consumer":consumer,"connect_ref":connect_ref});
+                            if let Some(resource) = resource {
+                                row["resource"] = json!(resource);
+                            }
+                            row
+                        })
+                        .collect(),
+                );
             }
         }
         Ok(Self {

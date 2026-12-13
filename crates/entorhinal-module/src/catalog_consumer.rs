@@ -3,7 +3,9 @@ use crate::log_client::{LogTransport, SubcConnector, TransportError};
 use crate::{HandlerError, WRITER_MODULE};
 use async_trait::async_trait;
 use entorhinal_catalog::Kind;
-use entorhinal_core::catalog_agent::{CardPicks, CheckedFlow, ConsumerCheck, PreparedPackage};
+use entorhinal_core::catalog_agent::{
+    CardPicks, CheckedFlow, ConnectionNeed, ConsumerCheck, PreparedPackage,
+};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -561,7 +563,7 @@ fn valid_flow(flow: &Value) -> bool {
         && text_row(&flow["source"], "language", "text")
 }
 
-fn check_needs(reply: &Value, module: &str) -> Result<Vec<String>, HandlerError> {
+fn check_needs(reply: &Value, module: &str) -> Result<Vec<ConnectionNeed>, HandlerError> {
     let Some(needs) = reply.get("needs") else {
         return Ok(vec![]);
     };
@@ -575,13 +577,39 @@ fn check_needs(reply: &Value, module: &str) -> Result<Vec<String>, HandlerError>
         .ok_or_else(malformed)?
         .iter()
         .map(|need| {
-            need.get("provider")
+            let provider = need
+                .get("provider")
                 .and_then(Value::as_str)
                 .filter(|provider| !provider.is_empty() && provider.len() <= 128)
-                .map(str::to_owned)
-                .ok_or_else(malformed)
+                .ok_or_else(malformed)?;
+            let resource = need
+                .get("resource")
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|resource| valid_resource(resource))
+                        .map(str::to_owned)
+                        .ok_or_else(malformed)
+                })
+                .transpose()?;
+            Ok(ConnectionNeed {
+                provider: provider.to_owned(),
+                resource,
+            })
         })
         .collect()
+}
+
+fn valid_resource(resource: &str) -> bool {
+    if resource.is_empty() || resource.len() > 2_048 || resource.chars().any(char::is_control) {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(resource) else {
+        return false;
+    };
+    (resource.starts_with("https://") && url.host_str().is_some())
+        || (resource.starts_with("http://")
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
 }
 
 #[cfg(test)]
@@ -646,8 +674,29 @@ fn catalog_consumer_check_validates_connection_needs() {
     let provider = "é".repeat(64);
     assert_eq!(
         check_needs(&json!({"needs":[{"provider":provider}]}), "fake").unwrap(),
-        vec![provider]
+        vec![ConnectionNeed {
+            provider,
+            resource: None,
+        }]
     );
+    let prefix = "https://example.com/";
+    let longest = format!("{prefix}{}", "x".repeat(2_048 - prefix.len()));
+    for resource in [
+        "https://Mcp.example.com/team-a",
+        "http://localhost:3000/mcp",
+        "http://127.0.0.1/mcp",
+        "http://[::1]/mcp",
+        &longest,
+    ] {
+        let needs = json!({"needs":[{"provider":"mcp","resource":resource}]});
+        assert_eq!(
+            check_needs(&needs, "fake").unwrap(),
+            vec![ConnectionNeed {
+                provider: "mcp".into(),
+                resource: Some(resource.into()),
+            }]
+        );
+    }
     for needs in [
         Value::Null,
         json!({"provider":"google"}),

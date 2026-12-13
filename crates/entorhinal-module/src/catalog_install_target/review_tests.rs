@@ -794,6 +794,105 @@ async fn catalog_install_target_review_connection_needs_do_not_block_approval() 
 }
 
 #[tokio::test]
+async fn catalog_install_target_review_connection_needs_refuse_invalid_resources() {
+    let mut f = Fixture::new().await;
+    let plugin = configure(&mut f);
+    for (i, resource) in [
+        json!(""),
+        json!(null),
+        json!(5),
+        json!("http://example.com/mcp"),
+        json!("https://example.com/mcp\t"),
+        json!(format!("https://example.com/{}", "é".repeat(1_024))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *plugin.check_reply.lock().unwrap() = json!({
+            "ok":true,"card_section":"Plugin review","needs":[{"provider":"mcp","resource":resource}]
+        });
+        let outcome = f
+            .op(
+                Principal::Direct,
+                SET,
+                install(&format!("invalid-resource-{i}")),
+            )
+            .await;
+        assert!(
+            matches!(&outcome, HandlerOutcome::ErrorWithDetail { code, detail, .. }
+                if code == "consumer_contract_violation"
+                    && *detail == json!({"module_id":PLEXUS,"field":"needs"})),
+            "invalid resource {i} was not refused: {outcome:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn catalog_install_target_review_connection_needs_bind_distinct_resources() {
+    let mut f = Fixture::new().await;
+    let plugin = configure(&mut f);
+    let confirm = Arc::new(Confirm::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let set_needs = |paths: &[&str]| {
+        let needs: Vec<_> = paths
+            .iter()
+            .map(|path| json!({"provider":"mcp","resource":format!("https://example.com/{path}")}))
+            .collect();
+        *plugin.check_reply.lock().unwrap() = json!({
+            "ok":true,"card_section":"Plugin review","needs":needs
+        });
+    };
+    let input = install("review-resource-plugin");
+    set_needs(&["a", "b"]);
+    let review = result(f.op(Principal::Direct, SET, input.clone()).await);
+    assert_eq!(review["state"], "review");
+
+    set_needs(&["c", "a", "c"]);
+    let outcome = f
+        .op(
+            Principal::Direct,
+            SET,
+            approve(&input, &review, Value::Null),
+        )
+        .await;
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        detail: refreshed,
+        ..
+    } = outcome
+    else {
+        panic!("expected a replacement review, got {outcome:?}");
+    };
+    assert_eq!(code, "review_changed");
+    assert_ne!(review["review_digest"], refreshed["review_digest"]);
+    assert!(confirm.0.lock().unwrap().is_empty());
+    let connect_ref = review["needs"][0]["connect_ref"].as_str().unwrap();
+    assert_eq!(
+        refreshed["needs"],
+        json!([
+            {"provider":"mcp","resource":"https://example.com/a","consumer":PLEXUS,"connect_ref":connect_ref},
+            {"provider":"mcp","resource":"https://example.com/c","consumer":PLEXUS,"connect_ref":connect_ref}
+        ])
+    );
+    assert_eq!(
+        result(f.op(Principal::Direct, SET, input.clone()).await),
+        refreshed
+    );
+
+    set_needs(&["a", "c"]);
+    let installed = result(
+        f.op(
+            Principal::Direct,
+            SET,
+            approve(&input, &refreshed, Value::Null),
+        )
+        .await,
+    );
+    assert_eq!(installed["noop"], false);
+    assert_eq!(confirm.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn catalog_install_target_review_preview_approve_and_handoff_vectors() {
     let mut f = Fixture::new().await;
     let plugin = configure(&mut f);

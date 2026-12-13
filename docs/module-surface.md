@@ -844,13 +844,17 @@ review personas, so they don't show structured flow data. The review digest
 binds both optional fields. See the [app review contract](catalog.md#installing-from-the-alfonso-app).
 
 Install and hire reviews omit `needs` when empty; otherwise it is a list of
-`{provider, consumer, connect_ref}` sorted by provider and consumer module ID,
-with one row per pair. Neither the rows nor their reference affect approval.
+`{provider, resource?, consumer, connect_ref}` sorted by provider, consumer
+module ID, then resource, with one row per provider and resource pair per
+consumer. Only rows with a resource affect the review digest; the reference
+does not.
 Review calls to the consumer service use `catalog_consumer.check {plan_id,
 packages, agent_id?, connect_ref?}`. The review reference is 32 lowercase hex
 characters and is reused on approval rechecks and replacement reviews under the
 same request key. Non-review checks and prefetch omit it. A check reply can
-include `needs: [{provider}]`, with a non-empty provider of at most 128 bytes.
+include `needs: [{provider, resource?}]`; see the
+[consumer protocol](catalog.md#agent-tools-and-consumer-protocol) for the
+provider and resource validation rules.
 A consumer declaring `ck-catalog-consumer-flow/v1` can also include
 `flows: [{name, version, flow}]`; see the
 [consumer protocol](catalog.md#agent-tools-and-consumer-protocol) for the strict

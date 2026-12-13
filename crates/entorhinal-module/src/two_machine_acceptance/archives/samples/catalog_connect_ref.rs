@@ -106,6 +106,45 @@ fn wire_reply(outcome: HandlerOutcome) -> Value {
 }
 
 #[tokio::test]
+async fn catalog_install_target_connect_ref_resource_review() {
+    let fleet = Fleet::new().await;
+    let first = "https://Mcp.example.com/team-a";
+    let second = "https://Mcp.example.com/team-b";
+    fleet.consumer.set_connection_needs_reply(Some(json!([
+        {"provider":"mcp","resource":second},
+        {"provider":"notion"},
+        {"provider":"mcp","resource":first}
+    ])));
+    let request = add(FLOW);
+    let reply = wire_reply(fleet.a.call(DIRECT, SET_OP, request.clone()).await);
+    let review = &reply["result"];
+    let connect_ref = review["needs"][0]["connect_ref"].as_str().unwrap();
+    assert_eq!(
+        review["needs"],
+        json!([
+            {"provider":"mcp","resource":first,"consumer":WRITER_MODULE,"connect_ref":connect_ref},
+            {"provider":"mcp","resource":second,"consumer":WRITER_MODULE,"connect_ref":connect_ref},
+            {"provider":"notion","consumer":WRITER_MODULE,"connect_ref":connect_ref}
+        ])
+    );
+
+    let record = json!({"case":"review","request_bytes":json!({"method":SET_OP,"params":request}).to_string(),"response_bytes":reply.to_string()});
+    let normalized = record
+        .to_string()
+        .replace(connect_ref, &"1".repeat(32))
+        .replace(
+            review["review_id"].as_str().unwrap(),
+            &format!("review-{:032x}", 1),
+        );
+    published_file(
+        "catalog-install-target-v1",
+        "connect-ref-resource.json",
+        vec![format!("  {normalized}")],
+    );
+    fleet.close().await;
+}
+
+#[tokio::test]
 async fn catalog_install_target_approves_flow_with_real_node_advertisements() {
     let world = World::new().await;
     world

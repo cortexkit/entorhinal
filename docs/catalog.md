@@ -747,14 +747,17 @@ omitted entirely if no complete list is available. The persona fields bind
 `review_digest`, including the installed status. The single `flow` field
 for a flow subject is unchanged.
 
-`needs` contains `{provider, consumer, connect_ref}` rows for the app's Connect
-buttons. There is one row per provider and consumer module ID, sorted by provider
-then consumer. When there are no rows, `needs` is omitted. The same 32-character
+`needs` contains `{provider, resource?, consumer, connect_ref}` rows for the
+app's Connect buttons. A resource identifies the server to sign in to and is
+passed through unchanged. Each consumer has one row per distinct provider and
+resource pair, sorted by provider, then consumer module ID, then resource
+(absent first). When there are no rows, `needs` is omitted. The same 32-character
 lowercase hexadecimal `connect_ref` goes to each consumer and is reused for
 approval rechecks and replacement reviews under the same request key. Use a new
-request key to start with a new reference. Neither the rows nor the reference
-are part of `review_digest`: connecting is not approval, and approval does not
-require connecting first. Hire reviews use the same shape and rules.
+request key to start with a new reference. `review_digest` binds the provider,
+resource, and consumer for rows that specify a resource, but not provider-only
+rows or `connect_ref`. A changed resource requires a new review; approval does
+not require connecting first. Hire reviews use the same shape and rules.
 
 To approve, send the same edit and `request_key` with
 `approve: {review_digest, selections?}`. If there are picks, `selections` maps
@@ -947,11 +950,15 @@ original route refusal code and detail.
   structured `flows` entries but does not include them in `card_section` or
   `card_facts` or record anything for them. A present-only check may omit
   `card_section` or return an empty string.
-   The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider}], flows?: [{name, version, flow}]}` or
+   The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider, resource?}], flows?: [{name, version, flow}]}` or
    `{ok:false, refusals:[{package, version, code, message}]}`. Except for the
    present-only case above, a non-string or blank
-   section or malformed `needs` is `consumer_contract_violation`, naming the module.
-   Each provider is a non-empty string of at most 128 UTF-8 bytes.
+    section or malformed `needs` is `consumer_contract_violation`, naming the module.
+    Each provider is a non-empty string of at most 128 UTF-8 bytes.
+    If present, `resource` must be a non-empty string of at most 2,048 UTF-8 bytes
+    with no control characters. It must be an `https://` URL, or an `http://`
+    URL with a loopback host (`localhost`, `127.0.0.1`, or `[::1]`). Omit the
+    field for providers that do not need a server address; do not send `null`.
    Only a module declaring `ck-catalog-consumer-flow/v1` can include `flows`.
    Every entry must match an exact name and version in the packages sent to
    that module, with no duplicate pairs. The `flow` object has this shape:
