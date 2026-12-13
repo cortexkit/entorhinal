@@ -21,16 +21,15 @@ before the first background fetch pass resolves it on this computer.
 before and after the background worker converts a versioned project pack
 to a name-only assignment backed by the shared install lock. All three
 replies still report `set` with the same version and hashes. The context
-replies retain the publisher object. No dependencies are reported in this
-fixture. The changes are:
+replies retain the publisher object. Neither computer has a cached dependency
+resolution for the pack in this fixture. The changes are:
 
 - On both computers, the context `stamp.generation` and `stamp.logPosition`
   advance, as does `agent.generation` in the session reply.
 - On the writer, verification changes `status` from `null` to available and
-  unblocked. It also fetches the archive, so `project.get_pack` reports
-  `local: true`. The context replies still report `local: false` because the
-  selection has not activated locally. The peer receives the lock but not
-  the writer's verified status or archive.
+  unblocked. It also fetches the archive, so all three replies report
+  `local: true` before activation. The peer receives the lock but not the
+  writer's verified status or archive.
 
 The v1.4 publisher object also changes the existing `project-pack-set-missing`,
 `project-pack-set-local`, `project-pack-set-blocked`, and `agent-part-via-persona`

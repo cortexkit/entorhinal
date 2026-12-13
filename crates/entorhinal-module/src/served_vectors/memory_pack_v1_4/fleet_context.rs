@@ -268,10 +268,28 @@ async fn fleet_context_and_name_only_pack_wire() {
     .await;
     assert_eq!(get["result"]["pack"], pack);
     let fallback = capture_pack_context(&f, &mut context, "lock-only", &root).await;
-    assert_eq!(fallback["result"]["project_pack"]["local"], false);
-    assert!(fallback["result"]["project_pack"]
-        .get("dependencies")
-        .is_none());
+    let fallback_pack = &fallback["result"]["project_pack"];
+    assert_eq!(fallback_pack["local"], true);
+    assert_eq!(fallback_pack["dependencies"][0]["name"], BASE);
+    assert_eq!(fallback_pack["dependencies"][0]["local"], true);
+
+    // Both readers check each archive independently, even before activation.
+    let blob_root = entorhinal_core::catalog_blob::blob_root(store.store_folder());
+    let held = f.dir.join("held-archive");
+    let base_archive = &base_pin.source.catalog().unwrap().archive_sha256;
+    for (digest, pack_local, dependency_local) in [
+        (pack["archive_sha256"].as_str().unwrap(), false, true),
+        (base_archive.as_str(), true, false),
+    ] {
+        let archive = blob_root.join(digest);
+        std::fs::rename(&archive, &held).unwrap();
+        let missing = capture_pack_context(&f, &mut Vec::new(), "missing-archive", &root).await;
+        std::fs::rename(&held, &archive).unwrap();
+        let mut expected = fallback_pack.clone();
+        expected["local"] = json!(pack_local);
+        expected["dependencies"][0]["local"] = json!(dependency_local);
+        assert_eq!(missing["result"]["project_pack"], expected);
+    }
     let edges = json!({(SWE):[BASE]});
     activate(
         &db,
@@ -280,11 +298,7 @@ async fn fleet_context_and_name_only_pack_wire() {
         "active",
     );
     let active = capture_pack_context(&f, &mut context, "xurl-active", &root).await;
-    assert_eq!(active["result"]["project_pack"]["local"], true);
-    assert_eq!(
-        active["result"]["project_pack"]["dependencies"][0]["name"],
-        BASE
-    );
+    assert_eq!(&active["result"]["project_pack"], fallback_pack);
 
     // Hold the journal generation fixed to compare both reader paths byte for byte.
     let params = params![

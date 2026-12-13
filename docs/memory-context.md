@@ -152,11 +152,14 @@ the selection; `status.blocked` is independent of locality. Archive checks run
 after the read transaction. A set record's `dependencies` lists the full resolved
 `requires.packages` closure, excluding the pack itself. Each dependency includes the same identity
 fields as `pack`, its own `local`, and `role` when it is a memory profile. `[]`
-means the resolved pack has no dependencies; an absent `dependencies` means
-the closure has not been resolved on this computer yet. Every computer resolves
-the closure itself and may pick a different exact version within a declared
-range. The shared project-pack record is unchanged; background fetch resolves
-previously set or newly synced records on this computer.
+means the resolved pack has no dependencies; `dependencies` is absent when no
+resolved closure is available. For a name-only assignment, context uses the
+pack and its dependency closure from the local active or degraded generation
+when it contains the pack. Otherwise it uses the exact pack from the shared
+install target and reports any dependency resolution already cached for that
+identity. Archive locality does not depend on generation activation. For legacy
+versioned assignments, each computer resolves the closure itself and may pick a
+different exact version within a declared range.
 
 Each memory-profile or persona pin, `project_pack.pack`, and dependency carries
 `publisher: {scope, first_party?}`. `scope` comes from the package name;

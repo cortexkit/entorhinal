@@ -227,7 +227,7 @@ async fn project_pack_write_served_samples_and_context() {
         .await;
     let mut expected = read.clone();
     expected["pack"]["publisher"] = json!({"scope":"@example"});
-    expected["local"] = json!(false);
+    expected["dependencies"] = json!([]);
     assert_eq!(session["project_pack"], expected);
     assert_eq!(read["local"], true);
     assert_eq!(read["pack"], pack);

@@ -6746,6 +6746,7 @@ fn memory_pack_v1_checksums_match_published_files() {
     let sums: String = [
         "agent-part-via-persona.json",
         "clear-pack-reply.json",
+        "cutover.json",
         "no-project.json",
         "pack-change-preview-absent.json",
         "pack-change-preview-clear-old-module.json",

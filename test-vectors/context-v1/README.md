@@ -5,7 +5,8 @@ The project fixture named `xurl` uses certified `@cortexkit/memory-swe` 1.2.0
 and its `memory-base` dependency. The test compares active and legacy replies
 byte for byte at the same registry journal generation.
 `locked-ahead-of-active` still reports 1.2.0.
-`lock-only` reports the lock identity, `local: false`, and no `dependencies`.
+`lock-only` reports the lock identity, `local: true`, and the cached
+`memory-base` dependency, which is also local before activation.
 `non-root-project-pack` and `non-root-persona` exclude sibling dependencies;
 `root-persona` uses a generation marked degraded, the state used after an
 active package is blocked. Context still reads that generation.

@@ -252,7 +252,7 @@ fn add_project_pack(
     let pack = match project_pack::stored(conn, project_id)? {
         Some((StoredPack::Legacy(identity), ..)) => {
             let dependencies = project_pack::read_dependencies(conn, &identity)?;
-            Some((identity, dependencies, true))
+            Some((identity, dependencies))
         }
         Some((StoredPack::Name(name), ..)) => {
             if let Some((active, pin)) = active.and_then(|active| {
@@ -274,18 +274,24 @@ fn add_project_pack(
                     })
                     .collect();
                 dependencies.sort_unstable_by(|a, b| a.identity.name.cmp(&b.identity.name));
-                Some((PackIdentity::from_pin(pin), Some(dependencies), true))
+                Some((PackIdentity::from_pin(pin), Some(dependencies)))
+            } else if let Some(pin) = catalog_install_target::read(conn)?
+                .closure
+                .iter()
+                .find(|pin| pin.name == name)
+            {
+                // The install lock has exact picks but no dependency edges.
+                // Reuse any closure cached under the pack's exact identity.
+                let identity = PackIdentity::from_pin(pin);
+                let dependencies = project_pack::read_dependencies(conn, &identity)?;
+                Some((identity, dependencies))
             } else {
-                catalog_install_target::read(conn)?
-                    .closure
-                    .iter()
-                    .find(|pin| pin.name == name)
-                    .map(|pin| (PackIdentity::from_pin(pin), None, false))
+                None
             }
         }
         _ => None,
     };
-    let Some((identity, dependencies, check_locality)) = pack else {
+    let Some((identity, dependencies)) = pack else {
         reply["project_pack"] = json!({"project_id":project_id,"state":"unset"});
         return Ok(None);
     };
@@ -295,9 +301,6 @@ fn add_project_pack(
         "project_id":project_id,"state":"set","pack":pack,
         "status":package_status(conn, &identity)?,
     });
-    if !check_locality {
-        entry["local"] = json!(false);
-    }
     if let Some(dependencies) = &dependencies {
         let rows = dependencies
             .iter()
@@ -318,7 +321,7 @@ fn add_project_pack(
         entry["dependencies"] = json!(rows);
     }
     reply["project_pack"] = entry;
-    Ok(check_locality.then_some(LocalPack {
+    Ok(Some(LocalPack {
         identity,
         dependencies,
     }))

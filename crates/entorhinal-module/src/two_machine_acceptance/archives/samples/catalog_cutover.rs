@@ -79,9 +79,7 @@ fn assert_same_wire_shape(before: [Value; 3], after: [Value; 3], pack: &Value, w
             // The writer verified the package while resolving the cutover. The
             // peer receives the lock, not the writer's local status or archive.
             entry["status"] = json!({"state":"available","blocked":false});
-            if index == 2 {
-                entry["local"] = json!(true);
-            }
+            entry["local"] = json!(true);
         }
         assert_eq!(actual, expected, "reader {index}, cutover writer {writer}");
     }
