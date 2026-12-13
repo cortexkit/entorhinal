@@ -518,7 +518,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
             .await?;
         let box_id = self.box_id.to_string();
         let scratch_slot = Arc::new(Mutex::new(Some(store.clone())));
-        let sql = HubSql::new(&scratch_slot, Arc::default());
+        let sql = self.sql.for_scratch(&scratch_slot);
         let replayed = self.replay_join(sql, target, deadline, true).await;
         let fleet = replayed.and_then(|_| Ok(store.capture_hub_join(false)?));
         // Close every handle to the copy before its folder is deleted.

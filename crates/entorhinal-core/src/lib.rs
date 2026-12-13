@@ -15,7 +15,9 @@ use std::{
 
 use blake3::Hasher;
 use cortexkit_paths::ProjectRootId;
-use cortexkit_store::{open_sqlite, Migration, SqliteStore, StorageDescriptor, StoreError};
+use cortexkit_store::{
+    open_sqlite, DriveCacheFlush, Migration, SqliteStore, StorageDescriptor, StoreError,
+};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
@@ -631,6 +633,17 @@ impl RegistryStore {
         descriptor: &StorageDescriptor,
         migrations: &[Migration],
     ) -> Result<Self, RegistryError> {
+        // Scratch stores still use fsync; skip the extra drive-cache flush so
+        // parallel tests don't saturate the disk on Apple systems.
+        let flush = cfg!(any(test, feature = "test-fixtures")).then_some(DriveCacheFlush::Off);
+        Self::open_with_migrations_and_flush(descriptor, migrations, flush)
+    }
+
+    fn open_with_migrations_and_flush(
+        descriptor: &StorageDescriptor,
+        migrations: &[Migration],
+        flush: Option<DriveCacheFlush>,
+    ) -> Result<Self, RegistryError> {
         let cortexkit_store_types::StorageBackend::Sqlite { path } = &descriptor.backend else {
             return Err(RegistryError::Store(StoreError::UnsupportedBackend(
                 descriptor.backend.label().to_string(),
@@ -639,11 +652,10 @@ impl RegistryStore {
         let chain_max = migrations.iter().map(|m| m.version).max().unwrap_or(0);
         legacy_sharing::probe(descriptor, path, chain_max)?;
         let db = open_sqlite(descriptor).map_err(RegistryError::Store)?;
-        // Scratch stores still use fsync; skip the extra drive-cache flush so
-        // parallel tests don't saturate the disk on Apple systems.
-        #[cfg(any(test, feature = "test-fixtures"))]
-        db.set_drive_cache_flush(cortexkit_store::DriveCacheFlush::Off)
-            .map_err(RegistryError::Store)?;
+        if let Some(flush) = flush {
+            db.set_drive_cache_flush(flush)
+                .map_err(RegistryError::Store)?;
+        }
         // Another writer may have changed the store during the lease handoff.
         legacy_sharing::refuse(
             db.with_conn(|conn| legacy_sharing::is_legacy(conn, chain_max))
@@ -2360,6 +2372,33 @@ mod tests {
             })
             .unwrap();
         assert_eq!(owner, (descriptor.module_id, descriptor.storage_namespace));
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn hub_join_preview_disables_drive_cache_flush_on_its_writer_only() {
+        fn flush_pragmas(store: &RegistryStore) -> (i64, i64) {
+            store
+                .db
+                .with_conn(|conn| {
+                    Ok((
+                        conn.pragma_query_value(None, "fullfsync", |r| r.get(0))?,
+                        conn.pragma_query_value(None, "checkpoint_fullfsync", |r| r.get(0))?,
+                    ))
+                })
+                .unwrap()
+        }
+
+        let scratch = TestStore::new("hub-join-flush");
+        let descriptor = legacy_descriptor(&scratch, "source.db");
+        let source =
+            RegistryStore::open_with_migrations_and_flush(&descriptor, &MIGRATIONS, None).unwrap();
+        let dir = scratch.root.join("hub-join-op");
+        fs::create_dir(&dir).unwrap();
+
+        let preview = source.open_hub_join_preview(&dir.join("store.db")).unwrap();
+        assert_eq!(flush_pragmas(&source), (1, 1));
+        assert_eq!(flush_pragmas(&preview), (0, 0));
     }
 
     #[test]

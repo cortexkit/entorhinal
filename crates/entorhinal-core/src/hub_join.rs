@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use cortexkit_store::DriveCacheFlush;
 use cortexkit_store_types::StorageBackend;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde_json::Value;
@@ -250,7 +251,13 @@ impl RegistryStore {
         self.db
             .with_conn(|conn| conn.execute("VACUUM INTO ?1", [path]))
             .map_err(RegistryError::Store)?;
-        let preview = RegistryStore::open(&descriptor)?;
+        // Join previews and key-fetch copies are discarded. Keep plain fsync
+        // without the extra drive-cache flush on commits and checkpoints.
+        let preview = RegistryStore::open_with_migrations_and_flush(
+            &descriptor,
+            &crate::MIGRATIONS,
+            Some(DriveCacheFlush::Off),
+        )?;
         preview
             .db
             .with_conn_fenced(reset)

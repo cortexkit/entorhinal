@@ -89,7 +89,7 @@ impl Slot {
                 // the installed fleet's database.
                 let (_scratch, store) = sql.run(deadline, "hub_join_keys", Scratch::open).await?;
                 let slot = Arc::new(Mutex::new(Some(store)));
-                let isolated = HubSql::new(&slot, Arc::default());
+                let isolated = sql.for_scratch(&slot);
                 let membership = Arc::new(Membership::new(
                     connection.clone(),
                     isolated.clone(),
