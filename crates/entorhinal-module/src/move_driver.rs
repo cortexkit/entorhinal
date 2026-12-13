@@ -650,12 +650,13 @@ pub(crate) async fn refresh_node(
     }
 }
 
-/// Last verified descriptions for the node record only. Live discovery must
+/// Last verified declarations for the node record only. Live discovery must
 /// recheck running registrations and open its own routes.
 #[derive(Default)]
 pub(crate) struct NodeAdvertisement {
     participants: BTreeMap<String, AdvertisedParticipant>,
     invalid_formats: InvalidFormats,
+    engram_hub_cuts: bool,
 }
 
 impl NodeAdvertisement {
@@ -722,9 +723,11 @@ impl NodeAdvertisement {
             .retain(|module, _| present.contains(module.as_str()));
         self.invalid_formats
             .retain(|module, _| present.contains(module.as_str()));
+        self.engram_hub_cuts =
+            crate::hub_switch::advertised_hub_cuts(&catalog, self.engram_hub_cuts);
         Some((
             self.participants.values().cloned().collect(),
-            crate::hub_switch::local_hub_cuts(&catalog),
+            self.engram_hub_cuts,
         ))
     }
 }

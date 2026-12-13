@@ -42,7 +42,12 @@ impl ParticipantDiscovery for Discovery {
     }
 }
 
-fn snapshot(generation: u64, runner_state: Option<&str>, steady_ready: bool) -> DaemonSnapshot {
+fn snapshot(
+    generation: u64,
+    runner_state: Option<&str>,
+    engram_state: Option<&str>,
+    steady_ready: bool,
+) -> DaemonSnapshot {
     let configured = |module: &str, state: &str| {
         json!({"module_id":module,"state":state,"enabled":true,"live":state == "running",
             "accepting_drain":state == "restarting","health":"ok"})
@@ -59,11 +64,18 @@ fn snapshot(generation: u64, runner_state: Option<&str>, steady_ready: bool) -> 
             matches!(state, "running" | "restarting"),
         ));
     }
+    if let Some(state) = engram_state {
+        catalog.push(
+            json!({"module_id":"engram","state":state,"roles":[],"control_ops":[],
+            "capabilities":{"provides":["engram-hub-cuts/v1"],"requires":[]}}),
+        );
+    }
     DaemonSnapshot::new(
         generation,
         vec![
             configured("steady", "running"),
             configured("runner", runner_state.unwrap_or("stopped")),
+            configured("engram", engram_state.unwrap_or("stopped")),
         ],
         catalog,
     )
@@ -72,9 +84,9 @@ fn snapshot(generation: u64, runner_state: Option<&str>, steady_ready: bool) -> 
 async fn fake_daemon(
     machine: &mut ArchiveMachine,
     scratch: &ScratchDir,
-    runner_state: &str,
+    initial_state: &str,
 ) -> (FakeDaemon, WireDaemon, Worker) {
-    let daemon = FakeDaemon::new(snapshot(1, Some(runner_state), true));
+    let daemon = FakeDaemon::new(snapshot(1, Some(initial_state), Some(initial_state), true));
     let connection_file = scratch.path().join("subc.json");
     let wire = WireDaemon::start(daemon.clone(), &connection_file).await;
     let connector = Arc::new(SubcConnector::from_args([
@@ -90,15 +102,18 @@ async fn fake_daemon(
     (daemon, wire, machine.worker())
 }
 
-async fn advertised_modules(machine: &ArchiveMachine) -> Vec<String> {
-    machine
+async fn assert_advertisement(machine: &ArchiveMachine, modules: &[&str], engram_hub_cuts: bool) {
+    let node = machine
         .watched_node(machine.box_id)
         .await
-        .expect("a node record should have been written")
+        .expect("a node record should have been written");
+    let advertised: Vec<_> = node
         .participants
-        .into_iter()
-        .map(|p| p.module)
-        .collect()
+        .iter()
+        .map(|p| p.module.as_str())
+        .collect();
+    assert_eq!(advertised, modules);
+    assert_eq!(node.engram_hub_cuts, engram_hub_cuts);
 }
 
 #[tokio::test]
@@ -111,7 +126,7 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
     let (daemon, _wire, worker) = fake_daemon(&mut a, &scratch, "running").await;
     let mut state = Default::default();
     refresh_node(&worker, &mut state).await.unwrap();
-    assert_eq!(advertised_modules(&a).await, ["runner", "steady"]);
+    assert_advertisement(&a, &["runner", "steady"], true).await;
     let key = hub_moves::node_key(A);
     let node = || {
         let cached = a.machine.store().hub_kv_cached(&key).unwrap().unwrap();
@@ -119,7 +134,7 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
     };
     let initial = node();
 
-    daemon.restart(snapshot(2, Some("restarting"), true));
+    daemon.restart(snapshot(2, Some("restarting"), Some("running"), true));
     let before_refresh = daemon.calls().len();
     refresh_node(&worker, &mut state).await.unwrap();
     a.residence_caught_up().await;
@@ -153,7 +168,7 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
         .any(|call| matches!(call, DaemonCall::Open { .. })));
     assert!(a.machine.store().list_agent_moves().unwrap().is_empty());
 
-    daemon.restart(snapshot(3, Some("running"), true));
+    daemon.restart(snapshot(3, Some("running"), Some("running"), true));
     refresh_node(&worker, &mut state).await.unwrap();
     a.residence_caught_up().await;
     assert_eq!(
@@ -162,7 +177,7 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
         "an unchanged description must not rewrite the signed node record"
     );
 
-    daemon.restart(snapshot(4, Some("starting"), true));
+    daemon.restart(snapshot(4, Some("starting"), Some("running"), true));
     refresh_node(&worker, &mut state).await.unwrap();
     a.residence_caught_up().await;
     assert_eq!(
@@ -170,6 +185,21 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
         initial,
         "starting must keep the last description too"
     );
+
+    for (generation, engram_state) in [(5, "restarting"), (6, "running"), (7, "starting")] {
+        daemon.restart(snapshot(
+            generation,
+            Some("running"),
+            Some(engram_state),
+            true,
+        ));
+        refresh_node(&worker, &mut state).await.unwrap();
+        a.residence_caught_up().await;
+        assert!(
+            node() == initial,
+            "engram {engram_state} must not rewrite the signed node record"
+        );
+    }
     ArchiveMachine::close_all([a, b]).await;
 }
 
@@ -181,11 +211,11 @@ async fn node_advertisement_omits_participant_first_seen_restarting_or_starting(
     let (daemon, _wire, worker) = fake_daemon(&mut a, &scratch, "restarting").await;
     let mut state = Default::default();
     refresh_node(&worker, &mut state).await.unwrap();
-    assert_eq!(advertised_modules(&a).await, ["steady"]);
+    assert_advertisement(&a, &["steady"], false).await;
 
-    daemon.restart(snapshot(2, Some("starting"), true));
+    daemon.restart(snapshot(2, Some("starting"), Some("starting"), true));
     refresh_node(&worker, &mut state).await.unwrap();
-    assert_eq!(advertised_modules(&a).await, ["steady"]);
+    assert_advertisement(&a, &["steady"], false).await;
     ArchiveMachine::close_all([a]).await;
 }
 
@@ -207,23 +237,24 @@ async fn node_advertisement_forgets_terminal_missing_and_unknown_participants() 
     .enumerate()
     {
         let generation = 3 * index as u64 + 2;
-        daemon.restart(snapshot(generation, Some("running"), true));
+        daemon.restart(snapshot(generation, Some("running"), Some("running"), true));
         refresh_node(&worker, &mut state).await.unwrap();
-        assert_eq!(advertised_modules(&a).await, ["runner", "steady"]);
+        assert_advertisement(&a, &["runner", "steady"], true).await;
 
         // The other module is still running but not ready. Preserve its last
         // description without letting it block removal of the terminal module.
-        daemon.restart(snapshot(generation + 1, terminal, false));
+        daemon.restart(snapshot(generation + 1, terminal, terminal, false));
         refresh_node(&worker, &mut state).await.unwrap();
-        assert_eq!(advertised_modules(&a).await, ["steady"], "{terminal:?}");
+        assert_advertisement(&a, &["steady"], false).await;
 
-        daemon.restart(snapshot(generation + 2, Some("starting"), true));
+        daemon.restart(snapshot(
+            generation + 2,
+            Some("starting"),
+            Some("starting"),
+            true,
+        ));
         refresh_node(&worker, &mut state).await.unwrap();
-        assert_eq!(
-            advertised_modules(&a).await,
-            ["steady"],
-            "{terminal:?} must forget the old description"
-        );
+        assert_advertisement(&a, &["steady"], false).await;
     }
     ArchiveMachine::close_all([a]).await;
 }

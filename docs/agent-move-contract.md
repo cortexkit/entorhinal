@@ -84,6 +84,10 @@ in a terminal or unrecognized catalog state loses its entry. An unchanged
 advertisement is not rewritten. The saved descriptions do not authorize live
 routes: move discovery still uses only running registrations.
 
+The advertised `engram_hub_cuts` flag also keeps its last running value while
+Engram is `starting` or `restarting`. It is false without a prior running
+value, or when Engram is absent or reports a terminal or unrecognized state.
+
 The source copies `optional` from `agent_data.describe` into the immutable
 participant plan. Each participant entry writes `optional: true` only when
 opted in; absent or false means required. `skipped` is a sorted, unique list of
