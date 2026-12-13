@@ -903,6 +903,29 @@ async fn catalog_params_tools_carries_both_titled_guides() {
 }
 
 #[tokio::test]
+async fn catalog_install_only_carries_only_its_guide() {
+    let f = Fixture::new();
+    let full = tool_result(
+        f.call(
+            "tool.catalog",
+            json!({"params":{"tools":["catalog_install"]}}),
+        )
+        .await,
+    );
+    assert_eq!(
+        full["capability_guides"],
+        json!({
+            "entorhinal:catalog.install/v1": {
+                "title": "Package installs",
+                "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+            },
+        })
+    );
+    let answer: CatalogAnswer = serde_json::from_value(full).unwrap();
+    cortexkit_role_tool_provider::catalog::check_capability_guides(&answer).unwrap();
+}
+
+#[tokio::test]
 async fn catalog_without_params_stays_byte_identical_to_recorded_sample() {
     let f = Fixture::new();
     let body = response_body(f.call("tool.catalog", json!({})).await);
@@ -978,23 +1001,33 @@ async fn catalog_selectors_match_contract_vectors() {
             })
             .collect();
         assert_eq!(selected["tools"], json!(expected_tools), "{params}");
-        // Every params.tools request carries both titled guides, so the
-        // digest covers them and digest_only stays consistent with the full
-        // answer below.
-        assert_eq!(
-            selected["capability_guides"],
-            json!({
-                "entorhinal:agents.create/v1": {
+        // A configured reply carries a guide only for a tag one of its
+        // tools claims, so the digest covers exactly those guides and
+        // digest_only stays consistent with the full answer below.
+        let mut guides = serde_json::Map::new();
+        if names.iter().any(|name| *name != "catalog_install") {
+            guides.insert(
+                "entorhinal:agents.create/v1".into(),
+                json!({
                     "title": "Projects and workspaces",
                     "summary": "Ask the person to create a workspace or register a project folder.",
-                },
-                "entorhinal:catalog.install/v1": {
+                }),
+            );
+        }
+        if names.contains(&"catalog_install") {
+            guides.insert(
+                "entorhinal:catalog.install/v1".into(),
+                json!({
                     "title": "Package installs",
                     "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
-                },
-            }),
-            "{params}"
-        );
+                }),
+            );
+        }
+        if guides.is_empty() {
+            assert!(selected.get("capability_guides").is_none(), "{params}");
+        } else {
+            assert_eq!(selected["capability_guides"], json!(guides), "{params}");
+        }
         let answer: CatalogAnswer = serde_json::from_value(selected.clone()).unwrap();
         assert_ne!(selected["catalog_digest"], full["catalog_digest"]);
         let same_tools_request = if names.is_empty() {

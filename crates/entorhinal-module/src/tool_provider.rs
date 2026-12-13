@@ -4,7 +4,7 @@
 //! to identify the caller; tool arguments and BindIdentity are caller-supplied
 //! and cannot establish authority for a different agent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
 use cortexkit_role_tool_provider::{
@@ -153,7 +153,9 @@ fn role_describe(arguments: &Map<String, Value>) -> Result<Value, HandlerError> 
 // and `summary` in that tag's entry under `capability_guides` in the
 // `tool.catalog` reply, so configured requests carry titled entries for both
 // module tags. Unconfigured requests omit the map entirely and stay
-// byte-identical to before.
+// byte-identical to before. A configured reply carries a guide only for a
+// tag one of its tools claims, so a filtered selection never names a
+// capability it does not return.
 fn capability_guides() -> BTreeMap<String, CapabilityGuide> {
     BTreeMap::from([
         (
@@ -205,7 +207,18 @@ fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
     let direct = select_direct(&request.params, &selected).map_err(provider_error)?;
     let mut answer = CatalogAnswer::new("", "").with_tools(direct.into_iter().cloned().collect());
     if request.params.contains_key("tools") {
-        answer = answer.with_capability_guides(capability_guides());
+        let claimed: BTreeSet<&str> = answer
+            .tools
+            .iter()
+            .flat_map(|tool| tool.capabilities.iter().map(String::as_str))
+            .collect();
+        let guides: BTreeMap<String, CapabilityGuide> = capability_guides()
+            .into_iter()
+            .filter(|(tag, _)| claimed.contains(tag.as_str()))
+            .collect();
+        if !guides.is_empty() {
+            answer = answer.with_capability_guides(guides);
+        }
     }
     if let Some(composition) = request.composition {
         answer.composition_digest = Some(
