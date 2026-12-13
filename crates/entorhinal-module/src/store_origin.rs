@@ -77,6 +77,7 @@ impl ProjectsHandler {
         self.start_session_upkeep();
         #[cfg(not(test))]
         {
+            self.start_folder_presence();
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();

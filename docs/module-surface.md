@@ -291,6 +291,7 @@ prints “nothing to seed” and does not prompt.
 |---|---|---|
 | `resolve` | query | Resolve a filesystem path to its registered or implicit project identity. `matchedRoot` names the registered root that contains the path. A paired desktop may call it on the holder. |
 | `resolve_project_id` | query | Look up a project by its durable id and return its registration record. |
+| `project.computers {}` | query | List current fleet computers with folders by project and workspace, without paths or approvals. Project computers include sorted `rootKeys` and `unkeyed`; a missing display name is omitted. Available to any local principal and to paired apps and phones. |
 | `resolve_remote` | query | Find the project owning a GitHub repository through its live owned remotes. |
 | `resolve_root_key` | query | List local roots mapped to a project's machine-neutral root key. |
 | `preview_attach_root` | query | Match a checkout to an existing project and root key without attaching it. |

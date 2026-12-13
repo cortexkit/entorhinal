@@ -1896,7 +1896,9 @@ pub(crate) fn replay_with_observer(
             continue;
         }
         if origin == "here" && op != "project.shared" && op != "shared.snapshot" {
-            if op == crate::pending::HUB_LOCAL {
+            if op == crate::folder_presence::OP {
+                crate::folder_presence::replay(tx, request)?;
+            } else if op == crate::pending::HUB_LOCAL {
                 crate::pending::replay_hub_local(tx, request)?;
             } else if op == crate::hub_join::LOCAL_ROOTS {
                 crate::hub_join::replay_roots(tx, request, seq)?;
@@ -2469,6 +2471,7 @@ type Replay = fn(&Transaction<'_>, Value) -> rusqlite::Result<()>;
 fn typed_replay(op: &str) -> Option<Replay> {
     Some(match op {
         crate::user_profile::SET_OP => super::user_profile::replay_user,
+        crate::folder_presence::OP => crate::folder_presence::replay,
         _ => return crate::catalog_replay::for_op(op),
     })
 }

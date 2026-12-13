@@ -42,6 +42,16 @@ batch), or setting or approving a workspace root. The registry still validates
 the change before asking the daemon to confirm and checks it again before
 committing. The `ck` commands below still prompt when confirmation is needed.
 
+## See which computers have folders
+
+`project.computers {}` lists the current fleet computers that report project
+or workspace folders, with their display names when known. A project can
+show sorted root keys and also an unkeyed folder on the same computer. A
+workspace has no keys. Rootless projects and projects with no reported
+folders are omitted. The reply never contains a path or approval, and can lag
+a folder change while sharing catches up. With sharing off it lists only
+this computer.
+
 ## Register a project
 
 ```sh

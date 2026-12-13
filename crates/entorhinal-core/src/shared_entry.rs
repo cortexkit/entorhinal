@@ -51,6 +51,8 @@ pub(crate) fn retired_snapshot_table(table: &str) -> bool {
 }
 pub const AGENT_SHARED_TABLES: &[&str] = &["agent", "agent_name_claim"];
 pub const MEMBER_SHARED_TABLES: &[&str] = &["member_name", "member_box"];
+// Per-computer after-images are shared only as independently signed changes.
+pub const SELF_ATTESTED_SHARED_TABLES: &[&str] = &["folder_presence"];
 
 fn wire_column<'a>(table: &str, column: &'a str) -> &'a str {
     // Keep the historical snapshot field names for versioned project packs.
@@ -213,9 +215,13 @@ impl SharedState {
             .iter()
             .chain(AGENT_SHARED_TABLES)
             .chain(MEMBER_SHARED_TABLES)
+            .chain(SELF_ATTESTED_SHARED_TABLES)
         {
             let (names, keys) = columns(conn, table)?;
-            if names.is_empty() && INSTALL_SET_TABLES.contains(table) {
+            if names.is_empty()
+                && (INSTALL_SET_TABLES.contains(table)
+                    || SELF_ATTESTED_SHARED_TABLES.contains(table))
+            {
                 tables.insert((*table).into(), vec![]);
                 continue;
             }

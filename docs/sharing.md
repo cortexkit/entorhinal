@@ -4,10 +4,17 @@ How to share projects, workspaces and agents across your machines through the
 identity log on your NATS hub, and how to name each machine. The rules behind
 these commands are in [hub-log-contract.md](hub-log-contract.md).
 
-What is shared: projects, workspaces, project placement, root keys, agents and
-their names, and machine display names. What is not: folder paths, bindings,
-approvals, owned-remote choices, workspace root folders, sessions, consent
-grants and local move checkpoints. Each machine keeps its own.
+What is shared: projects, workspaces, project placement, root keys, which
+computers have folders, agents and their names, and machine display names.
+What is not: folder paths, bindings, approvals, owned-remote choices,
+sessions, consent grants and local move checkpoints. Each machine keeps its own.
+
+Each computer publishes its own folder facts in the background, separate from
+folder writes. Publishing waits until all current members advertise support and
+retries if the hub is unavailable. Removed computers' rows are not shown.
+An aggregated bootstrap or join snapshot never carries these facts: each
+computer reports its folders again after installing the new fleet log, so a
+computer that is offline during that change is absent until it reconnects.
 
 The hub also coordinates agent residence, role leases and agent moves. Those
 records are separate from the identity log.

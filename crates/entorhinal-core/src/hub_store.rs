@@ -825,24 +825,28 @@ impl RegistryStore {
 
     /// Read all proof inputs together so a hub switch can't mix logs and anchors.
     pub fn hub_membership_read(&self) -> Result<Option<HubMembershipRead>, RegistryError> {
-        self.read(|conn| {
-            let (hub_id, base, applied) = conn.query_row(
-                "SELECT CASE WHEN state != 'disabled' THEN installed_hub_id END,
+        self.read(Self::hub_membership_read_on)
+    }
+
+    pub(crate) fn hub_membership_read_on(
+        conn: &Connection,
+    ) -> rusqlite::Result<Option<HubMembershipRead>> {
+        let (hub_id, base, applied) = conn.query_row(
+            "SELECT CASE WHEN state != 'disabled' THEN installed_hub_id END,
                         hub_log_base,last_applied_position FROM identity_log_state WHERE id=1",
-                [],
-                |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?)),
-            )?;
-            let Some(hub_id) = hub_id else {
-                return Ok(None);
-            };
-            Ok(Some(HubMembershipRead {
-                hub_id,
-                base,
-                applied,
-                anchors: membership_anchors(conn)?,
-                scan: membership_scan(conn)?,
-            }))
-        })
+            [],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let Some(hub_id) = hub_id else {
+            return Ok(None);
+        };
+        Ok(Some(HubMembershipRead {
+            hub_id,
+            base,
+            applied,
+            anchors: membership_anchors(conn)?,
+            scan: membership_scan(conn)?,
+        }))
     }
 
     pub fn checkpoint_hub_membership_scan(

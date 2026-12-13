@@ -32,6 +32,7 @@ mod bus_changes_tests;
 #[path = "served_vectors/session_residence_tests.rs"]
 mod session_residence_tests;
 
+mod project_computers;
 #[path = "served_vectors/projects_place.rs"]
 mod projects_place;
 

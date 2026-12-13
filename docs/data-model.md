@@ -81,6 +81,7 @@ journal:
 | `project_workspace` | Which workspace each project is placed in. |
 | `project_alias` | Old project ids that resolve to a current one. Aliases of implicit ids are not shared. |
 | `project_root_key` | Machine-neutral root keys (`remote` as `owner/repo`, or `label`) per project. |
+| `folder_presence` | A computer has at least one registered folder for a project (one row per root key, including a null key) or a workspace (no key). Contains no paths, approvals, counts or timestamps. |
 | `placement_state`, `placement_fact` | Shared placement state and facts. |
 | `agent` | Agent identity: name, tag, labels, role, placement, avatar, GitHub identity, supervisor, and retirement or merge. |
 | `agent_name_claim` | Active and released name claims, one active claim per agent and per name in a namespace. |
@@ -99,6 +100,14 @@ identity and its setter and timestamp per project. `project_pack.set` replaces
 that record or clears it with `pack: null`; deleting the project clears it too.
 The operation travels in the shared identity log but is excluded from
 `agent.changes` and the project history tail.
+
+`folder_presence.set` replaces complete key sets for the changed subjects of
+one computer. An empty set deletes that computer's rows for the subject. A
+workspace's set can only be empty or contain a single null. Each computer may
+only attest its own folders. Aggregated snapshots exclude this table; an
+installation from a new fleet snapshot clears it, and each computer publishes
+its own facts again. A disabled identity log records the facts in the local
+journal instead.
 
 **Local and derived.** Rebuilt from the journal, never shared:
 
@@ -180,6 +189,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 35 | Index `session_binding_session_id` on `session_binding(session_id)`, so `agent.retired_chats` finds the other bindings holding a session id without scanning. |
 | 39 | Drops the obsolete role cache and per-project limits on agent-requested hires. Removes requests, plans, grants and audit rows for the removed hiring, head-creation and hire-retirement tools; other consent state stays. |
 | 54 | Adds source-specific GitHub skill pins to `catalog_install_pin`. The install journal still reproduces both roots and closure. `catalog_install_source_failure` holds only the current computer's prefetch hash failure, outside the journal. |
+| 55 | Adds `folder_presence`. A background reconciler reports existing folders after open; the migration itself does not backfill rows or write journal entries. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

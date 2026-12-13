@@ -500,6 +500,19 @@ pub(super) trait SharedLog: Send + Sync {
     ) -> Result<tokio::task::JoinHandle<()>, HandlerError>;
     async fn applied(&self, deadline: Instant) -> Result<u64, HandlerError>;
     async fn catch_up(&self, deadline: Instant) -> Result<(), HandlerError>;
+    async fn append_folder_presence(
+        &self,
+        _key: &str,
+        _digest: &str,
+        _expected: u64,
+        _body: Value,
+        _deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        Err(HandlerError::new(
+            "hub_not_ready",
+            "folder presence writer is not available",
+        ))
+    }
     async fn append_target(
         &self,
         _append: TargetAppend<'_>,
@@ -606,6 +619,43 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> SharedLog for IdentityLo
 
     async fn catch_up(&self, deadline: Instant) -> Result<(), HandlerError> {
         wait_for_applied(self, self.log_head(deadline).await?, deadline).await
+    }
+
+    async fn append_folder_presence(
+        &self,
+        key: &str,
+        digest: &str,
+        expected: u64,
+        body: Value,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let machine = self.box_id.to_string();
+        if body["op"] != entorhinal_core::folder_presence::OP || body["machine"] != machine {
+            return Err(HandlerError::new(
+                "record_invalid",
+                "folder presence must name the local writer",
+            ));
+        }
+        let writer_ep = self.writer_episode(deadline).await?;
+        let landed = self
+            .append(
+                PlannedAppend {
+                    request_key: key,
+                    params_digest: digest,
+                    writer_ep,
+                    expected,
+                    body,
+                },
+                move |store, _| crate::shared_write::replan_folder_presence(store, &machine),
+                deadline,
+            )
+            .await?;
+        wait_for_applied(
+            self,
+            landed.position.ok_or_else(position_conflict)?,
+            deadline,
+        )
+        .await
     }
 
     async fn append_local(
@@ -846,7 +896,9 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         deadline: Instant,
     ) -> BoxFuture<'a, Result<(), HandlerError>> {
         let capability = match op {
-            entorhinal_core::agent::SET_SUPERVISOR_OP | entorhinal_core::UNPLACE_PROJECT_OP => op,
+            entorhinal_core::agent::SET_SUPERVISOR_OP
+            | entorhinal_core::UNPLACE_PROJECT_OP
+            | entorhinal_core::folder_presence::OP => op,
             entorhinal_core::catalog_remove::OP
             | entorhinal_core::catalog_cutover::OP
             | entorhinal_core::project_pack::SET_OP
