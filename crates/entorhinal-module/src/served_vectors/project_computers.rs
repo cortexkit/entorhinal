@@ -29,9 +29,9 @@ async fn project_computers_disabled_vector_and_commit_wake() {
             Ok(())
         })
         .unwrap();
-    // Registration takes canonical paths; macOS temp folders resolve
-    // through /private, so build folder paths from the canonical scratch dir.
-    let dir = std::fs::canonicalize(&f.dir).unwrap();
+    // Registration takes canonical paths: macOS temp folders resolve through
+    // /private, and Windows canonical paths drop the verbatim prefix.
+    let dir = crate::tests::canonical_test_path(&f.dir);
     let root = dir.join("plain-local-folder");
     std::fs::create_dir(&root).unwrap();
     f.success(
