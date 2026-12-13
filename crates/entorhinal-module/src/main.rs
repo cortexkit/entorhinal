@@ -755,8 +755,6 @@ struct ProjectsHandler {
     catch_up_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     hub_residence: Arc<Mutex<Option<hub_residence::Running>>>,
     hub_sql: Arc<move_driver::SqlOperations>,
-    #[cfg(test)]
-    test_hub_sql_job_cap: Option<Duration>,
     hub_tail_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     hub_shared_log: Arc<Mutex<Option<Arc<dyn hub_identity_log::SharedLog>>>>,
     hub_switch: Option<hub_switch::Switch>,
@@ -1281,8 +1279,6 @@ impl ProjectsHandler {
             catch_up_task: Mutex::new(None),
             hub_residence: Arc::default(),
             hub_sql: Arc::default(),
-            #[cfg(test)]
-            test_hub_sql_job_cap: None,
             hub_tail_task: Arc::default(),
             hub_shared_log: Arc::default(),
             hub_switch,

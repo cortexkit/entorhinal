@@ -33,6 +33,22 @@ const REQUEST: Request<'static> = Request {
     writer_ep: 0,
 };
 
+#[test]
+fn hub_sql_production_jobs_default_to_two_seconds() {
+    assert_eq!(SQL_JOB_CAP, Duration::from_secs(2));
+}
+
+#[test]
+fn hub_sql_fixture_jobs_default_to_fifteen_seconds() {
+    let handler = crate::ProjectsHandler::with_runtime(BOX.into(), || 700);
+    let installed = handler.hub_sql();
+    let scratch_slot = Arc::default();
+    let scratch = installed.for_scratch(&scratch_slot);
+
+    assert_eq!(installed.job_cap(), Duration::from_secs(15));
+    assert_eq!(scratch.job_cap(), Duration::from_secs(15));
+}
+
 pub(crate) struct TestKeys {
     epoch: AtomicU64,
     signing: SigningKey,
@@ -336,6 +352,41 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn hub_sql_timeout_refuses_a_job_at_its_explicit_short_cap() {
+    let fixture = Fixture::new("hub-sql-timeout");
+    let slot = Arc::new(Mutex::new(Some(fixture.store())));
+    let sql = HubSql::new(&slot, Arc::default()).with_test_job_cap(Duration::from_secs(2));
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, parked) = tokio::sync::oneshot::channel();
+    let mut job = Box::pin(tokio::time::timeout(
+        Duration::from_secs(3),
+        sql.run(
+            Instant::now() + Duration::from_secs(25),
+            "checkpoint_hub_membership_scan",
+            move |_| {
+                started.send(()).unwrap();
+                parked.blocking_recv().unwrap();
+                Ok(())
+            },
+        ),
+    ));
+    assert!(futures_util::poll!(job.as_mut()).is_pending());
+    running.await.unwrap();
+
+    // Keep the worker parked until the caller observes the SQL refusal.
+    tokio::time::advance(Duration::from_secs(4)).await;
+    let outcome = job.await;
+    release.send(()).unwrap();
+    sql.wait().await;
+
+    let error = outcome
+        .expect("the SQL cap should expire first")
+        .unwrap_err();
+    assert_eq!(error.code, "hub_sql_timeout");
+    assert_eq!(error.detail, Some(json!({"retryable": true})));
 }
 
 fn deadline() -> Instant {

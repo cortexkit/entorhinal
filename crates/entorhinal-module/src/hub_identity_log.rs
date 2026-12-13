@@ -190,10 +190,7 @@ pub(super) struct IdentityLog<T, U> {
 
 impl ProjectsHandler {
     pub(super) fn hub_sql(&self) -> HubSql {
-        let sql = HubSql::new(&self.store, self.hub_sql.clone());
-        #[cfg(test)]
-        let sql = sql.with_test_job_cap(self.test_hub_sql_job_cap);
-        sql
+        HubSql::new(&self.store, self.hub_sql.clone())
     }
 
     pub(super) fn served_hub_sql(&self) -> HubSql {

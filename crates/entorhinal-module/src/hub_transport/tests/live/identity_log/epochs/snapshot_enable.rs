@@ -26,7 +26,7 @@ fn bootstrap(
 ) {
     let own = leaf.box_id.to_string();
     store.set_root_records(true);
-    let mut handler = live_handler(own.clone(), || 700);
+    let mut handler = ProjectsHandler::with_runtime(own.clone(), || 700);
     handler.operator_confirmer = Arc::new(crate::served_vectors::Approve {
         summaries: StdMutex::default(),
     });

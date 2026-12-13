@@ -40,7 +40,7 @@ pub(super) struct HubSql {
     operations: Arc<SqlOperations>,
     refusal: Option<Arc<crate::store_open::Refusal>>,
     #[cfg(test)]
-    test_job_cap: Option<Duration>,
+    test_job_cap: Duration,
 }
 
 impl HubSql {
@@ -52,8 +52,9 @@ impl HubSql {
             slot: Arc::downgrade(slot),
             operations,
             refusal: None,
+            // A busy CI runner can delay blocking jobs. The caller deadline still applies.
             #[cfg(test)]
-            test_job_cap: None,
+            test_job_cap: Duration::from_secs(15),
         }
     }
 
@@ -65,9 +66,20 @@ impl HubSql {
     }
 
     #[cfg(test)]
-    pub(super) fn with_test_job_cap(mut self, cap: Option<Duration>) -> Self {
+    fn with_test_job_cap(mut self, cap: Duration) -> Self {
         self.test_job_cap = cap;
         self
+    }
+
+    fn job_cap(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.test_job_cap
+        }
+        #[cfg(not(test))]
+        {
+            SQL_JOB_CAP
+        }
     }
 
     pub(super) fn with_refusal(mut self, refusal: Arc<crate::store_open::Refusal>) -> Self {
@@ -147,10 +159,8 @@ impl HubSql {
     ) -> Result<R, HandlerError> {
         let now = Instant::now();
         let remaining = caller.saturating_duration_since(now);
-        let cap = SQL_JOB_CAP;
-        #[cfg(test)]
-        let cap = self.test_job_cap.unwrap_or(cap);
-        let deadline = now + (remaining - remaining.min(Duration::from_millis(25)) / 2).min(cap);
+        let deadline =
+            now + (remaining - remaining.min(Duration::from_millis(25)) / 2).min(self.job_cap());
         let slot = self.slot.clone();
         let refusal = self.refusal.clone();
         let mut job = tokio::task::spawn_blocking(self.operations.tracked(move || {

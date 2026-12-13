@@ -373,71 +373,15 @@ fn store_descriptor(rig: &Rig, name: &str) -> StorageDescriptor {
     }
 }
 
-fn live_handler(id: String, clock: fn() -> i64) -> ProjectsHandler {
-    let mut handler = ProjectsHandler::with_runtime(id, clock);
-    // Let the live NATS scenarios test the protocol even if a busy test host
-    // delays a blocking job. Caller deadlines still bound every job.
-    handler.test_hub_sql_job_cap = Some(Duration::from_secs(15));
-    handler
-}
-
 fn handler(store: RegistryStore, id: &str) -> ProjectsHandler {
     store.apply_entry("agent.cutover", "{}", "test", None, |tx| {
         tx.execute("UPDATE identity_log_state SET state='enabled',hub_log_base=?1,last_applied_position=?1,last_seen_head=?1", [BASE])?;
         Ok(())
     }).unwrap();
-    let mut handler = live_handler(id.into(), || 700);
+    let mut handler = ProjectsHandler::with_runtime(id.into(), || 700);
     handler.feed_clock = Arc::new(FrozenFeedClock);
     *handler.store.lock().unwrap() = Some(store);
     handler
-}
-
-#[tokio::test(start_paused = true)]
-async fn hub_sql_live_rig_jobs_outlast_the_default_cap() {
-    let rig = Rig::new();
-    let ordinary = ProjectsHandler::with_runtime(A.into(), || 700);
-    *ordinary.store.lock().unwrap() = Some(store(&rig, "normal-sql-cap"));
-    let live = handler(store(&rig, "live-sql-cap"), A);
-    let scratch_slot = Arc::new(StdMutex::new(Some(store(&rig, "preview-sql-cap"))));
-    let installed = live.hub_sql();
-    let scratch = installed.for_scratch(&scratch_slot);
-
-    for (sql, expects_timeout) in [
-        (ordinary.hub_sql(), true),
-        (installed, false),
-        (scratch, false),
-    ] {
-        let (started, running) = oneshot::channel();
-        let (release, park) = std::sync::mpsc::channel();
-        let mut job = Box::pin(sql.run(
-            Instant::now() + Duration::from_secs(25),
-            "checkpoint_hub_membership_scan",
-            move |_| {
-                started.send(()).unwrap();
-                park.recv_timeout(Duration::from_secs(10)).unwrap();
-                Ok(())
-            },
-        ));
-        assert!(futures_util::poll!(job.as_mut()).is_pending());
-        running.await.unwrap();
-        // Advance past the observation timer as well as the production cap.
-        let checkpoint = Instant::now() + Duration::from_secs(3);
-        tokio::time::advance(Duration::from_secs(4)).await;
-        let outcome = tokio::select! {
-            biased;
-            result = &mut job => Some(result),
-            () = tokio::time::sleep_until(checkpoint) => None,
-        };
-        release.send(()).unwrap();
-        if expects_timeout {
-            let error = outcome.expect("the default cap expires").unwrap_err();
-            assert_eq!(error.code, "hub_sql_timeout");
-        } else {
-            assert!(outcome.is_none(), "the live rig's job expired: {outcome:?}");
-            job.await.unwrap();
-        }
-        sql.wait().await;
-    }
 }
 
 fn activate(
