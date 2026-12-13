@@ -9,7 +9,7 @@ fn flow() -> Value {
         "explanation":"Summarizes recent board activity in a message.",
         "runs":"Every weekday at 9 a.m.",
         "can_read":["Selected project boards"],
-        "can_change":[],
+        "can_change":["Nothing"],
         "extra":[],
         "warnings":[],
         "source":{"language":"javascript","text":"export default async function run() {}\n"},
@@ -34,13 +34,353 @@ fn request(name: &str, key: &str) -> Value {
     json!({"request_key":key,"add":[{"name":name,"version":"1.0.0"}]})
 }
 
+const KEEPER: &str = "@cortexkit/flow-memory-keeper-list";
+const FLOW_WATCH: &str = "@example/flow-watch";
+const FLOW_NOTE: &str = "@example/flow-note";
+const PERSONA_MAIN: &str = "@example/persona-main";
+const PERSONA_SAY: &str = "@example/persona-say";
+
+/// Vendored Basal `catalog_consumer.check` replies, byte-identical to basal
+/// tag `catalog-flow-view-v1` (provenance in `SOURCE.txt`). The handler test
+/// below feeds each reply verbatim as the fake consumer's answer.
+const RECORDED_DIR: &str = "tests/fixtures/catalog-flow-view-v1";
+/// Every file `SHA256SUMS` lists, in its order.
+const RECORDED_FILES: [&str; 7] = [
+    "README.md",
+    "keeper-v1-initial.json",
+    "keeper-v2-changed.json",
+    "extra-access.json",
+    "template-parameter.json",
+    "two-flows.json",
+    "oversize-omitted.json",
+];
+// SHA-256 of the committed SHA256SUMS, so editing both a sample and its
+// checksum still fails.
+const RECORDED_SUMS_SHA256: &str =
+    "729311e45895643f73706698280c3927505722cf934c728148c0133965d299aa";
+
+fn recorded_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED_DIR)
+}
+
+/// Checks the vendored Basal replies against their pinned checksums and
+/// returns each check reply decoded, keyed by file stem. The folder holds
+/// exactly the published files and list, and entorhinal's own SOURCE.txt,
+/// and nothing else.
+fn load_recorded() -> std::collections::BTreeMap<&'static str, Value> {
+    use sha2::Digest as _;
+    let root = recorded_dir();
+    let read =
+        |name: &str| std::fs::read(root.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let sums = read("SHA256SUMS");
+    assert_eq!(
+        format!("{:x}", sha2::Sha256::digest(&sums)),
+        RECORDED_SUMS_SHA256,
+        "SHA256SUMS differs from the pinned list"
+    );
+    let source_bytes = read("SOURCE.txt");
+    let source = std::str::from_utf8(&source_bytes).expect("SOURCE.txt is UTF-8");
+    assert!(
+        source.contains("catalog-flow-view-v1") && source.contains("8dee1fd2"),
+        "SOURCE.txt must name the Basal tag and commit"
+    );
+    let present: std::collections::BTreeSet<String> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{RECORDED_DIR}: {e}"))
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let expected: std::collections::BTreeSet<String> = RECORDED_FILES
+        .into_iter()
+        .chain(["SHA256SUMS", "SOURCE.txt"])
+        .map(String::from)
+        .collect();
+    assert_eq!(present, expected, "{RECORDED_DIR} holds other files");
+    let sums = std::str::from_utf8(&sums).expect("SHA256SUMS is UTF-8");
+    assert_eq!(
+        sums.lines().count(),
+        RECORDED_FILES.len(),
+        "SHA256SUMS: unexpected file count"
+    );
+    let mut replies = std::collections::BTreeMap::new();
+    for (name, line) in RECORDED_FILES.into_iter().zip(sums.lines()) {
+        let (hash, listed) = line
+            .split_once("  ")
+            .unwrap_or_else(|| panic!("SHA256SUMS: invalid line {line:?}"));
+        assert_eq!(listed, name, "SHA256SUMS: unexpected file");
+        let bytes = read(name);
+        assert_eq!(
+            format!("{:x}", sha2::Sha256::digest(&bytes)),
+            hash,
+            "{name} differs from the published bytes"
+        );
+        if let Some(stem) = name.strip_suffix(".json") {
+            let reply: Value =
+                serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(reply["ok"], true, "{name}: expected a successful reply");
+            replies.insert(stem, reply);
+        }
+    }
+    replies
+}
+
+fn defaults_chain() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../entorhinal-catalog/tests/vectors/ck-catalog-v1/defaults/defaults.json"
+    ))
+    .unwrap()
+}
+
+fn cortexkit_record_key() -> Value {
+    crate::catalog_trust::tests::vectors("statements")["keys"]["cortexkit_publish"][0].clone()
+}
+
+/// The registry-status signing key for the keeper registry: the RFC 8032
+/// test key matching the defaults genesis key, plus its key id.
+fn cortexkit_status_key() -> (Value, String) {
+    let chain = defaults_chain();
+    let genesis = &chain["key_chain"]["keys"][0]["statement"];
+    let key_id = genesis["key_id"].as_str().unwrap().to_owned();
+    let key = json!({"seed_hex": "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+        "public_key_hex": genesis["public_key"]});
+    (key, key_id)
+}
+
+/// Serves flow packages cloned from the hello-flow vector package with a new
+/// name and the given versions, signed so the test registry verifies them.
+fn serve_flow_versions(
+    registry: &FakeRegistry,
+    name: &str,
+    record_key: &Value,
+    status_key: &Value,
+    registry_key_id: &str,
+    versions: &[&str],
+) {
+    use base64::Engine as _;
+    let records = crate::catalog_trust::tests::vectors("record");
+    let flow = &records["packages"]["flow"];
+    let template = base64::engine::general_purpose::STANDARD
+        .decode(flow["archive_base64"].as_str().unwrap())
+        .unwrap();
+    let parsed = entorhinal_catalog::archive::read(&template).expect("flow template archive");
+    let base: Value = serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
+    let mut replies = Vec::new();
+    let flow_id = entorhinal_catalog::names::map_name(name)
+        .expect("fixture flow name")
+        .id;
+    let mut flow_doc: Value = serde_json::from_str(
+        std::str::from_utf8(parsed["flow.json"]).expect("flow template is UTF-8"),
+    )
+    .unwrap();
+    flow_doc["id"] = json!(&flow_id);
+    let flow_bytes = flow_doc.to_string().into_bytes();
+    for version in versions {
+        let mut manifest = base.clone();
+        manifest["name"] = json!(name);
+        manifest["version"] = json!(version);
+        for file in manifest["files"].as_array_mut().unwrap() {
+            if file["path"] == "flow.json" {
+                file["sha256"] = json!(entorhinal_catalog::sha256_hex(&flow_bytes));
+                file["bytes"] = json!(flow_bytes.len());
+            }
+        }
+        let manifest_text = manifest.to_string();
+        let members: Vec<entorhinal_catalog::archive::Member> = parsed
+            .iter()
+            .map(|(path, bytes)| {
+                let content: &[u8] = if path.as_str() == "ck.json" {
+                    manifest_text.as_bytes()
+                } else if path.as_str() == "flow.json" {
+                    &flow_bytes
+                } else {
+                    bytes
+                };
+                entorhinal_catalog::archive::Member::regular(path, content)
+            })
+            .collect();
+        let archive = entorhinal_catalog::archive::write(&members).unwrap();
+        let mut record = records["valid"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["record"]["name"] == NAME)
+            .unwrap()["record"]
+            .clone();
+        record["archive_sha256"] = json!(entorhinal_catalog::sha256_hex(&archive));
+        record["archive_bytes"] = json!(archive.len());
+        record["manifest_sha256"] = json!(entorhinal_catalog::sha256_hex(manifest_text.as_bytes()));
+        record["name"] = json!(name);
+        record["version"] = json!(version);
+        record["public_key"] = record_key["public_key_hex"].clone();
+        record["flow_version"] = flow_doc["version"].clone();
+        let record_doc = crate::catalog_trust::tests::signed(record.clone(), record_key);
+        let mut status =
+            crate::catalog_trust::tests::vectors("status")["records"][0]["record"].clone();
+        status["name"] = json!(name);
+        status["version"] = json!(version);
+        status["registry_key_id"] = json!(registry_key_id);
+        status["archive_sha256"] = record["archive_sha256"].clone();
+        status["publisher_key"] = record_key["fingerprint"].clone();
+        let status_doc = crate::catalog_trust::tests::signed(status.clone(), status_key);
+        replies.push(json!({"version": version, "record": record,
+            "signature": record_doc["signature"], "status": status_doc}));
+        let path = format!("/v1/packages/{}", &name[1..]);
+        registry.serve(
+            &format!("{path}/{version}/ck.json"),
+            crate::fake_registry::Reply::bytes(manifest_text),
+        );
+        registry.serve(
+            &format!(
+                "/v1/archives/{}",
+                record["archive_sha256"].as_str().unwrap()
+            ),
+            crate::fake_registry::Reply::bytes(archive),
+        );
+    }
+    registry.serve(
+        &format!("/v1/packages/{}", &name[1..]),
+        crate::fake_registry::Reply::bytes(json!({"name": name, "versions": replies}).to_string()),
+    );
+}
+
+/// Serves the empty status feed the preparation path expects for a scope
+/// whose package statuses arrive inline with the version listing.
+fn serve_empty_feed(registry: &FakeRegistry, scope: &str) {
+    let feed = json!({"schema": "ck-status-feed/v1", "scope": scope, "feed_seq": 0, "records": []})
+        .to_string();
+    for path in [
+        format!("/v1/scopes/{scope}/status"),
+        format!("/v1/scopes/{scope}/status?after=0"),
+        format!("/v1/scopes/{scope}/status?after=1"),
+    ] {
+        registry.serve(&path, crate::fake_registry::Reply::bytes(feed.clone()));
+    }
+}
+
+fn send_recorded(f: &Fixture, reply: &Value) {
+    *f.consumers.consumer.check_reply.lock().unwrap() = reply.clone();
+}
+
+/// A fixture serving the recorded replies' packages: the `@example` flows on
+/// the loopback registry and the root-certified keeper on a second registry
+/// mapped to `@cortexkit`, with the test root injected for that scope.
+async fn recorded_fixture() -> (Fixture, FakeRegistry) {
+    let mut fixture = Fixture::new().await;
+    *fixture.consumers.capability.lock().unwrap() = catalog_consumer::FLOW.into();
+    let keeper = FakeRegistry::start().await;
+    let chain = defaults_chain();
+    keeper.serve(
+        "/v1/registry/keys",
+        crate::fake_registry::Reply::bytes(chain["key_chain"].to_string()),
+    );
+    let genesis = &chain["key_chain"]["keys"][0]["statement"];
+    let record_key = cortexkit_record_key();
+    let (status_key, status_key_id) = cortexkit_status_key();
+    serve_flow_versions(
+        &keeper,
+        KEEPER,
+        &record_key,
+        &status_key,
+        &status_key_id,
+        &["1.0.0"],
+    );
+    serve_empty_feed(&keeper, "cortexkit");
+    let statements = crate::catalog_trust::tests::vectors("statements");
+    let cert = &statements["ck-key-cert/v1"]["cases"][0]["served"];
+    let key = &statements["keys"]["cortexkit_publish"][0];
+    keeper.serve(
+        "/v1/scopes/cortexkit",
+        crate::fake_registry::Reply::bytes(
+            json!({"scope": "cortexkit", "keys": [{
+                "public_key": key["public_key_hex"],
+                "fingerprint": key["fingerprint"],
+                "valid_from": cert["statement"]["valid_from"],
+                "valid_until": cert["statement"]["valid_until"],
+                "revocation": null,
+                "rotation": null,
+                "cert": {"statement": cert["statement"], "signature": cert["signature"]},
+            }]})
+            .to_string(),
+        ),
+    );
+    let record_vectors = crate::catalog_trust::tests::vectors("record");
+    let trusted = record_vectors["keys"]["trusted"].clone();
+    let example_status_key =
+        crate::catalog_trust::tests::vectors("statements")["keys"]["registry_status"][0].clone();
+    for (name, versions) in [
+        (FLOW_WATCH, &["1.0.0"] as &[&str]),
+        (FLOW_NOTE, &["1.0.0"]),
+        (PERSONA_MAIN, &["1.0.0"]),
+        (PERSONA_SAY, &["2.0.0"]),
+    ] {
+        serve_flow_versions(
+            &fixture.registry,
+            name,
+            &trusted,
+            &example_status_key,
+            "test-registry-1",
+            versions,
+        );
+    }
+    let store = fixture.store();
+    if let Some(url) = store.catalog_registry_for_scope("@cortexkit").unwrap() {
+        store.catalog_registry_remove(&url).unwrap();
+    }
+    store
+        .catalog_registry_add(
+            "https://catalog.cortexkit.io",
+            &["@cortexkit".into()],
+            false,
+            genesis["key_id"].as_str().unwrap(),
+            genesis["public_key"].as_str().unwrap(),
+            100,
+        )
+        .unwrap();
+    let example_url = fixture.registry.url.clone();
+    let keeper_url = keeper.url.clone();
+    let root = statements["keys"]["root"]["public_key_hex"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fixture.tools.handler.catalog_agent.sources = std::sync::Arc::new(move |store, scope| {
+        let url = if scope == "@cortexkit" {
+            &keeper_url
+        } else {
+            &example_url
+        };
+        let mut trust = crate::catalog_trust::CatalogTrust::with_client(
+            store,
+            scope,
+            crate::catalog_network::RegistryClient::loopback(
+                url,
+                std::slice::from_ref(url),
+                crate::catalog_network::Limits::MODULE,
+            ),
+        )?;
+        if scope == "@cortexkit" {
+            trust = trust.with_test_root(root.clone());
+        }
+        trust.clock = clock;
+        Ok(trust)
+    });
+    (fixture, keeper)
+}
+
 #[tokio::test]
 async fn catalog_install_compact_flow_review_vectors() {
-    let f = Fixture::flow().await;
+    let recorded = load_recorded();
+    let keeper_v1 = recorded["keeper-v1-initial"].clone();
+    let keeper_v2 = recorded["keeper-v2-changed"].clone();
+    let extra_access = recorded["extra-access"].clone();
+    let template = recorded["template-parameter"].clone();
+    let two_flows = recorded["two-flows"].clone();
+    let oversize = recorded["oversize-omitted"].clone();
+    let record_key = cortexkit_record_key();
+    let (status_key, status_key_id) = cortexkit_status_key();
+    let (f, keeper) = recorded_fixture().await;
     let mut records = Vec::new();
-    let input = request(FLOW_NAME, "compact-flow");
-    let expected = flow();
-    send_flows(&f, json!([entry(FLOW_NAME, expected.clone())]));
+
+    // The keeper request names no version, so the resolver picks 1.0.0.
+    send_recorded(&f, &keeper_v1);
+    let input = json!({"request_key": "compact-flow", "add": [{"name": KEEPER}]});
     let review = result(
         call(
             &f,
@@ -53,20 +393,27 @@ async fn catalog_install_compact_flow_review_vectors() {
         .await,
     );
     assert_eq!(review["state"], "review");
-    assert_eq!(review["sections"][0]["flow"], expected);
-    assert_eq!(review["sections"][0]["value"], SECTION);
-    assert!(review["publisher"].get("first_party").is_none());
+    assert_eq!(review["subject"]["kind"], "flow");
+    assert_eq!(review["subject"]["name"], KEEPER);
+    assert_eq!(review["subject"]["version"], "1.0.0");
+    assert_eq!(review["sections"].as_array().unwrap().len(), 1);
+    assert_eq!(review["sections"][0]["flow"], keeper_v1["flows"][0]["flow"]);
+    assert_eq!(review["sections"][0]["value"], keeper_v1["card_section"]);
+    assert_eq!(review["publisher"]["first_party"], true);
 
-    let mut changed_flow = expected;
-    changed_flow["runs"] = json!("Every weekday at 10 a.m.");
-    send_flows(&f, json!([entry(FLOW_NAME, changed_flow.clone())]));
-    assert_eq!(
-        result(f.op(Principal::Direct, SET, input.clone()).await),
-        review
+    // Keeper 2.0.0 appears before approval, so the recheck refuses the
+    // approved digest with a replacement review.
+    serve_flow_versions(
+        &keeper,
+        KEEPER,
+        &record_key,
+        &status_key,
+        &status_key_id,
+        &["1.0.0", "2.0.0"],
     );
-
+    send_recorded(&f, &keeper_v2);
     let mut approve = input.clone();
-    approve["approve"] = json!({"review_digest":review["review_digest"]});
+    approve["approve"] = json!({"review_digest": review["review_digest"]});
     let changed = call(&f, &mut records, "changed", Principal::Direct, SET, approve).await;
     let HandlerOutcome::ErrorWithDetail {
         code,
@@ -78,18 +425,21 @@ async fn catalog_install_compact_flow_review_vectors() {
     };
     assert_eq!(code, "review_changed");
     assert_ne!(replacement["review_digest"], review["review_digest"]);
-    assert_eq!(replacement["sections"][0]["flow"], changed_flow);
-    assert_eq!(replacement["sections"][0]["value"], SECTION);
+    assert_eq!(replacement["subject"]["version"], "2.0.0");
+    assert_eq!(
+        replacement["sections"][0]["flow"],
+        keeper_v2["flows"][0]["flow"]
+    );
+    assert_eq!(
+        replacement["sections"][0]["value"],
+        keeper_v2["card_section"]
+    );
     assert_eq!(
         result(f.op(Principal::Direct, SET, input).await),
         replacement
     );
 
-    changed_flow["extra"] = json!([
-        {"label":"Web","value":"May fetch https://boards.example.invalid"},
-        {"label":"Secrets","value":"May use the Board API token"},
-    ]);
-    send_flows(&f, json!([entry(FLOW_NAME, changed_flow.clone())]));
+    send_recorded(&f, &extra_access);
     let extra = result(
         call(
             &f,
@@ -97,11 +447,73 @@ async fn catalog_install_compact_flow_review_vectors() {
             "extra-access",
             Principal::Direct,
             SET,
-            request(FLOW_NAME, "compact-flow-extra"),
+            json!({"request_key": "compact-flow-extra", "add": [{"name": FLOW_WATCH, "version": "1.0.0"}]}),
         )
         .await,
     );
-    assert_eq!(extra["sections"][0]["flow"], changed_flow);
+    assert_eq!(extra["subject"]["name"], FLOW_WATCH);
+    assert_eq!(
+        extra["sections"][0]["flow"],
+        extra_access["flows"][0]["flow"]
+    );
+    assert_eq!(extra["sections"][0]["value"], extra_access["card_section"]);
+    assert!(extra["publisher"].get("first_party").is_none());
+
+    send_recorded(&f, &template);
+    let parameter = result(
+        call(
+            &f,
+            &mut records,
+            "template-parameter",
+            Principal::Direct,
+            SET,
+            json!({"request_key": "compact-flow-template", "add": [{"name": FLOW_NOTE, "version": "1.0.0"}]}),
+        )
+        .await,
+    );
+    assert_eq!(parameter["subject"]["name"], FLOW_NOTE);
+    assert_eq!(
+        parameter["sections"][0]["flow"],
+        template["flows"][0]["flow"]
+    );
+    assert_eq!(parameter["sections"][0]["value"], template["card_section"]);
+
+    // Two checked flow packages share one section with no structured flow.
+    send_recorded(&f, &two_flows);
+    let pair = result(
+        call(
+            &f,
+            &mut records,
+            "two-flows",
+            Principal::Direct,
+            SET,
+            json!({"request_key": "compact-flow-two-flows", "add": [
+                {"name": PERSONA_MAIN, "version": "1.0.0"},
+                {"name": PERSONA_SAY, "version": "2.0.0"},
+            ]}),
+        )
+        .await,
+    );
+    assert_eq!(pair["subject"]["name"], PERSONA_MAIN);
+    assert!(pair["sections"][0].get("flow").is_none());
+    assert_eq!(pair["sections"][0]["value"], two_flows["card_section"]);
+
+    // The oversize flow entry is omitted, so the section has no flow either.
+    send_recorded(&f, &oversize);
+    let large = result(
+        call(
+            &f,
+            &mut records,
+            "oversize-omitted",
+            Principal::Direct,
+            SET,
+            json!({"request_key": "compact-flow-oversize", "add": [{"name": FLOW_WATCH, "version": "1.0.0"}]}),
+        )
+        .await,
+    );
+    assert!(large["sections"][0].get("flow").is_none());
+    assert_eq!(large["sections"][0]["value"], oversize["card_section"]);
+
     publish(
         "compact-flow.json",
         "catalog-install-review-v1",
@@ -110,6 +522,9 @@ async fn catalog_install_compact_flow_review_vectors() {
             &review["review_id"],
             &replacement["review_id"],
             &extra["review_id"],
+            &parameter["review_id"],
+            &pair["review_id"],
+            &large["review_id"],
         ],
     );
 }
@@ -202,6 +617,22 @@ async fn refuses_flows(f: &Fixture, name: &str, case: &str, flows: Value) {
     assert_eq!(code, "consumer_contract_violation", "{case}");
     assert_eq!(detail["module_id"], crate::WRITER_MODULE, "{case}");
     assert_eq!(detail["field"], "flows", "{case}");
+}
+
+#[tokio::test]
+async fn catalog_install_compact_flow_refuses_empty_access_lists() {
+    let f = Fixture::flow().await;
+    let valid = entry(FLOW_NAME, flow());
+    for (case, field, list) in [
+        ("empty-can-read", "can_read", json!([])),
+        ("empty-can-change", "can_change", json!([])),
+        ("blank-can-read", "can_read", json!([""])),
+        ("whitespace-can-change", "can_change", json!(["   "])),
+    ] {
+        let mut malformed = valid.clone();
+        malformed["flow"][field] = list;
+        refuses_flows(&f, FLOW_NAME, case, json!([malformed])).await;
+    }
 }
 
 #[tokio::test]

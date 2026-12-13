@@ -924,6 +924,11 @@ original route refusal code and detail.
     source: {language: string, text: string}}
    ```
 
+   `can_read` and `can_change` are never empty: a consumer with nothing to
+   report sends `["Nothing"]`. An empty array, or any empty or
+   whitespace-only string inside either list, refuses with
+   `consumer_contract_violation` naming the module. `extra` and `warnings`
+   may still be empty arrays.
    All entry fields are required and no unknown fields are allowed at any
    level of an entry. Each `{name, version, flow}` entry takes at most 16 KiB
    in canonical JSON. A malformed, oversized, duplicate or unrequested
