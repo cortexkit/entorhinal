@@ -2687,6 +2687,7 @@
             "agent_id": "test-agent"
           }
         },
+        "picks_digest": "7c05c9a4ecc858686cf70d3a2457710eb1848e6374c3d1f5a47afbc9715c1306",
         "selections": {
           "prefrontal": {
             "calendar": [
@@ -2696,37 +2697,6 @@
             "digest": [
               "room-updates"
             ]
-          }
-        }
-      }
-    },
-    {
-      "name": "pack_binding_request",
-      "method": "package.pack_binding",
-      "request": {
-        "package": "cortexkit--flow-board-tidy",
-        "version": 3,
-        "code_hash": "db66caa727b9af9da0828b87c7bc8ed6ed08896f6fbd33236c9aaf327d62d909",
-        "agent_id": "test-agent",
-        "abilities": {
-          "cap/calendar.read@1": {
-            "state": "granted",
-            "scope": {
-              "calendars": [
-                "cal-personal",
-                "also-bound"
-              ]
-            }
-          }
-        },
-        "destinations": {
-          "digest": {
-            "kind": "room",
-            "room_id": "room-updates"
-          },
-          "alert": {
-            "kind": "notice",
-            "severity_max": "attention"
           }
         }
       }

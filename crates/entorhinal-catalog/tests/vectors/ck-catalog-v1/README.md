@@ -34,7 +34,7 @@ reads use `catalog-install-target-v1`.
 | `names.json` | The pure name-to-Basal-id function: valid names (short form, exactly 46 bytes, hashed form, two names sharing a 29-byte prefix, prefixes ending on a hyphen or on the separator, ASCII case folding, a 39-byte scope and a 64-byte package name at their limits), refused names with the part that failed (including boundary hyphens in `@a-/b` and `@a/-b` and the 40-byte scope and 65-byte name), the registry's binding check (`id_bound`, `name_not_canonical`), scope claims (`scope_reserved` for `cortexkit`, `ck`, `catalog`, `registry`), and first-publish `kind_prefix` checks. |
 | `persona-v2.json` | Complete `ck.json` texts pin persona v2 body shape, capability tags, needs and deliveries, uniqueness, declared dependencies, and persona options. |
 | `role.json` | Amendment 1: complete `ck.json` texts pin the `@cortexkit` publisher restriction, the role's single worker contract, tool tags, listed prompt, and empty package dependencies. |
-| `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth shapes including the `api_key`-required `key_provider` (1-64 bytes of `a-z 0-9 _ - .`), action counts, listed files, and skill and flow dependencies. |
+| `plugin.json` | Amendment 2: complete `ck.json` texts pin the connector and capability pair, the derived tag, the connector publisher rule, auth shapes including the `api_key`-required `key_provider` (1-64 bytes of `a-z 0-9 _ - .`), action counts, listed files, and skill and flow dependencies. Amendment 8 adds a connector with `tools: "from_server"` and no action counts, and its refusals. |
 | `github-skills.json` | GitHub skill references, persona v2 and plugin manifests, and folder listings with their content hashes and unsupported-source refusals. |
 | `skill-retired.json` | Amendment 7: an otherwise valid skill publish refused after the switch, and an accepted persona v2 manifest naming a catalog skill. |
 | `ability-package.json` | Amendment 3: complete `ck.json` texts pin valid ability packages, publish refusals, and the `ability` member of a browse entry. |
@@ -220,6 +220,28 @@ To build the skill archive, use `manifest_text` as `ck.json` and the UTF-8
 `content` of each member at its listed `path`. The vector specifies the expected
 reply. CLOUD records its handler's real reply against `retired_skill_publish`,
 following the pattern in `refusals/refusals.json`.
+
+## Amendment 8 connectors with tools from the server
+
+A plugin's `body.connector` may carry `tools: "from_server"`. Its connector file
+then lists no tools: Service Connections labels each one from the server's MCP
+annotations at first connect, and holds a new or changed tool until the person
+approves it. Such a connector has no `actions`, and `auth.oauth_profile` may name
+the vault's generic `mcp` profile. Without `tools`, `actions` stays required.
+
+`plugin.json` pins four cases. `plugin_tools_from_server` is accepted.
+`plugin_tools_from_server_with_actions` (both members) refuses `manifest_invalid`
+at `body.connector.actions`, as `plugin_connector_missing_actions` already does
+for neither. `plugin_tools_unknown_value` and `plugin_tools_not_a_string` refuse
+`manifest_invalid` at `body.connector.tools`: the member has the one value
+`"from_server"`. The registry never parses the connector file. Service
+Connections' install check refuses a package whose `tools` disagrees with its
+connector file, and a `from_server` connector above tier S2 or with a transport
+other than `mcp_remote`.
+
+The accepted case's `browse_entry_plugin` is the browse entry's `plugin` member:
+`{"tools": "from_server"}` in place of the `{reads, writes}` counts a listed
+connector carries. A plugin without a connector still has no `plugin` member.
 
 ## Persona v1 inheritance
 

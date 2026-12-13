@@ -179,7 +179,7 @@ fn reproduce_readme() {
     let readme = fs::read(dir().join("README.md")).unwrap();
     assert_eq!(
         c::sha256_hex(&readme),
-        "5729b02b5ee083ccaa5d72bc82c3a70574ccce6b3eadf59114d1bb53dc17087f"
+        "e9afa8d396bf1db69dfa42e565e23f1c71330ca5aa38a83e9555cf8146ed75c4"
     );
     let text = String::from_utf8(readme).unwrap();
     let mut checked = 0;
@@ -193,11 +193,8 @@ fn reproduce_readme() {
             // SOURCE.txt names the tags for files updated after this README.
             let expected = match cols[1] {
                 "unknown-member.json" => continue,
-                "card-picks.json" => {
-                    "2d6fcc25e50b1c157dee25f2e1d8ea089a5b15a304fc0835add4bf319cbc13be"
-                }
-                // Plugin revision that adds connector.auth.key_provider.
-                "plugin.json" => "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1",
+                // The README table below still lists the previous plugin.json hash.
+                "plugin.json" => "b6a32592e682de7cb48a314cf3ce0756fc831a1cd634a66dcd9eb83c6cd857fe",
                 // Role revision that adds publish-time contract checks.
                 "role.json" => "16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae",
                 // Record revision that adds the package version length cases.
@@ -219,7 +216,7 @@ fn reproduce_readme() {
 fn reproduce_card_picks_pin() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("card-picks.json")).unwrap()),
-        "2d6fcc25e50b1c157dee25f2e1d8ea089a5b15a304fc0835add4bf319cbc13be"
+        "73d6c552213fa486f7ba0a1555e5235fd59918f5b8f203c754c52a79075fb884"
     );
 }
 #[test]
@@ -432,7 +429,7 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "8b6c72c2010dafaa2d309a5a266414aef02008388a6de268357707fb8431acf5"
+        "1f5279fc72c1fe656a744e9203febaccace9d50dc019dd333d06f0771429ca7c"
     );
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("d67a0e4c6c4dcead9e3535b358f1af8145390d7c"));
@@ -443,8 +440,8 @@ fn reproduce_source() {
     assert!(text.contains("ck-catalog-v1-plugin"));
     assert!(text.contains("7f78c8bd2703b636ccfb6185d05f5905fc5befaf"));
     assert!(text.contains("ck-catalog-v1-plugin-r2"));
-    assert!(text.contains("62e153a47a37f308fa7d568ef204b637993f1e31"));
-    assert!(text.contains("ck-catalog-v1-key-provider-format"));
+    assert!(text.contains("03a60d8c8ec97ab2fa7cc1f7de535fb85e8f21f3"));
+    assert!(text.contains("ck-catalog-v1-plugin-from-server"));
     assert!(text.contains("c145ab7fbc75a01fabfedc1d1d08a72fac3b7722"));
     assert!(text.contains("ck-catalog-v1-ability"));
     assert!(text.contains("98d34414cdd3ddda392c11d6454191880ea4bfc9"));
@@ -464,14 +461,14 @@ fn reproduce_source() {
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "a478c2698982b3589ca729bd9c4e2a120c4defa0672c8263d592054357da4afb"
+        "aeac50a4f7798cc78b21de14cb4210dc219990864e4110eb8cbb5dbb9b45727e"
     );
 }
 #[test]
 fn reproduce_generator_test() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.test.ts")).unwrap()),
-        "578270af80f24ef26779c923c54ef1fbbfb88ca7f2e3ac1ac0ff1de8f161dc64"
+        "9d9449dc65569a690947f47c6ba78ec05171e09f30e917c1ae5422f0a614d87f"
     );
 }
 #[test]
@@ -1286,12 +1283,12 @@ fn role_publish_checks_shape_before_contract_and_tags() {
 fn reproduce_plugin() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("plugin.json")).unwrap()),
-        "6a4e35319b9adca81ea8d53fb406dccebfb18d257d16d5220c82766cc96a29a1"
+        "b6a32592e682de7cb48a314cf3ce0756fc831a1cd634a66dcd9eb83c6cd857fe"
     );
     // The registry restricts connector publishers; the client checks the shape.
     reproduce_manifest_cases(
         "plugin.json",
-        37,
+        41,
         c::Kind::Plugin,
         Some("plugin_third_party_connector"),
     );

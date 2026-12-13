@@ -910,6 +910,37 @@ function closedObjectField(object: Record<string, unknown>, required: string[], 
   return required.find((key) => !Object.hasOwn(object, key)) ?? Object.keys(object).find((key) => !required.includes(key) && !optional.includes(key))
 }
 
+const GITHUB_SKILL = /^github:[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}\/([a-z0-9._-]{1,100})#[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/
+const COMMIT_ID = /^[0-9a-f]{40}$/
+const SHA256_HEX = /^[0-9a-f]{64}$/
+const GITHUB_SKILL_REF_FIELDS = ["skill", "commit", "content_sha256"]
+const SKILL_ITEM = "body.skills[]"
+
+export function githubSkillReferenceField(reference: Record<string, unknown>, optional: string[] = []): string | undefined {
+  const { skill, commit, content_sha256 } = reference
+  const match = typeof skill === "string" && skill.length <= 220 ? GITHUB_SKILL.exec(skill) : null
+  if (!match || match[1] === "." || match[1] === "..") return `${SKILL_ITEM}.skill`
+  if (typeof commit !== "string" || !COMMIT_ID.test(commit)) return `${SKILL_ITEM}.commit`
+  if (typeof content_sha256 !== "string" || !SHA256_HEX.test(content_sha256)) return `${SKILL_ITEM}.content_sha256`
+  const key = closedObjectField(reference, GITHUB_SKILL_REF_FIELDS, optional)
+  if (key !== undefined) return `${SKILL_ITEM}.${key}`
+}
+
+export type GithubSkillFile = { path: string; mode: string; bytes_base64: string }
+
+// Hash the entries of an already located SKILL.md folder, not the repository tree.
+export function githubSkillContentHash(files: readonly GithubSkillFile[]) {
+  const entries = []
+  for (const { path, mode, bytes_base64 } of files) {
+    if ((mode !== "100644" && mode !== "100755") || /[\x00-\x1f\x7f]/.test(path)) {
+      return { ok: false, code: "skill_source_unsupported" } as const
+    }
+    entries.push({ path: Buffer.from(path, "utf8"), line: `${mode} ${sha256Hex(Buffer.from(bytes_base64, "base64"))} ${path}\n` })
+  }
+  const listing = entries.sort((a, b) => Buffer.compare(a.path, b.path)).map(({ line }) => line).join("")
+  return { ok: true, listing, content_sha256: sha256Hex(listing) } as const
+}
+
 const isOptionId = (value: unknown): value is string => typeof value === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(value)
 const isOptionTitle = (value: unknown): value is string => typeof value === "string" && value.length > 0 &&
   Buffer.byteLength(value, "utf8") <= 40 && value === value.trim() &&
@@ -1005,10 +1036,17 @@ function amendedManifestField(
     const member = `body.${field}[]`
     for (const item of items) {
       if (!isObject(item)) return member
-      const badKey = closedObjectField(item, [key, "need"], deliveries.length > 0 ? ["delivery"] : [])
-      if (badKey) return `${member}.${badKey}`
       const target = item[key]
-      if (typeof target !== "string" || (field === "capabilities" ? !isToolCapability(target) : !isCanonicalName(target) || !Object.hasOwn(packages, target))) return `${member}.${key}`
+      if (typeof target !== "string") return `${member}.${key}`
+      const catalog = field !== "capabilities" && isCanonicalName(target)
+      if (field === "skills" && !catalog) {
+        const invalid = githubSkillReferenceField(item, ["need", "delivery"])
+        if (invalid !== undefined) return invalid
+      } else {
+        const badKey = closedObjectField(item, [key, "need"], deliveries.length > 0 ? ["delivery"] : [])
+        if (badKey !== undefined) return `${member}.${badKey}`
+        if (field === "capabilities" ? !isToolCapability(target) : !catalog || !Object.hasOwn(packages, target)) return `${member}.${key}`
+      }
       const { need, delivery } = item
       if (need !== "mandatory" && need !== "recommended" && need !== "optional") return `${member}.need`
       if (deliveries.length > 0 && (need === "mandatory" ? Object.hasOwn(item, "delivery") : !deliveries.some((mode) => mode === delivery))) return `${member}.delivery`
@@ -1020,29 +1058,35 @@ function amendedManifestField(
 }
 
 function amendedManifestCase(
-  kind: "persona" | "role",
+  kind: "persona" | "role" | "plugin",
   name: string,
   body: Record<string, unknown>,
   expect: VerifyResult,
   packages: PackageRanges = {},
-  packageName = kind === "persona" ? (Object.hasOwn(body, "extends") ? "@cortexkit/persona-engineer" : "@cortexkit/persona-base") : "@cortexkit/role-mason",
+  packageName = kind === "persona" ? (Object.hasOwn(body, "extends") ? "@cortexkit/persona-engineer" : "@cortexkit/persona-base")
+    : kind === "role" ? "@cortexkit/role-mason" : "@example-org/plugin-notes",
 ) {
   const pkg = makePackage(name, {
     schema: "ck-package/v1",
     name: packageName,
     version: "1.0.0",
     kind,
-    summary: `Test-vector ${kind} prompt`,
+    summary: kind === "plugin" ? "Test-vector plugin" : `Test-vector ${kind} prompt`,
     license: "MIT",
     source: `https://example.invalid/${kind}`,
     requires: { capabilities: [], packages },
     body,
-  }, [{ path: "PROMPT.md", content: `# Test-vector ${kind} prompt\n` }])
-  const manifest = parseStrictJson(pkg.manifestText) as { name: string; body: Record<string, unknown>; requires: { packages: PackageRanges }; files: { path: string }[] }
-  const field = amendedManifestField(kind, manifest.body, manifest.requires.packages, manifest.files)
-  const result = kind === "role" && !manifest.name.startsWith("@cortexkit/")
-    ? { ok: false, code: "role_publisher", field: "kind" }
-    : field === undefined ? { ok: true } : manifestInvalid(field)
+  }, kind === "plugin" ? [] : [{ path: "PROMPT.md", content: `# Test-vector ${kind} prompt\n` }])
+  const manifest = parseStrictJson(pkg.manifestText) as { name: string; body: Record<string, unknown>; requires: { packages: PackageRanges }; files: ListedFiles }
+  let result: VerifyResult
+  if (kind === "plugin") {
+    result = verifyPluginBody(manifest.name, manifest.body, manifest.requires.packages, manifest.files)
+  } else {
+    const field = amendedManifestField(kind, manifest.body, manifest.requires.packages, manifest.files)
+    result = kind === "role" && !manifest.name.startsWith("@cortexkit/")
+      ? { ok: false, code: "role_publisher", field: "kind" }
+      : field === undefined ? { ok: true } : manifestInvalid(field)
+  }
   expectSame(name, result, expect)
   return { name, manifest_text: pkg.manifestText, expect }
 }
@@ -1337,8 +1381,20 @@ function verifyPluginBody(
   for (const field of ["skills", "flows"]) {
     const refs = body[field]
     if (!Array.isArray(refs)) return manifestInvalid(`body.${field}`)
-    if (!refs.every((ref) => isCanonicalName(ref) && Object.hasOwn(packages, ref))) return manifestInvalid(`body.${field}[]`)
-    if (new Set(refs).size !== refs.length) return manifestInvalid(`body.${field}`)
+    const seen = new Set<string>()
+    for (const ref of refs) {
+      let name: string
+      if (field === "skills" && isObject(ref)) {
+        const invalid = githubSkillReferenceField(ref)
+        if (invalid !== undefined) return manifestInvalid(invalid)
+        name = ref.skill as string
+      } else {
+        if (!isCanonicalName(ref) || !Object.hasOwn(packages, ref)) return manifestInvalid(`body.${field}[]`)
+        name = ref
+      }
+      if (seen.has(name)) return manifestInvalid(`body.${field}`)
+      seen.add(name)
+    }
   }
   return { ok: true }
 }
@@ -1432,6 +1488,151 @@ function pluginVectors() {
       refuse("plugin_unlisted_flow", { ...empty, flows: [flow] }, "body.flows[]"),
       refuse("plugin_duplicate_skill", { ...empty, skills: [skill, skill] }, "body.skills", { packages: requires }),
       refuse("plugin_duplicate_flow", { ...empty, flows: [flow, flow] }, "body.flows", { packages: requires }),
+    ],
+  }
+}
+
+// ───────────────────────────── GitHub skills ─────────────────────────────
+
+function githubSkillVectors() {
+  const file = (path: string, bytes: string | Buffer, mode = "100644"): GithubSkillFile => ({
+    path, mode, bytes_base64: (typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes).toString("base64"),
+  })
+  const skillFile = (name: string) => file("SKILL.md", `---\nname: ${name}\ndescription: Synthetic test skill.\n---\n`)
+  const hashCase = (name: string, files: GithubSkillFile[], accepted = true) => {
+    const expect = githubSkillContentHash(files)
+    expectSame(name, expect.ok ? { ok: true } : expect, accepted ? { ok: true } : { ok: false, code: "skill_source_unsupported" })
+    return { name, files, expect }
+  }
+  const single = hashCase("single_file", [skillFile("note-sort")])
+  const mixed = hashCase("nested_executable_utf8", [
+    file("scripts/example.sh", "#!/bin/sh\nprintf '%s\\n' sample\n", "100755"),
+    file("references/📝.txt", "UTF-8 path.\n"),
+    file("references/Ｆ.txt", Buffer.from([255, 0, 138])),
+    skillFile("folder-check"),
+    file("references/nested/notes.md", "Nested reference.\n"),
+  ])
+  if (!single.expect.ok || !mixed.expect.ok) throw new Error("accepted skill folders must have hashes")
+  const unsupported = (name: string, entry: GithubSkillFile) => hashCase(name, [...single.files, entry], false)
+  const content_hashes = [
+    single,
+    mixed,
+    unsupported("symlink_entry", file("references/link", "notes.md", "120000")),
+    unsupported("submodule_entry", file("references/vendor", "", "160000")),
+    unsupported("control_byte_in_path", file("references/bad\nname.md", "notes\n")),
+    unsupported("delete_byte_in_path", file("references/bad\x7fname.md", "notes\n")),
+  ]
+
+  const reference = {
+    skill: "github:example-org/demo-skills#folder-check",
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    content_sha256: mixed.expect.content_sha256,
+  }
+  const { commit, ...withoutCommit } = reference
+  const { content_sha256, ...withoutHash } = reference
+  const badName = { ...reference, skill: "github:example-org/Demo-skills#folder-check" }
+  const unknown = { ...reference, hint: "unused" }
+  const outcome = (field?: string) => field === undefined ? { ok: true } : { ok: false, code: "manifest_invalid", detail: { field } }
+  const refCase = (name: string, candidate: Record<string, unknown>, member?: string) => {
+    const expect = outcome(member === undefined ? undefined : `${SKILL_ITEM}.${member}`)
+    expectSame(name, outcome(githubSkillReferenceField(candidate)), expect)
+    return { name, reference: candidate, expect }
+  }
+  const references = [
+    refCase("valid_reference", reference),
+    refCase("repo_punctuation", { ...reference, skill: "github:example-org/notes.v2_tools-pack#note-sort", content_sha256: single.expect.content_sha256 }),
+    refCase("malformed_owner", { ...reference, skill: "github:example--org/demo-skills#folder-check" }, "skill"),
+    refCase("uppercase_repo", badName, "skill"),
+    refCase("dot_repo", { ...reference, skill: "github:example-org/.#folder-check" }, "skill"),
+    refCase("dot_dot_repo", { ...reference, skill: "github:example-org/..#folder-check" }, "skill"),
+    refCase("invalid_skill_folder", { ...reference, skill: "github:example-org/demo-skills#folder-check-" }, "skill"),
+    refCase("missing_commit", withoutCommit, "commit"),
+    refCase("short_commit", { ...reference, commit: commit.slice(0, 7) }, "commit"),
+    refCase("non_hex_commit", { ...reference, commit: `${commit.slice(0, -1)}g` }, "commit"),
+    refCase("uppercase_commit", { ...reference, commit: commit.toUpperCase() }, "commit"),
+    refCase("missing_content_sha256", withoutHash, "content_sha256"),
+    refCase("malformed_content_sha256", { ...reference, content_sha256: content_sha256.slice(0, -1) }, "content_sha256"),
+    refCase("uppercase_content_sha256", { ...reference, content_sha256: content_sha256.toUpperCase() }, "content_sha256"),
+    refCase("unknown_reference_member", unknown, "hint"),
+  ]
+
+  const catalogSkill = "@example-org/skill-local-notes"
+  const packages = { [catalogSkill]: "^1" }
+  const atDifferentCommit = { ...reference, commit: "f".repeat(40) }
+  const mandatory = (ref: Record<string, unknown>) => ({ ...ref, need: "mandatory" })
+  const bodyCase = (kind: "persona" | "plugin", name: string, skills: unknown[], field?: string, requires?: PackageRanges) => {
+    const body = kind === "persona" ? { ...rootPersonaBody("PROMPT.md"), skills } : { skills, flows: [] }
+    const { manifest_text } = amendedManifestCase(kind, name, body, field === undefined ? { ok: true } : manifestInvalid(field),
+      requires, `@example-org/${kind}-notes`)
+    return { name, manifest_text, expect: outcome(field) }
+  }
+  const bodies = [
+    bodyCase("persona", "persona_github_and_catalog", [mandatory(reference), { skill: catalogSkill, need: "optional", delivery: "search" }], undefined, packages),
+    bodyCase("plugin", "plugin_github_and_catalog", [catalogSkill, reference], undefined, packages),
+    bodyCase("persona", "persona_bad_name", [mandatory({ ...reference, skill: "GitHub:example-org/demo-skills#folder-check" })], `${SKILL_ITEM}.skill`),
+    bodyCase("plugin", "plugin_bad_name", [badName], `${SKILL_ITEM}.skill`),
+    bodyCase("persona", "persona_missing_commit", [mandatory(withoutCommit)], `${SKILL_ITEM}.commit`),
+    bodyCase("persona", "persona_missing_hash", [mandatory(withoutHash)], `${SKILL_ITEM}.content_sha256`),
+    bodyCase("plugin", "plugin_missing_commit", [withoutCommit], `${SKILL_ITEM}.commit`),
+    bodyCase("plugin", "plugin_missing_hash", [withoutHash], `${SKILL_ITEM}.content_sha256`),
+    bodyCase("plugin", "plugin_unknown_member", [unknown], `${SKILL_ITEM}.hint`),
+    bodyCase("persona", "persona_catalog_commit", [mandatory({ skill: catalogSkill, commit })], `${SKILL_ITEM}.commit`, packages),
+    bodyCase("persona", "persona_catalog_hash", [mandatory({ skill: catalogSkill, content_sha256 })], `${SKILL_ITEM}.content_sha256`, packages),
+    bodyCase("persona", "persona_duplicate_skill", [mandatory(reference), mandatory(atDifferentCommit)], "body.skills"),
+    bodyCase("plugin", "plugin_duplicate_skill", [reference, atDifferentCommit], "body.skills"),
+  ]
+  return { schema: "ck-catalog-v1/github-skills", references, bodies, content_hashes }
+}
+
+function skillRetiredVectors() {
+  const publishCase = "retired_skill_publish"
+  const members = [
+    { path: "SKILL.md", content: SKILL_MD },
+    { path: "scripts/hello.sh", content: HELLO_SH },
+  ]
+  const pkg = makePackage(publishCase, {
+    schema: "ck-package/v1",
+    name: "@example/skill-hello",
+    version: "1.0.0",
+    kind: "skill",
+    summary: "Synthetic skill that says hello",
+    license: "MIT",
+    source: "https://example.invalid/skill-hello",
+    requires: { capabilities: [], packages: {} },
+    body: { entry: "SKILL.md", audience: "user", scripts: [{ path: "scripts/hello.sh", runs_with: "bash" }] },
+  }, members)
+
+  // CLOUD checks the retirement refusal. Check that the input would be valid before the switch.
+  expectSame(publishCase, verifyManifest(pkg.manifestText), { ok: true })
+  const manifest = parseStrictJson(pkg.manifestText) as { name: string; kind: string; version: string; body: unknown; files: ListedFiles }
+  const mapped = mapName(manifest.name)
+  if (manifest.kind !== "skill" || !mapped.ok || mapped.canonical !== manifest.name ||
+      !mapped.name.startsWith(KIND_PREFIXES.skill) || !parseVersion(manifest.version)) {
+    throw new Error(`${publishCase}: expected a canonical skill package name and version`)
+  }
+  const { body, files } = manifest
+  const lists = (path: unknown) => files.some((file) => file.path === path)
+  if (!isObject(body) || !lists(body.entry) || (body.audience !== "user" && body.audience !== "developer") ||
+      !Array.isArray(body.scripts) || !body.scripts.every((script: unknown) =>
+        isObject(script) && lists(script.path) && typeof script.runs_with === "string" && script.runs_with.length > 0)) {
+    throw new Error(`${publishCase}: expected a valid skill body with listed entry and scripts`)
+  }
+
+  const catalogSkill = "@example/skill-notes"
+  const persona = amendedManifestCase("persona", "persona_names_catalog_skill", {
+    ...rootPersonaBody("PROMPT.md"),
+    skills: [{ skill: catalogSkill, need: "mandatory" }],
+  }, { ok: true }, { [catalogSkill]: "^1" }, "@example/persona-notes")
+  return {
+    schema: "ck-catalog-v1/skill-retired",
+    cases: [
+      {
+        name: publishCase,
+        manifest_text: pkg.manifestText,
+        members,
+        expect: { status: 422, code: "kind_retired", detail: { field: "kind", kind: "skill" } },
+      },
+      persona,
     ],
   }
 }
@@ -4633,12 +4834,13 @@ function resolverVectors() {
 
 // ───────────────────────────── files ─────────────────────────────
 
-export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
+export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-retired.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
 export const IMPORTED_SHA256 = {
   "defaults/defaults.json": "21a487dcf6120a12ea01c03ca82ef9b780b159be86a1b1294eed046e8a5f7b96",
   "refusals/refusals.json": "7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a",
 }
 const README = "README.md"
+const SHA256SUMS = "SHA256SUMS"
 const SUMS_BEGIN = "<!-- sha256:begin (generated by generate.ts) -->"
 const SUMS_END = "<!-- sha256:end -->"
 
@@ -4763,6 +4965,8 @@ export function generateFiles(readmeText: string): Record<string, string> {
     "persona-v2.json": asJson(personaV2Vectors()),
     "role.json": asJson(roleVectors()),
     "plugin.json": asJson(pluginVectors()),
+    "github-skills.json": asJson(githubSkillVectors()).replaceAll("\x7f", "\\u007f"),
+    "skill-retired.json": asJson(skillRetiredVectors()),
     "ability-package.json": asJson(abilityPackageVectors()),
     "card-proof.json": asJson(cardProofVectors()),
     "card-picks.json": asJson(cardPicksVectors()),
@@ -4781,6 +4985,7 @@ export function generateFiles(readmeText: string): Record<string, string> {
   if (begin < 0 || end < begin) throw new Error(`${README} lacks the sha256 markers`)
   const sums = [...JSON_FILES.map((name) => [name, sha256Hex(files[name])]), ...Object.entries(IMPORTED_SHA256)]
   const table = ["", "| File | sha256 |", "| --- | --- |", ...sums.map(([name, hash]) => `| ${name} | \`${hash}\` |`), ""].join("\n")
+  files[SHA256SUMS] = sums.map(([name, hash]) => `${hash}  ${name}\n`).join("")
   files[README] = readmeText.slice(0, begin + SUMS_BEGIN.length) + table + readmeText.slice(end)
   return files
 }
@@ -4808,7 +5013,7 @@ if (import.meta.main) {
       console.error(`ck-catalog-v1 vectors drifted from generate.ts: ${drifted.join(", ")}`)
       process.exit(1)
     }
-    console.log(`ck-catalog-v1 vectors match generate.ts (${JSON_FILES.length + Object.keys(IMPORTED_SHA256).length + 1} files)`)
+    console.log(`ck-catalog-v1 vectors match generate.ts (${JSON_FILES.length + Object.keys(IMPORTED_SHA256).length + 2} files)`)
   } else {
     const files = generateFiles(readFileSync(join(VECTOR_DIR, README), "utf8"))
     for (const [name, text] of Object.entries(files)) writeFileSync(join(VECTOR_DIR, name), text)

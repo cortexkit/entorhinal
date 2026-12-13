@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, FLOW_PACKAGE, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyManifest, verifyRecord } from "./generate"
-import type { RegistryVersion } from "./generate"
+import { driftedFiles, DOMAIN_STARTER_BUNDLE, FLOW_MODULE_PACKAGE, FLOW_PACKAGE, githubSkillContentHash, githubSkillReferenceField, IMPORTED_SHA256, JSON_FILES, jcs, parseRange, parseStrictJson, parseVersion, readArchive, resolve, satisfies, sha256Hex, signingInput, SKILL_PACKAGE, TEST_KEY_1, VECTOR_DIR, verifyManifest, verifyRecord } from "./generate"
+import type { GithubSkillFile, RegistryVersion } from "./generate"
 
 const committed = (name: string) => readFileSync(join(VECTOR_DIR, name), "utf8")
 
@@ -63,6 +63,146 @@ describe("ck-catalog-v1 test vectors", () => {
     const staleSum = (file: string) => (file === "README.md" ? committed(file).replace(/(\| names\.json \| `)[0-9a-f]/, "$1x") : committed(file))
     expect(staleSum("README.md")).not.toBe(committed("README.md"))
     expect(driftedFiles(staleSum)).toEqual(["README.md"])
+    expect(driftedFiles((file) => file === "SHA256SUMS" ? `${committed(file)} ` : committed(file))).toEqual(["SHA256SUMS"])
+  })
+})
+
+describe("ck-catalog-v1 retired skill kind", () => {
+  test("pins the skill publish refusal without retiring catalog skill references", () => {
+    const vector = JSON.parse(committed("skill-retired.json")) as {
+      schema: string
+      cases: { name: string; manifest_text: string; members?: { path: string; content: string }[]; expect: unknown }[]
+    }
+    expect(vector.schema).toBe("ck-catalog-v1/skill-retired")
+    expect(vector.cases.map(({ name, expect: outcome }) => [name, outcome])).toEqual([
+      ["retired_skill_publish", { status: 422, code: "kind_retired", detail: { field: "kind", kind: "skill" } }],
+      ["persona_names_catalog_skill", { ok: true }],
+    ])
+    const [publish, persona] = vector.cases
+    expect(verifyManifest(publish.manifest_text)).toEqual({ ok: true })
+    const skillManifest = JSON.parse(publish.manifest_text)
+    expect(skillManifest.kind).toBe("skill")
+    expect(skillManifest.name).toBe("@example/skill-hello")
+    expect(publish.members?.map(({ path }) => path)).toEqual(["SKILL.md", "scripts/hello.sh"])
+    expect(skillManifest.files).toEqual(publish.members?.map(({ path, content }) => ({
+      path, bytes: Buffer.byteLength(content), sha256: sha256Hex(content),
+    })))
+    const personaManifest = JSON.parse(persona.manifest_text)
+    expect(personaManifest.kind).toBe("persona")
+    expect(personaManifest.body.skills).toEqual([{ skill: "@example/skill-notes", need: "mandatory" }])
+    expect(personaManifest.requires.packages).toEqual({ "@example/skill-notes": "^1" })
+  })
+})
+
+describe("ck-catalog-v1 GitHub skills", () => {
+  type ManifestOutcome = { ok: true } | { ok: false; code: "manifest_invalid"; detail: { field: string } }
+  const vectors = () => JSON.parse(committed("github-skills.json")) as {
+    schema: string
+    references: { name: string; reference: Record<string, unknown>; expect: ManifestOutcome }[]
+    bodies: { name: string; manifest_text: string; expect: ManifestOutcome }[]
+    content_hashes: { name: string; files: GithubSkillFile[]; expect: ReturnType<typeof githubSkillContentHash> }[]
+  }
+  const outcomes = (cases: { name: string; expect: ManifestOutcome }[]) => cases.map(({ name, expect: result }) => [
+    name, result.ok ? "accepted" : `${result.code}:${result.detail.field}`,
+  ])
+  const refused = (field: string) => `manifest_invalid:body.skills[].${field}`
+
+  test("pins the accepted reference grammar and each refusal field", () => {
+    const vector = vectors()
+    expect(vector.schema).toBe("ck-catalog-v1/github-skills")
+    expect(outcomes(vector.references)).toEqual([
+      ["valid_reference", "accepted"],
+      ["repo_punctuation", "accepted"],
+      ["malformed_owner", refused("skill")],
+      ["uppercase_repo", refused("skill")],
+      ["dot_repo", refused("skill")],
+      ["dot_dot_repo", refused("skill")],
+      ["invalid_skill_folder", refused("skill")],
+      ["missing_commit", refused("commit")],
+      ["short_commit", refused("commit")],
+      ["non_hex_commit", refused("commit")],
+      ["uppercase_commit", refused("commit")],
+      ["missing_content_sha256", refused("content_sha256")],
+      ["malformed_content_sha256", refused("content_sha256")],
+      ["uppercase_content_sha256", refused("content_sha256")],
+      ["unknown_reference_member", refused("hint")],
+    ])
+    for (const { reference, expect: result } of vector.references) {
+      expect(githubSkillReferenceField(reference)).toBe(result.ok ? undefined : result.detail.field)
+    }
+    const base = vector.references[0].reference
+    const maxName = (owner: number, repo: number, folder: number) => `github:${"a".repeat(owner)}/${"b".repeat(repo)}#${"c".repeat(folder)}`
+    expect(githubSkillReferenceField({ ...base, skill: maxName(39, 100, 64) })).toBeUndefined()
+    for (const skill of [maxName(40, 100, 64), maxName(39, 101, 64), maxName(39, 100, 65), `${base.skill}\n`]) {
+      expect(githubSkillReferenceField({ ...base, skill })).toBe("body.skills[].skill")
+    }
+  })
+
+  test("pins persona and plugin skill syntax, bindings and duplicate identity", () => {
+    const { references, bodies } = vectors()
+    expect(outcomes(bodies)).toEqual([
+      ["persona_github_and_catalog", "accepted"],
+      ["plugin_github_and_catalog", "accepted"],
+      ["persona_bad_name", refused("skill")],
+      ["plugin_bad_name", refused("skill")],
+      ["persona_missing_commit", refused("commit")],
+      ["persona_missing_hash", refused("content_sha256")],
+      ["plugin_missing_commit", refused("commit")],
+      ["plugin_missing_hash", refused("content_sha256")],
+      ["plugin_unknown_member", refused("hint")],
+      ["persona_catalog_commit", refused("commit")],
+      ["persona_catalog_hash", refused("content_sha256")],
+      ["persona_duplicate_skill", "manifest_invalid:body.skills"],
+      ["plugin_duplicate_skill", "manifest_invalid:body.skills"],
+    ])
+    const manifests = Object.fromEntries(bodies.map(({ name, manifest_text }) => [name, JSON.parse(manifest_text)]))
+    const repoSkill = references[0].reference
+    const catalogSkill = "@example-org/skill-local-notes"
+    expect(manifests.persona_github_and_catalog.body.skills).toEqual([
+      { ...repoSkill, need: "mandatory" }, { skill: catalogSkill, need: "optional", delivery: "search" },
+    ])
+    expect(manifests.plugin_github_and_catalog.body.skills).toEqual([catalogSkill, repoSkill])
+    expect(manifests.persona_bad_name.body.skills[0].skill).toBe("GitHub:example-org/demo-skills#folder-check")
+    for (const name of ["persona_github_and_catalog", "plugin_github_and_catalog"]) {
+      expect(manifests[name].requires.packages).toEqual({ [catalogSkill]: "^1" })
+    }
+    for (const name of ["persona_duplicate_skill", "plugin_duplicate_skill"]) {
+      const [first, second] = manifests[name].body.skills
+      expect(first.skill).toBe(repoSkill.skill)
+      expect(second.skill).toBe(first.skill)
+      expect(second.commit).not.toBe(first.commit)
+    }
+  })
+
+  test("pins listing bytes and hashes, including UTF-8 rather than UTF-16 path ordering", () => {
+    expect(committed("github-skills.json")).not.toContain("\x7f")
+    const { content_hashes } = vectors()
+    expect(content_hashes.map(({ name }) => name)).toEqual([
+      "single_file", "nested_executable_utf8", "symlink_entry", "submodule_entry", "control_byte_in_path", "delete_byte_in_path",
+    ])
+    const [single, mixed, ...unsupported] = content_hashes
+    expect(single.expect).toEqual({
+      ok: true,
+      listing: "100644 9faf4e9a459214f416c9d94b5dbd058592d558c3addf3c8841e02fc70421f829 SKILL.md\n",
+      content_sha256: "3a092ab9f86a203ac85e50e33db67a417be48fe500eace6ed4e25a7f45645eed",
+    })
+    expect(mixed.expect).toEqual({
+      ok: true,
+      listing: [
+        "100644 8c2c2ee37fc5b84f03f8940df246227170ca477c49ce40a3a1238437c5646921 SKILL.md",
+        "100644 2a48be841ed851f223302fbec16bcb3dbed3ae2e30c61342fbb92cda677da05c references/nested/notes.md",
+        "100644 8008a9b3396f86af1d82b7e0b42327cc7eb5ae29734cf16f980f9c5578a7ab0b references/Ｆ.txt",
+        "100644 eeac6e81a01516e2cbf4246dfe28efbef76a54c0acddfb2e011325d4f437cf14 references/📝.txt",
+        "100755 d037a0765dd455708fe98ee4cd02e0e7671e2e627af0290ac5fc6b13dec6b10c scripts/example.sh",
+        "",
+      ].join("\n"),
+      content_sha256: "58ef8d800cac51d599e65ca651789b5eec4802772f97b3082f080ced4e23dc91",
+    })
+    for (const entry of unsupported) {
+      expect(entry.expect).toEqual({ ok: false, code: "skill_source_unsupported" })
+    }
+    for (const { files, expect: result } of content_hashes) expect(githubSkillContentHash(files)).toEqual(result)
+    expect(githubSkillContentHash([...mixed.files].reverse())).toEqual(mixed.expect)
   })
 })
 

@@ -821,8 +821,8 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
             let connector = closed_object(
                 connector,
                 "body.connector",
-                &["manifest", "auth", "actions"],
-                &[],
+                &["manifest", "auth"],
+                &["actions", "tools"],
             )?;
             if listed_file(m, &connector["manifest"]).is_none() {
                 return Err(manifest_invalid("body.connector.manifest"));
@@ -856,15 +856,26 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
             if !key_provider_valid {
                 return Err(manifest_invalid("body.connector.auth.key_provider"));
             }
-            let actions = closed_object(
-                &connector["actions"],
-                "body.connector.actions",
-                &["reads", "writes"],
-                &[],
-            )?;
-            for key in ["reads", "writes"] {
-                if actions[key].as_u64().is_none() {
-                    return Err(manifest_invalid(format!("body.connector.actions.{key}")));
+            // A connector either states its action counts or carries
+            // `tools: "from_server"`. The two members exclude each other,
+            // and one of them is required.
+            if let Some(tools) = connector.get("tools") {
+                if tools.as_str() != Some("from_server") {
+                    return Err(manifest_invalid("body.connector.tools"));
+                }
+                if connector.contains_key("actions") {
+                    return Err(manifest_invalid("body.connector.actions"));
+                }
+            } else {
+                let actions = connector
+                    .get("actions")
+                    .ok_or_else(|| manifest_invalid("body.connector.actions"))?;
+                let actions =
+                    closed_object(actions, "body.connector.actions", &["reads", "writes"], &[])?;
+                for key in ["reads", "writes"] {
+                    if actions[key].as_u64().is_none() {
+                        return Err(manifest_invalid(format!("body.connector.actions.{key}")));
+                    }
                 }
             }
 
