@@ -1901,6 +1901,7 @@ mod tests {
             "preview_attach_root",
             "identity_log.status",
             "hub.move_status",
+            "hub.members",
             "hub.join_report",
             "hub.join_status",
             "hub.join_history",
