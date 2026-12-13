@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use entorhinal_core::enable_state::HubSnapshot;
-use tokio::time::{timeout_at, Instant};
+use subc_client_rs::CatalogList;
+use tokio::time::Instant;
 
 use crate::{
     fleet_record::UnverifiedRecord,
@@ -13,37 +14,20 @@ use crate::{
     hub_transport::Hub,
     hub_write::Trust,
     log_client::SubcConnector,
-    participant_discovery::ParticipantDiscovery,
     HandlerError, HealthGauges, ProjectsHandler,
 };
 
 pub(super) mod snapshot;
 const CUTS: &str = "engram-hub-cuts/v1";
-pub(super) async fn local_hub_cuts(
-    discovery: &dyn ParticipantDiscovery,
-    deadline: Instant,
-) -> Result<bool, HandlerError> {
-    let catalog = timeout_at(deadline, discovery.catalog_list())
-        .await
-        .map_err(|_| {
-            HandlerError::new(
-                "hub_switch_catalog_unavailable",
-                "module catalog deadline expired",
-            )
-        })?
-        .map_err(|_| {
-            HandlerError::new(
-                "hub_switch_catalog_unavailable",
-                "module catalog unavailable",
-            )
-        })?;
-    Ok(catalog.modules.iter().any(|module| {
+pub(super) fn local_hub_cuts(catalog: &CatalogList) -> bool {
+    catalog.modules.iter().any(|module| {
         module.module_id.as_str() == "engram"
+            && module.is_running()
             && module
                 .capabilities
                 .as_ref()
                 .is_some_and(|caps| caps.provides.iter().any(|cap| cap == CUTS))
-    }))
+    })
 }
 
 #[derive(Clone)]

@@ -40,6 +40,10 @@ pub(crate) trait ParticipantDiscovery: Send + Sync {
     async fn supervisor_list(&self) -> Result<SupervisorListResponse, TransportError>;
     /// Running registrations only.
     async fn catalog_list(&self) -> Result<CatalogList, TransportError>;
+    /// Includes non-running entries for node advertisements, not for route discovery.
+    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+        self.catalog_list().await
+    }
     async fn open_participant(
         &self,
         module_id: &str,
@@ -74,6 +78,10 @@ impl ParticipantDiscovery for SubcParticipantDiscovery {
 
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
         self.connector.running_catalog().await
+    }
+
+    async fn installed_catalog(&self) -> Result<CatalogList, TransportError> {
+        self.connector.installed_catalog().await
     }
 
     async fn open_participant(

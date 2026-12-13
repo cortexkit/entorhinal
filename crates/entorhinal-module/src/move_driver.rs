@@ -2,15 +2,17 @@
 
 use crate::{
     door_client::{CutItem, DoorClient},
+    hub_moves::Participant as AdvertisedParticipant,
     move_receiver::{CutAccept, Receiver},
     move_source::Source,
-    participant_discovery::ParticipantDiscovery,
+    participant_client::ParticipantClient,
+    participant_discovery::{Participant, ParticipantDiscovery},
     HandlerError, HealthGauges, ProjectsHandler,
 };
 use cortexkit_role_agent_data::{
     describe::DescribeReply,
     errors::{driver_action_for, DriverAction, ErrorBody, RefusalCode},
-    Op,
+    Op, PROVIDES,
 };
 use entorhinal_core::{
     move_store::{AgentMove, MoveKind, MoveSide, MoveStep},
@@ -24,6 +26,7 @@ use std::{
     },
     time::Duration,
 };
+use subc_client_rs::CatalogState;
 
 pub(crate) const POLL: Duration = Duration::from_secs(30);
 
@@ -619,7 +622,7 @@ impl ProjectsHandler {
 async fn advertise_nodes(worker: Worker, commits: Arc<tokio::sync::Notify>) {
     let mut interval = tokio::time::interval(Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut invalid_formats = InvalidFormats::new();
+    let mut advertisement = NodeAdvertisement::default();
     let changed = commits.notified();
     tokio::pin!(changed);
     changed.as_mut().enable();
@@ -630,42 +633,99 @@ async fn advertise_nodes(worker: Worker, commits: Arc<tokio::sync::Notify>) {
         }
         changed.set(commits.notified());
         changed.as_mut().enable();
-        let _ = refresh_node(&worker, &mut invalid_formats).await;
+        let _ = refresh_node(&worker, &mut advertisement).await;
     }
 }
 
 pub(crate) async fn refresh_node(
     worker: &Worker,
-    invalid_formats: &mut InvalidFormats,
+    advertisement: &mut NodeAdvertisement,
 ) -> Result<(), HandlerError> {
     let Some(hub) = worker.hub() else {
         return Ok(());
     };
-    let declaration = async {
-        let participants =
-            crate::participant_discovery::discover_participants(worker.discovery.as_ref())
-                .await
-                .ok()?;
-        let described = crate::participant_client::describe_participants(&participants)
-            .await
-            .ok()?;
-        let mut participants: Vec<_> = described
-            .into_iter()
-            .map(|p| advertised_participant(p.client.module_id, p.description, invalid_formats))
-            .collect();
-        participants.sort_by(|a, b| a.module.cmp(&b.module));
-        let engram_hub_cuts = crate::hub_switch::local_hub_cuts(
-            worker.discovery.as_ref(),
-            tokio::time::Instant::now() + crate::catch_up::READ_DEADLINE,
-        )
-        .await
-        .ok()?;
-        Some((participants, engram_hub_cuts))
-    }
-    .await;
-    match declaration {
+    match advertisement.discover(worker.discovery.as_ref()).await {
         Some((participants, cuts)) => hub.advertise_node(participants, cuts).await,
         None => hub.refresh_node_readiness().await,
+    }
+}
+
+/// Last verified descriptions for the node record only. Live discovery must
+/// recheck running registrations and open its own routes.
+#[derive(Default)]
+pub(crate) struct NodeAdvertisement {
+    participants: BTreeMap<String, AdvertisedParticipant>,
+    invalid_formats: InvalidFormats,
+}
+
+impl NodeAdvertisement {
+    async fn discover(
+        &mut self,
+        daemon: &dyn ParticipantDiscovery,
+    ) -> Option<(Vec<AdvertisedParticipant>, bool)> {
+        let supervisor = daemon.supervisor_list().await.ok()?;
+        let catalog =
+            tokio::time::timeout(crate::catch_up::READ_DEADLINE, daemon.installed_catalog())
+                .await
+                .ok()?
+                .ok()?;
+        let enabled: HashSet<_> = supervisor
+            .modules
+            .iter()
+            .filter(|entry| entry.enabled && entry.protocol == subc_control::ModuleProtocol::Subc)
+            .map(|entry| entry.module_id.as_str())
+            .collect();
+        let mut present = HashSet::new();
+        for entry in &catalog.modules {
+            let module = entry.module_id.as_str();
+            if !enabled.contains(module) {
+                continue;
+            }
+            if matches!(
+                entry.state,
+                Some(CatalogState::Starting | CatalogState::Restarting)
+            ) {
+                present.insert(module);
+                continue;
+            }
+            if !entry.is_running()
+                || !entry
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|caps| caps.provides.iter().any(|cap| cap == PROVIDES))
+            {
+                continue;
+            }
+            present.insert(module);
+            // A live module that cannot answer describe yet must not prevent
+            // updates or removals for the other modules.
+            if !entry.ready {
+                continue;
+            }
+            let Ok(transport) = daemon.open_participant(module).await else {
+                continue;
+            };
+            let client = ParticipantClient::new(&Participant {
+                module_id: module.into(),
+                transport,
+            });
+            if let Ok(description) = client.describe().await {
+                let participant = advertised_participant(
+                    client.module_id,
+                    description,
+                    &mut self.invalid_formats,
+                );
+                self.participants.insert(module.into(), participant);
+            }
+        }
+        self.participants
+            .retain(|module, _| present.contains(module.as_str()));
+        self.invalid_formats
+            .retain(|module, _| present.contains(module.as_str()));
+        Some((
+            self.participants.values().cloned().collect(),
+            crate::hub_switch::local_hub_cuts(&catalog),
+        ))
     }
 }
 

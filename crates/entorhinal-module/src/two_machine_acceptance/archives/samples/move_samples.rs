@@ -7,6 +7,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 
 mod admission;
+mod advertisement;
 mod progress;
 
 const MOVE: &str = "agent.move";

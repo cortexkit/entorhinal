@@ -36,9 +36,9 @@ async fn install_readiness_refresh_survives_discovery_failure() {
         b.residence_caught_up().await;
         let mut worker = b.worker();
         worker.discovery = Arc::new(DiscoveryUnavailable);
-        let mut invalid_formats = Default::default();
+        let mut advertisement = Default::default();
         let refresh = crate::move_driver::refresh_node;
-        refresh(&worker, &mut invalid_formats).await.unwrap();
+        refresh(&worker, &mut advertisement).await.unwrap();
         assert!(a.watched_node(B).await.is_none());
 
         a.publish_node().await;
@@ -65,7 +65,7 @@ async fn install_readiness_refresh_survives_discovery_failure() {
             install_readiness::selection(Some("first")),
         )
         .await;
-        refresh(&worker, &mut invalid_formats).await.unwrap();
+        refresh(&worker, &mut advertisement).await.unwrap();
         a.residence_caught_up().await;
         assert!(a.watched_node(B).await.is_some());
         let after = body();

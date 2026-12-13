@@ -77,6 +77,13 @@ spaces) is left out
 of that participant's entry, with a warning naming the module, because readers
 refuse a whole record holding one.
 
+The node advertisement keeps the last participant description while a module
+is `starting`, `restarting`, or still running but unable to answer. A module
+not yet described in this process has no entry. An absent module or a module
+in a terminal or unrecognized catalog state loses its entry. An unchanged
+advertisement is not rewritten. The saved descriptions do not authorize live
+routes: move discovery still uses only running registrations.
+
 The source copies `optional` from `agent_data.describe` into the immutable
 participant plan. Each participant entry writes `optional: true` only when
 opted in; absent or false means required. `skipped` is a sorted, unique list of
