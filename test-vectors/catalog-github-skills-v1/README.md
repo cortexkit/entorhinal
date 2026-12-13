@@ -20,6 +20,13 @@ cargo test --workspace --all-targets --locked -- github_skills
 cargo test --workspace --all-targets --locked -- test_vector_sha256sums_match_samples
 ```
 
+`tool-catalog.json` records the unconfigured reply (`all_tools`, `digest_only`)
+and one `params.tools` reply (`catalog_install_only`); a configured reply
+carries a guide only for a tag one of its tools claims, so the install-only
+reply carries just the install guide. `tool-catalog-titled.json`
+records a `params.tools` request for every tool, whose reply carries both
+titled capability guides.
+
 Install-card and review section labels name consumer modules by their plain
 display names from the daemon's `catalog.list` entry (Rule 2), falling back to
 the module id when a module advertises none. `review_digest` covers those

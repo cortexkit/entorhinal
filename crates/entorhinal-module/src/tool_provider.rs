@@ -4,12 +4,14 @@
 //! to identify the caller; tool arguments and BindIdentity are caller-supplied
 //! and cannot establish authority for a different agent.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::{HandlerError, ProjectsHandler, RouteAdmission, RouteKey};
 use cortexkit_role_tool_provider::{
     call::{check_call, ToolCallRequest},
     catalog::{
         check_direct_param, composition_digest, schema_digest, select_direct, select_tools,
-        CatalogAnswer, CatalogRequest, CatalogTool, Reply,
+        CapabilityGuide, CatalogAnswer, CatalogRequest, CatalogTool, Reply,
     },
     describe::{Major, RoleDescribe},
     errors, ops,
@@ -147,23 +149,30 @@ fn role_describe(arguments: &Map<String, Value>) -> Result<Value, HandlerError> 
     .expect("role description serializes"))
 }
 
-// Wait until catalog readers accept tool-provider 0.15.29's
-// CapabilityGuide::titled entries, which have a title and summary but no guide
-// text. Then emit the entries only for requests with params.tools.
-#[allow(dead_code)]
-fn capability_guides() -> [(&'static str, &'static str, &'static str); 2] {
-    [
+// Catalog readers title a module-namespaced capability tag from the `title`
+// and `summary` in that tag's entry under `capability_guides` in the
+// `tool.catalog` reply, so configured requests carry titled entries for both
+// module tags. Unconfigured requests omit the map entirely and stay
+// byte-identical to before. A configured reply carries a guide only for a
+// tag one of its tools claims, so a filtered selection never names a
+// capability it does not return.
+fn capability_guides() -> BTreeMap<String, CapabilityGuide> {
+    BTreeMap::from([
         (
-            ASSISTANT_CAPABILITY_TAG,
-            "Projects and workspaces",
-            "Ask the person to create a workspace or register a project folder.",
+            ASSISTANT_CAPABILITY_TAG.into(),
+            CapabilityGuide::titled(
+                "Projects and workspaces",
+                "Ask the person to create a workspace or register a project folder.",
+            ),
         ),
         (
-            CATALOG_INSTALL_CAPABILITY_TAG,
-            "Package installs",
-            "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+            CATALOG_INSTALL_CAPABILITY_TAG.into(),
+            CapabilityGuide::titled(
+                "Package installs",
+                "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+            ),
         ),
-    ]
+    ])
 }
 
 fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
@@ -197,6 +206,20 @@ fn catalog(arguments: Map<String, Value>) -> Result<Value, HandlerError> {
     check_direct_param(&request.params).map_err(provider_error)?;
     let direct = select_direct(&request.params, &selected).map_err(provider_error)?;
     let mut answer = CatalogAnswer::new("", "").with_tools(direct.into_iter().cloned().collect());
+    if request.params.contains_key("tools") {
+        let claimed: BTreeSet<&str> = answer
+            .tools
+            .iter()
+            .flat_map(|tool| tool.capabilities.iter().map(String::as_str))
+            .collect();
+        let guides: BTreeMap<String, CapabilityGuide> = capability_guides()
+            .into_iter()
+            .filter(|(tag, _)| claimed.contains(tag.as_str()))
+            .collect();
+        if !guides.is_empty() {
+            answer = answer.with_capability_guides(guides);
+        }
+    }
     if let Some(composition) = request.composition {
         answer.composition_digest = Some(
             composition_digest(&Value::Object(composition))
