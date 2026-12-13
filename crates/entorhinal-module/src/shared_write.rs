@@ -2291,6 +2291,66 @@ fn bootstrap_fence(
     Ok(())
 }
 
+pub(super) fn replan_folder_presence(
+    store: &RegistryStore,
+    machine: &str,
+) -> Result<crate::hub_write::Replanned, HandlerError> {
+    use crate::hub_write::Replanned;
+    match store.folder_presence_changes(machine)? {
+        Some(entry) => Ok(Replanned::Body(json!(entry))),
+        None => Ok(Replanned::Refused(HandlerError::new(
+            "folder_presence_unchanged",
+            "folder presence is already current",
+        ))),
+    }
+}
+
+/// Internal fleet write. Keep an unsettled attempt's request key even if the
+/// observed folders have since changed; settle it before planning the next diff.
+pub(super) async fn write_folder_presence(
+    log: &dyn crate::hub_identity_log::SharedLog,
+    sql: &crate::hub_write::HubSql,
+    machine: &str,
+    pending: Option<entorhinal_core::hub_store::HubAttempt>,
+    deadline: Instant,
+) -> Result<bool, HandlerError> {
+    use entorhinal_core::folder_presence::OP;
+    let (key, digest, expected, body) = if let Some(attempt) = pending {
+        (
+            attempt.write.request_key,
+            attempt.write.params_digest,
+            attempt.write.expected,
+            json!({"op":OP,"machine":machine}),
+        )
+    } else {
+        log.catch_up(deadline).await?;
+        let expected = log.applied(deadline).await?;
+        let local = machine.to_owned();
+        let Some(entry) = sql
+            .run(deadline, "plan folder presence", move |store| {
+                Ok(store.folder_presence_changes(&local)?)
+            })
+            .await?
+        else {
+            return Ok(false);
+        };
+        (
+            crate::hub_write::new_op_id()?,
+            crate::hub_write::params_digest(OP, &json!({"machine":machine}))?,
+            expected,
+            json!(entry),
+        )
+    };
+    match log
+        .append_folder_presence(&key, &digest, expected, body, deadline)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(error) if error.code == "folder_presence_unchanged" => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 async fn hub_or_local_sql<R: Send + 'static>(
     store: Option<&RegistryStore>,
     hub: &crate::hub_write::HubSql,

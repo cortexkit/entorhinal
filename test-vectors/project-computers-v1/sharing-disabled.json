@@ -1,0 +1,3 @@
+[
+  {"op":"project.computers","request":{},"principal":{"kind":"reserved","moduleId":"phone"},"reply":{"result":{"generation":3,"projects":[{"computers":[{"machine":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","rootKeys":[],"unkeyed":true}],"projectId":"pj-local"}],"workspaces":[]}}}
+]

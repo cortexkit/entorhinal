@@ -8,7 +8,9 @@ mod broker;
 mod machine;
 mod samples;
 mod vectors;
-pub(crate) use samples::{rootless_fleet_outcomes, unplace_project_fleet_outcome};
+pub(crate) use samples::{
+    fleet_project_computers, rootless_fleet_outcomes, unplace_project_fleet_outcome,
+};
 
 const AGENT: &str = "agent_0000000000000042";
 const CATALOG_AGENT: &str = "agent_0000000000000043";

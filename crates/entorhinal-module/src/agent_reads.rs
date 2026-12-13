@@ -1896,6 +1896,7 @@ mod tests {
             "agent.preview_avatar_manifest",
             "resolve",
             "resolve_project_id",
+            "project.computers",
             "resolve_remote",
             "resolve_root_key",
             "preview_attach_root",

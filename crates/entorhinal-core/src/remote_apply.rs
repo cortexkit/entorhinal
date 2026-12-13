@@ -44,6 +44,7 @@ pub struct RemoteEntry {
 }
 
 enum Decoded {
+    FolderPresence(crate::folder_presence::PresenceEntry),
     Project(ProjectEntry),
     Agent(Box<AgentChangeEntry>),
     Member(crate::shared_entry::MemberName),
@@ -681,6 +682,15 @@ fn apply(
             ("change", "member.set_box") => {
                 Decoded::MemberBox(crate::member_box::decode(value, Some(&entry.author))?)
             }
+            ("change", crate::folder_presence::OP) => {
+                let presence: crate::folder_presence::PresenceEntry =
+                    serde_json::from_value(value).map_err(decode_error)?;
+                if presence.machine != entry.author {
+                    return Err(invalid("folder presence machine differs from log author"));
+                }
+                presence.validate()?;
+                Decoded::FolderPresence(presence)
+            }
             ("change", "catalog.pin") => Decoded::RetiredPins(value),
             ("change", crate::catalog_cutover::OP) => {
                 Decoded::CatalogCutover(serde_json::from_value(value).map_err(decode_error)?)
@@ -742,6 +752,21 @@ fn apply(
         // the same snapshot. Validate those references against the final state.
         tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
         match decoded {
+            Decoded::FolderPresence(presence) => {
+                let payload = json!({"entry":presence});
+                let seq = append(
+                    tx,
+                    crate::folder_presence::OP,
+                    &payload,
+                    "log",
+                    None,
+                    0,
+                    "entorhinal",
+                )?;
+                presence.apply(tx)?;
+                tag(tx, seq, entry, &payload)?;
+                seq
+            }
             Decoded::Membership(body) => {
                 let payload = json!({"position":entry.position,"author":entry.author,"signer":entry.signer,"key_id":entry.key_id});
                 let seq = append(tx, &entry.kind, &payload, "log", None, 0, "entorhinal")?;

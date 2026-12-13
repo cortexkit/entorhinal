@@ -68,6 +68,7 @@ pub mod role_cache;
 mod root_keys;
 mod rootless;
 pub use rootless::PROJECT_ROOTLESS_OP;
+pub mod folder_presence;
 pub mod session_carry;
 pub mod session_lifecycle;
 pub mod session_network;
@@ -301,7 +302,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 54] = [
+const MIGRATIONS: [Migration; 55] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -517,6 +518,10 @@ const MIGRATIONS: [Migration; 54] = [
     Migration {
         version: 54,
         statements: catalog_install_target::V54_GITHUB_SKILLS,
+    },
+    Migration {
+        version: 55,
+        statements: folder_presence::V55_FOLDER_PRESENCE,
     },
 ];
 

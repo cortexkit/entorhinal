@@ -13,6 +13,7 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "catalog_install_pin",
     "catalog_install_lock",
     "project_pack",
+    "folder_presence",
     "member_name",
     "member_box",
     "agent_name_claim",

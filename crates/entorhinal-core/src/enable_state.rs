@@ -284,6 +284,9 @@ fn hub_tables(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeMap<String, 
     let mut tables: BTreeMap<String, Vec<SharedRow>> =
         serde_json::from_slice(&bytes).map_err(decode_error)?;
     tables.remove("member_box");
+    for table in crate::shared_entry::SELF_ATTESTED_SHARED_TABLES {
+        tables.remove(*table);
+    }
     tables.retain(|name, rows| {
         !crate::shared_entry::optional_install_snapshot_table(name) || !rows.is_empty()
     });
@@ -341,6 +344,9 @@ pub(crate) fn restore_hub_snapshot(
     };
     project.validate(tx)?;
     project.delete_absent(tx, &before)?;
+    // The bootstrap signer cannot re-attest other computers' folders. Each
+    // computer will publish its own after-images into the new log.
+    tx.execute("DELETE FROM folder_presence", [])?;
     tx.execute_batch("PRAGMA defer_foreign_keys=ON; DELETE FROM agent_name_claim; DELETE FROM agent; DELETE FROM member_name;")?;
     for name in ["agent", "agent_name_claim", "member_name"] {
         let columns = tx

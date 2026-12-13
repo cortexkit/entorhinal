@@ -233,12 +233,14 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_pin_source::SHARED_OP));
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_install_target::CONNECT_REF_OP));
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_install_target::CUTOVER));
+            assert!(ops.iter().any(|op| op == entorhinal_core::folder_presence::OP));
             // Preserve the capability lists as published when these samples
             // were captured, rather than adding later capabilities.
             ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP
                 && op != entorhinal_core::catalog_pin_source::SHARED_OP
                 && op != entorhinal_core::catalog_install_target::CONNECT_REF_OP
-                && op != entorhinal_core::catalog_install_target::CUTOVER);
+                && op != entorhinal_core::catalog_install_target::CUTOVER
+                && op != entorhinal_core::folder_presence::OP);
             format!("  {record}")
         }).collect());
         ArchiveMachine::close_all([a, b]).await;

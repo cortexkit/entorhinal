@@ -89,6 +89,7 @@ mod cli;
 #[cfg(test)]
 mod fake_registry;
 mod fleet_epoch_current;
+mod folder_presence;
 mod grant_revokes;
 mod liveness_bus;
 mod paired_app;
@@ -736,6 +737,7 @@ struct ProjectsHandler {
     consent_connector: Arc<dyn consent_client::ConsentConnector>,
     agent_requests: agent_requests::Setting,
     commits: Arc<tokio::sync::Notify>,
+    folder_presence_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     bus_changes_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     liveness_bus_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     grant_revoke_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1261,6 +1263,7 @@ impl ProjectsHandler {
             }),
             commits: Arc::new(tokio::sync::Notify::new()),
             bus_changes_task: Mutex::new(None),
+            folder_presence_task: Mutex::new(None),
             liveness_bus_task: Mutex::new(None),
             grant_revoke_task: Mutex::new(None),
             grant_revoke_drain: Arc::default(),
@@ -1499,6 +1502,7 @@ impl ModuleHandler for ProjectsHandler {
             .duration_since(std::time::SystemTime::now())
             .unwrap_or_default();
         let _ = tokio::time::timeout(remaining, async {
+            self.stop_folder_presence().await;
             tokio::join!(self.served_reads.wait(), self.stop_hub_tasks());
         })
         .await;
@@ -1667,6 +1671,7 @@ impl ModuleHandler for ProjectsHandler {
         // Tests that exercise the buses start their workers with fixture transports.
         #[cfg(not(test))]
         {
+            self.start_folder_presence();
             self.start_bus_changes();
             self.start_liveness_bus();
             self.start_grant_revokes();
@@ -2430,6 +2435,7 @@ impl ProjectsHandler {
             ),
             archive_targets::METHOD => self.archive_targets(request.params),
             hub_membership::METHOD => self.hub_members(request.params),
+            folder_presence::METHOD => self.project_computers(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
@@ -3005,6 +3011,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (catalog_install_target::SET, &["phone"]),
     ("catalog.installed", &["phone"]),
     ("enumerate", &["app", "phone"]),
+    (folder_presence::METHOD, &["app", "phone"]),
     ("project.get_domain", &["phone"]),
     ("project.get_pack", &["phone"]),
     ("project.kinds", &["phone"]),
@@ -3108,6 +3115,8 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Query,
                     "Look up a project by its durable project id and return its registration record.",
                 ),
+                management_operation(folder_presence::METHOD, ManagementOperationKind::Query,
+                    "List current fleet computers that have project or workspace folders, without paths or approvals."),
                 management_operation(user_profile::GET, ManagementOperationKind::Query,
                     "Read the shared user profile, scoped expertise and an opaque change token (profile renderers or Direct only)."),
                 management_operation(user_profile::SET, ManagementOperationKind::Mutate,

@@ -1,0 +1,3 @@
+[
+  {"op":"project.computers","request":{},"principal":{"kind":"direct"},"reply":{"result":{"generation":31,"projects":[{"computers":[{"machine":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Studio Mac","rootKeys":["alpha","field"],"unkeyed":true},{"machine":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","rootKeys":["field"],"unkeyed":false}],"projectId":"pj-field"},{"computers":[{"machine":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Studio Mac","rootKeys":[],"unkeyed":true}],"projectId":"pj-plain"}],"workspaces":[{"computers":[{"machine":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Studio Mac"}],"workspaceId":"wk-solo"},{"computers":[{"machine":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Studio Mac"},{"machine":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],"workspaceId":"wk-studio"}]}}}
+]

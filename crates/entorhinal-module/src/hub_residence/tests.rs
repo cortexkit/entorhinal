@@ -1714,6 +1714,7 @@ fn node_with_install_readiness(record: &str) -> Value {
         "catalog.install.github",
         "catalog.install_set",
         "catalog.install_target_set",
+        "folder_presence.set",
         "project.rootless",
         "project.unplace"
     ]);

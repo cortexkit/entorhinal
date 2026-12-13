@@ -38,7 +38,7 @@ fn install(machine: &ArchiveMachine) {
     machine.enable_catalog_log();
 }
 
-async fn append(
+pub(super) async fn append(
     world: &World,
     machine: &ArchiveMachine,
     keys: &Arc<TestKeys>,
