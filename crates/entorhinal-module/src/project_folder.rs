@@ -303,6 +303,8 @@ pub(super) struct Folders {
     settlement_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     git: git::Git,
     tokens: Arc<dyn InstallationTokens>,
+    #[cfg(test)]
+    registration_gate: OnceCell<tests::RegistrationGate>,
 }
 
 impl Default for Folders {
@@ -321,6 +323,8 @@ impl Default for Folders {
                 connector: crate::log_client::SubcConnector::from_args(std::env::args_os().skip(1)),
                 resolver: OnceCell::new(),
             }),
+            #[cfg(test)]
+            registration_gate: OnceCell::new(),
         }
     }
 }
@@ -1294,6 +1298,11 @@ impl Work {
         })
         .await?;
         paths.published = true;
+        // Pause after publishing the checkout so tests can read and cancel during registration.
+        #[cfg(test)]
+        if let Some(gate) = self.folders.registration_gate.get() {
+            return Err(gate.unsettled().await);
+        }
         let registration = entorhinal_core::project_folder::Registration {
             destination: plan.destination.clone(),
             project_id: plan.request.project_id().map(str::to_owned),
