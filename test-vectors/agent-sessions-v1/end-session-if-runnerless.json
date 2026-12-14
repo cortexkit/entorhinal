@@ -1,0 +1,8 @@
+[
+  {"request":{"method":"agent.end_session","params":{"harness":"broca","if_runnerless":true,"session":"guarded-live"}},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"code":"runner_present","detail":{"runner":"broca"},"message":"this session is hosted by runner broca"}},
+  {"request":{"method":"agent.end_session","params":{"harness":"broca","if_runnerless":true,"runner":"broca","session":"guarded-live"}},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"code":"invalid_params","detail":null,"message":"runner and if_runnerless cannot be combined"}},
+  {"request":{"method":"agent.end_session","params":{"harness":"pi","if_runnerless":true,"session":"runnerless-1"}},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"result":{"ended_at_ms":700,"found":true}}},
+  {"request":{"method":"agent.end_session","params":{"harness":"pi","if_runnerless":true,"session":"runnerless-1"}},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"result":{"ended_at_ms":700,"found":true}}},
+  {"request":{"method":"agent.end_session","params":{"harness":"pi","if_runnerless":true,"session":"never-registered"}},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"result":{"found":false}}},
+  {"request":{"method":"agent.end_session","params":{"harness":"broca","session":"guarded-live"}},"principal":{"kind":"reserved","moduleId":"prefrontal"},"reply":{"result":{"ended_at_ms":700,"found":true}}}
+]
