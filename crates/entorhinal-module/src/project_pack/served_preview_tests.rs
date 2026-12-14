@@ -10,6 +10,8 @@ const UNAVAILABLE: &str = "Magic Context can't count affected memories right now
 const PARENT: &str = "@cortexkit/memory-parent";
 const BASE: &str = "@cortexkit/memory-base";
 const DOMAIN: &str = "@example/domain-clear";
+pub(super) const BUNDLED_DEFAULT: &str =
+    include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-bundled-default.json");
 const DOMAIN_DEFAULT: &str =
     include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-domain-default.json");
 
@@ -24,7 +26,7 @@ impl ProviderResolver for Provider {
 }
 
 #[derive(Clone, Copy)]
-enum ReplyKind {
+pub(super) enum ReplyKind {
     Affected,
     Clear(&'static str),
     Refusal(&'static str),
@@ -32,7 +34,7 @@ enum ReplyKind {
     NoReply,
 }
 
-struct Mc {
+pub(super) struct Mc {
     calls: Mutex<Vec<Value>>,
     reply: ReplyKind,
     probe: Option<Box<dyn Fn() + Send + Sync>>,
@@ -69,7 +71,7 @@ impl PreviewTransport for Mc {
     }
 }
 
-fn attach(
+pub(super) fn attach(
     f: &mut Fixture,
     provider: bool,
     reply: ReplyKind,
@@ -272,8 +274,6 @@ async fn project_pack_preview_served_samples() {
 
 #[tokio::test(start_paused = true)]
 async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
-    let bundled =
-        include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-bundled-default.json");
     let unresolved =
         include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-unresolved.json");
     let conflict =
@@ -288,7 +288,7 @@ async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
         (
             None,
             true,
-            ReplyKind::Clear(bundled),
+            ReplyKind::Clear(BUNDLED_DEFAULT),
             "@cortexkit/memory-swe takes over; nightly upkeep skips 1 memories.",
         ),
         (
@@ -318,7 +318,7 @@ async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
         (
             None,
             false,
-            ReplyKind::Clear(bundled),
+            ReplyKind::Clear(BUNDLED_DEFAULT),
             "Magic Context can't count affected memories right now.",
         ),
     ] {

@@ -1,5 +1,10 @@
-use super::*;
+use super::{
+    served_preview_tests::{attach, ReplyKind, BUNDLED_DEFAULT},
+    *,
+};
 use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
+use crate::fake_registry::hold_paused_clock;
+use crate::project_pack::PREVIEW;
 use std::sync::Mutex;
 use subc_client_rs::{ModuleHandler, RouteBindRequest, RouteHandle};
 use subc_protocol::{scope::RemoteClaim, BindIdentity, RouteTarget};
@@ -169,6 +174,108 @@ async fn phone_project_settings_kind_and_pack_confirm_each_edit() {
 
     published_file("project-pack-v1", "phone-kind.json", kinds);
     published_file("project-pack-v1", "phone-pack.json", packs);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_project_settings_pack_picker_previews() {
+    let _clock = hold_paused_clock();
+    let (registry, pack) = registry().await;
+    let mut f = Fixture::new("phone-project-pack-picker").await;
+    connect(&mut f.handler, &registry);
+    let version = pack["version"].as_str().unwrap();
+    f.handler
+        .fetch_project_pack_root_for_test(PACK, version)
+        .await;
+    install_fixture_pack(
+        &f.handler.with_store(|store| Ok(store.clone())).unwrap(),
+        &pack,
+    );
+    let confirm = Arc::new(PhoneConfirmation::default());
+    f.handler.operator_confirmer = confirm.clone();
+    let phone = bind(&f, 47, None, false).await;
+    let mut records = Vec::new();
+
+    attach(&mut f, true, ReplyKind::Affected, None);
+    let preview = capture(
+        &f,
+        phone,
+        "preview-version",
+        PREVIEW,
+        json!({"project_id":PROJECT,"name":PACK,"version":version}),
+        &mut records,
+    )
+    .await;
+    assert_eq!(preview["result"]["target_pack"], pack, "{preview}");
+    assert_eq!(preview["result"]["affected"], 3, "{preview}");
+    assert!(confirm.calls.lock().unwrap().is_empty());
+
+    let reply = capture(
+        &f,
+        phone,
+        "set-previewed-version",
+        SET,
+        set("set-previewed-version", Some(version)),
+        &mut records,
+    )
+    .await;
+    assert_eq!(reply["result"]["pack"], pack, "{reply}");
+    assert_eq!(reply["result"]["noop"], false, "{reply}");
+
+    attach(&mut f, true, ReplyKind::Clear(BUNDLED_DEFAULT), None);
+    let clear_preview = json!({"project_id":PROJECT});
+    let counted = capture(
+        &f,
+        phone,
+        "preview-clear-fallback",
+        PREVIEW,
+        clear_preview.clone(),
+        &mut records,
+    )
+    .await;
+    assert_eq!(
+        counted["result"],
+        json!({"project_id":PROJECT,"current_pack":pack,"target_pack":null,"affected":1,
+            "default":{"state":"chosen","name":"@cortexkit/memory-swe",
+                "version":"1.1.0","selected_by":"bundled_default"}})
+    );
+
+    attach(&mut f, false, ReplyKind::Clear(BUNDLED_DEFAULT), None);
+    let unavailable = capture(
+        &f,
+        phone,
+        "preview-clear-unavailable",
+        PREVIEW,
+        clear_preview,
+        &mut records,
+    )
+    .await;
+    assert_eq!(
+        unavailable["result"],
+        json!({"project_id":PROJECT,"current_pack":pack,"target_pack":null,
+            "count_unavailable":{"reason":"capability_absent"}})
+    );
+
+    let stale = capture(
+        &f,
+        phone,
+        "set-stale-version",
+        SET,
+        set("set-stale-version", Some("0.9.0")),
+        &mut records,
+    )
+    .await;
+    assert_eq!(stale["code"], "pin_conflict", "{stale}");
+    assert_eq!(stale["detail"]["pinned_version"], version);
+
+    let calls = confirm.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "only the matching set should prompt");
+    let (operation, summary, route) = &calls[0];
+    assert_eq!(operation, SET);
+    assert_eq!(*route, phone);
+    assert!(summary.contains(&format!("{PACK} {version} for project Served project")));
+    assert!(summary.contains("Nightly upkeep skips 3 memories"));
+
+    published_file("project-pack-v1", "phone-preview.json", records);
 }
 
 #[tokio::test]
