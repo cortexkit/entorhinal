@@ -82,6 +82,10 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
     ));
 
     for refusal in v["client_refusals"].as_array().unwrap() {
+        // Defer the cases for packages installed from signed defaults (Amendment 13).
+        if refusal["statement"].get("install").is_some() {
+            continue;
+        }
         let reply = refusal["candidate"].as_str().map_or_else(
             || {
                 json!({

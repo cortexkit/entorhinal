@@ -99,6 +99,51 @@
         "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"seq\":2,\"issued_at\":\"2030-10-08T09:00:01Z\",\"defaults\":{}},\"signature\":\"a5255d8dfbeb4a6983e32e7c2f567245925497d214ea12e1e2c0e4a102f4a5c41335f24b4694be2ae0941bfcf2f02bdd7b29b2906f534b5aa4e58ee96a58eb0a\"}"
       }
     },
+    "with_install": {
+      "statement": {
+        "schema": "ck-catalog-defaults/v2",
+        "registry": "https://catalog.cortexkit.io",
+        "root_id": "root-1",
+        "seq": 2,
+        "issued_at": "2030-10-08T09:00:01Z",
+        "defaults": {
+          "@cortexkit/domain-research": "@cortexkit/memory-research",
+          "@cortexkit/domain-software": "@cortexkit/memory-swe"
+        },
+        "install": [
+          {
+            "name": "@cortexkit/persona-session",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-session-chat",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-session-code",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-session-code-web",
+            "version": "1.0.1"
+          }
+        ]
+      },
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-session\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session-chat\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session-code\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session-code-web\",\"version\":\"1.0.1\"}],\"issued_at\":\"2030-10-08T09:00:01Z\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-catalog-defaults/v2\",\"seq\":2}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7632007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d7265736561726368222c2240636f727465786b69742f646f6d61696e2d736f667477617265223a2240636f727465786b69742f6d656d6f72792d737765227d2c22696e7374616c6c223a5b7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e2d63686174222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e2d636f6465222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e2d636f64652d776562222c2276657273696f6e223a22312e302e31227d5d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30315a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7632222c22736571223a327d",
+      "signature": "e3ddd99f970902ad2f13fd2b870109a98161b503ea898a14e4e21fc9040dcf62af051e8b19d2e040b3172e555335ddf86bf0d2b6493d9217e4e93dc9d5645e02",
+      "root_id": "root-1",
+      "public_key_hex": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"965795513781234f08d7835883c210b3b26a44c503a5b73210bb50e957520bad\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"seq\":2,\"issued_at\":\"2030-10-08T09:00:01Z\",\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-session\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session-chat\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session-code\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session-code-web\",\"version\":\"1.0.1\"}]},\"signature\":\"e3ddd99f970902ad2f13fd2b870109a98161b503ea898a14e4e21fc9040dcf62af051e8b19d2e040b3172e555335ddf86bf0d2b6493d9217e4e93dc9d5645e02\"}"
+      }
+    },
     "unset": {
       "http": {
         "status": 404,
@@ -326,6 +371,213 @@
         "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"test-registry-2\",\"seq\":1,\"issued_at\":\"2030-10-08T09:00:00Z\",\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"}},\"signature\":\"9f5a34a07ebd8d4a715fc76288c21c2a09bc83c9656441191422ce763f07101d48546f51ed0c5f8e3ddc4735a78eebc30f90709dbb434dccec5af5369ae0470a\"}"
       },
       "expect": "key_unknown"
+    },
+    {
+      "name": "install_missing_version",
+      "statement": {
+        "schema": "ck-catalog-defaults/v2",
+        "registry": "https://catalog.cortexkit.io",
+        "root_id": "root-1",
+        "seq": 1,
+        "issued_at": "2030-10-08T09:00:00Z",
+        "defaults": {
+          "@cortexkit/domain-research": "@cortexkit/memory-research",
+          "@cortexkit/domain-software": "@cortexkit/memory-swe"
+        },
+        "install": [
+          {
+            "name": "@cortexkit/persona-session"
+          }
+        ]
+      },
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-session\"}],\"issued_at\":\"2030-10-08T09:00:00Z\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-catalog-defaults/v2\",\"seq\":1}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7632007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d7265736561726368222c2240636f727465786b69742f646f6d61696e2d736f667477617265223a2240636f727465786b69742f6d656d6f72792d737765227d2c22696e7374616c6c223a5b7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e227d5d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30305a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7632222c22736571223a317d",
+      "signature": "61fd34dd3b300e71c010e08b9d228c495050613b345b6f588f3c03bee761156e8a6005287ea3f3876ed5f775220e54d1846944ed9f278cb66b0ecc03f6d1fa00",
+      "root_id": "root-1",
+      "public_key_hex": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"962bcba850ccdfdb638cf7cd3ec26903be6b85b4efcef50fe6e0e46a507c70cf\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"seq\":1,\"issued_at\":\"2030-10-08T09:00:00Z\",\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-session\"}]},\"signature\":\"61fd34dd3b300e71c010e08b9d228c495050613b345b6f588f3c03bee761156e8a6005287ea3f3876ed5f775220e54d1846944ed9f278cb66b0ecc03f6d1fa00\"}"
+      },
+      "expect": "statement_invalid"
+    },
+    {
+      "name": "install_name_outside_cortexkit",
+      "statement": {
+        "schema": "ck-catalog-defaults/v2",
+        "registry": "https://catalog.cortexkit.io",
+        "root_id": "root-1",
+        "seq": 1,
+        "issued_at": "2030-10-08T09:00:00Z",
+        "defaults": {
+          "@cortexkit/domain-research": "@cortexkit/memory-research",
+          "@cortexkit/domain-software": "@cortexkit/memory-swe"
+        },
+        "install": [
+          {
+            "name": "@example/persona-session",
+            "version": "1.0.1"
+          }
+        ]
+      },
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@example/persona-session\",\"version\":\"1.0.1\"}],\"issued_at\":\"2030-10-08T09:00:00Z\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-catalog-defaults/v2\",\"seq\":1}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7632007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d7265736561726368222c2240636f727465786b69742f646f6d61696e2d736f667477617265223a2240636f727465786b69742f6d656d6f72792d737765227d2c22696e7374616c6c223a5b7b226e616d65223a22406578616d706c652f706572736f6e612d73657373696f6e222c2276657273696f6e223a22312e302e31227d5d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30305a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7632222c22736571223a317d",
+      "signature": "9dfc080736172711b4f6b3b9bdc196b5525413a9f3752b271e7b3f2965970fc52c03cfdc64dd71dcf9a98af55748faf2caa42d0bbdb3f4f5dc922a908f754f02",
+      "root_id": "root-1",
+      "public_key_hex": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"bcede2dc6d5a4e6dee160fa6454c0db84366fab5533128ffee52e1bb0f6e9dd5\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"seq\":1,\"issued_at\":\"2030-10-08T09:00:00Z\",\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@example/persona-session\",\"version\":\"1.0.1\"}]},\"signature\":\"9dfc080736172711b4f6b3b9bdc196b5525413a9f3752b271e7b3f2965970fc52c03cfdc64dd71dcf9a98af55748faf2caa42d0bbdb3f4f5dc922a908f754f02\"}"
+      },
+      "expect": "statement_invalid"
+    },
+    {
+      "name": "install_duplicate_name",
+      "statement": {
+        "schema": "ck-catalog-defaults/v2",
+        "registry": "https://catalog.cortexkit.io",
+        "root_id": "root-1",
+        "seq": 1,
+        "issued_at": "2030-10-08T09:00:00Z",
+        "defaults": {
+          "@cortexkit/domain-research": "@cortexkit/memory-research",
+          "@cortexkit/domain-software": "@cortexkit/memory-swe"
+        },
+        "install": [
+          {
+            "name": "@cortexkit/persona-session",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-session",
+            "version": "1.0.1"
+          }
+        ]
+      },
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-session\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session\",\"version\":\"1.0.1\"}],\"issued_at\":\"2030-10-08T09:00:00Z\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-catalog-defaults/v2\",\"seq\":1}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7632007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d7265736561726368222c2240636f727465786b69742f646f6d61696e2d736f667477617265223a2240636f727465786b69742f6d656d6f72792d737765227d2c22696e7374616c6c223a5b7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d73657373696f6e222c2276657273696f6e223a22312e302e31227d5d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30305a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7632222c22736571223a317d",
+      "signature": "5de8df7e20d215dd5a125cbf58850c36fa163ec2c29ddad531d716dfb1343d99643cb5b9dd4c81423687e1846bf17940331bc96798272dc2217eec9f01aa4708",
+      "root_id": "root-1",
+      "public_key_hex": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"f39d55ab3053c8556083c2cf1746aaa6302d600c61b264cf1b7c159f3fa0c1ed\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"seq\":1,\"issued_at\":\"2030-10-08T09:00:00Z\",\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-session\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-session\",\"version\":\"1.0.1\"}]},\"signature\":\"5de8df7e20d215dd5a125cbf58850c36fa163ec2c29ddad531d716dfb1343d99643cb5b9dd4c81423687e1846bf17940331bc96798272dc2217eec9f01aa4708\"}"
+      },
+      "expect": "statement_invalid"
+    },
+    {
+      "name": "install_17_entries",
+      "statement": {
+        "schema": "ck-catalog-defaults/v2",
+        "registry": "https://catalog.cortexkit.io",
+        "root_id": "root-1",
+        "seq": 1,
+        "issued_at": "2030-10-08T09:00:00Z",
+        "defaults": {
+          "@cortexkit/domain-research": "@cortexkit/memory-research",
+          "@cortexkit/domain-software": "@cortexkit/memory-swe"
+        },
+        "install": [
+          {
+            "name": "@cortexkit/persona-extra-00",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-01",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-02",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-03",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-04",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-05",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-06",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-07",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-08",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-09",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-10",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-11",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-12",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-13",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-14",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-15",
+            "version": "1.0.1"
+          },
+          {
+            "name": "@cortexkit/persona-extra-16",
+            "version": "1.0.1"
+          }
+        ]
+      },
+      "canonical": "{\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-extra-00\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-01\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-02\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-03\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-04\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-05\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-06\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-07\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-08\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-09\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-10\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-11\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-12\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-13\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-14\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-15\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-16\",\"version\":\"1.0.1\"}],\"issued_at\":\"2030-10-08T09:00:00Z\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"schema\":\"ck-catalog-defaults/v2\",\"seq\":1}",
+      "signing_input_hex": "636b2d636174616c6f672d64656661756c74732f7632007b2264656661756c7473223a7b2240636f727465786b69742f646f6d61696e2d7265736561726368223a2240636f727465786b69742f6d656d6f72792d7265736561726368222c2240636f727465786b69742f646f6d61696e2d736f667477617265223a2240636f727465786b69742f6d656d6f72792d737765227d2c22696e7374616c6c223a5b7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3030222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3031222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3032222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3033222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3034222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3035222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3036222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3037222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3038222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3039222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3130222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3131222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3132222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3133222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3134222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3135222c2276657273696f6e223a22312e302e31227d2c7b226e616d65223a2240636f727465786b69742f706572736f6e612d65787472612d3136222c2276657273696f6e223a22312e302e31227d5d2c226973737565645f6174223a22323033302d31302d30385430393a30303a30305a222c227265676973747279223a2268747470733a2f2f636174616c6f672e636f727465786b69742e696f222c22726f6f745f6964223a22726f6f742d31222c22736368656d61223a22636b2d636174616c6f672d64656661756c74732f7632222c22736571223a317d",
+      "signature": "ba5ad40397de5888d0f21cbe752b5f5f7316fd20bb9a70119a56fac2c4bc468e1cd6e7b595ede5f8c512292e47300aa9b16b5db642e236d75680a382c8e83f04",
+      "root_id": "root-1",
+      "public_key_hex": "76b69d0d2a911e13a6968c935b1a898d0f70f5c509c0ef9286c560330c458e4f",
+      "http": {
+        "status": 200,
+        "headers": {
+          "cache-control": "public, max-age=0, s-maxage=60",
+          "content-type": "application/json",
+          "etag": "\"4e3f4361f7615a88a778426b053879c7a5eaf771293ab133867b726c7dca47e0\""
+        },
+        "body": "{\"schema\":\"ck-catalog-defaults/v2\",\"statement\":{\"schema\":\"ck-catalog-defaults/v2\",\"registry\":\"https://catalog.cortexkit.io\",\"root_id\":\"root-1\",\"seq\":1,\"issued_at\":\"2030-10-08T09:00:00Z\",\"defaults\":{\"@cortexkit/domain-research\":\"@cortexkit/memory-research\",\"@cortexkit/domain-software\":\"@cortexkit/memory-swe\"},\"install\":[{\"name\":\"@cortexkit/persona-extra-00\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-01\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-02\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-03\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-04\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-05\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-06\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-07\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-08\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-09\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-10\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-11\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-12\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-13\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-14\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-15\",\"version\":\"1.0.1\"},{\"name\":\"@cortexkit/persona-extra-16\",\"version\":\"1.0.1\"}]},\"signature\":\"ba5ad40397de5888d0f21cbe752b5f5f7316fd20bb9a70119a56fac2c4bc468e1cd6e7b595ede5f8c512292e47300aa9b16b5db642e236d75680a382c8e83f04\"}"
+      },
+      "expect": "statement_invalid"
     }
   ]
 }

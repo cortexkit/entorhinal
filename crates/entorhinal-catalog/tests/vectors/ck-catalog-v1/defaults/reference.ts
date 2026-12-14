@@ -1,9 +1,9 @@
-import { applyRegistryKey, checkStatementShape, DOMAIN_DEFAULTS, jcs, mapName, parseStrictJson, signingInput, verifyHex } from "../generate"
+import { applyRegistryKey, checkInstallList, checkStatementShape, DOMAIN_DEFAULTS, jcs, mapName, parseStrictJson, signingInput, verifyHex } from "../generate"
 import type { RegistryKeyStatement, RegistryPin, RegistryTrust } from "../generate"
 
 export { DOMAIN_DEFAULTS }
 const STATEMENT_FIELDS = ["schema", "registry", "root_id", "seq", "issued_at", "defaults"]
-const OPTIONAL_STATEMENT_FIELDS = ["titles", "summaries"]
+const OPTIONAL_STATEMENT_FIELDS = ["titles", "summaries", "install"]
 
 interface RegistryKeyChain {
   schema: string
@@ -88,7 +88,7 @@ function checkDefaultsShape(statement: unknown): { ok: true; s: Record<string, u
   return { ok: true, s }
 }
 
-type HeldDefaults = { seq: number; canonical: string; defaults: Record<string, string>; titles?: Record<string, string>; summaries?: Record<string, string> }
+type HeldDefaults = { seq: number; canonical: string; defaults: Record<string, string>; titles?: Record<string, string>; summaries?: Record<string, string>; install?: { name: string; version: string }[] }
 type DefaultsResult =
   | { ok: true; result: "applied" | "duplicate" | "unset"; held: HeldDefaults | null }
   | { ok: false; code: string; field?: string }
@@ -109,7 +109,7 @@ export function applyDefaults(held: HeldDefaults | null, response: { status: num
   if (!envelope.ok) return envelope
   const parsed = checkDefaultsShape(envelope.s.statement)
   if (!parsed.ok) return parsed
-  const { registry, root_id, seq, issued_at, defaults, titles, summaries } = parsed.s
+  const { registry, root_id, seq, issued_at, defaults, titles, summaries, install } = parsed.s
   if (registry !== trust.registry) return { ok: false, code: "record_mismatch", field: "registry" }
   if (typeof root_id !== "string" || root_id === "") return { ok: false, code: "statement_invalid", field: "root_id" }
   if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) return { ok: false, code: "statement_invalid", field: "seq" }
@@ -119,6 +119,8 @@ export function applyDefaults(held: HeldDefaults | null, response: { status: num
   if (!titleCheck.ok) return { ok: false, code: "statement_invalid", field: titleCheck.field }
   const summaryCheck = checkDisplayMap(summaries, "summaries", SUMMARY_MAX_BYTES, defaults)
   if (!summaryCheck.ok) return { ok: false, code: "statement_invalid", field: summaryCheck.field }
+  const installCheck = checkInstallList(install)
+  if (!installCheck.ok) return { ok: false, code: "statement_invalid", field: installCheck.field }
 
   const key = trust.pinned_roots.find((candidate) => candidate.root_id === root_id)
   if (!key) return { ok: false, code: "key_unknown" }
@@ -132,6 +134,7 @@ export function applyDefaults(held: HeldDefaults | null, response: { status: num
   const next: HeldDefaults = { seq, canonical, defaults }
   if (titles !== undefined) next.titles = titles as Record<string, string>
   if (summaries !== undefined) next.summaries = summaries as Record<string, string>
+  if (install !== undefined) next.install = install as { name: string; version: string }[]
   return { ok: true, result: "applied", held: next }
 }
 

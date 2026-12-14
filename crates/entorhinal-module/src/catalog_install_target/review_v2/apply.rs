@@ -607,6 +607,7 @@ impl ProjectsHandler {
                     &subject,
                     &saved_detail,
                     update,
+                    None,
                     now,
                     crate::consent::CARD_LIFETIME_MS,
                 )?;

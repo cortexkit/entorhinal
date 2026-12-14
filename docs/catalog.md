@@ -20,6 +20,16 @@ The catalog recognizes `skill`, `flow`, `persona`, `memory-profile`, `role`,
 `ability.json` manifest, its read and action counts, and the platforms it supports.
 Entorhinal checks the catalog metadata and files but does not parse `ability.json`.
 
+An optional top-level `title` in `ck.json` is display text for any package kind.
+It must be a UTF-8 string of 1–64 bytes with no leading or trailing whitespace.
+The same characters as in defaults display text are refused: U+0000–U+001F,
+U+007F–U+009F, U+2028, U+2029, and the bidirectional controls U+061C, U+200E,
+U+200F, U+202A–U+202E, and U+2066–U+2069. Manifest verification and the publish
+and release preview checks refuse an invalid title with `manifest_invalid` at
+`title`. Titles are not unique and do not determine package identity or trust.
+Apps use the package name when the title is absent and show the scope alongside
+a title for packages outside `@cortexkit`.
+
 Publishing or previewing an ability release requires `body.ability.namespace`:
 1–32 bytes matching `[a-z][a-z0-9_]*`, excluding `constructor`, `prototype`,
 and `then`. Namespaces need not be unique. The file named by
@@ -744,8 +754,11 @@ Packages with no consumer facts, picks, or connection needs install in one call
 after the computer's confirmation.
 
 When a consumer supplies `card_facts`, picks, or connection needs, the call returns
-`{state: "review", review_id, review_digest, subject: {name, version, kind}, publisher,
+`{state: "review", review_id, review_digest, subject: {name, version, kind, title?}, publisher,
 sections, picks?, needs?, presence}`. No pins change and no approval is recorded.
+The optional `subject.title` comes from the verified manifest. Show it alongside
+the subject's package name, not instead of it. Nested packages and flow rows
+do not gain a manifest title.
 `sections` has one `{label, value, flow?}` row per consumer sorted by module ID.
 Each value is the consumer's full, exact `card_section` text. If the review
 subject is a flow and the consumer checked only that exact name and version,
@@ -840,7 +853,8 @@ adopts a registry store copied from another machine. The reply is
 change, requested_by?, subject, packages, sections, picks?, needs?, sources,
 update?}`:
 
-- `subject` is `{name, version, kind, summary}`.
+- `subject` is `{name, version, kind, summary, title?}`. Only the subject carries
+  the optional manifest title, including for a remove review.
 - `packages` has one row for each package the change brings, changes, keeps
   or removes: the edited root, its dependencies and the packages leaving the
   selection, sorted by name. Each row is `{name, version, kind, status:
@@ -1343,6 +1357,11 @@ activates; during a removal, the unpinned row stays without a replacement row.
 skill). If the lock and active generation have different archives for the same
 name, version and kind, the row shows the locked archive. `used_by` describes
 use of the package name regardless of version; it does not establish readiness.
+
+A catalog row of any kind includes `title` only if this computer holds the
+verified manifest for that exact row and the manifest declares a title. The
+local app and paired phone both use that local copy, not a registry listing or
+the manifest of a different version.
 
 A `memory-profile` row includes `memory_profile: {role, serves, default_for,
 summary?}` only if this computer holds the verified manifest for that exact

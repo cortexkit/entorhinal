@@ -436,6 +436,7 @@ impl Work {
             }
         }
         let mut packages = Vec::new();
+        let mut subject_title = None;
         let mut complete = !facts.discovery_unavailable;
         let mut checked = Vec::new();
         let mut update_rows = Vec::new();
@@ -446,15 +447,12 @@ impl Work {
                 Some(_) => "updated",
                 None => "added",
             };
-            let summary = rows
-                .manifest(pin)
-                .map_or_else(String::new, |manifest| manifest.summary.clone());
-            packages.push(rows.row(
-                pin,
-                status,
-                before.filter(|_| status == "updated"),
-                &summary,
-            ));
+            let manifest = rows.manifest(pin);
+            if pin.name == change.subject() {
+                subject_title = manifest.and_then(|m| m.title.clone());
+            }
+            let summary = manifest.map_or("", |m| m.summary.as_str());
+            packages.push(rows.row(pin, status, before.filter(|_| status == "updated"), summary));
             if status == "updated" {
                 let held = before.expect("updated package was held");
                 update_rows.push(
@@ -476,7 +474,10 @@ impl Work {
                 .iter()
                 .find(|pin| pin.name == name)
                 .expect("leaving package was held");
-            let (summary, first_party) = self.held_summary(pin, deadline).await?;
+            let (summary, title, first_party) = self.held_display(pin, deadline).await?;
+            if pin.name == change.subject() {
+                subject_title = title;
+            }
             let mut row = rows.row(pin, "removed", None, &summary);
             if first_party {
                 row["publisher"]["first_party"] = json!(true);
@@ -490,8 +491,11 @@ impl Work {
             .ok_or_else(|| {
                 HandlerError::new("not_found", "the review subject is not in the closure")
             })?;
-        let subject = json!({"name":subject["name"],"version":subject["version"],
+        let mut subject = json!({"name":subject["name"],"version":subject["version"],
             "kind":subject["kind"],"summary":subject["summary"]});
+        if let Some(title) = subject_title {
+            subject["title"] = json!(title);
+        }
 
         let prepared: Vec<PreparedPackage> = checked
             .iter()
@@ -623,25 +627,21 @@ impl Work {
     }
 
     /// The removed archive may no longer be available from its registry.
-    async fn held_summary(
+    async fn held_display(
         &self,
         pin: &CatalogPin,
         deadline: Instant,
-    ) -> Result<(String, bool), HandlerError> {
+    ) -> Result<(String, Option<String>, bool), HandlerError> {
         let Some(digests) = pin.source.catalog() else {
-            return Ok((String::new(), false));
+            return Ok((String::new(), None, false));
         };
         let digest = digests.manifest_sha256.clone();
-        let summary = self
+        let manifest = self
             .db_until(deadline, "read held package manifest", move |store| {
                 Ok(
                     entorhinal_core::catalog_blob::read_verified(store.store_folder(), &digest)
                         .ok()
-                        .and_then(|bytes| {
-                            serde_json::from_slice::<entorhinal_catalog::record::Manifest>(&bytes)
-                                .ok()
-                        })
-                        .map(|manifest| manifest.summary),
+                        .and_then(|bytes| entorhinal_catalog::record::parse_manifest(&bytes).ok()),
                 )
             })
             .await?
@@ -659,7 +659,7 @@ impl Work {
         } else {
             false
         };
-        Ok((summary, first_party))
+        Ok((manifest.summary, manifest.title, first_party))
     }
 }
 

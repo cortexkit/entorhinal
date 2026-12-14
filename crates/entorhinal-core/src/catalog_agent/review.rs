@@ -79,6 +79,9 @@ impl CatalogReview {
             content["subject"]["summary"] = json!(persona.summary);
             content["packages"] = json!(persona.packages);
         }
+        if let Some(title) = &spec.title {
+            content["subject"]["title"] = json!(title);
+        }
         if let Some(d) = package.pin.source.catalog() {
             let scope = names::map_name(&package.pin.name)
                 .map_err(|_| invalid("invalid package name in a prepared review"))?
@@ -213,6 +216,8 @@ pub(super) struct ReviewSpec {
     package: String,
     expires_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hire: Option<CatalogHireSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     update: Option<Value>,
@@ -323,6 +328,7 @@ impl RegistryStore {
             lifetime_ms,
             None,
             None,
+            None,
         )
     }
 
@@ -334,6 +340,7 @@ impl RegistryStore {
         package: &str,
         prepared: &PreparedPlan,
         update: Option<Value>,
+        title: Option<String>,
         now: i64,
         lifetime_ms: i64,
     ) -> Result<CatalogReview, RegistryError> {
@@ -346,6 +353,7 @@ impl RegistryStore {
             lifetime_ms,
             None,
             update,
+            title,
         )
     }
 
@@ -360,6 +368,7 @@ impl RegistryStore {
         lifetime_ms: i64,
         hire: Option<CatalogHireSpec>,
         update: Option<Value>,
+        title: Option<String>,
     ) -> Result<CatalogReview, RegistryError> {
         let spec = ReviewSpec {
             package: package.into(),
@@ -368,6 +377,7 @@ impl RegistryStore {
             }),
             hire,
             update,
+            title,
         };
         let mut review = CatalogReview::new(
             &request.identity.agent_id,

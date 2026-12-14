@@ -7,7 +7,7 @@ import type { PackCandidate } from "./reference"
 
 type Reply = { status: number; body: string }
 type Signed = { canonical: string; signing_input_hex: string; signature: string; root_id: string; public_key_hex: string; http: Reply }
-type Step = "two_domains" | "clear"
+type Step = "two_domains" | "clear" | "with_install"
 type PackCase = Signed & { pack: PackCandidate; expect: { document: string; domain: string; default: null } }
 type Refusal = { name: string; expect: string; held?: Step } &
   ({ candidate: Step } | { statement: Record<string, unknown>; signature: string })
@@ -51,7 +51,7 @@ function signedReply(statement: unknown, signature: string): Reply {
 describe(DOMAIN_DEFAULTS, () => {
   test("verifies the signed cases under the v2 defaults domain, never v1 or the status domain", () => {
     expect(sample.schema).toBe("ck-catalog-defaults/v2")
-    for (const vector of [sample.cases.two_domains, sample.cases.clear, sample.cases.not_in_pack_default_for]) {
+    for (const vector of [sample.cases.two_domains, sample.cases.clear, sample.cases.not_in_pack_default_for, sample.cases.with_install]) {
       const envelope = JSON.parse(vector.http.body)
       const held = accept(vector.http)
       expect(jcs(envelope.statement)).toBe(vector.canonical)
@@ -68,6 +68,20 @@ describe(DOMAIN_DEFAULTS, () => {
       expect(verifyHex(vector.public_key_hex, signingInput("ck-catalog-defaults/v1", held.canonical), envelope.signature)).toBe(false)
       expect(verifyHex(vector.public_key_hex, signingInput(DOMAIN_STATUS, held.canonical), envelope.signature)).toBe(false)
     }
+  })
+
+  test("pins the seq-2 install list with the four quick-session personas", () => {
+    const vector = sample.cases.with_install as Signed & { statement: { seq: number; install: { name: string; version: string }[] } }
+    const envelope = JSON.parse(vector.http.body)
+    expect(envelope.statement.seq).toBe(2)
+    expect(envelope.statement.install).toEqual([
+      { name: "@cortexkit/persona-session", version: "1.0.1" },
+      { name: "@cortexkit/persona-session-chat", version: "1.0.1" },
+      { name: "@cortexkit/persona-session-code", version: "1.0.1" },
+      { name: "@cortexkit/persona-session-code-web", version: "1.0.1" },
+    ])
+    const held = accept(vector.http)
+    expect((held as unknown as { install: unknown }).install).toEqual(envelope.statement.install)
   })
 
   test("authenticates independent online statements against the pinned root, including compromise", () => {
@@ -121,6 +135,10 @@ describe(DOMAIN_DEFAULTS, () => {
     bad_signature: { ok: false, code: "signature_invalid" },
     wrong_registry: { ok: false, code: "record_mismatch", field: "registry" },
     online_key: { ok: false, code: "key_unknown" },
+    install_missing_version: { ok: false, code: "statement_invalid", field: "install" },
+    install_name_outside_cortexkit: { ok: false, code: "statement_invalid", field: "install" },
+    install_duplicate_name: { ok: false, code: "statement_invalid", field: "install" },
+    install_17_entries: { ok: false, code: "statement_invalid", field: "install" },
   } as const
   test("includes the defaults v2 client refusals", () => {
     expect(sample.client_refusals.map(({ name }) => name)).toEqual(Object.keys(refusalResults))

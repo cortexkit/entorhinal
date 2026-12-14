@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use entorhinal_catalog::{record, Kind};
+use entorhinal_catalog::{archive::MANIFEST_MAX, record};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +30,9 @@ struct InstalledPackage {
     version: String,
     kind: String,
     #[serde(skip)]
-    memory_manifest_sha256: Option<String>,
+    manifest_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_profile: Option<InstalledMemoryProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,40 +64,50 @@ impl CatalogInstalled {
             if Instant::now() >= deadline {
                 return None;
             }
-            row.memory_profile = row.held_memory_profile(folder);
+            if let Some(manifest) = row.held_manifest(folder) {
+                row.memory_profile = memory_profile(&manifest);
+                row.title = manifest.title;
+            }
         }
         Some(self)
     }
 }
 
 impl InstalledPackage {
-    fn held_memory_profile(&self, folder: &Path) -> Option<InstalledMemoryProfile> {
-        let bytes = read_verified(folder, self.memory_manifest_sha256.as_deref()?).ok()?;
-        let manifest = record::parse_manifest(&bytes).ok()?;
-        if manifest.name != self.name || manifest.version != self.version {
+    fn held_manifest(&self, folder: &Path) -> Option<record::Manifest> {
+        let bytes = read_verified(folder, self.manifest_sha256.as_deref()?).ok()?;
+        if bytes.len() > MANIFEST_MAX {
             return None;
         }
-        let profile = manifest.memory_profile().ok()??;
-        let serves = manifest.body["serves"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .filter(|domain| crate::project_kind::validate_domain(domain).is_ok())
-            .map(str::to_owned)
-            .collect();
-        Some(InstalledMemoryProfile {
-            role: profile.role,
-            serves,
-            default_for: profile
-                .default_for
-                .unwrap_or_default()
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            summary: (!manifest.summary.is_empty()).then_some(manifest.summary),
-        })
+        let manifest = record::parse_manifest(&bytes).ok()?;
+        (manifest.name == self.name
+            && manifest.version == self.version
+            && root_kind_name(manifest.kind) == self.kind)
+            .then_some(manifest)
     }
+}
+
+fn memory_profile(manifest: &record::Manifest) -> Option<InstalledMemoryProfile> {
+    let profile = manifest.memory_profile().ok()??;
+    let serves = manifest.body["serves"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|domain| crate::project_kind::validate_domain(domain).is_ok())
+        .map(str::to_owned)
+        .collect();
+    Some(InstalledMemoryProfile {
+        role: profile.role,
+        serves,
+        default_for: profile
+            .default_for
+            .unwrap_or_default()
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        summary: (!manifest.summary.is_empty()).then(|| manifest.summary.clone()),
+    })
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -412,9 +424,8 @@ fn read_installed(
                 publisher: source
                     .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
                     .transpose()?,
-                memory_manifest_sha256: source
-                    .filter(|_| pin.kind == Kind::MemoryProfile)
-                    .map(|digests| digests.manifest_sha256.clone()),
+                manifest_sha256: source.map(|digests| digests.manifest_sha256.clone()),
+                title: None,
                 memory_profile: None,
                 github: pin.source.github().cloned(),
                 used_by: uses.get(&pin.name).cloned().unwrap_or_default(),

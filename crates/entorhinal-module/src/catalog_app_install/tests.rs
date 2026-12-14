@@ -107,6 +107,10 @@ pub(super) fn configure_first_party(f: &mut Fixture) {
 }
 
 fn serve_first_party(f: &mut Fixture, dependency: bool) {
+    serve_first_party_with_title(f, dependency, None);
+}
+
+fn serve_first_party_with_title(f: &mut Fixture, dependency: bool, title: Option<&str>) {
     configure_first_party(f);
     let statements = vectors("statements");
     let publisher = &statements["keys"]["cortexkit_publish"][0];
@@ -116,6 +120,9 @@ fn serve_first_party(f: &mut Fixture, dependency: bool) {
     let mut manifest: Value =
         serde_json::from_str(template["manifest_text"].as_str().unwrap()).unwrap();
     manifest["name"] = json!(FIRST_PARTY);
+    if let Some(title) = title {
+        manifest["title"] = json!(title);
+    }
     manifest["body"]["scripts"] = json!([]);
     manifest["files"]
         .as_array_mut()
