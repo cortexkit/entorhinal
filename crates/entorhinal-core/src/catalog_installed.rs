@@ -1,12 +1,18 @@
 //! Fleet package inventory and this computer's committed generation state.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Instant,
+};
 
+use entorhinal_catalog::{record, Kind};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog_agent::CatalogPin,
+    catalog_blob::read_verified,
     catalog_install_target::{root_kind_name, InstallPin, InstallSelection, SkippedInstallPackage},
     catalog_use::Membership,
     project_pack::PackIdentity,
@@ -23,6 +29,10 @@ struct InstalledPackage {
     name: String,
     version: String,
     kind: String,
+    #[serde(skip)]
+    memory_manifest_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_profile: Option<InstalledMemoryProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     publisher: Option<Publisher>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -32,6 +42,60 @@ struct InstalledPackage {
     here: Here,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_for: Option<Vec<String>>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct InstalledMemoryProfile {
+    role: record::MemoryRole,
+    serves: Vec<String>,
+    default_for: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+}
+
+impl CatalogInstalled {
+    /// Resolve only the manifest address captured for each inventory row. No
+    /// registry store is needed while the local blobs are being read. Stop
+    /// opening blobs once the caller's deadline expires.
+    pub fn with_held_manifests(mut self, folder: &Path, deadline: Instant) -> Option<Self> {
+        for row in &mut self.packages {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            row.memory_profile = row.held_memory_profile(folder);
+        }
+        Some(self)
+    }
+}
+
+impl InstalledPackage {
+    fn held_memory_profile(&self, folder: &Path) -> Option<InstalledMemoryProfile> {
+        let bytes = read_verified(folder, self.memory_manifest_sha256.as_deref()?).ok()?;
+        let manifest = record::parse_manifest(&bytes).ok()?;
+        if manifest.name != self.name || manifest.version != self.version {
+            return None;
+        }
+        let profile = manifest.memory_profile().ok()??;
+        let serves = manifest.body["serves"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|domain| crate::project_kind::validate_domain(domain).is_ok())
+            .map(str::to_owned)
+            .collect();
+        Some(InstalledMemoryProfile {
+            role: profile.role,
+            serves,
+            default_for: profile
+                .default_for
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            summary: (!manifest.summary.is_empty()).then_some(manifest.summary),
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -343,12 +407,15 @@ fn read_installed(
         .into_iter()
         .map(|((_, _, kind), (pin, pinned))| {
             let (here, waiting_for) = readiness.here(pin);
+            let source = pin.source.catalog();
             Ok(InstalledPackage {
-                publisher: pin
-                    .source
-                    .catalog()
+                publisher: source
                     .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
                     .transpose()?,
+                memory_manifest_sha256: source
+                    .filter(|_| pin.kind == Kind::MemoryProfile)
+                    .map(|digests| digests.manifest_sha256.clone()),
+                memory_profile: None,
                 github: pin.source.github().cloned(),
                 used_by: uses.get(&pin.name).cloned().unwrap_or_default(),
                 name: pin.name.clone(),

@@ -18,8 +18,17 @@ a notice for a `used_by` change. The historical `empty.json`, `mixed.json` and
 `r4.json` keep their original bytes; the latter two comparisons omit the newly
 added readiness fields.
 
-The fixture uses fixed identities and writes the local lock, generation and use
-index. No registry requests or downloaded packages are needed.
+`memory-profiles.json` records the same inventory on the local app route and a
+daemon-stamped paired phone route. It shows a project pack that serves one
+domain and declares it in `default_for`, a base pack with no `serves` in its
+manifest, an agent pack with explicit `serves: []`, and a pack whose exact
+manifest is missing even though a later version is held. Only rows with a
+verified local manifest include `memory_profile`, with the manifest's role,
+`serves`, `default_for` and summary.
+
+The fixture uses fixed identities and writes the local lock, generation, use
+index and local manifest blobs. No registry requests or downloaded packages are
+needed.
 
 From the repository root, generate and verify the samples with serialized Cargo
 commands:

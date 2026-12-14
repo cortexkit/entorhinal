@@ -9,6 +9,8 @@ use entorhinal_core::{
     catalog_use::{Membership, Request, User, UserKind, WriteContext},
 };
 
+#[path = "catalog_installed/memory_profiles.rs"]
+mod memory_profiles;
 #[path = "catalog_installed/readiness.rs"]
 mod readiness;
 
@@ -77,6 +79,7 @@ fn write_sums() {
         .join(DIRECTORY);
     let sums = [
         "empty.json",
+        "memory-profiles.json",
         "mixed.json",
         "r4.json",
         "readiness.json",
@@ -92,6 +95,7 @@ fn write_sums() {
 
 #[tokio::test]
 async fn catalog_installed_records_match_published_files() {
+    memory_profiles::record_memory_profiles().await;
     let mut mixed = Fixture::new("catalog-installed-mixed").await;
     mixed.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
     let (record, reply) = mixed.record(METHOD, json!({})).await;

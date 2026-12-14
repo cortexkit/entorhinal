@@ -1348,6 +1348,16 @@ skill). If the lock and active generation have different archives for the same
 name, version and kind, the row shows the locked archive. `used_by` describes
 use of the package name regardless of version; it does not establish readiness.
 
+A `memory-profile` row includes `memory_profile: {role, serves, default_for,
+summary?}` only if this computer holds the verified manifest for that exact
+row. `role` is `project`, `agent` or `base`. `serves` and `default_for` list
+the domains declared in their respective manifest fields, in manifest order
+(`[]` if none). `summary` is the manifest's summary, when present. Missing or
+unverifiable manifests leave the entire member absent, meaning unknown. The
+local app and paired phone responses use the same local manifest bytes, never
+the online listing. To offer a pack for a project kind, use a `project` pack
+whose `serves` includes that kind.
+
 A package in the ready generation is `waiting` until activation, with
 `waiting_for` listing its generation's remaining consumers in module ID order.
 Without a matching ready row, a pinned package is `waiting` with `waiting_for: []`
