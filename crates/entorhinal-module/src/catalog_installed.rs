@@ -4,7 +4,7 @@ use entorhinal_core::{catalog_installed::CatalogInstalled, catalog_use::Membersh
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::{encode_result, HandlerError, ProjectsHandler};
+use crate::{catalog_sql, encode_result, HandlerError, ProjectsHandler};
 
 pub(super) const METHOD: &str = "catalog.installed";
 
@@ -30,7 +30,8 @@ impl ProjectsHandler {
         } else {
             None
         };
-        self.served_hub_sql()
+        let ((revision, inventory), folder) = self
+            .served_hub_sql()
             .run(deadline, METHOD, move |store| {
                 let members = |position| {
                     residence
@@ -42,9 +43,19 @@ impl ProjectsHandler {
                 } else {
                     Membership::Local(local_box.as_deref())
                 };
-                Ok(store.catalog_installed_snapshot(membership)?)
+                Ok((
+                    store.catalog_installed_snapshot(membership)?,
+                    store.store_folder().to_path_buf(),
+                ))
             })
-            .await
+            .await?;
+        catalog_sql::until(deadline, METHOD, move || {
+            let inventory = inventory
+                .with_held_manifests(&folder, deadline.into_std())
+                .ok_or_else(|| catalog_sql::expired(METHOD))?;
+            Ok((revision, inventory))
+        })
+        .await
     }
 }
 
