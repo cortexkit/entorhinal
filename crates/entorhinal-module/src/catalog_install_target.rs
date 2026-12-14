@@ -1909,6 +1909,12 @@ impl ProjectsHandler {
         if let Some(code) = snapshot.error {
             reply["pending_error"] = json!({"code":code});
         }
+        if let Some(failure) = snapshot.default_errors.first() {
+            if reply.get("pending_error").is_none() {
+                reply["pending_error"] = json!({"code":failure.code});
+            }
+            reply["default_install_errors"] = json!(snapshot.default_errors);
+        }
         encode_result(reply)
     }
 

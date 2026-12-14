@@ -53,6 +53,11 @@ mod hub_join_history;
 #[path = "served_vectors/agent_retired_chats.rs"]
 mod agent_retired_chats;
 
+#[path = "served_vectors/catalog_default_installs.rs"]
+mod catalog_default_installs;
+pub(crate) use catalog_default_installs::{
+    load_signed_install_fixture, serve_signed_install_fixture,
+};
 #[path = "served_vectors/catalog_installed.rs"]
 mod catalog_installed;
 mod catalog_retired;

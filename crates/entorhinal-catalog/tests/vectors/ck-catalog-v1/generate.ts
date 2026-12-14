@@ -1662,10 +1662,46 @@ function skillRetiredVectors() {
 // The closed ck.json envelope. Any member not listed here is refused at its
 // own dotted path, so a publisher that merges record fields (notably
 // flow_version) into the manifest learns which member does not belong.
-const MANIFEST_FIELDS = ["schema", "name", "version", "kind", "summary", "license", "source", "requires", "files", "body"]
+const MANIFEST_FIELDS = ["schema", "name", "version", "kind", "title", "summary", "license", "source", "requires", "files", "body"]
 const MANIFEST_REQUIRES_FIELDS = ["capabilities", "packages"]
 const MANIFEST_FILES_FIELDS = ["path", "sha256", "bytes"]
 const MANIFEST_SKILL_SCRIPT_FIELDS = ["path", "runs_with"]
+// Amendment 12: optional top-level title on every package. A title is a UTF-8
+// string of 1 to 64 bytes with no leading or trailing whitespace and none of
+// the display-text controls (C0, DEL, C1, U+2028, U+2029, bidi controls).
+export const CATALOG_TITLE_MAX_BYTES = 64
+const CATALOG_TITLE_CONTROLS = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/
+export function isCatalogTitle(value: unknown): value is string {
+  if (typeof value !== "string") return false
+  const bytes = Buffer.byteLength(value, "utf8")
+  if (bytes < 1 || bytes > CATALOG_TITLE_MAX_BYTES) return false
+  if (CATALOG_TITLE_CONTROLS.test(value)) return false
+  return value === value.trim()
+}
+
+// Amendment 13: optional install list on ck-catalog-defaults/v2. An install
+// entry names an exact published version of a package in scope @cortexkit.
+// Names are unique within the list; at most 16 entries.
+export const INSTALL_MAX_ENTRIES = 16
+const PACKAGE_VERSION_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?$/
+export function checkInstallList(value: unknown): { ok: true } | { ok: false; field: string } {
+  if (value === undefined) return { ok: true }
+  if (!Array.isArray(value)) return { ok: false, field: "install" }
+  if (value.length > INSTALL_MAX_ENTRIES) return { ok: false, field: "install" }
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isObject(entry)) return { ok: false, field: "install" }
+    if (closedObjectField(entry, ["name", "version"]) !== undefined) return { ok: false, field: "install" }
+    const { name, version } = entry
+    if (typeof name !== "string" || typeof version !== "string") return { ok: false, field: "install" }
+    const mapped = mapName(name)
+    if (!mapped.ok || mapped.canonical !== name || mapped.scope !== "cortexkit") return { ok: false, field: "install" }
+    if (Buffer.byteLength(version, "utf8") > PACKAGE_VERSION_MAX || !parseVersion(version)) return { ok: false, field: "install" }
+    if (seen.has(name)) return { ok: false, field: "install" }
+    seen.add(name)
+  }
+  return { ok: true }
+}
 // Allowed body members by package kind, matching the per-kind validators
 // above. Memory-profile bodies stay open: Mnemonic Cortex owns the other keys.
 const MANIFEST_BODY_FIELDS: Record<string, string[]> = {
@@ -1694,6 +1730,9 @@ export function verifyManifest(manifestText: string): VerifyResult {
   // Package versions longer than 64 bytes are refused at "version".
   if (typeof parsed.version === "string" && Buffer.byteLength(parsed.version, "utf8") > PACKAGE_VERSION_MAX) {
     return { ok: false, code: "manifest_invalid", field: "version" }
+  }
+  if (Object.hasOwn(parsed, "title") && !isCatalogTitle((parsed as Record<string, unknown>).title)) {
+    return { ok: false, code: "manifest_invalid", field: "title" }
   }
   if (isObject(parsed.requires)) {
     for (const key of Object.keys(parsed.requires)) {
@@ -1874,6 +1913,80 @@ function unknownMemberVectors() {
     expectSame(c.name, verifyManifest(c.manifest_text), expected)
   }
   return { schema: "ck-catalog-v1/unknown-member", cases }
+}
+
+function manifestTitleVectors() {
+  // Amendment 12: optional top-level title on every package. The title is
+  // display text only: 1 to 64 UTF-8 bytes, no leading or trailing
+  // whitespace, none of the display-text controls.
+  const personaName = "@cortexkit/persona-session-code-web"
+  const personaVersion = "1.0.1"
+  const flowName = "@cortexkit/flow-board-tidy"
+  const flowVersion = "1.0.0"
+  const flowId = (() => {
+    const mapped = mapName(flowName)
+    if (!mapped.ok) throw new Error("manifest title: flow name must map")
+    return mapped.id
+  })()
+  const personaBody = rootPersonaBody("PROMPT.md")
+  const flowBody = { manifest: "flow.json", script: "flow.js" }
+  const personaFiles = [{ path: "PROMPT.md", content: "# Test-vector persona prompt\n" }]
+  const flowFiles = [
+    { path: "flow.json", content: `${JSON.stringify({ format: 1, id: flowId, version: 3, purpose: "Test-vector flow" }, null, 2)}\n` },
+    { path: "flow.js", content: "// test-vector flow script\n" },
+  ]
+  const title64 = `${"a".repeat(62)}\u00e9`
+  const title65 = `${"a".repeat(63)}\u00e9`
+  if (Buffer.byteLength(title64, "utf8") !== 64) throw new Error("manifest title: 64-byte fixture")
+  if (Buffer.byteLength(title65, "utf8") !== 65) throw new Error("manifest title: 65-byte fixture")
+  if (Buffer.byteLength("a".repeat(65), "utf8") !== 65) throw new Error("manifest title: 65-byte ascii fixture")
+  const sample = (
+    name: string,
+    kind: "persona" | "flow",
+    packageName: string,
+    version: string,
+    title: string,
+    expect: VerifyResult,
+  ) => {
+    const isPersona = kind === "persona"
+    const pkg = makePackage(name, {
+      schema: "ck-package/v1",
+      name: packageName,
+      version,
+      kind,
+      title,
+      summary: isPersona ? "Test-vector persona prompt" : "Test-vector flow",
+      license: "MIT",
+      source: `https://example.invalid/${kind}`,
+      requires: { capabilities: [], packages: {} },
+      body: isPersona ? personaBody : flowBody,
+    }, isPersona ? personaFiles : flowFiles)
+    const parsed = JSON.parse(pkg.manifestText) as { title?: unknown }
+    if (parsed.title !== title) throw new Error(`${name}: manifest title was not preserved`)
+    expectSame(name, verifyManifest(pkg.manifestText), expect)
+    return {
+      name,
+      manifest_text: pkg.manifestText,
+      ...(expect.ok ? { browse_entry: { title } } : {}),
+      expect,
+    }
+  }
+  const ok = { ok: true } as const
+  return {
+    schema: "ck-catalog-v1/manifest",
+    cases: [
+      sample("manifest_title_persona", "persona", personaName, personaVersion, "Code and web", ok),
+      sample("manifest_title_flow", "flow", flowName, flowVersion, "Board tidy", ok),
+      sample("manifest_title_empty", "persona", personaName, personaVersion, "", manifestInvalid("title")),
+      sample("manifest_title_65_bytes", "persona", personaName, personaVersion, "a".repeat(65), manifestInvalid("title")),
+      sample("manifest_title_leading_space", "persona", personaName, personaVersion, " Code and web", manifestInvalid("title")),
+      sample("manifest_title_trailing_space", "persona", personaName, personaVersion, "Code and web ", manifestInvalid("title")),
+      sample("manifest_title_newline", "persona", personaName, personaVersion, "Code\nand web", manifestInvalid("title")),
+      sample("manifest_title_bidi", "persona", personaName, personaVersion, "Code\u202E and web", manifestInvalid("title")),
+      sample("manifest_title_64_bytes_utf8", "persona", personaName, personaVersion, title64, ok),
+      sample("manifest_title_65_bytes_utf8", "persona", personaName, personaVersion, title65, manifestInvalid("title")),
+    ],
+  }
 }
 
 function abilityPackageVectors() {
@@ -4048,16 +4161,31 @@ const PRE = `${PRE_ID}(?:\\.${PRE_ID})*`
 const VERSION_RE = new RegExp(`^${NUM}\\.${NUM}\\.${NUM}(?:-(${PRE}))?$`)
 const PARTIAL_RE = new RegExp(`^${NUM}(?:\\.${NUM}(?:\\.${NUM}(?:-(${PRE}))?)?)?$`)
 
+// Core parts are at most 2^53 - 1; a larger part is invalid everywhere a
+// version appears. Compared as BigInt, never via Number(), which rounds.
+// Numeric prerelease identifiers are not bounded by this rule.
+const MAX_SAFE_CORE_PART = 9007199254740991n
+function isSafeCorePart(part: string): boolean {
+  try {
+    return BigInt(part) <= MAX_SAFE_CORE_PART
+  } catch {
+    return false
+  }
+}
+
 function numbers(parts: (string | undefined)[]): number[] | null {
-  const out = parts.filter((p): p is string => p !== undefined).map(Number)
-  return out.every(Number.isSafeInteger) ? out : null
+  const present = parts.filter((p): p is string => p !== undefined)
+  for (const part of present) {
+    if (!isSafeCorePart(part)) return null
+  }
+  return present.map(Number)
 }
 
 function preIds(pre: string | undefined): (string | number)[] {
   return pre === undefined ? [] : pre.split(".").map((id) => (/^\d+$/.test(id) ? Number(id) : id))
 }
 
-// Package versions are SemVer 2.0.0 without build metadata.
+// Package versions are SemVer 2.0.0 without build metadata, with every core part at most 2^53 - 1.
 export function parseVersion(text: string): Version | null {
   const m = VERSION_RE.exec(text)
   if (!m) return null
@@ -4496,6 +4624,7 @@ function resolverVectors() {
     ["^1", "1.3.0-beta.1", false], ["<1.3.0", "1.3.0-beta.1", false], ["1.3.0", "1.3.0-beta.1", false],
     ["1.3.0-beta.1", "1.3.0-beta.1", true], ["=1.3.0-beta.1", "1.3.0-beta.1", true], ["1.3.0-beta.1", "1.3.0-beta.2", false], ["1.3.0-beta.1", "1.3.0", false],
     ["1.3.0-beta.1 || ^2", "1.3.0-beta.1", true],
+    ["=9007199254740991.0.0", "9007199254740991.0.0", true],
   ]
   const ranges = rangeCases.map(([range, version, expected]) => {
     const r = parseRange(range)
@@ -4512,7 +4641,7 @@ function resolverVectors() {
   for (let i = 1; i < precedence.length; i++) {
     if (compareVersions(parseVersion(precedence[i - 1])!, parseVersion(precedence[i])!) >= 0) throw new Error(`precedence ${precedence[i]}`)
   }
-  const invalidVersions = ["1.0", "1", "1.0.0+build.1", "01.0.0", "1.0.0-01", "v1.0.0", "1.0.0-", "1.0.0-beta..1", "1.0.0 "].map((version) => {
+  const invalidVersions = ["1.0", "1", "1.0.0+build.1", "01.0.0", "1.0.0-01", "v1.0.0", "1.0.0-", "1.0.0-beta..1", "1.0.0 ", "9007199254740992.0.0", "0.9007199254740992.0", "0.0.9007199254740992"].map((version) => {
     if (parseVersion(version) !== null) throw new Error(`version ${version} should be invalid`)
     return { version, code: "version_invalid" }
   })
@@ -4952,7 +5081,7 @@ function resolverVectors() {
   return {
     schema: "ck-catalog-v1/resolver",
     rules: {
-      versions: "SemVer 2.0.0 without build metadata",
+      versions: "SemVer 2.0.0 without build metadata; every core part (major, minor, patch) is at most 2^53 - 1 everywhere a version appears",
       capability_token: CAPABILITY_TOKEN.source,
       range_grammar: 'range := set ("||" set)*; set := comparator (whitespace comparator)*; comparator := "*" | op? partial; op := ^ ~ >= <= > < =; partial := N | N.N | N.N.N | N.N.N-prerelease',
       prerelease: "a prerelease version satisfies a range only when one ||-set is exactly that version (bare or =); a prerelease anywhere else in a range is range_invalid",
@@ -4974,7 +5103,7 @@ function resolverVectors() {
 
 // ───────────────────────────── files ─────────────────────────────
 
-export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-retired.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "defaults/defaults-v2.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
+export const JSON_FILES = ["names.json", "persona-v2.json", "role.json", "plugin.json", "github-skills.json", "skill-retired.json", "ability-package.json", "card-proof.json", "card-picks.json", "record.json", "archive.json", "status.json", "statements.json", "resolver.json", "starter-bundle.json", "unknown-member.json", "manifest.json", "defaults/defaults-v2.json", "defaults/existing-project-keeps-record.json", "defaults/display-text.json"] as const
 export const IMPORTED_SHA256 = {
   "refusals/refusals.json": "7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a",
 }
@@ -5025,6 +5154,37 @@ function defaultsVectors() {
   const base = defaultsStatement()
   const clear = { ...base, seq: 2, issued_at: "2030-10-08T09:00:01Z", defaults: {} }
   const notOptedIn = { ...base, seq: 3, issued_at: "2030-10-08T09:00:02Z", defaults: { [DEFAULT_RESEARCH]: DEFAULT_SWE_PACK } }
+  // Amendment 13: the first list with install is seq 2. It names the four
+  // quick-session personas at 1.0.1.
+  const installEntries = [
+    { name: "@cortexkit/persona-session", version: "1.0.1" },
+    { name: "@cortexkit/persona-session-chat", version: "1.0.1" },
+    { name: "@cortexkit/persona-session-code", version: "1.0.1" },
+    { name: "@cortexkit/persona-session-code-web", version: "1.0.1" },
+  ]
+  const withInstall = { ...base, seq: 2, issued_at: "2030-10-08T09:00:01Z", install: installEntries }
+  if (checkInstallList(withInstall.install).ok !== true) throw new Error("defaults install: accepted list was refused")
+  // Core parts are at most 2^53 - 1 everywhere a version appears. The
+  // max-safe list is accepted; one more in any core part is refused.
+  const withInstallMaxSafe = { ...base, seq: 2, issued_at: "2030-10-08T09:00:01Z", install: [{ name: "@cortexkit/persona-session", version: "9007199254740991.0.0" }] }
+  if (checkInstallList(withInstallMaxSafe.install).ok !== true) throw new Error("defaults install: max-safe list was refused")
+  const manyInstallEntries = Array.from({ length: 17 }, (_, i) => ({ name: `@cortexkit/persona-extra-${String(i).padStart(2, "0")}`, version: "1.0.1" }))
+  if (manyInstallEntries.length !== 17) throw new Error("defaults install: 17-entry fixture")
+  const installRefusals: { name: string; statement: Record<string, unknown> }[] = [
+    { name: "install_missing_version", statement: { ...base, install: [{ name: "@cortexkit/persona-session" }] } },
+    { name: "install_name_outside_cortexkit", statement: { ...base, install: [{ name: "@example/persona-session", version: "1.0.1" }] } },
+    {
+      name: "install_duplicate_name",
+      statement: { ...base, install: [{ name: "@cortexkit/persona-session", version: "1.0.1" }, { name: "@cortexkit/persona-session", version: "1.0.1" }] },
+    },
+    { name: "install_17_entries", statement: { ...base, install: manyInstallEntries } },
+    { name: "install_version_above_safe_integer", statement: { ...base, install: [{ name: "@cortexkit/persona-session", version: "9007199254740992.0.0" }] } },
+  ]
+  for (const refusal of installRefusals) {
+    if (checkInstallList((refusal.statement as Record<string, unknown>).install).ok !== false) {
+      throw new Error(`defaults install: ${refusal.name} was accepted`)
+    }
+  }
   return {
     schema: DOMAIN_DEFAULTS,
     registry: REGISTRY,
@@ -5033,6 +5193,8 @@ function defaultsVectors() {
     cases: {
       two_domains: defaultsOut(base),
       clear: defaultsOut(clear),
+      with_install: defaultsOut(withInstall),
+      with_install_max_safe_integer: defaultsOut(withInstallMaxSafe),
       unset: {
         http: {
           status: 404, headers: { "content-type": "application/json" },
@@ -5062,6 +5224,7 @@ function defaultsVectors() {
       { name: "bad_signature", ...defaultsOut(base, TEST_REGISTRY_ROOT, true), expect: "signature_invalid" },
       { name: "wrong_registry", ...defaultsOut({ ...base, registry: OTHER_REGISTRY }), expect: "record_mismatch" },
       { name: "online_key", ...defaultsOut({ ...base, root_id: TEST_REGISTRY_KEY_2_ID }, TEST_REGISTRY_KEY_2), expect: "key_unknown" },
+      ...installRefusals.map(({ name, statement }) => ({ name, ...defaultsOut(statement), expect: "statement_invalid" as const })),
     ],
   }
 }
@@ -5152,6 +5315,7 @@ export function generateFiles(readmeText: string): Record<string, string> {
     "resolver.json": asJson(resolverVectors()),
     "starter-bundle.json": asJson(starterBundleVectors()),
     "unknown-member.json": asJson(unknownMemberVectors()),
+    "manifest.json": asJson(manifestTitleVectors()),
     "defaults/defaults-v2.json": asJson(defaultsVectors()),
     "defaults/existing-project-keeps-record.json": asJson(existingProjectDefaultsVector()),
     "defaults/display-text.json": asJson(defaultsDisplayTextVectors()),

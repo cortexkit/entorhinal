@@ -184,6 +184,7 @@ impl Entry {
             )?;
         }
         InstallPinSet {
+            default_install: None,
             op: install::SET_OP.into(),
             selection: self.selection.clone(),
             edit: None,

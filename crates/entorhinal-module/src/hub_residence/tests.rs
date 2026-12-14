@@ -1711,6 +1711,7 @@ fn node_with_install_readiness(record: &str) -> Value {
         "agent.set_supervisor",
         "catalog.cutover",
         "catalog.install.connect_ref",
+        "catalog.install.defaults",
         "catalog.install.github",
         "catalog.install_set",
         "catalog.install_target_set",

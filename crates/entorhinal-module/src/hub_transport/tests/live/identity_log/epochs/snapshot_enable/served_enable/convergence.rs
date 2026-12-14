@@ -13,7 +13,8 @@ async fn pair_with_catalog(
     let fleet = pair_fleet(rig);
     let mut a = Machine::new(
         rig,
-        store(&rig._processes, "converge-a"),
+        // These already paired computers use a registry from before signed defaults.
+        existing_registry(store(&rig._processes, "converge-a")),
         &fleet,
         true,
         true,

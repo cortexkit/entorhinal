@@ -353,7 +353,7 @@ impl Worker {
             store.set_catalog_change_listener(Arc::new(move || {
                 freshness.notify_one();
                 packs.notify_one();
-                defaults.notify_one();
+                defaults.notify_waiters();
                 if let Some(watches) = watches.upgrade() {
                     watches.installed_changed.notify_waiters();
                 }
@@ -381,6 +381,25 @@ impl Worker {
             }
             // Catalog verification can notify while the pass is still running.
             // Bound retry traffic even if those writes wake the same worker.
+            tokio::select! {
+                _ = wake => tokio::time::sleep(Duration::from_secs(1)).await,
+                _ = tokio::time::sleep(Duration::from_secs(60)) => (),
+            }
+        }
+    }
+
+    async fn run_signed_installs(&self) {
+        let Some(defaults) = &self.defaults else {
+            return;
+        };
+        while self.store.upgrade().is_some() {
+            let wake = self.defaults_wake.notified();
+            if self.store().is_some() {
+                if let Err(error) = Box::pin(defaults.reconcile_signed_installs()).await {
+                    tracing::warn!(code = %error.code, "signed default install reconciliation will retry");
+                }
+            }
+            // The checks themselves update held status and can wake this lane.
             tokio::select! {
                 _ = wake => tokio::time::sleep(Duration::from_secs(1)).await,
                 _ = tokio::time::sleep(Duration::from_secs(60)) => (),
@@ -528,7 +547,8 @@ impl Worker {
             self.run_polls(),
             self.run_freshness(),
             self.run_packs(),
-            self.run_defaults()
+            self.run_defaults(),
+            self.run_signed_installs(),
         );
     }
     async fn run_polls(&self) {

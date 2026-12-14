@@ -1868,6 +1868,7 @@ pub(crate) fn replay_with_observer(
     for table in DERIVED_TABLES {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
     }
+    crate::catalog_default_install::seed_replay(tx)?;
     let mut stmt =
         tx.prepare("SELECT seq,op,payload_json,created_at,stream,origin,entry,log_position FROM registry_journal ORDER BY seq")?;
     let rows = stmt

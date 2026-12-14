@@ -232,6 +232,7 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
             let ops = record["shared_ops"].as_array_mut().unwrap();
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_pin_source::SHARED_OP));
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_install_target::CONNECT_REF_OP));
+            assert!(ops.iter().any(|op| op == entorhinal_core::catalog_default_install::SHARED_OP));
             assert!(ops.iter().any(|op| op == entorhinal_core::catalog_install_target::CUTOVER));
             assert!(ops.iter().any(|op| op == entorhinal_core::folder_presence::OP));
             // Preserve the capability lists as published when these samples
@@ -239,6 +240,7 @@ async fn install_readiness_move_waits_for_matching_active_advertisement() {
             ops.retain(|op| op != entorhinal_core::PROJECT_ROOTLESS_OP
                 && op != entorhinal_core::catalog_pin_source::SHARED_OP
                 && op != entorhinal_core::catalog_install_target::CONNECT_REF_OP
+                && op != entorhinal_core::catalog_default_install::SHARED_OP
                 && op != entorhinal_core::catalog_install_target::CUTOVER
                 && op != entorhinal_core::folder_presence::OP);
             format!("  {record}")

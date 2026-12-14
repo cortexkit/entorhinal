@@ -1,0 +1,4 @@
+[
+  {"op":"catalog.installed","request":{},"principal":{"kind":"direct"},"reply":{"result":{"packages":[]}}},
+  {"op":"catalog.install_status","request":{},"principal":{"kind":"direct"},"reply":{"result":{"active":null,"default_install_errors":[{"code":"key_unknown","name":"@cortexkit/persona-session","version":"1.0.1"}],"pending_error":{"code":"key_unknown"},"ready":[]}}}
+]

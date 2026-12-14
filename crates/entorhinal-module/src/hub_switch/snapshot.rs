@@ -268,6 +268,13 @@ pub(crate) async fn transfer_join<T: LogTransport, U: Trust + Send + Sync + 'sta
 fn gated_snapshot_ops(snapshot: &HubSnapshot) -> Vec<&'static str> {
     let rows = |table| snapshot.tables.get(table).into_iter().flatten();
     let mut ops = Vec::new();
+    if snapshot
+        .tables
+        .keys()
+        .any(|name| entorhinal_core::catalog_default_install::snapshot_table(name))
+    {
+        ops.push(entorhinal_core::catalog_default_install::SHARED_OP);
+    }
     if rows("project").any(|row| row.get("rootless").is_some()) {
         ops.push(entorhinal_core::PROJECT_ROOTLESS_OP);
     }

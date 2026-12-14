@@ -40,7 +40,14 @@ pub(super) fn vector_reply(fake: &FakeRegistry, name: &str) {
 }
 
 pub(super) fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistryStore {
-    let store = f.handler.with_store(|s| Ok(s.clone())).unwrap();
+    trust_fixture_handler(&mut f.handler, fake)
+}
+
+pub(super) fn trust_fixture_handler(
+    handler: &mut ProjectsHandler,
+    fake: &FakeRegistry,
+) -> RegistryStore {
+    let store = handler.with_store(|s| Ok(s.clone())).unwrap();
     if let Some(url) = store.catalog_registry_for_scope("@cortexkit").unwrap() {
         store.catalog_registry_remove(&url).unwrap();
     }
@@ -59,12 +66,12 @@ pub(super) fn trust_fixture(f: &mut Fixture, fake: &FakeRegistry) -> RegistrySto
         .as_str()
         .unwrap()
         .to_owned();
-    f.handler.catalog_agent.sources = Arc::new(move |store, scope| {
+    handler.catalog_agent.sources = Arc::new(move |store, scope| {
         let client = RegistryClient::loopback(&url, std::slice::from_ref(&url), Limits::MODULE);
         CatalogTrust::with_client(store, scope, client)
             .map(|trust| trust.with_test_root(root.clone()))
     });
-    f.handler.catalog_agent.consumers = crate::catalog_agent::tests::fixture_consumer_for_kind(
+    handler.catalog_agent.consumers = crate::catalog_agent::tests::fixture_consumer_for_kind(
         &store,
         crate::catalog_consumer::MEMORY_PROFILE,
     );
@@ -154,7 +161,14 @@ pub(super) async fn poll(
     f: &Fixture,
     store: &RegistryStore,
 ) -> Result<(), crate::catalog_network::NetworkError> {
-    (f.handler.catalog_agent.sources)(store.clone(), "@cortexkit")
+    poll_handler(&f.handler, store).await
+}
+
+pub(super) async fn poll_handler(
+    handler: &ProjectsHandler,
+    store: &RegistryStore,
+) -> Result<(), crate::catalog_network::NetworkError> {
+    (handler.catalog_agent.sources)(store.clone(), "@cortexkit")
         .unwrap()
         .poll_defaults()
         .await

@@ -716,6 +716,7 @@ impl Residence {
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
             entorhinal_core::catalog_install_target::CUTOVER.into(),
             entorhinal_core::catalog_install_target::CONNECT_REF_OP.into(),
+            entorhinal_core::catalog_default_install::SHARED_OP.into(),
             entorhinal_core::catalog_pin_source::SHARED_OP.into(),
             entorhinal_core::catalog_install_target::INSTALL_SET.into(),
             entorhinal_core::catalog_install_target::SET_OP.into(),

@@ -27,6 +27,7 @@ pub mod catalog;
 pub mod catalog_agent;
 pub mod catalog_blob;
 pub mod catalog_cutover;
+pub mod catalog_default_install;
 pub mod catalog_defaults;
 pub mod catalog_freshness;
 pub mod catalog_grants;
@@ -307,7 +308,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 58] = [
+const MIGRATIONS: [Migration; 59] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -540,6 +541,10 @@ const MIGRATIONS: [Migration; 58] = [
         version: 58,
         statements: catalog_review_v2::V58_CATALOG_REVIEW_V2,
     },
+    Migration {
+        version: 59,
+        statements: catalog_default_install::V59_DEFAULT_INSTALL,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -676,6 +681,29 @@ impl RegistryStore {
             db.with_conn(|conn| legacy_sharing::is_legacy(conn, chain_max))
                 .map_err(RegistryError::Store)?,
         )?;
+        // Check under the writer lease, before a migration can create the
+        // journal. An empty but previously initialized registry is not new.
+        let mut fresh_chain;
+        let migrations = if migrations.iter().any(|migration| migration.version == 59)
+            && db
+                .with_conn(|conn| {
+                    conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='registry_journal')",
+                [], |row| row.get::<_, bool>(0),
+            )
+                })
+                .map_err(RegistryError::Store)?
+        {
+            fresh_chain = migrations.to_vec();
+            fresh_chain
+                .iter_mut()
+                .find(|m| m.version == 59)
+                .expect("migration 59")
+                .statements = catalog_default_install::fresh_migration();
+            &fresh_chain
+        } else {
+            migrations
+        };
         let outcome = db
             .migrate(MIGRATION_NAMESPACE, migrations)
             .map_err(RegistryError::Store)?;

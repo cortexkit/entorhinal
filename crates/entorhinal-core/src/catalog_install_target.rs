@@ -312,6 +312,8 @@ pub(crate) struct InstallPinSet {
     pub(crate) edit: Option<InstallEdit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base_pin_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_install: Option<crate::catalog_default_install::History>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -599,6 +601,9 @@ impl InstallPinSet {
             return Err(invalid("invalid computer install pin op"));
         }
         self.selection.digest()?;
+        if let Some(history) = &self.default_install {
+            history.restore(tx, &self.selection)?;
+        }
         tx.execute("DELETE FROM catalog_install_pin", [])?;
         for p in &self.selection.pins {
             let d = p.source.catalog();
@@ -874,6 +879,27 @@ impl JournalWriter<'_> {
         now: i64,
         review: Option<crate::catalog_review_v2::LocalReviewFence<'_>>,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.set_install_pins(req, check, approval, now, review, None)
+    }
+
+    pub fn catalog_add_default_install_pin(
+        &self,
+        req: InstallPinRequest,
+        entry: entorhinal_catalog::defaults::InstallEntry,
+        now: i64,
+    ) -> Result<Vec<u8>, RegistryError> {
+        self.set_install_pins(req, None, None, now, None, Some(entry))
+    }
+
+    fn set_install_pins(
+        &self,
+        req: InstallPinRequest,
+        check: Option<InstallEditCheck<'_>>,
+        approval: Option<&InstallApprovalWrite>,
+        now: i64,
+        review: Option<crate::catalog_review_v2::LocalReviewFence<'_>>,
+        default: Option<entorhinal_catalog::defaults::InstallEntry>,
+    ) -> Result<Vec<u8>, RegistryError> {
         self.mutation_checked(
             SET_OP,
             Some(&req.request_key),
@@ -889,6 +915,24 @@ impl JournalWriter<'_> {
                     review.check(tx, now)?;
                 }
                 let old = read(tx)?;
+                if let Some(entry) = &default {
+                    if !crate::catalog_default_install::still_pending(tx, &old, entry)? {
+                        return Ok(crate::mutations::Action {
+                            seq: None,
+                            changed: false,
+                            value: json!({"pin_digest":old.digest()?}),
+                            payload: json!({}),
+                        });
+                    }
+                    // A signed default authorizes one new root, not edits to
+                    // anything already locked by another install.
+                    if req.selection.pins.len() != old.pins.len() + 1
+                        || old.pins.iter().any(|pin| !req.selection.pins.contains(pin))
+                        || old.closure.iter().any(|pin| !req.selection.closure.contains(pin))
+                    {
+                        return Err(stale_confirmation());
+                    }
+                }
                 if let Some(check) = &check {
                     let users = crate::catalog_use::counted_uses(
                         tx,
@@ -917,6 +961,9 @@ impl JournalWriter<'_> {
                 {
                     return Err(stale_confirmation());
                 }
+                if let Some(entry) = &default {
+                    crate::catalog_default_install::require_available(tx, &req.selection, entry)?;
+                }
                 req.selection.validate_version_lengths()?;
                 let pin_digest = req.selection.digest()?;
                 let value = json!({"pin_digest":pin_digest});
@@ -942,11 +989,15 @@ impl JournalWriter<'_> {
                 }
                 let mut selection = req.selection;
                 let op_id = stamp_install(&mut selection, &old)?;
+                let default_install = crate::catalog_default_install::History::new(
+                    tx, &old, &selection, default,
+                )?;
                 let entry = InstallPinSet {
                     op: SET_OP.into(),
                     selection,
                     base_pin_digest: check.as_ref().map(|_| req.base_pin_digest),
                     edit: check.map(|check| check.edit),
+                    default_install,
                 };
                 let payload =
                     json!({"entry":entry,"request_digest":req.request_digest,"op_id":op_id});
@@ -1114,6 +1165,7 @@ pub struct InstallGenerationSnapshot {
     pub generations: Vec<(CatalogGeneration, InstallGenerationFacts)>,
     pub selection: InstallSelection,
     pub error: Option<String>,
+    pub default_errors: Vec<crate::catalog_default_install::Failure>,
 }
 
 impl RegistryStore {
@@ -1127,10 +1179,12 @@ impl RegistryStore {
         &self,
     ) -> Result<InstallGenerationSnapshot, RegistryError> {
         self.read(|conn| {
+            let selection = read(conn)?;
             Ok(InstallGenerationSnapshot {
                 generation: self.generation_from_connection(conn)?,
                 generations: read_install_generations(conn)?,
-                selection: read(conn)?,
+                default_errors: crate::catalog_default_install::failures(conn, &selection)?,
+                selection,
                 error: pending_error(conn)?,
             })
         })

@@ -12,6 +12,16 @@ mod switch_baseline;
 const ROUTE: RouteKey = (125, 1);
 const CORE: RouteKey = (125, 2);
 
+fn existing_registry(store: RegistryStore) -> RegistryStore {
+    rusqlite::Connection::open(store.store_folder().join("store.db"))
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM catalog_default_install_fleet; DELETE FROM catalog_default_install_genesis;",
+        )
+        .unwrap();
+    store
+}
+
 fn bootstrap(
     rig: &IdentityRig,
     mut store: RegistryStore,
@@ -129,7 +139,8 @@ async fn hub_join_preserves_admission_wrap_until_wiped_member_publishes_key() {
     roster(&fleet, &rig, &[A, B]);
     let (a, leader, _) = bootstrap(
         &rig,
-        store(&rig._processes, "admit-leader"),
+        // The two-computer fleet existed before registries marked eligibility.
+        existing_registry(store(&rig._processes, "admit-leader")),
         rig.a.leaf.clone(),
         fleet.clone(),
         None,
@@ -225,7 +236,8 @@ async fn hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins(
     roster(&fleet, &rig, &[A, B]);
     let (a, log, vault) = bootstrap(
         &rig,
-        store(&rig._processes, "snapshot-a"),
+        // The two-computer registry predates signed default installs.
+        existing_registry(store(&rig._processes, "snapshot-a")),
         rig.a.leaf.clone(),
         fleet.clone(),
         None,
@@ -499,7 +511,9 @@ async fn hub_snapshot_migration_resumer_refuses_divergence_and_claims_gen_zero_o
     }
     let fleet = Arc::new(Fleet::default());
     roster(&fleet, &rig, &[A, B]);
-    let mut image = historical_snapshot(store(&rig._processes, "migration-image"));
+    // The historical image represents an existing fleet without a marker.
+    let mut image =
+        historical_snapshot(existing_registry(store(&rig._processes, "migration-image")));
     let (a, leader, _) = bootstrap(
         &rig,
         store(&rig._processes, "migration-a"),
@@ -631,7 +645,8 @@ async fn hub_snapshot_registration_binding_recovers_after_publish_and_reports_re
     roster(&fleet, &rig, &[A, B]);
     let (mut handler, mut log, vault) = bootstrap(
         &rig,
-        store(&rig._processes, "binding-crash"),
+        // Both existing computers share a registry from before signed defaults.
+        existing_registry(store(&rig._processes, "binding-crash")),
         rig.a.leaf.clone(),
         fleet.clone(),
         None,

@@ -943,6 +943,13 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         use entorhinal_core::catalog_install_target::{
             requires_cutover, InstallPin, CONNECT_REF_OP, CUTOVER, SET_OP,
         };
+        if entorhinal_core::catalog_default_install::gated_fields(body) {
+            self.require_shared_op(
+                entorhinal_core::catalog_default_install::SHARED_OP,
+                deadline,
+            )
+            .await?;
+        }
         if body
             .pointer("/tables/project/upsert")
             .and_then(Value::as_array)

@@ -1,3 +1,4 @@
 Files copied byte for byte from test-vectors/ck-catalog-v1 in https://github.com/cortexkit/prefrontal.
-Git commit 1a1a0ca6f369cc7dc0605f68c9e20e44f2dee8d6 (tag ck-catalog-v1-ability-namespace).
+Git commit aceffde57cb5 (tag ck-catalog-v1-version-safe-integer).
+SHA256SUMS SHA-256: c304a3e8e0c5256baa85305d2fa36dc77982d4b277b0832a47c263cd0878fa5c.
 To regenerate a vector, use generate.ts from that commit.

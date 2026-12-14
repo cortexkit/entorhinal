@@ -18,6 +18,7 @@ use std::{
 use tokio::time::{timeout_at, Instant};
 
 mod cutover;
+mod signed_install;
 
 #[derive(Clone)]
 pub(crate) struct DefaultWork {

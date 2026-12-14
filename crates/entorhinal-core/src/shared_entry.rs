@@ -32,11 +32,15 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "catalog_use",
     "catalog_kind_default",
     "catalog_kind_default_statement",
+    crate::catalog_default_install::FLEET_TABLE,
+    crate::catalog_default_install::RECORD_TABLE,
 ];
 const INSTALL_SET_TABLES: &[&str] = &[
     "catalog_use",
     "catalog_kind_default",
     "catalog_kind_default_statement",
+    crate::catalog_default_install::FLEET_TABLE,
+    crate::catalog_default_install::RECORD_TABLE,
 ];
 
 pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
@@ -701,6 +705,13 @@ impl ProjectEntry {
                 .collect::<Vec<_>>();
             for row in &changes.upsert {
                 validate_row(row, &names, table)?;
+                if table == crate::catalog_default_install::RECORD_TABLE
+                    && !row["name"]
+                        .as_str()
+                        .is_some_and(crate::catalog_default_install::cortexkit_name)
+                {
+                    return Err(invalid("invalid default install record name"));
+                }
                 if table == "project"
                     && self.op == "project.shared"
                     && names.iter().any(|name| name == "rootless")
@@ -1024,6 +1035,10 @@ mod tests {
                     "catalog_registry_opt_out",
                     "catalog_feed",
                     "catalog_defaults",
+                    // Rebuild starts from the local creation fact. Failures are
+                    // observations from this computer, not part of fleet history.
+                    "catalog_default_install_genesis",
+                    "catalog_default_install_failure",
                     // This machine saves the approved plan and completed steps
                     // so it can resume installing default project memory packs.
                     "pack_seed_attempt",
