@@ -44,7 +44,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 - `hire.json`: `catalog.hire_prepare {review: "v2", requested_by}` from
   prefrontal, the app refused with `review_bound_to_proposal` and able to read
   it, `agent.create` with the wrong requester refused, and the hire created
-  through `install: {review_id, review_digest, requested_by}`.
+  through `install: {review_id, review_digest, requested_by}`. Includes a
+  second prepare and create using `workspace_id` for a workspace head.
 - `old-client.json`: with legacy reviews retired on the server, `agent.create`'s old
   `install.ask_id` form refuses `review_required`.
 

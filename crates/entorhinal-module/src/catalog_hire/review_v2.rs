@@ -1,8 +1,11 @@
 //! Hires through an install review v2: `catalog.hire_prepare {review: "v2",
 //! requested_by}` stores a v2 review bound to the proposing Alfonso, the new
-//! Alfonso's id and its project, and `agent.create` with
+//! Alfonso's id and its placement, and `agent.create` with
 //! `install: {review_id, review_digest, selections, requested_by}` approves it.
-use super::{hire_write_plan, lease_identity, CheckedHire, Prepare, HIRE_INSTALL, METHOD};
+use super::{
+    check_hire_placement, hire_write_plan, lease_identity, mismatch, CheckedHire, Prepare,
+    HIRE_INSTALL, METHOD,
+};
 use crate::agent_ops::ConfirmationGuard;
 use crate::catalog_app_install::operator_request;
 use crate::catalog_install_target::review_v2::{
@@ -11,13 +14,14 @@ use crate::catalog_install_target::review_v2::{
 use crate::{consent, encode_result, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity};
 use entorhinal_core::catalog_agent::{
-    mint_connect_ref, CatalogHireSpec, CatalogReviewApproval, CatalogSpec, HirePersona,
+    mint_connect_ref, CatalogHirePlacement, CatalogHireSpec, CatalogReviewApproval, CatalogSpec,
+    HirePersona,
 };
 use entorhinal_core::catalog_install_target::{
     InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstalledBy,
 };
 use entorhinal_core::catalog_review_v2::ReviewFence;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -38,18 +42,18 @@ struct Install {
     requested_by: RequestedBy,
 }
 
-fn mismatch(what: &str) -> HandlerError {
-    HandlerError::new(
-        "invalid_request",
-        format!("{what} does not match the hire review"),
-    )
+#[derive(Deserialize, Serialize)]
+struct HireBinding {
+    agent_id: String,
+    #[serde(flatten)]
+    placement: CatalogHirePlacement,
 }
 
 impl ProjectsHandler {
     pub(super) async fn hire_prepare_v2(
         &self,
         input: Prepare,
-        project_id: String,
+        placement: CatalogHirePlacement,
         args_digest: String,
         deadline: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
@@ -78,8 +82,10 @@ impl ProjectsHandler {
         let draw = self.agent_id_draw;
         let requested_id = input.agent_id.clone();
         let expected = args_digest.clone();
+        let checked_placement = placement.clone();
         let (agent, saved) = work
             .db_until(deadline, "hire review", move |store| {
+                store.catalog_hire_check_placement(&checked_placement)?;
                 if let Some(saved) = store.catalog_review_v2_for_hire(&key)? {
                     if saved.args_digest.as_deref() != Some(expected.as_str()) {
                         return Err(HandlerError::new(
@@ -122,7 +128,10 @@ impl ProjectsHandler {
         }
         let binding = Binding {
             requested_by: Some(requested),
-            hire: Some(json!({"agent_id":agent,"project_id":project_id})),
+            hire: Some(json!(HireBinding {
+                agent_id: agent.clone(),
+                placement,
+            })),
         };
         let change = ReviewChange::Add(InstallAdd {
             name: input.package,
@@ -153,7 +162,7 @@ impl ProjectsHandler {
     }
 
     /// Checks a v2 hire approval and stages the hire exactly like an approved
-    /// hire ask: the review must name the same requester, Alfonso and project,
+    /// hire ask: the review must name the same requester, Alfonso and placement,
     /// be current, and still prepare to the same digest.
     pub(super) async fn check_hire_v2(
         &self,
@@ -176,17 +185,17 @@ impl ProjectsHandler {
             .get("hire")
             .cloned()
             .ok_or_else(|| mismatch("the review"))?;
-        let agent = hire["agent_id"].as_str().unwrap_or_default().to_owned();
-        let project = hire["project_id"].as_str().unwrap_or_default().to_owned();
+        let HireBinding {
+            agent_id: agent,
+            placement,
+        } = serde_json::from_value(hire.clone()).map_err(|_| mismatch("the review"))?;
         if create
             .get("agent_id")
             .is_some_and(|id| id.as_str() != Some(agent.as_str()))
         {
             return Err(mismatch("agent_id"));
         }
-        if create["project_id"].as_str() != Some(project.as_str()) {
-            return Err(mismatch("project_id"));
-        }
+        check_hire_placement(create, &placement)?;
         let now = (self.clock)();
         review.check_current(now)?;
         if review.digest != install.review_digest {
@@ -229,7 +238,7 @@ impl ProjectsHandler {
         // an approved hire ask uses.
         let spec = CatalogHireSpec {
             request_key: hire_key.clone(),
-            project_id: project,
+            placement,
             package: CatalogSpec {
                 package,
                 range: format!("={version}"),

@@ -5,7 +5,9 @@ store. The fixture fixes the drawn Alfonso id and replaces only the random
 review ids with `review-<generated-N>` tokens, consistently across the requests
 and replies. The cases cover the fleet install review, id reuse, create with
 install, create using `install.persona` from an `already` reply, a changed
-review, expiry, a non-persona root, and the approved hire review's card status.
+review, expiry, a non-persona root, a `catalog.card_status` reply with
+`state: "approved"`, and preparing and creating a workspace head using
+`workspace_id`.
 
 `app-approval.json` records desktop approval of a review with picks (decline
 and then approval) and a separate hire without picks on a fresh scratch store.

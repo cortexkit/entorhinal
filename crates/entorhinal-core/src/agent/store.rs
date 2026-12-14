@@ -492,6 +492,24 @@ fn head_conflict(
     }))
 }
 
+pub(crate) fn require_workspace(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<(), AgentMutationError> {
+    if conn
+        .query_row(
+            "SELECT 1 FROM workspace WHERE workspace_id=?1",
+            [workspace_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_none()
+    {
+        return Err(AgentMutationError::new("not_found", workspace_id));
+    }
+    Ok(())
+}
+
 fn validate_create(
     tx: &Connection,
     r: &Create,
@@ -523,20 +541,8 @@ fn validate_create(
     if let Some(id) = &project_id {
         project_id = Some(project(tx, id)?);
     }
-    if matches!(r.role, Role::WorkspaceHead)
-        && tx
-            .query_row(
-                "SELECT 1 FROM workspace WHERE workspace_id=?1",
-                [&workspace_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_none()
-    {
-        return Err(AgentMutationError::new(
-            "not_found",
-            workspace_id.as_deref().unwrap(),
-        ));
+    if matches!(r.role, Role::WorkspaceHead) {
+        require_workspace(tx, workspace_id.as_deref().unwrap())?;
     }
     if let Some(id) = &project_id {
         workspace_id = Some(placement(tx, id)?);

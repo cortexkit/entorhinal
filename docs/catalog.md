@@ -958,10 +958,13 @@ review and approval, old hire reviews and unfinished old-card approvals refuse
 
 ## Hiring with a catalog persona
 
-Prefrontal calls `catalog.hire_prepare {package, version?, project_id,
-request_key, agent_id?}` before showing the review in a hire ask or in the
-desktop app. A non-persona root refuses `kind_not_allowed` with
-`detail: {field: "spec.package", name, kind}`.
+Prefrontal calls `catalog.hire_prepare {package, version?, project_id?,
+workspace_id?, request_key, agent_id?}` before showing the review in a hire ask
+or in the desktop app. In either review version, send exactly one of
+`project_id` for a project hire or `workspace_id` for a workspace head. Sending
+neither or both refuses `invalid_request`; an unknown workspace refuses
+`not_found`, as in `agent.create`. A non-persona root refuses
+`kind_not_allowed` with `detail: {field: "spec.package", name, kind}`.
 Entorhinal resolves and fetches its closure, checks it with consumers using the
 new Alfonso's id, and returns the computer install review shape plus `agent_id`.
 It records the review without creating an agent or installing pins. If no id
@@ -977,18 +980,23 @@ computer. Root-certified CortexKit packages need no approval.
 With `review: "v2"` and `requested_by: {agent_id}` (the proposing Alfonso),
 `catalog.hire_prepare` returns the [install review v2](#install-review-v2)
 shape plus `agent_id` instead, stored with `requested_by` and bound to the new
-Alfonso's id and project. Approve it with `agent.create` and
+agent's id and placement. Approve it with `agent.create` and
 `install: {review_id, review_digest, selections?, requested_by: {agent_id}}`:
-the requester, `agent_id` and `project_id` must match the review, else
-`invalid_request` with no effect. The same rechecks as `catalog.review_apply`
-run, a changed review refuses `review_changed` with the new review in
-`detail`, and the hire card is the approval, so there is no device prompt.
+the requester, `agent_id` and placement must match the review. The same
+rechecks as `catalog.review_apply` run, a changed review refuses
+`review_changed` with the new review in `detail`, and the hire card is the
+approval, so there is no device prompt.
 The persona root records `installed_by: "hire"` with the v2 `review_id` as
-its `card_id`. After the install review v2 cutover, the old `approval` and
-`ask_id` forms refuse `review_required`; until then they keep working.
+its `card_id`. A server configured to retire legacy reviews refuses the old
+`approval` and `ask_id` forms with `review_required`.
 
-Only `reserved:prefrontal` can call `agent.create` with an install. Send the
-usual create fields for that project and
+Only `reserved:prefrontal` can call `agent.create` with an install. In either
+review version, send the reviewed `project_id` for a project hire, or send
+`role: "workspace_head"` and the reviewed `workspace_id` without a `project_id`
+for a workspace hire. A binding mismatch refuses `invalid_request` without
+creating the agent or installing pins.
+
+For an original-format review, send the usual create fields and
 `install: {review_id, review_digest, approval, selections?}`. Use
 `approval: {ask_id: "…"}` when the hire ask carries the person's approval, or
 `approval: {app: true}` when the person pressed Approve in the desktop app.

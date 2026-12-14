@@ -135,7 +135,7 @@ struct Prepare {
 pub(crate) struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_by: Option<String>,
-    /// A hire's new Alfonso and its project.
+    /// A hire's new agent and its project or workspace placement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hire: Option<Value>,
 }

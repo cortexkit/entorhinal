@@ -3,11 +3,12 @@ use std::{sync::Arc, time::Duration};
 use entorhinal_core::{
     agent::{
         consent::{ConsentRequest, ConsentWrite, RequestIdentity, RequestState},
-        validate_project_id,
+        validate_project_id, validate_workspace_id, AgentMutationError,
     },
     catalog_agent::{
         hire_args_digest, mint_connect_ref, review_expired, CatalogHireInstall, CatalogHireOffer,
-        CatalogHireSpec, CatalogReview, CatalogSpec, HireAlready, HirePersona, HIRE_INSTALL,
+        CatalogHirePlacement, CatalogHireSpec, CatalogReview, CatalogSpec, HireAlready,
+        HirePersona, HIRE_INSTALL,
     },
     catalog_install_target::{InstallApprovalSource, InstallApprovalWrite, InstalledBy},
 };
@@ -31,7 +32,8 @@ pub(super) use entorhinal_core::catalog_agent::HIRE_PREPARE as METHOD;
 struct Prepare {
     package: String,
     version: Option<String>,
-    project_id: String,
+    project_id: Option<String>,
+    workspace_id: Option<String>,
     request_key: String,
     agent_id: Option<String>,
     /// `"v2"` asks for the v2 review shape, bound to `requested_by`.
@@ -80,6 +82,35 @@ fn checked_key(params: &Value) -> Result<&str, HandlerError> {
         .ok_or_else(|| HandlerError::new("request_key_required", "request_key is required"))
 }
 
+fn mismatch(what: &str) -> HandlerError {
+    HandlerError::new(
+        "invalid_request",
+        format!("{what} does not match the hire review"),
+    )
+}
+
+fn check_hire_placement(
+    create: &Value,
+    placement: &CatalogHirePlacement,
+) -> Result<(), HandlerError> {
+    match placement {
+        CatalogHirePlacement::Project(id) if create["project_id"].as_str() != Some(id) => {
+            Err(mismatch("project_id"))
+        }
+        CatalogHirePlacement::Workspace(id) => {
+            if create["workspace_id"].as_str() != Some(id) {
+                return Err(mismatch("workspace_id"));
+            }
+            if create["role"].as_str() != Some("workspace_head") || !create["project_id"].is_null()
+            {
+                return Err(mismatch("role and placement"));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 impl ProjectsHandler {
     fn admit_hire(&self, method: &str, key: RouteKey) -> Result<(), HandlerError> {
         if !matches!(self.admission_for(key).principal, Some(Principal::Reserved { module_id }) if module_id == "prefrontal")
@@ -102,8 +133,17 @@ impl ProjectsHandler {
         self.admit_hire(METHOD, key)?;
         let args_digest = hire_args_digest(&params)?;
         let input: Prepare = serde_json::from_value(params).map_err(invalid_params)?;
-        let project_id = validate_project_id(&input.project_id)
-            .map_err(entorhinal_core::agent::AgentMutationError::from)?;
+        let placement = match (input.project_id.as_deref(), input.workspace_id.as_deref()) {
+            (Some(id), None) => validate_project_id(id).map(CatalogHirePlacement::Project),
+            (None, Some(id)) => validate_workspace_id(id).map(CatalogHirePlacement::Workspace),
+            _ => {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "provide exactly one of project_id or workspace_id",
+                ));
+            }
+        }
+        .map_err(AgentMutationError::from)?;
         let identity = lease_identity(&input.request_key, METHOD);
         identity.validate()?;
         let _lease = self
@@ -126,7 +166,7 @@ impl ProjectsHandler {
         };
         let deadline = received + Duration::from_secs(60);
         if input.review.is_some() || input.requested_by.is_some() {
-            return Box::pin(self.hire_prepare_v2(input, project_id, args_digest, deadline)).await;
+            return Box::pin(self.hire_prepare_v2(input, placement, args_digest, deadline)).await;
         }
         if self.legacy_review_retired {
             return Err(HandlerError::new(
@@ -140,8 +180,10 @@ impl ProjectsHandler {
         let digest = args_digest.clone();
         let draw = self.agent_id_draw;
         let clock = self.clock;
+        let checked_placement = placement.clone();
         let (agent_id, replay) = catalog_sql::until(deadline, "hire request", move || {
             let store = consent::open_store(&db)?;
+            store.catalog_hire_check_placement(&checked_placement)?;
             if let Some(row) = store.catalog_hire_prepare_request(&request_key)? {
                 if row.args_digest != digest {
                     return Err(HandlerError::new(
@@ -180,7 +222,7 @@ impl ProjectsHandler {
         }
         let spec = CatalogHireSpec {
             request_key: input.request_key,
-            project_id,
+            placement,
             package: CatalogSpec {
                 package: input.package,
                 range,
@@ -493,17 +535,9 @@ impl ProjectsHandler {
             .get("agent_id")
             .is_some_and(|id| id.as_str() != Some(agent))
         {
-            return Err(HandlerError::new(
-                "invalid_request",
-                "agent_id does not match the hire review",
-            ));
+            return Err(mismatch("agent_id"));
         }
-        if create["project_id"].as_str() != Some(&offer.spec.project_id) {
-            return Err(HandlerError::new(
-                "invalid_request",
-                "project_id does not match the hire review",
-            ));
-        }
+        check_hire_placement(create, &offer.spec.placement)?;
         let clock = self.clock;
         offer.review.check_expiry(clock())?;
         let db = Arc::downgrade(&self.store);

@@ -1161,6 +1161,37 @@ async fn catalog_review_v2_hire_is_bound_to_its_proposal_vectors() {
         "the hire card was the approval"
     );
     assert!(installed(&f).iter().any(|(name, _)| name == CTO));
+
+    let V2 { f, .. } = v2_fixture().await;
+    let mut params = hire_request("hire-workspace-cto");
+    params.as_object_mut().unwrap().remove("project_id");
+    params["workspace_id"] = json!("W");
+    let workspace_review = record(
+        "hire-prepare-workspace",
+        crate::catalog_hire::METHOD,
+        &params,
+        f.op(
+            prefrontal.clone(),
+            crate::catalog_hire::METHOD,
+            params.clone(),
+        )
+        .await,
+        &mut records,
+    )["result"]
+        .clone();
+    let mut params = hire_create(&workspace_review, "hire-create-workspace");
+    params.as_object_mut().unwrap().remove("project_id");
+    params["role"] = json!("workspace_head");
+    params["workspace_id"] = json!("W");
+    let workspace_head = record(
+        "create-workspace-head-with-review",
+        "agent.create",
+        &params,
+        f.op(prefrontal, "agent.create", params.clone()).await,
+        &mut records,
+    );
+    assert_eq!(workspace_head["result"]["agent"]["workspace_id"], "W");
+    assert_eq!(workspace_head["result"]["install"]["state"], "installed");
     publish("hire.json", records);
 }
 
