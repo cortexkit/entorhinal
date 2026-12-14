@@ -14,9 +14,8 @@ const REMIND_AT: &str = "@example/flow-remind-at";
 
 type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
-/// Stand-in consumers: Automations (`basal`, flows) and Agent Coordination
-/// (`prefrontal`, skills and personas). Each answers checks with a script the
-/// test sets; prefetch always reports ready.
+/// Stand-in consumers answer checks with replies supplied by the test;
+/// prefetch always reports ready.
 #[derive(Default)]
 struct Modules {
     answers: Mutex<BTreeMap<&'static str, Answer>>,
@@ -76,6 +75,24 @@ impl ConsumerDiscovery for Daemon {
         {
             modules.push(json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}}));
         }
+        let answers = self.0.answers.lock().unwrap();
+        for (module, label, capability) in [
+            ("plexus", "Service Connections", catalog_consumer::PLUGIN),
+            (
+                "cerebellum",
+                "Browser and Computer Use",
+                catalog_consumer::ABILITY,
+            ),
+            (
+                "magic-context",
+                "Magic Context",
+                catalog_consumer::MEMORY_PROFILE,
+            ),
+        ] {
+            if answers.contains_key(module) {
+                modules.push(json!({"module_id":module,"display_name":label,"ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[capability],"requires":[]}}));
+            }
+        }
         Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
     }
 
@@ -85,6 +102,9 @@ impl ConsumerDiscovery for Daemon {
             match module {
                 "basal" => "basal",
                 "prefrontal" => "prefrontal",
+                "plexus" => "plexus",
+                "cerebellum" => "cerebellum",
+                "magic-context" => "magic-context",
                 other => panic!("unexpected module {other}"),
             },
         )))
@@ -296,7 +316,31 @@ fn serve_signed(
     flow_version: Value,
 ) {
     let records = vectors("record");
-    let key = &records["keys"]["trusted"];
+    let row = serve_signed_archive(
+        registry,
+        name,
+        version,
+        manifest,
+        bytes,
+        flow_version,
+        &records["keys"]["trusted"],
+    );
+    registry.serve(
+        &format!("/v1/packages/{}", &name[1..]),
+        Reply::bytes(json!({"name":name,"versions":[row]}).to_string()),
+    );
+}
+
+fn serve_signed_archive(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    manifest: String,
+    bytes: Vec<u8>,
+    flow_version: Value,
+    key: &Value,
+) -> Value {
+    let records = vectors("record");
     let mut record = records["valid"][0]["record"].clone();
     record["name"] = json!(name);
     record["version"] = json!(version);
@@ -317,11 +361,10 @@ fn serve_signed(
     status["archive_sha256"] = record["archive_sha256"].clone();
     let status_key = &vectors("statements")["keys"]["registry_status"][0];
     let signed_record = signed(record.clone(), key);
-    let path = format!("/v1/packages/{}", &name[1..]);
-    registry.serve(&path, Reply::bytes(json!({"name":name,"versions":[{
-        "version":version,"record":record,"signature":signed_record["signature"],"status":signed(status,status_key),
-    }]}).to_string()));
-    registry.serve(&format!("{path}/{version}/ck.json"), Reply::bytes(manifest));
+    registry.serve(
+        &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
+        Reply::bytes(manifest),
+    );
     registry.serve(
         &format!(
             "/v1/archives/{}",
@@ -329,6 +372,7 @@ fn serve_signed(
         ),
         Reply::bytes(bytes),
     );
+    json!({"version":version,"record":record,"signature":signed_record["signature"],"status":signed(status,status_key)})
 }
 
 struct V2 {
@@ -462,10 +506,14 @@ fn apply(review: &Value, key: &str) -> Value {
     json!({"request_key":key,"review_id":review["review_id"],"review_digest":review["review_digest"]})
 }
 
-/// Replaces each random review and source handle with a placeholder in order of
-/// first appearance.
+/// Replaces random review, source and connection handles in order of first
+/// appearance. Connection handles have no prefix in the reply value.
 fn publish(name: &str, mut records: Vec<String>) {
-    for (prefix, label) in [("review-", "review"), ("src-", "source")] {
+    for (prefix, label, keep_prefix) in [
+        ("review-", "review", true),
+        ("src-", "source", true),
+        (r#"\"connect_ref\":\""#, "connect-ref", false),
+    ] {
         let mut ids = Vec::new();
         for row in &records {
             let mut rest = row.as_str();
@@ -473,7 +521,11 @@ fn publish(name: &str, mut records: Vec<String>) {
                 rest = &rest[at + prefix.len()..];
                 let candidate: String = rest.chars().take(32).collect();
                 if entorhinal_catalog::is_hex(&candidate, 32) && candidate != "0".repeat(32) {
-                    let id = format!("{prefix}{candidate}");
+                    let id = if keep_prefix {
+                        format!("{prefix}{candidate}")
+                    } else {
+                        candidate
+                    };
                     if !ids.contains(&id) {
                         ids.push(id);
                     }
@@ -488,7 +540,7 @@ fn publish(name: &str, mut records: Vec<String>) {
     }
     if matches!(
         name,
-        "cto-pair.json" | "compare.json" | "phone.json" | "removal.json"
+        "cto-pair.json" | "compare.json" | "phone.json" | "removal.json" | "sections.json"
     ) {
         mask_review_digests(&mut records);
     }
@@ -2875,4 +2927,392 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
             assert_eq!(fact["flow"]["update"], expected["flow"]["update"]);
         }
     }
+}
+
+const REVIEWED: &str = "@cortexkit/plugin-reviewed-zero";
+const SERVER: &str = "@cortexkit/plugin-server-listed";
+const LINEAR: &str = "@cortexkit/plugin-linear";
+const ABILITY: &str = "@cortexkit/ability-install-check";
+const PACK: &str = "@example/memory-project-pack";
+
+const LINEAR_URL: &str = "https://mcp.linear.app/mcp";
+const RESOURCE: &str = "https://Mcp.example.com/Team-A/mcp";
+const NEW_URL: &str = "https://New.example.com/Team/mcp";
+
+const REVIEWED_REPLY: &str =
+    include_str!("../../tests/fixtures/plugin-review-v2/reviewed-zero.json");
+const SERVER_REPLY: &str =
+    include_str!("../../tests/fixtures/plugin-review-v2/from-server-resource.json");
+const LINEAR_REPLY: &str = include_str!("../../tests/fixtures/plugin-review-v2/old-mode.json");
+const UPDATE_REPLY: &str = include_str!("../../tests/fixtures/plugin-review-v2/update-url.json");
+const ABILITY_REPLY: &str =
+    include_str!("../../tests/fixtures/ability-install-review-v1/check.reply.json");
+const PACK_TEXT: &str =
+    "Adds a project memory pack for Magic Context to use when a project selects it.";
+
+fn recorded_reply(bytes: &str) -> Value {
+    serde_json::from_str::<Value>(bytes).unwrap()["result"].clone()
+}
+
+fn section_package(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    kind: &str,
+    summary: &str,
+    body: Value,
+    files: &[(&str, &[u8])],
+) -> Value {
+    let manifest = json!({
+        "schema":"ck-package/v1","name":name,"version":version,"kind":kind,
+        "summary":summary,"license":"MIT","source":"https://example.invalid/",
+        "requires":{"capabilities":[],"packages":{}},"body":body,
+        "files":files.iter().map(|(path,bytes)| json!({"path":path,"sha256":sha256_hex(bytes),"bytes":bytes.len()})).collect::<Vec<_>>(),
+    })
+    .to_string();
+    let members = std::iter::once(archive::Member::regular("ck.json", manifest.as_bytes()))
+        .chain(
+            files
+                .iter()
+                .map(|(path, bytes)| archive::Member::regular(path, bytes)),
+        )
+        .collect::<Vec<_>>();
+    let bytes = archive::write(&members).unwrap();
+    let key = if name.starts_with("@cortexkit/") {
+        vectors("statements")["keys"]["cortexkit_publish"][0].clone()
+    } else {
+        vectors("record")["keys"]["trusted"].clone()
+    };
+    serve_signed_archive(registry, name, version, manifest, bytes, Value::Null, &key)
+}
+
+fn list_section_versions(registry: &FakeRegistry, name: &str, versions: &[Value]) {
+    registry.serve(
+        &format!("/v1/packages/{}", &name[1..]),
+        Reply::bytes(json!({"name":name,"versions":versions}).to_string()),
+    );
+}
+
+// The recordings are consumer replies, not archives. Serve synthetic archives
+// with the same package identities and connector settings through the registry.
+fn plugin_version(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    url: &str,
+    oauth: Option<&str>,
+    writes: Option<u64>,
+) -> Value {
+    let auth = match oauth {
+        Some(profile) => json!({"method":"oauth","oauth_profile":profile}),
+        None => json!({"method":"none"}),
+    };
+    let mut connector = json!({"manifest":"connector.json","auth":auth});
+    if let Some(writes) = writes {
+        connector["actions"] = json!({"reads":2,"writes":writes});
+    } else {
+        connector["tools"] = json!("from_server");
+    }
+    let config = json!({"name":"Linear","type":"mcp_remote","url":url}).to_string();
+    section_package(
+        registry,
+        name,
+        version,
+        "plugin",
+        "Linear service connection",
+        json!({"skills":[],"flows":[],"connector":connector,"capability":{
+            "tag":format!("plugin:cortexkit.{}/v1", name.trim_start_matches("@cortexkit/plugin-").replace('-', "_")),
+            "title":"Linear","summary":"Review Linear issues","guide":"GUIDE.md",
+        }}),
+        &[
+            ("connector.json", config.as_bytes()),
+            ("GUIDE.md", b"Linear issues.\n"),
+        ],
+    )
+}
+
+fn serve_sections(f: &mut Fixture, modules: &Modules) {
+    configure_first_party(f);
+    f.tools.handler.install_platform_override = Some("macos");
+    let registry = &f.registry;
+    list_section_versions(
+        registry,
+        REVIEWED,
+        &[plugin_version(
+            registry,
+            REVIEWED,
+            "1.0.0",
+            LINEAR_URL,
+            None,
+            Some(0),
+        )],
+    );
+    list_section_versions(
+        registry,
+        SERVER,
+        &[plugin_version(
+            registry,
+            SERVER,
+            "2.3.4",
+            RESOURCE,
+            Some("mcp"),
+            None,
+        )],
+    );
+    list_section_versions(
+        registry,
+        LINEAR,
+        &[
+            plugin_version(
+                registry,
+                LINEAR,
+                "1.0.0",
+                LINEAR_URL,
+                Some("linear"),
+                Some(3),
+            ),
+            plugin_version(registry, LINEAR, "2.0.0", NEW_URL, None, Some(3)),
+        ],
+    );
+    list_section_versions(
+        registry,
+        ABILITY,
+        &[section_package(
+            registry,
+            ABILITY,
+            "1.0.0",
+            "ability",
+            "Install check",
+            json!({
+                "ability":{"module":"install-check.wasm","manifest":"ability.json","actions":{"reads":1,"acts":0},"platforms":["macos"]},
+                "capability":{"tag":"ability:cortexkit.install_check/v1","title":"Install check","summary":"Install check","guide":"GUIDE.md"},
+            }),
+            &[
+                ("install-check.wasm", b"\0asm\x01\0\0\0"),
+                ("ability.json", br#"{"sites":["https://example.com"]}"#),
+                ("GUIDE.md", b"Install check.\n"),
+            ],
+        )],
+    );
+    list_section_versions(
+        registry,
+        PACK,
+        &[section_package(
+            registry,
+            PACK,
+            "1.0.0",
+            "memory-profile",
+            "Project memory pack",
+            json!({"role":"project"}),
+            &[],
+        )],
+    );
+    modules.answer("plexus", |params| {
+        let package = &params["packages"][0];
+        let recording = match (
+            package["name"].as_str().unwrap(),
+            package["version"].as_str().unwrap(),
+        ) {
+            (REVIEWED, "1.0.0") => REVIEWED_REPLY,
+            (SERVER, "2.3.4") => SERVER_REPLY,
+            (LINEAR, "1.0.0") => LINEAR_REPLY,
+            (LINEAR, "2.0.0") => UPDATE_REPLY,
+            _ => panic!("no Plexus recording for {package}"),
+        };
+        recorded_reply(recording)
+    });
+    modules.answer("cerebellum", |_| recorded_reply(ABILITY_REPLY));
+    modules.answer(
+        "magic-context",
+        |_| json!({"ok":true,"card_section":PACK_TEXT}),
+    );
+}
+
+fn section_change(op: &str, name: &str, version: &str) -> Value {
+    json!({"change":{(op):{"name":name,"version":version}},"review":"v2"})
+}
+
+struct SectionRecorder<'a> {
+    f: &'a Fixture,
+    route: RouteKey,
+    prefix: &'static str,
+    records: &'a mut Vec<String>,
+}
+
+impl SectionRecorder<'_> {
+    async fn call(&mut self, case: &str, method: &str, params: Value) -> Value {
+        let reply = routed(
+            self.f,
+            self.route,
+            self.records,
+            &format!("{}-{case}", self.prefix),
+            method,
+            params,
+        )
+        .await;
+        reply
+            .get("result")
+            .unwrap_or_else(|| panic!("{}-{case}: {reply}", self.prefix))
+            .clone()
+    }
+
+    async fn prepare(&mut self, case: &str, params: Value) -> Value {
+        let review = self.call(case, PREPARE, params).await;
+        assert_eq!(review["complete"], true, "{}-{case}: {review}", self.prefix);
+        review
+    }
+}
+
+async fn record_plugin_sections(recorder: &mut SectionRecorder<'_>) {
+    let f = recorder.f;
+    let before = result(app(f, PREPARE, add(LINEAR)).await);
+    assert_eq!(
+        result(app(f, APPLY, apply(&before, "hold-linear-v1")).await)["state"],
+        "applied"
+    );
+
+    for (case, input, reply) in [
+        ("plugin-reviewed-zero", add(REVIEWED), REVIEWED_REPLY),
+        (
+            "plugin-from-server",
+            section_change("add", SERVER, "2.3.4"),
+            SERVER_REPLY,
+        ),
+        (
+            "plugin-update-url",
+            section_change("update", LINEAR, "2.0.0"),
+            UPDATE_REPLY,
+        ),
+    ] {
+        let review = recorder.prepare(case, input).await;
+        let expected = recorded_reply(reply);
+        assert_eq!(
+            review["sections"],
+            json!([{
+                "module_id":"plexus","label":"Plugins (Service Connections)","facts":expected["facts"],
+            }])
+        );
+        if case == "plugin-from-server" {
+            let connect_ref = review["needs"][0]["connect_ref"].as_str().unwrap();
+            assert!(entorhinal_catalog::is_hex(connect_ref, 32));
+            assert_eq!(
+                review["needs"],
+                json!([{
+                    "provider":"mcp","resource":RESOURCE,"consumer":"plexus","connect_ref":connect_ref,
+                    "package":SERVER,"version":"2.3.4",
+                }])
+            );
+        } else {
+            assert!(review.get("needs").is_none());
+        }
+        if case == "plugin-update-url" {
+            let row = &review["update"]["rows"][0];
+            assert_eq!(row["package"], LINEAR);
+            assert_eq!(row["from"]["version"], "1.0.0");
+            assert_eq!(row["to"]["version"], "2.0.0");
+        }
+    }
+}
+
+async fn record_text_sections(recorder: &mut SectionRecorder<'_>) {
+    let ability_text = recorded_reply(ABILITY_REPLY)["card_section"].clone();
+    for (case, package, module, label, text) in [
+        (
+            "ability",
+            ABILITY,
+            "cerebellum",
+            "Abilities (Browser and Computer Use)",
+            ability_text,
+        ),
+        (
+            "memory-pack",
+            PACK,
+            "magic-context",
+            "Memory profiles (Magic Context)",
+            json!(PACK_TEXT),
+        ),
+    ] {
+        let review = recorder.prepare(case, add(package)).await;
+        assert_eq!(
+            review["sections"],
+            json!([{
+                "module_id":module,"label":label,"text":text,"packages":[{"package":package,"version":"1.0.0"}],
+            }])
+        );
+    }
+}
+
+fn offer_picks(modules: &Modules, picks: &Value) {
+    let answer = modules.answers.lock().unwrap()["basal"].clone();
+    let picks = picks.clone();
+    modules.answer("basal", move |params| {
+        let mut reply = answer(params);
+        if params["review"] == "compact/v2" {
+            reply["card_picks"] = picks.clone();
+        }
+        reply
+    });
+}
+
+fn assert_picks(review: &Value, picks: &Value, version: &str) {
+    let mut expected = picks.clone();
+    for section in expected["sections"].as_array_mut().unwrap() {
+        section["package"] = json!(BOARD_TIDY);
+        section["version"] = json!(version);
+    }
+    assert_eq!(review["picks"], expected);
+}
+
+async fn record_pick_sections(recorder: &mut SectionRecorder<'_>, modules: &Modules) {
+    let picks = card_picks_case("check_answer_with_picks")["reply"]["card_picks"].clone();
+    offer_picks(modules, &picks);
+    let review = recorder
+        .prepare("install-with-picks", add(BOARD_TIDY))
+        .await;
+    assert_picks(&review, &picks, "1.0.0");
+    let mut args = apply(&review, "install-with-picks");
+    args["selections"] = card_picks_case("approve_answer")["request"]["selections"].clone();
+    let applied = recorder
+        .call("apply-with-selections", APPLY, args.clone())
+        .await;
+    assert_eq!(applied["state"], "applied");
+    let store = recorder.f.store();
+    let id = store.catalog_pending_install_card().unwrap().unwrap();
+    let card = store.catalog_install_card(&id).unwrap().unwrap();
+    let (module, picks_proof) = card.picks.as_ref().unwrap();
+    assert_eq!(module, "basal");
+    assert_eq!(
+        card.verify_picks(picks_proof, card.settlement.as_ref().unwrap())
+            .unwrap(),
+        &args["selections"]
+    );
+
+    let update = offer_board_tidy_update(recorder.f, modules);
+    offer_picks(modules, &picks);
+    let reviewed = recorder.prepare("update-with-picks", update).await;
+    assert_picks(&reviewed, &picks, "2.0.0");
+    assert_eq!(reviewed["packages"][0]["status"], "updated");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_sections_vectors() {
+    let mut records = Vec::new();
+    for (prefix, stamp) in [
+        ("app", crate::tests::app_stamp()),
+        ("phone", crate::tests::phone_stamp(None)),
+    ] {
+        let V2 { mut f, modules, .. } = v2_fixture().await;
+        serve_sections(&mut f, &modules);
+        let route = bind(&f, 73, stamp).await;
+        let mut recorder = SectionRecorder {
+            f: &f,
+            route,
+            prefix,
+            records: &mut records,
+        };
+        record_plugin_sections(&mut recorder).await;
+        record_text_sections(&mut recorder).await;
+        record_pick_sections(&mut recorder, &modules).await;
+    }
+    publish("sections.json", records);
 }

@@ -5,12 +5,13 @@ by `crates/entorhinal-module/src/catalog_install_target/review_v2_tests.rs`
 through `ProjectsHandler` on the local operator route (`Direct`), a paired
 desktop (`app`) and a paired phone (`phone`). Each row has the case name,
 the exact request bytes, `response` or `error`, and the exact reply bytes.
-Random review ids and review-local source handles are replaced by
-`<review-N>` and `<source-N>` in order of first appearance; everything else is
-byte for byte except the digests of reviews with an existing install. Those
-digests bind randomly allocated installation identities. The recorder uses
-`<review-digest-N>` in files with such reviews: `cto-pair.json`, `compare.json`,
-`phone.json`, `removal.json`, and `states.json`.
+Random review ids, review-local source handles and connection handles are
+replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
+appearance. Everything else is byte for byte except the digests of reviews
+with an existing install. Those digests bind randomly allocated installation
+identities. The recorder uses `<review-digest-N>` in files with such reviews:
+`cto-pair.json`, `compare.json`, `phone.json`, `removal.json`, `sections.json`,
+and `states.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -61,6 +62,17 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.
+- `sections.json`: the same cases on the paired desktop (`app`) and paired
+  phone (`phone`). Service Connections (`plexus`) replays the
+  [recorded plugin replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/):
+  a reviewed connector with zero writes, a `from_server` connector with a
+  resource-scoped connection need, and an update that changes the connector
+  URL. Browser and Computer Use (`cerebellum`) answers with `card_section`
+  text for an ability, as does Magic Context (`magic-context`) for a project
+  memory pack. The assembled sections carry `text` and `packages`, not a
+  `facts` array. An Automations flow install and update offer calendar and
+  destination picks, including their package versions, bounds and options.
+  The install is applied with selections on each route.
 - `states.json`: replacement is refused with `review_applying` while the
   apply waits for phone confirmation. With no flow consumer, prepare returns
   `complete: false` and apply refuses `review_incomplete`. Source reads and
