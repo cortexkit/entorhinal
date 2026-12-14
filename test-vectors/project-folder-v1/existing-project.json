@@ -1,0 +1,7 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-01"}},"request":{"name":"Annex","project":{"project_id":"<registered project id>"},"request_key":"Annex rejoin","source":{"kind":"empty"}}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":false,"has_submodules":false,"job_id":"folder-fixture-01","path":"<workspace folder>/Annex","project_id":"<registered project id>","state":"done"}},"request":{"job_id":"folder-fixture-01"}},
+  {"op":"resolve","principal":{"kind":"direct"},"reply":{"result":{"canonicalRoot":"<workspace folder>/Annex","generation":13,"gone":false,"incarnation":"folder-fixture-incarnation","projectId":"<registered project id>","projectName":"Annex","via":"root","workspaceId":"wk-folder","workspaceRoot":"<workspace folder>"}},"request":{"canonicalRoot":"<workspace folder>/Annex"}},
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"code":"root_key_conflict","message":"the project has no matching root key for this checkout"},"request":{"name":"Other","project":{"project_id":"<registered project id>"},"request_key":"Annex other","source":{"kind":"empty"}}},
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"code":"project_not_found","message":"pj-unknown-project"},"request":{"name":"Ghost","project":{"project_id":"pj-unknown-project"},"request_key":"Ghost annex","source":{"kind":"empty"}}}
+]
