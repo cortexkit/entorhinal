@@ -256,8 +256,17 @@ fn serve_flow_with_readme(
 }
 
 fn serve_persona_with_flows(registry: &FakeRegistry, name: &str, flows: &[&str]) {
+    serve_persona_with_title(registry, name, flows, None);
+}
+
+fn serve_persona_with_title(
+    registry: &FakeRegistry,
+    name: &str,
+    flows: &[&str],
+    title: Option<&str>,
+) {
     let prompt = b"You are the CTO: keep the board tidy and remember deadlines.\n";
-    let manifest = json!({
+    let mut manifest = json!({
         "schema":"ck-package/v1","name":name,"version":"1.0.0","kind":"persona",
         "summary":"A chief technology officer","license":"MIT",
         "source":"https://example.invalid/persona",
@@ -265,8 +274,11 @@ fn serve_persona_with_flows(registry: &FakeRegistry, name: &str, flows: &[&str])
         "files":[{"path":"PROMPT.md","sha256":sha256_hex(prompt),"bytes":prompt.len()}],
         "body":{"prompt":"PROMPT.md","capabilities":[],"skills":[],
             "flows":flows.iter().map(|f| json!({"flow":f,"need":"mandatory"})).collect::<Vec<_>>()},
-    })
-    .to_string();
+    });
+    if let Some(title) = title {
+        manifest["title"] = json!(title);
+    }
+    let manifest = manifest.to_string();
     let bytes = archive::write(&[
         archive::Member::regular("ck.json", manifest.as_bytes()),
         archive::Member::regular("PROMPT.md", prompt),
@@ -504,6 +516,62 @@ fn mask_review_digests(records: &mut [String]) {
             *row = row.replace(digest, &format!("<review-digest-{}>", index + 1));
         }
     }
+}
+
+#[tokio::test]
+async fn catalog_review_v2_and_legacy_package_title_samples() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    serve_first_party_with_title(&mut f, false, Some("Alpha"));
+    serve_persona_with_title(&f.registry, CTO, &[REMIND_AT], Some("Engineering lead"));
+    modules.answer(
+        "prefrontal",
+        |_| json!({"ok":true,"card_section":"Verified package","card_facts":{"checked":true}}),
+    );
+    let mut legacy_samples = Vec::new();
+    let mut v2_samples = Vec::new();
+    for (case, name, title) in [
+        ("titled", FIRST_PARTY, Some("Alpha")),
+        ("untitled", NAME, None),
+        ("third-party-titled", CTO, Some("Engineering lead")),
+    ] {
+        let legacy = local(&f, &mut legacy_samples, case, SET, target_args(name, case)).await;
+        let v2 = local(&f, &mut v2_samples, case, PREPARE, add(name)).await;
+        for reply in [&legacy, &v2] {
+            let review = &reply["result"];
+            assert_eq!(review["state"], "review", "{case}: {reply}");
+            assert_eq!(review["subject"]["name"], name);
+            assert_eq!(
+                review["subject"].get("title").and_then(Value::as_str),
+                title
+            );
+            assert_eq!(review["subject"].get("title").is_some(), title.is_some());
+            for package in review["packages"].as_array().into_iter().flatten() {
+                assert!(package.get("title").is_none());
+            }
+        }
+        if name == CTO {
+            assert_eq!(legacy["result"]["publisher"]["scope"], "@example");
+            let packages = v2["result"]["packages"].as_array().unwrap();
+            assert!(packages.iter().any(|row| row["name"] == REMIND_AT));
+            assert!(packages
+                .iter()
+                .any(|row| { row["name"] == CTO && row["publisher"]["scope"] == "@example" }));
+        }
+        assert_eq!(
+            result(app(&f, SET, target_args(name, case)).await),
+            legacy["result"]
+        );
+        let id = legacy["result"]["review_id"].as_str().unwrap();
+        let index = legacy_samples.len();
+        let row = legacy_samples.last_mut().unwrap();
+        *row = row.replace(id, &format!("<review-{index}>"));
+    }
+    published_file(
+        "catalog-install-review-v1",
+        "subject-titles.json",
+        legacy_samples,
+    );
+    publish("subject-titles.json", v2_samples);
 }
 
 fn installed(f: &Fixture) -> Vec<(String, String)> {
@@ -2157,7 +2225,7 @@ async fn catalog_review_v2_held_manifest_is_required_for_removal() {
 #[tokio::test]
 async fn catalog_review_v2_removed_first_party_package_keeps_its_provenance() {
     let V2 { mut f, .. } = v2_fixture().await;
-    serve_first_party(&mut f, true);
+    serve_first_party_with_title(&mut f, true, Some("Alpha"));
     let proposed = result(app(&f, PREPARE, add(FIRST_PARTY)).await);
     assert_eq!(
         result(app(&f, SET, target_args(FIRST_PARTY, "pin-first-party")).await)["noop"],
@@ -2182,6 +2250,8 @@ async fn catalog_review_v2_removed_first_party_package_keeps_its_provenance() {
     assert_eq!(root["status"], "removed");
     assert_eq!(root["publisher"]["first_party"], true);
     assert_eq!(root["summary"], proposed["subject"]["summary"]);
+    assert!(root.get("title").is_none());
+    assert_eq!(removed["subject"]["title"], "Alpha");
 }
 
 #[tokio::test]

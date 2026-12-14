@@ -68,6 +68,55 @@ fn statuses(reply: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn catalog_publish_release_checks_package_title() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Success]).await;
+    let path = release(&f);
+    let manifest = add_package(&path, "01", "@example/skill-alpha").join("ck.json");
+    let mut fields: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let untitled = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    fields["title"] = json!("Alpha skill");
+    std::fs::write(&manifest, fields.to_string()).unwrap();
+    let titled = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    assert_eq!(
+        titled["result"]["packages"][0]["name"],
+        "@example/skill-alpha"
+    );
+    assert_ne!(
+        titled["result"]["release_digest"],
+        untitled["result"]["release_digest"]
+    );
+
+    fields["title"] = json!("Alpha\u{202e}skill");
+    std::fs::write(&manifest, fields.to_string()).unwrap();
+    for (method, params) in [
+        (PREVIEW_RELEASE, preview_params(&path)),
+        (PUBLISH_RELEASE, publish_params(&path, &titled)),
+    ] {
+        let error = served(&f, method, params).await.unwrap_err();
+        assert_eq!(error.code, "manifest_invalid");
+        assert_eq!(
+            error.detail,
+            Some(json!({"code":"manifest_invalid","field":"title"}))
+        );
+    }
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+
+    fields["title"] = json!("Alpha skill");
+    std::fs::write(&manifest, fields.to_string()).unwrap();
+    let published = served(&f, PUBLISH_RELEASE, publish_params(&path, &titled))
+        .await
+        .unwrap();
+    assert_eq!(statuses(&published), ["published"]);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn catalog_publish_release_refuses_malformed_scope_before_vault() {
     let f = Fixture::new(FakeVault::new(), Ok(()));
     let path = release(&f);

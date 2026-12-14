@@ -52,6 +52,8 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub summary: String,
     pub license: String,
     pub source: String,
@@ -361,7 +363,7 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
             "schema", "name", "version", "kind", "summary", "license", "source", "requires",
             "files", "body",
         ],
-        &[],
+        &["title"],
     )?;
     let requires = closed_object(
         &m["requires"],
@@ -407,11 +409,22 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
     if !m["kind"].is_string() {
         return Err(manifest_invalid("kind"));
     }
+    let title = m
+        .get("title")
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|text| crate::defaults::is_display_text(text, 64))
+                .map(str::to_owned)
+                .ok_or_else(|| manifest_invalid("title"))
+        })
+        .transpose()?;
     Ok(Manifest {
         schema: manifest_field(&m["schema"], "schema")?,
         name: manifest_field(&m["name"], "name")?,
         version: manifest_field(&m["version"], "version")?,
         kind: manifest_field(&m["kind"], "kind")?,
+        title,
         summary: manifest_field(&m["summary"], "summary")?,
         license: manifest_field(&m["license"], "license")?,
         source: manifest_field(&m["source"], "source")?,

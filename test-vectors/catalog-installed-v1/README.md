@@ -26,6 +26,10 @@ manifest is missing even though a later version is held. Only rows with a
 verified local manifest include `memory_profile`, with the manifest's role,
 `serves`, `default_for` and summary.
 
+`titles.json` records the paired app and phone inventory with a titled flow, a flow
+whose held manifest has no title, and one whose installed manifest is not held
+even though a later version's titled manifest is held.
+
 The fixture uses fixed identities and writes the local lock, generation, use
 index and local manifest blobs. No registry requests or downloaded packages are
 needed.

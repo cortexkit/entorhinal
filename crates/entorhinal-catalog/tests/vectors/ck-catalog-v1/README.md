@@ -47,7 +47,8 @@ reads use `catalog-install-target-v1`.
 | `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals, including memory-profile roles and agent slot occupancy. |
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
 | `unknown-member.json` | Generated here, not imported: `ck.json` manifests refused for unknown members, each naming its dotted path: a flow manifest carrying the record's `flow_version` at top level, an unknown flow body member, an unknown member in a `files` element, and the two inputs that still yield `json` (truncated bytes, and valid JSON whose top level is not an object). |
-| `defaults/defaults-v2.json` | Locally generated `ck-catalog-defaults/v2` statements and HTTP replies, with the pinned test root, its online key statements, sequence and replay cases, and client refusals. |
+| `manifest.json` | Amendment 12: complete `ck.json` texts pin the optional top-level `title` on a persona and on a flow, refusals for a bad title, UTF-8 byte counting at 64 and 65 bytes, and the `title` copied to the browse entry. |
+| `defaults/defaults-v2.json` | Locally generated `ck-catalog-defaults/v2` statements and HTTP replies, with the pinned test root, its online key statements, sequence and replay cases, the seq-2 `install` list with the four quick-session personas, and client refusals including bad `install` entries. |
 | `defaults/existing-project-keeps-record.json` | Prefrontal's client-only case: a later eligible default does not change a pack the project has already recorded. |
 | `defaults/display-text.json` | Root-signed v2 defaults: one accepted list where one kind carries both display fields and another carries neither, plus refusals for bad display fields. |
 | `refusals/refusals.json` | CLOUD's byte-for-byte publish-refusal vectors: six 422 `manifest_invalid` replies with the full request and reply. |
@@ -178,9 +179,12 @@ routes. Here `sequence` applies `two_domains` (`seq: 1`) and then `clear`
 (`seq: 2`); `replay` shows an identical `clear` is a no-op. `unset` is the 404
 reply. `not_in_pack_default_for` is accepted, but the client uses no default
 for the mapped kind because the root-certified pack's newest non-blocked
-manifest does not list it. `client_refusals` covers `lower_seq`,
-`same_seq_different_bytes`, `unknown_field`, `bad_signature`, `wrong_registry`
-and `online_key`. `defaults/display-text.json` has the accepted `with_titles`
+manifest does not list it. `with_install` is the accepted seq-2 list carrying
+`install` with the four quick-session personas at `1.0.1`. `client_refusals`
+covers `lower_seq`, `same_seq_different_bytes`, `unknown_field`,
+`bad_signature`, `wrong_registry`, `online_key`, `install_missing_version`,
+`install_name_outside_cortexkit`, `install_duplicate_name` and
+`install_17_entries`. `defaults/display-text.json` has the accepted `with_titles`
 case and the display refusals `title_too_long`, `summary_too_long`,
 `title_with_newline`, `summary_with_trailing_space`, `title_not_string`,
 `title_orphan_domain`, `empty_titles`, `title_with_c1_control`,
@@ -287,6 +291,36 @@ other than `mcp_remote`.
 The accepted case's `browse_entry_plugin` is the browse entry's `plugin` member:
 `{"tools": "from_server"}` in place of the `{reads, writes}` counts a listed
 connector carries. A plugin without a connector still has no `plugin` member.
+
+## Amendment 12 package titles
+
+`manifest.json` pins the optional top-level `title` on every package. A title
+holds 1 to 64 UTF-8 bytes, with no leading or trailing whitespace and none of
+the display-text controls (C0, U+007F to U+009F, U+2028, U+2029, and the bidi
+controls U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069).
+Readers show the title in place of the package name; nothing keys on it.
+
+| Case | Expected publish outcome |
+| --- | --- |
+| `manifest_title_persona` | Accepts a persona with `title: "Code and web"`; the browse entry copies the title. |
+| `manifest_title_flow` | Accepts a flow with a title; the browse entry copies the title. |
+| `manifest_title_empty`, `manifest_title_65_bytes`, `manifest_title_leading_space`, `manifest_title_trailing_space`, `manifest_title_newline`, `manifest_title_bidi` | `manifest_invalid` at `title`. |
+| `manifest_title_64_bytes_utf8` | Accepts exactly 64 bytes of UTF-8; the count is in bytes. |
+| `manifest_title_65_bytes_utf8` | `manifest_invalid` at `title`: 65 bytes counted in bytes. |
+
+## Amendment 13 defaults install list
+
+`ck-catalog-defaults/v2` gains an optional `install`: an array of
+`{name, version}`, at most 16 entries. Each name follows the published-name
+grammar and is in scope `@cortexkit`; each version follows the package version
+grammar and names an exact version. Names are unique within the list. A
+malformed entry, a name outside `@cortexkit`, a duplicate name or more than 16
+entries is refused `statement_invalid`. The first list with `install` is seq 2.
+
+| Case | Expected outcome |
+| --- | --- |
+| `with_install` | Accepts the seq-2 list with `install` naming `@cortexkit/persona-session`, `persona-session-chat`, `persona-session-code` and `persona-session-code-web` at `1.0.1`. |
+| `install_missing_version`, `install_name_outside_cortexkit`, `install_duplicate_name`, `install_17_entries` | `statement_invalid` at `install`. |
 
 ## Persona v1 inheritance
 
@@ -511,7 +545,8 @@ the check fails if either list is stale.
 | resolver.json | `7249687e29060f7374e91b8ee3e9fc5e8bac2bf4d9091ab4dcf2c051a2a9a3eb` |
 | starter-bundle.json | `0a7360f1440f6b0c1d60d971aabc5f7255e1cfa7a4bdc17702d67f61a175a0b2` |
 | unknown-member.json | `1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d` |
-| defaults/defaults-v2.json | `bde44bee6eac0991f1669818ed03520239708100c9b121c3b63f9b7597d4e4f1` |
+| manifest.json | `a3abbfca29a22af4978dfcdd84bc7a1f2cfe501322b209fb396f93be6ad8972c` |
+| defaults/defaults-v2.json | `11b04d06a9483b57541514d56579ae4bdbadf57a904defe83de2e58e35981b6f` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
 | defaults/display-text.json | `1a76b792ca4bf921262b0cf3707e0dc4d06a13258eed16495d3f93827e013352` |
 | refusals/refusals.json | `7f761655f34d1f1694e7323d8cfd3aab21debb7baba9b0ec9f99d6e2eddc618a` |

@@ -2003,16 +2003,16 @@ impl ProjectsHandler {
                     .map_or_else(mint_connect_ref, Ok)?,
             )
         };
-        let mut proposal = Box::new(
-            work.propose(
+        let (proposal, facts) = work
+            .propose_detailed(
                 change.clone(),
                 now,
                 connect_ref.as_deref(),
                 Instant::now() + BUDGET,
                 ReviewUse::App,
             )
-            .await?,
-        );
+            .await?;
+        let mut proposal = Box::new(proposal);
         let _offer_guard = if proposal.serializes_review() {
             let guard = self.install_review_commit.clone().lock_owned().await;
             if work
@@ -2045,6 +2045,17 @@ impl ProjectsHandler {
                     .review_subject()
                     .expect("review has a subject")
                     .to_owned();
+                let title = proposal
+                    .selection
+                    .closure
+                    .iter()
+                    .find(|pin| pin.name == subject)
+                    .and_then(|pin| {
+                        facts
+                            .candidates
+                            .get(&(subject.clone(), pin.version.clone()))
+                    })
+                    .and_then(|(verified, _)| verified.manifest.title.clone());
                 let update = proposal.update_review.clone();
                 let detail = detail.clone();
                 let clock = self.clock;
@@ -2066,6 +2077,7 @@ impl ProjectsHandler {
                             &subject,
                             &detail,
                             update,
+                            title,
                             now,
                             crate::consent::CARD_LIFETIME_MS,
                         )?;

@@ -13,6 +13,8 @@ use entorhinal_core::{
 mod memory_profiles;
 #[path = "catalog_installed/readiness.rs"]
 mod readiness;
+#[path = "catalog_installed/titles.rs"]
+mod titles;
 
 const DIRECTORY: &str = "catalog-installed-v1";
 const PROJECT: &str = "pj-vector-served-project";
@@ -83,6 +85,7 @@ fn write_sums() {
         "mixed.json",
         "r4.json",
         "readiness.json",
+        "titles.json",
         "watch.json",
     ]
     .map(|name| {
@@ -96,6 +99,7 @@ fn write_sums() {
 #[tokio::test]
 async fn catalog_installed_records_match_published_files() {
     memory_profiles::record_memory_profiles().await;
+    titles::record_titles().await;
     let mut mixed = Fixture::new("catalog-installed-mixed").await;
     mixed.handler.hub_switch = Some(crate::hub_switch::Switch::with_probe(Arc::new(LocalBox)));
     let (record, reply) = mixed.record(METHOD, json!({})).await;

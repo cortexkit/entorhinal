@@ -33,6 +33,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   again; status by review id, and `unknown` for a key never sent.
 - `outside-publisher.json`: a root-certified package that depends on a
   package from another publisher; only the root has `first_party: true`.
+- `subject-titles.json`: titled and untitled subjects, including a titled persona
+  from `@example`. Package rows keep their original shape.
 - `refusals.json`: a change after the review (`review_changed` with the new
   review in `detail`, no prompt, and the same reply for the same key),
   `review_replaced`, `request_key_conflict`, a consumer naming a script the
