@@ -115,26 +115,30 @@ pub struct Consumer {
     declares_flow: bool,
     route: Arc<dyn LogTransport>,
 }
-pub(super) struct InstalledCatalog(CatalogList);
+pub(super) struct InstalledCatalog {
+    enabled: Vec<CatalogEntry>,
+    disabled: BTreeSet<String>,
+}
 
 impl InstalledCatalog {
     pub(super) async fn read(daemon: &dyn ConsumerDiscovery) -> Result<Self, HandlerError> {
-        let mut catalog = daemon
+        let catalog = daemon
             .installed_catalog()
             .await
             .map_err(|e| unavailable("daemon", e))?;
-        catalog
+        let (mut enabled, disabled): (Vec<_>, Vec<_>) = catalog
             .modules
-            .retain(|entry| entry.state != Some(CatalogState::Disabled));
-        catalog
-            .modules
-            .sort_by(|a, b| a.module_id.cmp(&b.module_id));
-        Ok(Self(catalog))
+            .into_iter()
+            .partition(|entry| entry.state != Some(CatalogState::Disabled));
+        enabled.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+        Ok(Self {
+            enabled,
+            disabled: disabled.into_iter().map(|entry| entry.module_id).collect(),
+        })
     }
 
     pub(super) fn consumer_ids(&self) -> BTreeSet<String> {
-        self.0
-            .modules
+        self.enabled
             .iter()
             .filter(|entry| declared_kinds(entry).next().is_some())
             .map(|entry| entry.module_id.clone())
@@ -142,15 +146,22 @@ impl InstalledCatalog {
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {
-        self.0.modules.iter().flat_map(declared_kinds).collect()
+        self.enabled.iter().flat_map(declared_kinds).collect()
     }
 
-    pub(super) fn require_known_kinds(&self) -> Result<(), HandlerError> {
+    pub(super) fn require_known_kinds(
+        &self,
+        active_consumers: &BTreeSet<String>,
+    ) -> Result<(), HandlerError> {
+        // A runtime stop also looks disabled in the daemon catalog. Do not
+        // turn an active consumer's temporary stop into a package removal.
+        if let Some(module) = self.disabled.intersection(active_consumers).next() {
+            return Err(unavailable(module, Some(CatalogState::Disabled)));
+        }
         // The daemon can list a non-running module without its declarations.
         // Missing declarations are not evidence that the module consumes nothing.
         if let Some(entry) = self
-            .0
-            .modules
+            .enabled
             .iter()
             .find(|entry| !entry.is_running() && entry.capabilities.is_none())
         {
@@ -166,7 +177,7 @@ impl InstalledCatalog {
     ) -> Result<Vec<Consumer>, HandlerError> {
         let needed: Vec<_> = packages.iter().map(|package| package.pin.kind).collect();
         let mut required = Vec::new();
-        for entry in &self.0.modules {
+        for entry in &self.enabled {
             let kinds: Vec<_> = declared_kinds(entry)
                 .filter(|kind| needed.contains(kind))
                 .collect();

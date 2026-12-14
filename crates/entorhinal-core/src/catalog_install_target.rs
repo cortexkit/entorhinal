@@ -1123,6 +1123,20 @@ impl RegistryStore {
         self.read(read_install_generations)
     }
 
+    /// Consumers with packages in the active install generation. Modules that
+    /// acknowledged only to remove old packages do not establish active use.
+    pub fn catalog_active_install_consumers(&self) -> Result<BTreeSet<String>, RegistryError> {
+        self.read(|conn| {
+            conn.prepare(
+                "SELECT DISTINCT a.module_id FROM catalog_install_ack a
+                 JOIN catalog_generation g USING(generation_id)
+                 WHERE g.target='install' AND g.state IN ('active','degraded') AND a.present=1",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+    }
+
     pub fn catalog_install_generation_snapshot(
         &self,
     ) -> Result<InstallGenerationSnapshot, RegistryError> {
