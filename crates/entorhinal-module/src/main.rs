@@ -3019,14 +3019,19 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where_many", &["phone"]),
     ("agent.where_watch", &["phone"]),
     (catalog_install_target::SET, &["phone"]),
+    (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
     (catalog_installed::METHOD, &["phone"]),
     (watches::CATALOG_INSTALLED, &["phone"]),
     ("enumerate", &["app", "phone"]),
     (folder_presence::METHOD, &["app", "phone"]),
     (watches::PROJECT_COMPUTERS, &["app", "phone"]),
+    (project_pack::CLEAR, &["phone"]),
     ("project.get_domain", &["phone"]),
     ("project.get_pack", &["phone"]),
     ("project.kinds", &["phone"]),
+    (project_pack::PREVIEW, &["phone"]),
+    ("project.set_domain", &["phone"]),
+    (project_pack::SET, &["phone"]),
     ("register", &["app"]),
     ("remove_root", &["app"]),
     // Lets a paired desktop find which registered root contains a folder on
@@ -3069,18 +3074,18 @@ fn manifest() -> ModuleManifest {
     .provider_declarations(Some(phone_declarations()))
     .provides(vec![ProviderRole::ManagementSurface {
             operations: vec![
-                management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct requires operator confirmation, executive may relay."),
+                management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct and paired phones require operator confirmation, executive may relay."),
                 management_operation(project_kind::GET, ManagementOperationKind::Query, "Read a project's recorded kind (memory domain), or null when unset."),
                 management_operation(project_kind::LIST, ManagementOperationKind::Query, "List project kinds from held signed defaults and locally installed project memory packs."),
                 management_operation(project_kind::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with no kind and the plan digest (Direct only)."),
                 management_operation(project_kind::SEED, ManagementOperationKind::Mutate, "Set the kind of projects from an unchanged preview after one Direct operator confirmation."),
                 management_operation(project_pack::GET, ManagementOperationKind::Query, "Read the recorded memory pack and machine-local availability for a project."),
                 management_operation(project_pack::PREVIEW, ManagementOperationKind::Query, "Preview the target project memory pack and the number of memories its upkeep would skip."),
-                management_operation(project_pack::SET, ManagementOperationKind::Mutate, "Set an installed project memory pack by name after Direct operator confirmation."),
+                management_operation(project_pack::SET, ManagementOperationKind::Mutate, "Set an installed project memory pack by name after computer or paired phone confirmation."),
                 management_operation(project_pack::SET_DEFAULT, ManagementOperationKind::Mutate, "Set the signed first-party default for a project with an unset pack, without a prompt."),
                 management_operation(project_pack::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with a domain and an unset pack, with each eligible default or skip reason and the plan digest."),
                 management_operation(project_pack::SEED, ManagementOperationKind::Mutate, "Record defaults from an unchanged preview after one Direct operator confirmation."),
-                management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after Direct operator confirmation."),
+                management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after computer or paired phone confirmation."),
                 management_operation("workspace.set_document", ManagementOperationKind::Mutate, "Accept a versioned workspace charter and document with optimistic revision checking (confirmed Direct only)."),
                 management_operation("workspace.document", ManagementOperationKind::Query, "Read one accepted workspace document revision, latest when omitted."),
                 management_operation("context.project", ManagementOperationKind::Query, "Read resolved project memory policy, workspace document metadata and membership digest in one snapshot."),
@@ -6135,9 +6140,21 @@ mod tests {
             .collect();
         let phone = declared["phone_operations"].as_array().unwrap();
         assert_eq!(phone.len(), PHONE_OPERATIONS.len());
-        assert!(phone.iter().any(|entry| {
-            entry["name"] == catalog_install_target::SET && entry["audience"] == json!(["phone"])
-        }));
+        for operation in [
+            "catalog.install_target_set",
+            "catalog.update_preview",
+            "project.set_domain",
+            "project.set_pack",
+            "project.clear_pack",
+            "project.pack_change_preview",
+        ] {
+            assert!(
+                phone.iter().any(|entry| {
+                    entry["name"] == operation && entry["audience"] == json!(["phone"])
+                }),
+                "missing phone declaration for {operation}"
+            );
+        }
         let apps: std::collections::BTreeSet<_> = phone
             .iter()
             .filter(|entry| {

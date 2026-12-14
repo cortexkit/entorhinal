@@ -9,6 +9,8 @@ use subc_protocol::{BindIdentity, RouteTarget};
 
 #[path = "../catalog_hire/tests.rs"]
 mod hire;
+#[path = "phone_review_tests.rs"]
+mod phone_review_tests;
 
 const FIRST_PARTY: &str = "@cortexkit/alpha-skill";
 

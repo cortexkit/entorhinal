@@ -17,3 +17,11 @@ wrong kind.
 Run `fleet_context_and_name_only_pack_wire` to compare with the handler. To
 regenerate the capture, set `ENTO_WRITE_SERVED_VECTORS=1` for the same test and
 update `SHA256SUMS`.
+
+`phone-kind.json` and `phone-pack.json` capture a paired phone setting and clearing
+the kind and memory pack, and previewing a pack without confirmation.
+`phone-refusals.json` shows a declined device check and refusal of a phone route
+with an agent claim. Compare or regenerate with
+`cargo test --workspace --all-targets --locked -- phone_project_settings`, setting
+`ENTO_WRITE_SERVED_VECTORS=1` only to regenerate. Then run
+`shasum -a 256 *.json > SHA256SUMS` inside this directory.

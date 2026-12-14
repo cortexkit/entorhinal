@@ -196,16 +196,15 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 Most project mutations are admitted from Direct or the executive; anyone else
 gets `write_not_permitted`. `register`, `attach_root`, `add_root`, `approve_root`,
 `approve_project`, `approve_projects`, `unapprove_root`, `unapprove_project`,
-`set_workspace_root`, `set_pack`, `clear_pack`,
+`set_workspace_root`,
 `approve_workspace_root`, and `unapprove_workspace_root` are Direct-only, and
 refuse the executive with `write_not_permitted`.
 `attach_derived_parent` remains admitted from the executive without a prompt.
 A Direct `assign_workspace`, `upgrade_implicit` or `seed_import` that would
 move active agents' name claims into another workspace first asks for operator
 confirmation. Taking a placed project out of its workspace also asks for
-confirmation. Domain changes
-have the additional confirmation rule below. [projects-and-roots.md](projects-and-roots.md) covers the
-concepts.
+confirmation. Kind and pack changes have their own confirmation rules below.
+[projects-and-roots.md](projects-and-roots.md) covers the concepts.
 
 An explicit `projectId` supplied to `register` must start with `pj-`, for
 example `pj-my-app`. Other prefixes are reserved for consumers. A different
@@ -301,7 +300,7 @@ prints “nothing to seed” and does not prompt.
 | `trust` | query | Show the project a path belongs to and each root's identity and approval. |
 | `verify` | query | Check registry invariants and replay the journal on a copy, reporting drift without writing. |
 | `get_pack` | query | Read the recorded memory pack and its local availability for `{project_id}` (`ck projects pack show`). |
-| `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct and app callers can read it without confirmation. |
+| `pack_change_preview` | query | `project.pack_change_preview {project_id, name?, version?}` previews a verified target pack or, without `name` and `version`, the fallback after a clear. Both report how many memories nightly upkeep would skip when Magic Context can count them. Direct, app, and paired phone callers can read it without confirmation. |
 | `preview_pack_seed` | query | Direct only. List the pack or skip reason for each project in the seed plan and return its `plan_digest`. |
 | `register` | mutate | Register a project with or without folders, optionally place it in a workspace, and approve checkouts that can be bound. Admitted from Direct and paired desktop; trusted local Alfonso Desktop can skip the prompt. |
 | `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
@@ -311,8 +310,8 @@ prints “nothing to seed” and does not prompt.
 | `set_owned_remotes` | mutate | Replace a root's owned remote names, or reset to `origin` with null. |
 | `upgrade_implicit` | mutate | Promote an implicit project to a registered one, keeping its id. |
 | `remove` | mutate | Remove a project registration; its id stops resolving. |
-| `set_pack` | mutate | Set the verified memory pack for `{request_key, project_id, name, version?}` after confirmation. |
-| `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` after confirmation. |
+| `set_pack` | mutate | Set the verified memory pack for `{request_key, project_id, name, version?}`. Direct confirms on the computer; a paired phone confirms on the asking phone. A change to the checked plan during confirmation refuses `operator_approval_stale`. |
+| `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` to return to the previous choice. Same admission and confirmation as `set_pack`. |
 | `set_default_pack` | mutate | Record an eligible signed default for `{request_key, project_id}`, with no prompt and no replacement. |
 | `seed_packs` | mutate | Direct only. Confirm the preview identified by `{request_key, plan_digest}` once and report each row. |
 | `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, with operator confirmation. |
@@ -508,7 +507,7 @@ workspace documents, coherent reads, digest encodings and fleet upgrade order.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `project.set_domain` | mutate | Direct with operator confirmation, executive | Set or clear a project's opaque memory domain. |
+| `project.set_domain` | mutate | Direct with operator confirmation, executive, or paired phone with confirmation on the phone | Set or clear a project's opaque memory domain. If the approval no longer matches at commit, refuses `operator_approval_stale`. |
 | `project.get_domain {project_id}` | query | any | Read `{project_id, domain}` from the local read connection. `domain` is null when unset; an unknown project refuses `project_unknown`. |
 | `project.kinds {}` | query | any | List `{kinds: [{domain, default_pack?: {name}, title?, summary?, sources}]}`, sorted by domain and deduplicated. Sources are `defaults` (the held signed `@cortexkit` defaults, which also supplies `default_pack`) and `installed` (a locally available, digest-verified project-role manifest that names the domain in `body.serves`). Display-only `title` and `summary` are present only when the held signed defaults supply them for that domain. An installed pack is recorded in `project_pack` or `catalog_pin`; an unrecorded download does not count. The read never waits for the writer or contacts the registry. |
 | `project.preview_kind_seed {}` | query | Direct only | List live projects with no kind and return a `plan_digest` for the displayed plan. |
@@ -526,6 +525,13 @@ the stored value (including a new project's first domain). Omission or the same
 domain needs no domain confirmation. When registration also moves agents' name
 claims between workspaces, one confirmation covers both changes, without a
 prompt on a trusted Alfonso Desktop route.
+
+A paired phone may set or clear the kind and pack through `project.set_domain`,
+`project.set_pack` and `project.clear_pack`. The route must be `reserved:callosum`
+with a daemon-stamped federated `phone` scope, without an agent or flow claim.
+Each change asks for confirmation with the same summary as on the computer.
+An already-committed request replays its receipt without prompting, and a
+verified pack no-op does not prompt.
 
 ## Agents
 
@@ -831,6 +837,7 @@ stay on the computer that launched them and do not block a move.
 | `catalog.agent_remove_preview {agent_id, package}` | retired | — | Use `catalog.remove_from_all_preview`. |
 | `catalog.agent_remove {agent_id, package, digest, request_key}` | retired | — | Use `catalog.remove_from_all`. |
 | `catalog.app_install` | retired | — | Use `catalog.install_target_set`. |
+| `catalog.update_preview {package, version}` | query | Local Direct or paired phone without an agent or flow claim | Preview a verified installed root's update, including the file diff and package uses. Does not prompt or change the selection. |
 | `catalog.install_status {}` | query | Direct | Local diagnostics for `ck packages status --computer`: `{active, ready, pending_error?}`. Each generation summary has `generation_id`, `state`, and `skipped: [{name, version, reason}]`. |
 | `catalog.trust_publisher` | retired | — | No longer served. The current install flow does not use or create publisher grants. |
 | `catalog.hire_prepare {package, version?, project_id, request_key, agent_id?}` | mutate | `reserved:prefrontal` | Check a persona and its closure for a not-yet-created Alfonso. Returns the computer install review shape plus `agent_id`, without creating an agent or changing pins. Omit the id to draw one; providing an occupied id for a fresh request refuses `agent_id_taken`. An identical request replays the saved review. |

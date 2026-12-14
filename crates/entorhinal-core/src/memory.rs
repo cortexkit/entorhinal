@@ -269,7 +269,7 @@ impl JournalWriter<'_> {
                 "workspace documents require the operator",
             ));
         }
-        if self.principal == "direct"
+        if matches!(self.principal, "direct" | "reserved:callosum")
             && !matches!(&self.confirmation, PlacementConfirmation::Approved(a) if a.approves(text))
         {
             return Err(domain(

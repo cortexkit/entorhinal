@@ -880,10 +880,10 @@ impl JournalWriter<'_> {
         approval: Option<&crate::agent::OperatorApproval>,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
-        if self.principal != "direct" || approval.is_none() {
+        if !matches!(self.principal, "direct" | "reserved:callosum") || approval.is_none() {
             return Err(domain(
                 "operator_presence_unavailable",
-                "project packs require Direct operator confirmation",
+                "project packs require operator confirmation from the computer or paired phone",
             ));
         }
         let stale = || {

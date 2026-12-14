@@ -2079,10 +2079,15 @@ impl Write {
         avatar: Option<entorhinal_core::agent::StoredAgentAvatar>,
         approval: Option<&OperatorApproval>,
     ) -> Result<Vec<u8>, HandlerError> {
+        let confirmation = if matches!(&self, Self::Domain(_)) && principal == "reserved:callosum" {
+            required_confirmation(approval)
+        } else {
+            placement_confirmation(principal, approval)
+        };
         let writer = store
             .with_principal(principal)
             .with_create_avatar(avatar)
-            .with_confirmation(placement_confirmation(principal, approval));
+            .with_confirmation(confirmation);
         match self {
             Self::PlacementBackfill(r) => writer.placement_backfill(r, now),
             Self::User(req) => writer.user_set(req, now, approval),
@@ -2190,11 +2195,19 @@ pub(super) fn placement_confirmation(
     use entorhinal_core::agent::PlacementConfirmation;
     if principal != "direct" {
         PlacementConfirmation::NotRequired
-    } else if let Some(approval) = approval {
-        PlacementConfirmation::Approved(approval.clone())
     } else {
-        PlacementConfirmation::NoPrompt
+        required_confirmation(approval)
     }
+}
+
+fn required_confirmation(
+    approval: Option<&OperatorApproval>,
+) -> entorhinal_core::agent::PlacementConfirmation {
+    use entorhinal_core::agent::PlacementConfirmation;
+    approval.cloned().map_or(
+        PlacementConfirmation::NoPrompt,
+        PlacementConfirmation::Approved,
+    )
 }
 
 pub(super) fn draw_agent_id() -> Result<String, HandlerError> {
@@ -2483,15 +2496,22 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         let agent_write = consent.is_some();
         self.admit_store_method(&request.method)?;
-        // Only the served async path can confirm Direct. admit/execute remain
+        // Only the served async path can confirm writes. admit/execute remain
         // unconfirmed, including synchronous tests and non-confirmable methods.
         let admission = self.admission_for(key);
         let target = request.method == super::catalog_install_target::SET;
         let phone = target && super::catalog_install_target::admit_target_write(&admission)?;
+        let phone_project = matches!(
+            request.method.as_str(),
+            "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
+        ) && admission
+            .paired_peer()
+            .is_some_and(|peer| peer.peer_class == subc_protocol::scope::FederatedPeerClass::Phone);
         let paired_project = super::paired_app::PROJECT_WRITES.contains(&request.method.as_str())
             && admission.paired_app_device().is_some();
         let direct = !agent_write
             && (paired_project
+                || phone_project
                 || ((phone || matches!(admission.principal, Some(Principal::Direct)))
                     && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
                         || request.method == super::user_profile::SET
@@ -2506,6 +2526,12 @@ impl ProjectsHandler {
             super::user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
         refuse_flow_write(&request.method, admission.flow_id.as_deref())?;
+        if phone_project && admission.claim_scope().is_some() {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "project settings cannot be changed from a claimed phone route",
+            ));
+        }
         if request.method == super::member::SET_NAME {
             super::member::admit(admission.principal.as_ref())?;
         }
@@ -2987,10 +3013,12 @@ impl ProjectsHandler {
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
                 let confirm = if !paired_project
-                    && (matches!(
-                        install_source,
-                        InstallApprovalSource::FedPhone | InstallApprovalSource::DesktopSkipped
-                    ) || ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
+                    && (phone_project
+                        || matches!(
+                            install_source,
+                            InstallApprovalSource::FedPhone | InstallApprovalSource::DesktopSkipped
+                        )
+                        || ROUTINE_CONFIRM_OPERATIONS.contains(&request.method.as_str())
                         || requires_folder_confirmation(&request.method, &request.params))
                 {
                     self.operator_confirmer.confirm_operation(

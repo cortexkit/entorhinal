@@ -78,7 +78,8 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | Identity, project, session, location and context reads | any principal |
 | `project.get_domain`, `project.kinds` | Any principal; use local reads only |
 | `project.preview_kind_seed`, `project.seed_kinds` | Direct only; preview is read-only, seed always asks for one operator confirmation when there is work |
-| `project.set_domain` | Direct with operator confirmation, including trusted Alfonso Desktop, or `reserved:prefrontal` |
+| `project.set_domain` | Direct with operator confirmation, including trusted Alfonso Desktop, or `reserved:prefrontal`. A paired phone can also set or clear, with confirmation on the phone. |
+| `project.set_pack`, `project.clear_pack` | Direct with operator confirmation, or paired phone with confirmation on the phone. |
 | `attach_root`, `approve_root`, `approve_project`, `approve_projects`, `approve_workspace_root` | `Direct` with operator confirmation: trusted Alfonso Desktop skips the prompt; `ck` still prompts |
 | `register`, `set_workspace_root` | Same as project folder approval for `Direct`, except that clearing a workspace root needs no local confirmation. Also admitted from paired Alfonso Desktop, with confirmation on the asking computer. |
 | `assign_workspace` | `Direct`, the local `reserved:prefrontal` relay, or paired Alfonso Desktop. Direct confirms when moving live name claims or clearing an existing placement; paired Alfonso Desktop confirms on the asking computer, including otherwise prompt-free assignments. |

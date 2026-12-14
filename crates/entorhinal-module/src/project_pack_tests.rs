@@ -299,18 +299,15 @@ async fn project_pack_write_served_samples_and_context() {
     assert!(summaries[0].chars().count() <= entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT);
 }
 
+#[path = "project_pack/phone_tests.rs"]
+mod phone_tests;
 #[path = "project_pack/served_preview_tests.rs"]
 mod served_preview_tests;
 
 struct OutsideChange(std::sync::Weak<std::sync::Mutex<Option<entorhinal_core::RegistryStore>>>);
 
-#[async_trait::async_trait]
-impl crate::agent_ops::OperatorConfirmer for OutsideChange {
-    async fn confirm_operator(
-        &self,
-        _: &str,
-        _: RouteKey,
-    ) -> Result<(), crate::agent_ops::OperatorConfirmError> {
+impl OutsideChange {
+    fn change(&self) {
         let store = self.0.upgrade().unwrap().lock().unwrap().clone().unwrap();
         store
             .with_principal("test")
@@ -319,6 +316,17 @@ impl crate::agent_ops::OperatorConfirmer for OutsideChange {
             "pack":{"name":"@example/other","version":"1.0.0","manifest_sha256":"1".repeat(64),
                 "archive_sha256":"2".repeat(64),"publisher_fingerprint":"3".repeat(64)}}))
             .unwrap();
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::agent_ops::OperatorConfirmer for OutsideChange {
+    async fn confirm_operator(
+        &self,
+        _: &str,
+        _: RouteKey,
+    ) -> Result<(), crate::agent_ops::OperatorConfirmError> {
+        self.change();
         Ok(())
     }
 

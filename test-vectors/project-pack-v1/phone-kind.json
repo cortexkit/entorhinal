@@ -1,0 +1,4 @@
+[
+  {"case":"set-kind","method":"project.set_domain","request":{"domain":"@example/software","project_id":"served-project","request_key":"set-kind"},"reply":{"result":{"domain":"@example/software","generation":3,"noop":false,"project_id":"served-project"}}},
+  {"case":"clear-kind","method":"project.set_domain","request":{"domain":null,"project_id":"served-project","request_key":"clear-kind"},"reply":{"result":{"domain":null,"generation":4,"noop":false,"project_id":"served-project"}}}
+]

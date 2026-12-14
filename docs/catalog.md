@@ -735,6 +735,11 @@ the resolver pick a version. Dependencies resolve automatically. The call is
 admitted from an operator-opened `Direct` route or from a paired phone. A
 paired phone confirms on the phone.
 
+Both can use `catalog.update_preview` to preview an update before installing it.
+The [paired-phone install sample](../test-vectors/catalog-install-review-v1/phone-third-party-review.json)
+and [paired-phone update sample](../test-vectors/catalog-update-v1/phone/)
+show how a phone reviews and approves a third-party package.
+
 Packages with no consumer facts, picks, or connection needs install in one call
 after the computer's confirmation.
 
