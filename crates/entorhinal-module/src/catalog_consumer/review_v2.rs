@@ -286,13 +286,21 @@ fn validate(
         .map(|picks| CardPicks::from_check(&consumer_picks(picks)))
         .transpose()?;
     let mut needs = Vec::new();
-    let single = match added.as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    };
-    for (index, need) in check_needs(reply, module)?.into_iter().enumerate() {
-        let (name, version) = owner(module, checked, single, &reply["needs"][index])?;
-        needs.push((need, name, version));
+    let plugin_facts = matches!(&content, Content::Facts(_))
+        && checked
+            .iter()
+            .all(|pkg| pkg.package.pin.kind == Kind::Plugin);
+    // Plugin facts already name the owner of each need. The top-level list
+    // is for legacy readers and can omit ownership or duplicate those needs.
+    if !plugin_facts {
+        let single = match added.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        for (index, need) in check_needs(reply, module)?.into_iter().enumerate() {
+            let (name, version) = owner(module, checked, single, &reply["needs"][index])?;
+            needs.push((need, name, version));
+        }
     }
     if let Content::Facts(facts) = &content {
         for fact in facts {
@@ -591,18 +599,20 @@ fn validate_facts(
     for fact in facts {
         let name = fact["package"].as_str().ok_or_else(malformed)?;
         let version = fact["version"].as_str().ok_or_else(malformed)?;
+        let package = checked
+            .iter()
+            .find(|pkg| pkg.package.pin.name == name && pkg.package.pin.version == version)
+            .ok_or_else(malformed)?;
         let typed_lists = ["needs", "warnings", "choices"];
         if !fact.is_object()
-            || !checked
-                .iter()
-                .any(|pkg| pkg.package.pin.name == name && pkg.package.pin.version == version)
             || !seen.insert((name, version))
             || typed_lists
                 .iter()
                 .any(|field| fact.get(*field).is_some_and(|list| !list.is_array()))
-            || fact
-                .get("connector")
-                .is_some_and(|connector| !connector.is_object())
+            || fact.get("connector").is_some_and(|connector| {
+                !(connector.is_object()
+                    || package.package.pin.kind == Kind::Plugin && connector.is_null())
+            })
             || fact
                 .get("update")
                 .is_some_and(|update| !(update.is_null() || update.is_object()))
@@ -657,6 +667,26 @@ mod tests {
         }
     }
 
+    struct RecordedReply(&'static str);
+
+    #[async_trait::async_trait]
+    impl LogTransport for RecordedReply {
+        async fn call(&self, method: &str, params: Value) -> Result<Vec<u8>, TransportError> {
+            assert_eq!(method, "catalog_consumer.check");
+            assert_eq!(params["review"], "compact/v2");
+            let reply: Value = serde_json::from_str(self.0).unwrap();
+            if let Some(error) = reply.get("error") {
+                // The transport decodes error envelopes before returning to the consumer.
+                return Err(TransportError::Refusal {
+                    code: error["code"].as_str().unwrap().into(),
+                    message: error["message"].as_str().map(str::to_owned),
+                    detail: error.get("detail").cloned(),
+                });
+            }
+            Ok(self.0.as_bytes().to_vec())
+        }
+    }
+
     fn consumer(module: &str, kind: Kind, declares_flow: bool) -> Consumer {
         Consumer {
             module: module.into(),
@@ -699,6 +729,156 @@ mod tests {
             "connector":{"name":"Notion","url":"https://mcp.notion.example","tools":"from_server"},
             "needs":[{"provider":"notion","resource":"https://mcp.notion.example"}],
             "update":null,"warnings":[],"choices":[]})
+    }
+
+    #[tokio::test]
+    async fn catalog_review_v2_builds_sections_from_real_plugin_replies() {
+        use crate::catalog_install_target::review_v2::assemble;
+
+        macro_rules! case {
+            ($file:literal, $pins:expr, $needs:expr) => {
+                (
+                    $file,
+                    include_str!(concat!(
+                        "../../tests/fixtures/plugin-review-v2/",
+                        $file,
+                        ".json"
+                    )),
+                    $pins,
+                    $needs,
+                )
+            };
+        }
+        const LINEAR: &str = "@cortexkit/plugin-linear";
+        const SERVER: &str = "@cortexkit/plugin-server-listed";
+        const ZETA: &str = "@cortexkit/plugin-zeta";
+        const ALPHA: &str = "@cortexkit/plugin-alpha";
+        const LARGE: &str = "@cortexkit/plugin-large-review";
+
+        let need = |provider, package, version, resource: Option<&str>| {
+            let mut row = json!({"provider":provider,"consumer":"plexus",
+                "connect_ref":"test-connect-ref","package":package,"version":version});
+            if let Some(resource) = resource {
+                row["resource"] = json!(resource);
+            }
+            row
+        };
+        type Case = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            Vec<Value>,
+        );
+        let cases: [Case; 8] = [
+            case!(
+                "reviewed-zero",
+                &[("@cortexkit/plugin-reviewed-zero", "1.0.0")],
+                vec![]
+            ),
+            case!(
+                "from-server-resource",
+                &[(SERVER, "2.3.4")],
+                vec![need(
+                    "mcp",
+                    SERVER,
+                    "2.3.4",
+                    Some("https://Mcp.example.com/Team-A/mcp")
+                ),]
+            ),
+            case!(
+                "connectorless",
+                &[("@cortexkit/plugin-skills-only", "1.0.0")],
+                vec![]
+            ),
+            case!(
+                "same-provider-resources",
+                &[(ZETA, "1.0.0"), (ALPHA, "2.0.0")],
+                vec![
+                    need(
+                        "mcp",
+                        ALPHA,
+                        "2.0.0",
+                        Some("https://alpha.example.com/other")
+                    ),
+                    need("mcp", ZETA, "1.0.0", Some("https://zeta.example.com/mcp")),
+                ]
+            ),
+            case!("update-keeps-access", &[(LINEAR, "1.1.0")], vec![]),
+            case!("update-url", &[(LINEAR, "2.0.0")], vec![]),
+            case!(
+                "old-mode",
+                &[(LINEAR, "1.0.0")],
+                vec![need("linear", LINEAR, "1.0.0", None)]
+            ),
+            case!("review-too-large", &[(LARGE, "1.0.0")], vec![]),
+        ];
+        let mut refused = Vec::new();
+        for (case, recording, pins, expected_needs) in cases {
+            let packages: Vec<_> = pins
+                .iter()
+                .map(|(name, version)| {
+                    let mut prepared = package(name, Kind::Plugin);
+                    prepared.pin.version = (*version).into();
+                    prepared
+                })
+                .collect();
+            let offered: Vec<_> = packages
+                .iter()
+                .map(|package| ReviewPackage {
+                    package,
+                    present: false,
+                    updating: case.starts_with("update-"),
+                })
+                .collect();
+            let consumer = Consumer {
+                route: Arc::new(RecordedReply(recording)),
+                ..consumer("plexus", Kind::Plugin, false)
+            };
+            let built = check(&[consumer], "real-recording", &offered, None)
+                .await
+                .and_then(|checked| assemble(checked, &Default::default(), "test-connect-ref"));
+            if case == "review-too-large" {
+                let error = built.expect_err("oversized review must refuse");
+                assert_eq!(error.code, "review_too_large");
+                assert_eq!(error.detail, Some(json!({"packages":[LARGE]})));
+                continue;
+            }
+            let (sections, sources, picks, needs, proofs) = match built {
+                Ok(built) => built,
+                Err(error) => {
+                    refused.push(format!("{case}: {}: {}", error.code, error.message));
+                    continue;
+                }
+            };
+            assert_eq!(sections.len(), 1, "{case}");
+            assert_eq!(sections[0]["module_id"], "plexus", "{case}");
+            assert!(sources.is_empty() && picks.is_none(), "{case}");
+            assert_eq!(needs, expected_needs, "{case}");
+            assert_eq!(proofs[0].needs.len(), expected_needs.len(), "{case}");
+            let returned: Value = serde_json::from_str(recording).unwrap();
+            let section = &sections[0];
+            if case == "old-mode" {
+                assert!(section.get("facts").is_none());
+                assert_eq!(section["text"], returned["result"]["card_section"]);
+                assert_eq!(
+                    section["packages"],
+                    json!([{"package":LINEAR,"version":"1.0.0"}])
+                );
+            } else {
+                assert!(section.get("text").is_none(), "{case}");
+                let facts = section["facts"].as_array().expect("typed plugin facts");
+                assert_eq!(facts.len(), pins.len(), "{case}");
+                // Match by package: the review orders facts by name, not request order.
+                // Comparing the whole fact preserves zero vs. absent counts and update rows.
+                for expected in returned["result"]["facts"].as_array().unwrap() {
+                    let actual = facts
+                        .iter()
+                        .find(|fact| fact["package"] == expected["package"]);
+                    assert_eq!(actual, Some(expected), "{case}");
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{}", refused.join("\n"));
     }
 
     #[test]

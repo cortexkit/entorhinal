@@ -949,6 +949,12 @@ refuses `consumer_unavailable` with `reason: "review_v2_unsupported"`; any
 other consumer's old-shape `card_section` becomes its text section. A bounded
 `review_too_large` refusal from a consumer keeps its `detail.packages`.
 
+In a v2 plugin reply, `connector: null` means the package adds no service
+connection. Each fact's `needs` belongs to that fact's package and version.
+The v2 reader ignores top-level `needs` in these replies; that list is for
+compatibility with old readers. Old-shape plugin replies still use top-level
+`needs`.
+
 A hire's review comes from `catalog.hire_prepare {…, review: "v2",
 requested_by: {agent_id}}`, and an agent's `catalog_install` card can carry
 one (see below); both have `requested_by` and are approved on their card, not
