@@ -93,6 +93,8 @@ fn seed_local(store: &RegistryStore) {
         INSERT INTO catalog_generation(generation_id,agent_id,plan_id,state,closure,pin_digest,created_at_ms,activated_at_ms,installed_by,card_id)
             VALUES('gen','agent','plan','active','{}','digest',1,1,'agent_request','install-card');
         INSERT INTO catalog_transition VALUES('entity','id','transition','digest','{}');
+        INSERT INTO catalog_review_v2 VALUES('review','digest','change',NULL,NULL,NULL,'{}','{}',1,10,NULL);
+        INSERT INTO catalog_review_v2_attempt VALUES('request','review','digest','binding','pending',NULL,NULL,1,1);
         CREATE TABLE catalog_poll_clock(id INTEGER PRIMARY KEY,offset_ms INTEGER NOT NULL);
         INSERT INTO catalog_poll_clock VALUES(1,42);
     "#)).unwrap();
@@ -140,6 +142,8 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "catalog_prepared",
         "catalog_plan",
         "catalog_transition",
+        "catalog_review_v2_attempt",
+        "catalog_review_v2",
         "catalog_starter_proof",
         "catalog_status",
         "catalog_publisher_revocation",
