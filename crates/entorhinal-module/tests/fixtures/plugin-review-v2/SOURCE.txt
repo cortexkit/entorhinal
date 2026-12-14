@@ -1,0 +1,4 @@
+Service Connections (PLEX), plexus repository
+Tag: plugin-review-v2
+Commit: 6bb1520b
+SHA-256 of SHA256SUMS: f363d644c68fea26a5b97716174107c1c1bdeb80c32df35f1e05de371b4e7577
