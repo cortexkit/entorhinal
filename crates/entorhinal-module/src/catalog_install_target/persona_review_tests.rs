@@ -200,6 +200,223 @@ async fn offer(f: &Fixture, records: &mut Vec<String>, case: &str, input: Value)
     review
 }
 
+async fn persona_fixture() -> (Fixture, FakeRegistry, Arc<FakeConsumer>) {
+    let (mut f, registry) = recorded_fixture().await;
+    f.tools.handler.operator_confirmer = Arc::new(Answer(Ok(())));
+    let personas = fixture_consumers(&f.store()).consumer.clone();
+    f.tools.handler.catalog_agent.consumers = Arc::new(Consumers {
+        flows: f.consumers.consumer.clone(),
+        personas: personas.clone(),
+    });
+    (f, registry, personas)
+}
+
+fn require_persona_review(consumer: &FakeConsumer) {
+    *consumer.check_reply.lock().unwrap() =
+        json!({"ok":true,"card_section":"Persona prompt","card_facts":{"prompt":"child"}});
+}
+
+#[tokio::test]
+async fn catalog_install_target_persona_review_registry_requests() {
+    let (f, registry, personas) = persona_fixture().await;
+    let (status_key, status_key_id) = cortexkit_status_key();
+    let record_key = cortexkit_record_key();
+    for (root, key) in [
+        (KEEPER, "keeper"),
+        ("@cortexkit/flow-watch", "watch"),
+        ("@cortexkit/flow-notes", "notes"),
+    ] {
+        serve_flow_versions(
+            &registry,
+            root,
+            &record_key,
+            &status_key,
+            &status_key_id,
+            &["1.0.0"],
+        );
+        let installed = result(f.op(Principal::Direct, SET, request(root, key)).await);
+        assert_eq!(installed["noop"], false);
+    }
+    serve_persona(&registry, CHILD, "A child persona", None, &[], &[]);
+    require_persona_review(&personas);
+
+    registry.calls.lock().unwrap().clear();
+    let mut approve = request(CHILD, "new-persona");
+    let start = std::time::Instant::now();
+    let review = result(f.op(Principal::Direct, SET, approve.clone()).await);
+    let review_time = start.elapsed();
+    assert_eq!(review["state"], "review");
+    let review_calls = std::mem::take(&mut *registry.calls.lock().unwrap());
+
+    approve["approve"] = json!({"review_digest":review["review_digest"]});
+    let start = std::time::Instant::now();
+    let installed = result(f.op(Principal::Direct, SET, approve).await);
+    let approve_time = start.elapsed();
+    assert_eq!(installed["noop"], false);
+    let approve_calls = std::mem::take(&mut *registry.calls.lock().unwrap());
+
+    eprintln!(
+        "review: {} requests in {review_time:?}; approve: {} requests in {approve_time:?}",
+        review_calls.len(),
+        approve_calls.len(),
+    );
+    let refresh = [
+        "/v1/registry/keys",
+        "/v1/scopes/cortexkit/status?after=0",
+        "/v1/scopes/cortexkit",
+    ];
+    assert_eq!(review_calls.len(), 6, "review requests: {review_calls:?}");
+    assert_eq!(review_calls[..3], refresh);
+    assert_eq!(review_calls[3], "/v1/packages/cortexkit/persona-child");
+    assert_eq!(
+        review_calls[4],
+        "/v1/packages/cortexkit/persona-child/1.0.0/ck.json"
+    );
+    assert!(review_calls[5].starts_with("/v1/archives/"));
+    // Approving checks status again after the operator confirms their presence.
+    assert_eq!(approve_calls, [refresh, refresh].concat());
+}
+
+fn held_persona_status(f: &Fixture) -> Value {
+    let store = f.store();
+    let registry = store
+        .catalog_registry_for_scope("@cortexkit")
+        .unwrap()
+        .unwrap();
+    let row = store
+        .catalog_statuses(&registry)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == CHILD)
+        .expect("persona status held at review");
+    serde_json::from_str(&row.canonical).unwrap()
+}
+
+#[tokio::test]
+async fn catalog_install_target_persona_approve_refuses_feed_revocation() {
+    let (f, registry, personas) = persona_fixture().await;
+    serve_persona(&registry, CHILD, "A child persona", None, &[], &[]);
+    require_persona_review(&personas);
+    let mut approve = request(CHILD, "revoked-persona");
+    let review = result(f.op(Principal::Direct, SET, approve.clone()).await);
+    assert_eq!(review["state"], "review");
+
+    let mut status = held_persona_status(&f);
+    status["sequence"] = json!(2);
+    status["changed_at"] = json!("2027-05-01T00:00:00Z");
+    status["state"] = json!("revoked");
+    status["reason"] = json!("compromised");
+    status["compromise_from"] = status["published_at"].clone();
+    let (key, _) = cortexkit_status_key();
+    let mut revoked = signed(status, &key);
+    revoked["feed_seq"] = json!(1);
+    registry.serve("/v1/scopes/cortexkit/status?after=0", Reply::bytes(json!({
+        "schema":"ck-status-feed/v1", "scope":"cortexkit", "feed_seq":1, "records":[revoked],
+    }).to_string()));
+    registry.calls.lock().unwrap().clear();
+
+    approve["approve"] = json!({"review_digest":review["review_digest"]});
+    let refused = f.op(Principal::Direct, SET, approve).await;
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } = refused else {
+        panic!("expected a blocking revocation, got {refused:?}");
+    };
+    assert_eq!(code, "version_revoked");
+    assert_eq!(detail["reason"], "compromised");
+    assert_eq!(
+        registry.calls.lock().unwrap().as_slice(),
+        ["/v1/registry/keys", "/v1/scopes/cortexkit/status?after=0",]
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_target_persona_approve_relists_unpinned_dependency() {
+    let (f, registry, personas) = persona_fixture().await;
+    serve_persona(&registry, CHILD, "A child persona", None, &[], &[KEEPER]);
+    require_persona_review(&personas);
+    let mut approve = request(CHILD, "new-dependency-release");
+    let review = result(f.op(Principal::Direct, SET, approve.clone()).await);
+    assert_eq!(review["state"], "review");
+    let version = |review: &Value| {
+        review["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"] == KEEPER)
+            .unwrap()["version"]
+            .clone()
+    };
+    assert_eq!(version(&review), "1.0.0");
+
+    let (status_key, status_key_id) = cortexkit_status_key();
+    serve_flow_versions(
+        &registry,
+        KEEPER,
+        &cortexkit_record_key(),
+        &status_key,
+        &status_key_id,
+        &["1.0.0", "2.0.0"],
+    );
+    registry.calls.lock().unwrap().clear();
+    approve["approve"] = json!({"review_digest":review["review_digest"]});
+    let changed = f.op(Principal::Direct, SET, approve).await;
+    let HandlerOutcome::ErrorWithDetail { code, detail, .. } = changed else {
+        panic!("expected a replacement review, got {changed:?}");
+    };
+    assert_eq!(code, "review_changed");
+    assert_ne!(review["review_digest"], detail["review_digest"]);
+    assert_eq!(version(&detail), "2.0.0");
+    let calls = registry.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|path| *path == "/v1/packages/cortexkit/flow-memory-keeper-list")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_target_persona_rehashes_held_blobs() {
+    let (mut f, registry, personas) = persona_fixture().await;
+    serve_persona(&registry, CHILD, "A child persona", None, &[], &[]);
+    require_persona_review(&personas);
+    let review = result(
+        f.op(Principal::Direct, SET, request(CHILD, "warm-persona"))
+            .await,
+    );
+    assert_eq!(review["state"], "review");
+
+    // Restarting loses the signed-record cache, not the verified blob files.
+    f.tools.handler.catalog_agent.install_records = Arc::default();
+    registry.calls.lock().unwrap().clear();
+    let mut approve = request(CHILD, "cold-record-persona");
+    let review = result(f.op(Principal::Direct, SET, approve.clone()).await);
+    assert_eq!(review["state"], "review");
+    let calls = std::mem::take(&mut *registry.calls.lock().unwrap());
+    assert!(calls
+        .iter()
+        .any(|path| path == "/v1/packages/cortexkit/persona-child"));
+    assert!(
+        !calls
+            .iter()
+            .any(|path| path.ends_with("/ck.json") || path.starts_with("/v1/archives/")),
+        "requests: {calls:?}"
+    );
+
+    let digest = held_persona_status(&f)["archive_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let root = entorhinal_core::catalog_blob::blob_root(f.store().store_folder());
+    std::fs::write(root.join(digest), b"corrupt held archive").unwrap();
+    approve["approve"] = json!({"review_digest":review["review_digest"]});
+    let refused = f.op(Principal::Direct, SET, approve).await;
+    let HandlerOutcome::ErrorWithDetail { code, .. } = refused else {
+        panic!("expected corrupt blob refusal, got {refused:?}");
+    };
+    assert_eq!(code, "blob_corrupt");
+}
+
 #[tokio::test]
 async fn catalog_install_persona_review_vectors() {
     let (mut f, registry) = recorded_fixture().await;

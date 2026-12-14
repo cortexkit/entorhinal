@@ -35,7 +35,7 @@ pub struct RetryAfter {
     pub delay: Duration,
     pub source: RetryAfterSource,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub enum NetworkError {
     Failed(CatalogError),

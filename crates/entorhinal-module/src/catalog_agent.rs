@@ -1,7 +1,7 @@
 //! Consumer discovery and shared catalog helpers for computer install generations.
 use crate::catalog_blob::CatalogError;
 use crate::catalog_consumer::{self, ConsumerDiscovery};
-use crate::catalog_trust::CatalogTrust;
+use crate::catalog_trust::{CatalogTrust, InstallRecords};
 use crate::HandlerError;
 use entorhinal_core::RegistryStore;
 use serde_json::{json, Value};
@@ -55,6 +55,7 @@ pub struct CatalogAgent {
     pub consumers: Arc<dyn ConsumerDiscovery>,
     pub sources: Arc<TrustFactory>,
     pub capabilities: Arc<dyn LocalCapabilities>,
+    pub(super) install_records: InstallRecords,
     pub(super) tasks: Arc<Mutex<CatalogTasks>>,
 }
 
@@ -70,6 +71,7 @@ impl Default for CatalogAgent {
             ))),
             sources: Arc::new(CatalogTrust::for_scope),
             capabilities: Arc::new(DaemonCapabilities::default()),
+            install_records: Arc::default(),
             tasks: Arc::default(),
         }
     }

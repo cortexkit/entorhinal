@@ -264,6 +264,7 @@ pub(super) struct Work {
     slot: Weak<Mutex<Option<RegistryStore>>>,
     sql: Arc<crate::move_driver::SqlOperations>,
     sources: Arc<TrustFactory>,
+    install_records: crate::catalog_trust::InstallRecords,
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
     review_commit: Arc<tokio::sync::Mutex<()>>,
@@ -324,6 +325,7 @@ impl Work {
             })
             .await?;
         crate::catalog_agent::refresh(&mut trust).await?;
+        trust.use_install_records(self.install_records.clone());
         Ok(trust)
     }
     pub(super) async fn membership(&self, deadline: Instant) -> InstallMembership {
@@ -376,7 +378,9 @@ impl Work {
         &self,
         mut queue: VecDeque<String>,
         versions: &BTreeMap<String, String>,
+        held: &BTreeMap<String, String>,
         locked: bool,
+        review_recheck: bool,
     ) -> Result<Candidates, HandlerError> {
         let mut trusts = BTreeMap::new();
         let mut seen = BTreeSet::new();
@@ -400,16 +404,19 @@ impl Work {
             let scope = name.split_once('/').expect("validated package name").0;
             let trust = trusts.get_mut(scope).expect("scope was opened");
             let exact = versions.get(&name);
-            let versions = if let Some(version) = exact {
-                vec![version.clone()]
+            let (versions, listing) = if let Some(version) = exact {
+                (vec![version.clone()], None)
             } else if locked {
                 return Err(HandlerError::new(
                     "install_lock_mismatch",
                     format!("{name} is missing from the exact install lock"),
                 ));
             } else {
-                trust.versions(&name).await?
+                let (versions, listing) = trust.versions_with_listing(&name).await?;
+                (versions, Some(listing))
             };
+            let reuse_exact =
+                exact.is_some() && (locked || review_recheck || exact == held.get(&name));
             for version in versions {
                 if candidates.len() >= 1024 {
                     return Err(HandlerError::new(
@@ -417,7 +424,10 @@ impl Work {
                         "too many candidate versions",
                     ));
                 }
-                match trust.verify_version_with_provenance(&name, &version).await {
+                match trust
+                    .verify_install_version(&name, &version, reuse_exact, listing.as_ref())
+                    .await
+                {
                     Ok(candidate) => {
                         queue.extend(candidate.0.manifest.requires.packages.keys().cloned());
                         candidates.insert((name.clone(), version), candidate);
@@ -1029,7 +1039,14 @@ impl Work {
             .await?;
         let base_pin_digest = old.digest().map_err(entorhinal_core::RegistryError::from)?;
         let plan = self
-            .resolve_edit(&old, &change.edit(), now, deadline)
+            .resolve_edit_holding(
+                &old,
+                &change.edit(),
+                None,
+                now,
+                deadline,
+                change.approve.is_some(),
+            )
             .await?;
         let SelectionPlan {
             selection,
@@ -1218,7 +1235,7 @@ impl Work {
         now: i64,
         deadline: Instant,
     ) -> Result<SelectionPlan, HandlerError> {
-        self.resolve_edit_holding(old, change, None, now, deadline)
+        self.resolve_edit_holding(old, change, None, now, deadline, false)
             .await
     }
 
@@ -1229,6 +1246,7 @@ impl Work {
         before_remove: Option<&InstallSelection>,
         now: i64,
         deadline: Instant,
+        review_recheck: bool,
     ) -> Result<SelectionPlan, HandlerError> {
         let held_pins = before_remove
             .into_iter()
@@ -1305,7 +1323,13 @@ impl Work {
             }
         }
         let candidates = self
-            .candidates(roots.keys().cloned().collect(), &versions, false)
+            .candidates(
+                roots.keys().cloned().collect(),
+                &versions,
+                &held,
+                false,
+                review_recheck,
+            )
             .await?;
         for pin in held_pins {
             if let Some((candidate, _)) = candidates.get(&(pin.name.clone(), pin.version.clone())) {
@@ -1514,7 +1538,13 @@ impl Work {
             .map(|p| (p.name.clone(), format!("={}", p.version)))
             .collect();
         let candidates = self
-            .candidates(roots.keys().cloned().collect(), &versions, true)
+            .candidates(
+                roots.keys().cloned().collect(),
+                &versions,
+                &versions,
+                true,
+                false,
+            )
             .await?;
         // Verify the exact named packages and reconstruct their graph before
         // deciding which local runtime requirements need to be satisfied.
@@ -1973,6 +2003,7 @@ impl ProjectsHandler {
             slot: Arc::downgrade(&self.store),
             sql: self.catalog_sql.clone(),
             sources: self.catalog_agent.sources.clone(),
+            install_records: self.catalog_agent.install_records.clone(),
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),
             review_commit: self.install_review_commit.clone(),

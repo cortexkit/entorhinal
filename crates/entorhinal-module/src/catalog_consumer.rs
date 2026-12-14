@@ -6,6 +6,7 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::catalog_agent::{
     CardPicks, CheckedFlow, ConnectionNeed, ConsumerCheck, PreparedPackage,
 };
+use futures_util::{stream::FuturesOrdered, StreamExt};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -27,6 +28,7 @@ pub const SERVICE: &str = "catalog-consumer";
 const ROLE_NOT_PROVIDED: &str = "role_not_provided";
 const CARD_FACTS_MAX_BYTES: usize = 16_384;
 const FLOW_ENTRY_MAX_BYTES: usize = 16 * 1024;
+const MAX_CHECKS_IN_FLIGHT: usize = 8;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
         SKILL => Some(Kind::Skill),
@@ -341,6 +343,37 @@ pub(super) async fn check_persona(
     .await
 }
 
+async fn request_check<'a>(
+    consumer: &Consumer,
+    plan_id: &str,
+    agent_id: Option<&str>,
+    packages: &'a [PreparedPackage],
+    connect_ref: Option<&str>,
+    persona_present_flows: Option<&'a [PreparedPackage]>,
+) -> (Vec<&'a PreparedPackage>, usize, Result<Value, HandlerError>) {
+    let mut checked = subset(consumer, packages);
+    let added_count = checked.len();
+    if consumer.kinds.contains(&Kind::Flow) {
+        checked.extend(persona_present_flows.into_iter().flatten());
+    }
+    let mut wire = wire_packages(&checked);
+    for package in &mut wire[added_count..] {
+        package["status"] = json!("present");
+    }
+    let mut params = with_agent(json!({"plan_id":plan_id,"packages":wire}), agent_id);
+    if let Some(connect_ref) = connect_ref {
+        params["connect_ref"] = json!(connect_ref);
+    }
+    let reply = call(
+        consumer,
+        "catalog_consumer.check",
+        params,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+    )
+    .await;
+    (checked, added_count, reply)
+}
+
 async fn check_details(
     consumers: &[Consumer],
     plan_id: &str,
@@ -349,29 +382,34 @@ async fn check_details(
     connect_ref: Option<&str>,
     persona_present_flows: Option<&[PreparedPackage]>,
 ) -> Result<ReviewChecks, HandlerError> {
+    let mut ordered: Vec<_> = consumers.iter().collect();
+    ordered.sort_by_key(|consumer| consumer.module.as_str());
+    let mut calls = FuturesOrdered::new();
+    let mut remaining = ordered.iter().copied();
+    let request = |consumer| {
+        request_check(
+            consumer,
+            plan_id,
+            agent_id,
+            packages,
+            connect_ref,
+            persona_present_flows,
+        )
+    };
+    for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
+        calls.push_back(request(consumer));
+    }
+
+    // Validate in module order even if a later consumer replies first, so
+    // both the proof order and the first reported refusal stay deterministic.
     let mut result = ReviewChecks::default();
     let mut has_picks = false;
-    for consumer in consumers {
-        let mut checked = subset(consumer, packages);
-        let added_count = checked.len();
-        if consumer.kinds.contains(&Kind::Flow) {
-            checked.extend(persona_present_flows.into_iter().flatten());
+    for consumer in ordered.iter().copied() {
+        let (checked, added_count, reply) = calls.next().await.expect("queued check for module");
+        if let Some(next) = remaining.next() {
+            calls.push_back(request(next));
         }
-        let mut wire = wire_packages(&checked);
-        for package in &mut wire[added_count..] {
-            package["status"] = json!("present");
-        }
-        let mut params = with_agent(json!({"plan_id":plan_id,"packages":wire}), agent_id);
-        if let Some(connect_ref) = connect_ref {
-            params["connect_ref"] = json!(connect_ref);
-        }
-        let reply = call(
-            consumer,
-            "catalog_consumer.check",
-            params,
-            tokio::time::Instant::now() + std::time::Duration::from_secs(20),
-        )
-        .await?;
+        let reply = reply?;
         if reply["ok"] != true {
             return Err(refused(&consumer.module, reply["refusals"].clone()));
         }
@@ -679,6 +717,44 @@ async fn catalog_state_stopped_consumer_is_unavailable() {
     .expect("a stopped catalog entry must not account for an enabled consumer");
     assert_eq!(error.code, "consumer_unavailable");
     assert_eq!(error.detail.unwrap()["module_id"], "consumer");
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn catalog_consumer_checks_overlap_in_module_order() {
+    struct Rendezvous(Arc<tokio::sync::Barrier>);
+
+    #[async_trait]
+    impl LogTransport for Rendezvous {
+        async fn call(&self, method: &str, _: Value) -> Result<Vec<u8>, TransportError> {
+            assert_eq!(method, "catalog_consumer.check");
+            self.0.wait().await;
+            Ok(br#"{"result":{"ok":true,"card_section":"Review"}}"#.to_vec())
+        }
+    }
+
+    let route = Arc::new(Rendezvous(Arc::new(tokio::sync::Barrier::new(2))));
+    let consumers = ["zeta", "alpha"].map(|name| Consumer {
+        module: name.into(),
+        display_name: name.into(),
+        kinds: vec![Kind::Persona],
+        declares_flow: false,
+        route: route.clone(),
+    });
+    let checks = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        check(&consumers, "preview", None, &[]),
+    )
+    .await
+    .expect("both checks must enter the barrier")
+    .unwrap();
+    assert_eq!(
+        checks
+            .iter()
+            .map(|check| check.module_id.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha", "zeta"]
+    );
 }
 
 #[cfg(test)]
