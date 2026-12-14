@@ -8,7 +8,7 @@ use entorhinal_catalog::{jcs, sha256_hex};
 use entorhinal_core::agent::consent::RequestIdentity;
 use entorhinal_core::catalog_agent::{CardPicks, CatalogReviewApproval};
 use entorhinal_core::catalog_install_target::{InstallApprovalSource, InstallApprovalWrite};
-use entorhinal_core::catalog_review_v2::{ReviewAttempt, StoredReview};
+use entorhinal_core::catalog_review_v2::{ReviewAttempt, ReviewFence, StoredReview};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -57,26 +57,26 @@ pub(crate) fn review_changed(review: &StoredReview) -> HandlerError {
     }
 }
 
-/// The consumer's own picks, without the package each section belongs to.
-pub(super) fn consumer_picks(picks: &Value) -> Value {
-    let mut picks = picks.clone();
-    for section in picks["sections"].as_array_mut().into_iter().flatten() {
-        if let Some(section) = section.as_object_mut() {
-            section.remove("package");
-            section.remove("version");
-        }
+pub(super) fn check_complete(review: &StoredReview) -> Result<(), HandlerError> {
+    if review.body["complete"] != true {
+        return Err(HandlerError {
+            code: "review_incomplete".into(),
+            message: "not every package could be checked for approval".into(),
+            detail: Some(json!({"packages":super::package_refs(&review.body)})),
+        });
     }
-    picks
+    Ok(())
 }
 
-/// Checks `selections` against the picks the review offered.
 pub(crate) fn check_selections(
     review: &StoredReview,
     selections: Option<&Value>,
 ) -> Result<(), HandlerError> {
+    check_complete(review)?;
     match review.internal.get("card_picks") {
         Some(picks) => {
-            CardPicks::from_check(&consumer_picks(picks))?.verify_selections(selections)?;
+            let picks = crate::catalog_consumer::review_v2::consumer_picks(picks);
+            CardPicks::from_check(&picks)?.verify_selections(selections)?;
         }
         None if selections.is_some() => {
             return Err(HandlerError::new(
@@ -96,6 +96,86 @@ fn stored_refusal(attempt: &ReviewAttempt) -> HandlerError {
         message: reply["message"].as_str().unwrap_or("refused").to_owned(),
         detail: reply.get("detail").filter(|d| !d.is_null()).cloned(),
     }
+}
+
+fn fleet_key(attempt: &ReviewAttempt) -> String {
+    let name = json!([
+        attempt.request_key,
+        attempt.binding_digest,
+        attempt.created_at_ms
+    ]);
+    format!(
+        "{}app:{}",
+        super::FLEET_KEY_PREFIX,
+        sha256_hex(name.to_string())
+    )
+}
+
+pub(super) fn recover_attempt(
+    store: &entorhinal_core::RegistryStore,
+    mut attempt: ReviewAttempt,
+    now: i64,
+    remember: bool,
+) -> Result<ReviewAttempt, HandlerError> {
+    if attempt.state != "pending" {
+        return Ok(attempt);
+    }
+    let Some(review) = store.catalog_review_v2(&attempt.review_id)? else {
+        return Ok(attempt);
+    };
+    let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
+        .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+    let fleet_key = fleet_key(&attempt);
+    let digest = change.change(&fleet_key)?.digest()?;
+    let bytes = match store.hub_local_reply(&fleet_key, &digest)? {
+        Some(reply) => Some(reply),
+        None => store.catalog_cached_install_request(&fleet_key, &digest)?,
+    };
+    let envelope: Value = if let Some(bytes) = bytes {
+        serde_json::from_slice(&bytes).map_err(invalid_params)?
+    } else if let Some(outcome) = store
+        .hub_attempt(&fleet_key)?
+        .and_then(|row| row.outcome)
+        .filter(|outcome| {
+            matches!(
+                outcome.value["status"].as_str(),
+                Some("refused" | "head_moved" | "superseded")
+            )
+        })
+    {
+        let error =
+            crate::hub_write::reply(outcome).expect_err("terminal hub refusal has no position");
+        json!({"error":{"code":error.code,"message":error.message,"detail":error.detail}})
+    } else {
+        return Ok(attempt);
+    };
+    let (state, code, reply) = if let Some(error) = envelope.get("error") {
+        (
+            "refused",
+            error["code"].as_str().map(str::to_owned),
+            error.clone(),
+        )
+    } else {
+        let body = &envelope["result"];
+        (
+            "applied",
+            None,
+            json!({"state":"applied","generation":body["generation"],"pin_digest":body["pin_digest"]}),
+        )
+    };
+    if remember {
+        store.catalog_review_v2_finish(
+            &attempt.request_key,
+            state,
+            code.as_deref(),
+            &reply,
+            now,
+        )?;
+    }
+    attempt.state = state.into();
+    attempt.code = code;
+    attempt.reply = Some(reply);
+    Ok(attempt)
 }
 
 impl ProjectsHandler {
@@ -122,14 +202,6 @@ impl ProjectsHandler {
                 HandlerError::new("invalid_params", "selections are not canonical JSON")
             })?,
         );
-        let _lease = self
-            .consent_coordinator
-            .try_lease(&RequestIdentity {
-                agent_id: String::new(),
-                tool: APPLY.into(),
-                request_key: sha256_hex(&input.request_key),
-            })
-            .ok_or_else(|| crate::tool_provider::writes::pending(None))?;
         let now = (self.clock)();
         let work = self.install_work();
         let deadline = received + super::super::BUDGET;
@@ -144,20 +216,10 @@ impl ProjectsHandler {
             created_at_ms: now,
             updated_at_ms: now,
         };
-        let (attempt, review) = work
+        let attempt = work
             .db_until(deadline, "bind review attempt", move |store| {
-                // A key that already finished answers from its own record,
-                // even after its review is gone.
-                if let Some(saved) = store.catalog_review_v2_attempt(&attempt.request_key)? {
-                    if saved.state != "pending" {
-                        let bound = store.catalog_review_v2_bind(&attempt, now)?;
-                        return Ok((bound, None));
-                    }
-                }
-                let review = store
-                    .catalog_review_v2(&attempt.review_id)?
-                    .ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
-                Ok((store.catalog_review_v2_bind(&attempt, now)?, Some(review)))
+                let bound = store.catalog_review_v2_bind(&attempt, now)?;
+                recover_attempt(&store, bound, now, true)
             })
             .await?;
         match attempt.state.as_str() {
@@ -165,8 +227,52 @@ impl ProjectsHandler {
             "refused" => return Err(stored_refusal(&attempt)),
             _ => {}
         }
-        let review = review.expect("a pending attempt has its review");
-        let outcome = self.apply_review(&input, review, key, peer, received).await;
+        let _lease = self
+            .consent_coordinator
+            .try_lease(&RequestIdentity {
+                agent_id: String::new(),
+                tool: APPLY.into(),
+                request_key: sha256_hex(&input.request_key),
+            })
+            .ok_or_else(|| crate::tool_provider::writes::pending(None))?;
+        let fleet_key = fleet_key(&attempt);
+        let lookup = fleet_key.clone();
+        let (latest, review, saved) = work
+            .db_until(deadline, "find review or authorized write", move |store| {
+                let latest = store
+                    .catalog_review_v2_attempt(&attempt.request_key, now)?
+                    .unwrap_or(attempt);
+                let latest = recover_attempt(&store, latest, now, true)?;
+                let review = store.catalog_review_v2(&latest.review_id)?;
+                Ok((latest, review, store.hub_install_continuation(&lookup)?))
+            })
+            .await?;
+        if latest.state == "applied" {
+            return encode_result(latest.reply.unwrap_or(Value::Null));
+        }
+        if latest.state == "refused" {
+            return Err(stored_refusal(&latest));
+        }
+        let review = review.ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?;
+        // A send may already have been authorized on this computer. Settle
+        // that exact write rather than screening a new request or prompting.
+        let resume = saved.filter(|saved| {
+            saved.review_fence.as_ref().is_some_and(|fence| {
+                fence.id == latest.review_id
+                    && fence.digest == latest.review_digest
+                    && fence.attempt_key.as_deref() == Some(latest.request_key.as_str())
+            })
+        });
+        let outcome = match resume {
+            Some(saved) => {
+                self.resume_review_write(&fleet_key, &review, saved, deadline)
+                    .await
+            }
+            None => {
+                self.apply_review(&input, &fleet_key, review, key, peer, received)
+                    .await
+            }
+        };
         let (state, code, reply, result) = match outcome {
             Ok(reply) => ("applied", None, reply.clone(), encode_result(reply)),
             Err(Failure {
@@ -208,6 +314,7 @@ impl ProjectsHandler {
         change: &ReviewChange,
         binding: &Binding,
         deadline: Instant,
+        attempt_key: Option<&str>,
     ) -> Result<Built, HandlerError> {
         let work = self.install_work();
         let connect_ref = review.internal["connect_ref"]
@@ -221,7 +328,7 @@ impl ProjectsHandler {
         )
         .await
         .map_err(|_| crate::catalog_sql::expired("recheck install review"))??;
-        if built.digest == review.digest {
+        if built.matches(review, binding)? {
             return Ok(built);
         }
         let hire_key = review
@@ -231,8 +338,10 @@ impl ProjectsHandler {
         let next = built.store(change, binding, hire_key, now)?;
         let saved = next.clone();
         let old = review.id.clone();
+        let attempt_key = attempt_key.map(str::to_owned);
+        let clock = self.clock;
         work.db_until(deadline, "replace changed install review", move |store| {
-            Ok(store.catalog_review_v2_save(&saved, Some(&old), now)?)
+            Ok(store.catalog_review_v2_save(&saved, Some(&old), attempt_key.as_deref(), clock)?)
         })
         .await?;
         Err(review_changed(&next))
@@ -275,6 +384,7 @@ impl ProjectsHandler {
     async fn apply_review(
         &self,
         input: &Apply,
+        fleet_key: &str,
         review: StoredReview,
         key: RouteKey,
         peer: Option<FederatedPeerClass>,
@@ -299,9 +409,15 @@ impl ProjectsHandler {
         debug_assert_eq!(review.change_digest, change_digest(&change, &binding));
         // A change found before the prompt needs no confirmation at all.
         let before = self
-            .recheck(&review, &change, &binding, received + super::super::BUDGET)
+            .recheck(
+                &review,
+                &change,
+                &binding,
+                received + super::super::BUDGET,
+                Some(&input.request_key),
+            )
             .await?;
-        let edit = change.change(&format!("review-apply:{}", sha256_hex(&input.request_key)))?;
+        let edit = change.change(fleet_key)?;
         let admission = self.admission_for(key);
         let (summary, operation, source) = match peer {
             Some(FederatedPeerClass::Phone) => (
@@ -329,11 +445,21 @@ impl ProjectsHandler {
                 InstallApprovalSource::ComputerPrompt,
             ),
         };
-        let _guard = Box::pin(self.confirm_review(key, &summary, operation)).await?;
+        let mut guard = Box::pin(self.confirm_review(key, &summary, operation)).await?;
         // The person may have waited: check everything again after the prompt.
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
-        let after = self.recheck(&review, &change, &binding, deadline).await?;
+        let after = tokio::select! {
+            biased;
+            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(HandlerError::from(OperatorConfirmError::Declined).into()),
+            checked = self.recheck(&review, &change, &binding, deadline, Some(&input.request_key)) => checked?,
+        };
+        review.check_current((self.clock)())?;
         let mut proposal = after.proposal;
+        proposal.review_fence = Some(ReviewFence {
+            id: review.id,
+            digest: review.digest,
+            attempt_key: Some(input.request_key.clone()),
+        });
         let approval = self
             .legacy_proof(
                 &edit,
@@ -344,22 +470,89 @@ impl ProjectsHandler {
                 deadline,
             )
             .await?;
+        if *guard.cancelled.borrow() {
+            return Err(HandlerError::from(OperatorConfirmError::Declined).into());
+        }
         let bytes = Box::pin(self.commit_fleet_proposal(edit, proposal, approval, deadline))
             .await
-            .map_err(|error| Failure {
-                error,
-                before_write: false,
-            })?;
-        let body: Value = serde_json::from_slice(&bytes).map_err(|error| Failure {
-            error: invalid_params(error),
-            before_write: false,
-        })?;
-        Ok(
-            json!({"state":"applied","generation":body["result"]["generation"],
-            "pin_digest":body["result"]["pin_digest"]}),
-        )
+            .map_err(write_failure)?;
+        applied_reply(&bytes)
     }
 
+    async fn resume_review_write(
+        &self,
+        key: &str,
+        review: &StoredReview,
+        saved: entorhinal_core::HubContinuation,
+        deadline: Instant,
+    ) -> Result<Value, Failure> {
+        let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
+            .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+        let change = change.change(key)?;
+        let digest = change.digest()?;
+        let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+            write_failure(HandlerError::new(
+                "hub_not_ready",
+                "hub identity writer is not installed",
+            ))
+        })?;
+        let bytes = Box::pin(self.hub_install_target(
+            log,
+            super::super::HubInstall {
+                key,
+                digest: &digest,
+                principal: "entorhinal",
+                change,
+                approval: None,
+                saved: Some(saved),
+            },
+            deadline,
+        ))
+        .await
+        .map_err(write_failure)?;
+        applied_reply(&bytes)
+    }
+}
+
+fn write_failure(error: HandlerError) -> Failure {
+    let before_write = matches!(
+        error.code.as_str(),
+        "review_expired"
+            | "review_replaced"
+            | "review_unknown"
+            | "review_changed"
+            | "operator_approval_stale"
+            | "install_review_pending"
+            | "pack_in_use"
+    );
+    Failure {
+        error,
+        before_write,
+    }
+}
+
+fn applied_reply(bytes: &[u8]) -> Result<Value, Failure> {
+    let body: Value = serde_json::from_slice(bytes).map_err(|error| Failure {
+        error: invalid_params(error),
+        before_write: false,
+    })?;
+    if let Some(error) = body.get("error") {
+        return Err(write_failure(HandlerError {
+            code: error["code"].as_str().unwrap_or("storage_error").into(),
+            message: error["message"].as_str().unwrap_or("install failed").into(),
+            detail: error
+                .get("detail")
+                .filter(|detail| !detail.is_null())
+                .cloned(),
+        }));
+    }
+    Ok(
+        json!({"state":"applied","generation":body["result"]["generation"],
+            "pin_digest":body["result"]["pin_digest"]}),
+    )
+}
+
+impl ProjectsHandler {
     /// Records the approval the way an approved `catalog.install_target_set`
     /// review does, so consumers read the same proof and selections through
     /// `catalog.card_status` with the generation's `card_id`.
@@ -372,7 +565,12 @@ impl ProjectsHandler {
         selections: Option<Value>,
         deadline: Instant,
     ) -> Result<InstallApprovalWrite, HandlerError> {
-        let packages = proposal.third_party.clone();
+        let packages = proposal
+            .added
+            .iter()
+            .filter(|package| !package.root_certified)
+            .map(|package| package.pin.clone())
+            .collect();
         let Some(detail) = proposal.review_detail.clone() else {
             if selections.is_some() {
                 return Err(HandlerError::new(
@@ -387,6 +585,9 @@ impl ProjectsHandler {
                 tool_request: None,
             });
         };
+        if let Some((_, picks)) = detail.picks() {
+            picks.verify_selections(selections.as_ref())?;
+        }
         let now = (self.clock)();
         let request = operator_request(edit.identity(), edit.digest()?, now);
         let subject = change.subject().to_owned();
@@ -417,7 +618,6 @@ impl ProjectsHandler {
             digest: legacy.digest.clone(),
             selections,
         };
-        proof.check_selections(&detail)?;
         if let Some(connect_ref) = &legacy.connect_ref {
             let consumers: BTreeSet<_> = legacy.connection_consumers().collect();
             let kinds: Vec<_> = detail

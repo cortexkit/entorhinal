@@ -271,18 +271,31 @@ async fn call(
     args: Value,
     deadline: tokio::time::Instant,
 ) -> Result<Value, HandlerError> {
-    let value = tokio::time::timeout_at(
+    let bytes = call_bytes(consumer, method, args, deadline).await?;
+    decode_reply(consumer, &bytes)
+}
+
+async fn call_bytes(
+    consumer: &Consumer,
+    method: &str,
+    args: Value,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<u8>, HandlerError> {
+    tokio::time::timeout_at(
         deadline.min(tokio::time::Instant::now() + std::time::Duration::from_secs(20)),
         consumer.route.call(method, args),
     )
     .await
     .map_err(|e| unavailable(&consumer.module, e))?
-    .map_err(|e| unavailable(&consumer.module, e))?;
-    let value: Value =
-        serde_json::from_slice(&value).map_err(|e| unavailable(&consumer.module, e))?;
+    .map_err(|e| unavailable(&consumer.module, e))
+}
+
+fn decode_reply(consumer: &Consumer, bytes: &[u8]) -> Result<Value, HandlerError> {
+    let mut value: Value =
+        serde_json::from_slice(bytes).map_err(|e| unavailable(&consumer.module, e))?;
     value
-        .get("result")
-        .cloned()
+        .as_object_mut()
+        .and_then(|object| object.remove("result"))
         .ok_or_else(|| unavailable(&consumer.module, "invalid reply"))
 }
 fn with_agent(mut params: Value, agent_id: Option<&str>) -> Value {

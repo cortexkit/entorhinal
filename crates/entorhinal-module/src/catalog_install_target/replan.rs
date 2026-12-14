@@ -16,6 +16,7 @@ struct Confirmed {
     principal: String,
     approved: Proposal,
     approval: Option<Box<InstallApprovalWrite>>,
+    clock: fn() -> i64,
 }
 
 impl Confirmed {
@@ -40,6 +41,7 @@ impl Confirmed {
             HubPreview::Shared(body, local) => {
                 let mut local = local.with_install_approval(self.approval.clone());
                 local.install_replan = Some(json!(self.approved));
+                local.review_fence = self.approved.review_fence.clone();
                 HubPreview::Shared(body, Box::new(local))
             }
             local => local,
@@ -50,8 +52,15 @@ impl Confirmed {
         if let Some(approval) = self.approval.clone() {
             let reply: Value = serde_json::from_slice(&bytes).map_err(invalid_params)?;
             let now = self.approved.now;
+            let review = self.approved.review_fence.clone();
+            let clock = self.clock;
             self.work
                 .db(move |store| {
+                    if let Some(review) = review {
+                        return Ok(store.catalog_record_fenced_install_noop(
+                            &approval, &review, &reply, clock,
+                        )?);
+                    }
                     let digest = reply["result"]["pin_digest"]
                         .as_str()
                         .expect("target reply has a digest");
@@ -101,6 +110,12 @@ impl Confirmed {
 
     async fn recompute(&self, change: Change, deadline: Instant) -> Result<Proposal, HandlerError> {
         let approved = &self.approved;
+        if approved.review_fence.is_some() {
+            // Neither a fresh resolution nor legacy consumer facts can stand
+            // in for the proposal bound to the review. The preview transaction
+            // checks its exact base and trust against the current log head.
+            return Ok(approved.clone());
+        }
         let current = self
             .work
             .db(|store| Ok(store.catalog_install_selection()?))
@@ -296,6 +311,7 @@ impl ProjectsHandler {
             .await?
         } else {
             let membership = work.membership(deadline).await;
+            let clock = self.clock;
             let writer = timeout_at(deadline, self.writer.clone().lock_owned())
                 .await
                 .map_err(|_| crate::catalog_sql::expired("commit computer install"))?;
@@ -308,12 +324,13 @@ impl ProjectsHandler {
                     ));
                 }
                 membership.with(false, |membership| {
-                    Ok(proposal.apply_approved(
+                    Ok(proposal.apply_with_review_fence(
                         &store.with_principal("entorhinal"),
                         change,
                         membership,
                         Some(&approval),
                         now,
+                        Some(clock),
                     )?)
                 })
             })
@@ -351,6 +368,7 @@ impl ProjectsHandler {
             principal: install.principal.to_owned(),
             approved,
             approval,
+            clock: self.clock,
         });
         let (expected, body, continuation) = if let Some(attempt) = attempt {
             (attempt.write.expected, json!({"op": SET}), None)

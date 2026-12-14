@@ -128,6 +128,12 @@ impl ProjectsHandler {
         if input.review.is_some() || input.requested_by.is_some() {
             return Box::pin(self.hire_prepare_v2(input, project_id, args_digest, deadline)).await;
         }
+        if self.legacy_review_retired {
+            return Err(HandlerError::new(
+                "review_required",
+                "hire with an install review from catalog.hire_prepare {review: \"v2\"}",
+            ));
+        }
         let db = Arc::downgrade(&self.store);
         let request_key = input.request_key.clone();
         let requested_id = input.agent_id;
@@ -310,6 +316,33 @@ impl ProjectsHandler {
             Ok(consent::open_store(&db)?.catalog_hire_install_request(&lookup, &expected)?)
         })
         .await?;
+        if self.legacy_review_retired
+            && fields.get("requested_by").is_none()
+            && fields.get("persona").is_none()
+        {
+            let completed = if let Some(row) = saved
+                .as_ref()
+                .filter(|row| row.state == RequestState::Applied)
+            {
+                let agent = row.identity.agent_id.clone();
+                let key = request_key.clone();
+                self.install_work()
+                    .db_until(deadline, "check completed legacy hire", move |store| {
+                        Ok(store
+                            .agent_row(&agent)?
+                            .is_some_and(|row| row.request_key.as_deref() == Some(key.as_str())))
+                    })
+                    .await?
+            } else {
+                false
+            };
+            if !completed {
+                return Err(HandlerError::new(
+                    "review_required",
+                    "hire with an install review from catalog.hire_prepare {review: \"v2\"}",
+                ));
+            }
+        }
         let (receipt, write_start, guard) = match saved {
             Some(row) => (row, received, None),
             None if fields.get("persona").is_some() => {
@@ -362,12 +395,6 @@ impl ProjectsHandler {
                 .await?
             }
             None => {
-                if self.legacy_review_retired {
-                    return Err(HandlerError::new(
-                        "review_required",
-                        "hire with an install review from catalog.hire_prepare {review: \"v2\"}",
-                    ));
-                }
                 let install: CatalogHireInstall = serde_json::from_value(fields.clone())
                     .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
                 install.ask_id()?;
@@ -400,7 +427,14 @@ impl ProjectsHandler {
         if receipt.state != RequestState::Applied {
             if let (Some(proposal), Some(approval)) = (checked.proposal, checked.approval) {
                 let change = Change::single(
-                    format!("{request_key}:install"),
+                    if proposal.review_fence.is_some() {
+                        format!(
+                            "review-v2-hire:{}",
+                            entorhinal_catalog::sha256_hex(&request_key)
+                        )
+                    } else {
+                        format!("{request_key}:install")
+                    },
                     checked.persona.name.clone(),
                     Some(checked.persona.version.clone()),
                 )?;

@@ -1927,7 +1927,7 @@ impl Write {
             super::user_profile::SET => Self::User(super::user_profile::decode_set(params)?),
             super::catalog_install_target::SET => {
                 Self::InstallTarget(Box::new(InstallTargetWrite {
-                    change: super::catalog_install_target::Change::decode(params)?,
+                    change: super::catalog_install_target::Change::decode_operator(params)?,
                     proposal: None,
                     membership: None,
                 }))
@@ -2831,6 +2831,16 @@ impl ProjectsHandler {
                             })
                             .await?;
                         if let Some(saved) = saved.filter(|saved| saved.install_replan.is_some()) {
+                            if self.legacy_review_retired
+                                && saved
+                                    .install_approval()
+                                    .is_some_and(|approval| approval.review.is_some())
+                            {
+                                return Err(HandlerError::new(
+                                    "review_required",
+                                    "prepare a v2 install review with catalog.review_prepare",
+                                ));
+                            }
                             let (key, digest) = hub_request(&request, write)?;
                             let log =
                                 self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {

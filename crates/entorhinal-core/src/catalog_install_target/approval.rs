@@ -312,4 +312,23 @@ impl RegistryStore {
     ) -> Result<(), AgentMutationError> {
         self.consent_transaction(|consent| Ok(write.apply(consent.tx, digest, outcome, now)?))
     }
+
+    pub fn catalog_record_fenced_install_noop(
+        &self,
+        write: &InstallApprovalWrite,
+        fence: &crate::catalog_review_v2::ReviewFence,
+        outcome: &Value,
+        clock: fn() -> i64,
+    ) -> Result<(), RegistryError> {
+        self.review_transaction(|tx| {
+            let now = clock();
+            fence.check(tx, now)?;
+            let digest = outcome["result"]["pin_digest"].as_str().ok_or_else(|| {
+                crate::mutations::domain("record_invalid", "install receipt has no pin digest")
+            })?;
+            write.apply(tx, digest, outcome, now)?;
+            fence.finish(tx, &outcome["result"], now)?;
+            Ok(())
+        })
+    }
 }

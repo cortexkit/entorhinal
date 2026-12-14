@@ -1,0 +1,83 @@
+{
+  "card_facts": {
+    "@cortexkit/flow-board-tidy": {
+      "basal_id": "cortexkit--flow-board-tidy",
+      "code_hash": "b07d325d090f2690ecf02f9df0ba4e6498e8d34a10011db6fd19547bab128849",
+      "version": 5
+    },
+    "@cortexkit/flow-remind-at": {
+      "basal_id": "cortexkit--flow-remind-at",
+      "code_hash": "d18c51f5beba0544864dfb7e54e45bb474ea03150c0fe677b250b6cf12a78a6a",
+      "version": 6
+    }
+  },
+  "card_section": "New flow\nInstall “Tidy this agent's board”?\nAudience: the Alfonso it's installed for\nActs for at most: 64 agents per run\nPackage: cortexkit--flow-board-tidy\nVersion: 5\nSends digests to: An agent in that audience, chosen per write, may wake it\nCan read: Facts for this agent; private text is not granted\nBoard reads: This Alfonso's board\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: Reminds this agent about stale active and waiting items, planned items left untouched (even if their due dates are still ahead), passed due times, ended waits, unanswered questions with no ask, completed lanes, and deliveries waiting for review or settlement. If an item this agent waits on was removed, the reminder asks the agent to re-point the wait or mark its own item done if it no longer needs the wait. If the item can't be found at all, the agent gets a reminder after six hours of waiting. It also tells the agent when another agent is waiting on it and the ETA has passed, unless the wait points to an existing item on this agent's own board. The reminders go only to this agent and change nothing on any board.\nRuns: On the schedule `*/5 * * * *` (UTC)\nCan read: Nothing\nCan change: Nothing\nNotifies: An agent in its audience, waking it\n\nNew template\nInstall “Reminder at a set time”?\nPackage: cortexkit--flow-remind-at\nVersion: 6\nSends digests to: This agent, may wake it\nWaits: Can mark your board waits on this flow as met or failed\nParameter at: A time at most 365 days ahead\nParameter note: Text up to 4096 bytes\nInstances per agent: At most 100\nInstance lifetime: Up to 365 days\nSet per instance: at sets the one-shot fire time\nRuns as: Agents can start copies of this template for themselves.\nWhat it does: Wakes the agent that created the reminder once, at the time it asked for, with the reminder's note. If Automations was stopped at that time, it wakes the agent once when Automations is back. It also marks that agent's board wait on this reminder as met, then ends. It reads nothing and changes nothing on any board or repository.\nRuns: once, at a time each agent sets\nCan read: Nothing\nCan change: Nothing\nNotifies: This agent, waking it\nIts owner",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [
+          "Facts for this agent; private text is not granted",
+          "This Alfonso's board"
+        ],
+        "explanation": "Reminds this agent about stale active and waiting items, planned items left untouched (even if their due dates are still ahead), passed due times, ended waits, unanswered questions with no ask, completed lanes, and deliveries waiting for review or settlement. If an item this agent waits on was removed, the reminder asks the agent to re-point the wait or mark its own item done if it no longer needs the wait. If the item can't be found at all, the agent gets a reminder after six hours of waiting. It also tells the agent when another agent is waiting on it and the ETA has passed, unless the wait points to an existing item on this agent's own board. The reminders go only to this agent and change nothing on any board.",
+        "extra": [
+          {
+            "label": "Notifies",
+            "value": "Wakes an Alfonso in its audience"
+          }
+        ],
+        "purpose": "Keep this agent's forgotten work and dependencies visible without changing its board.",
+        "runs": "On the schedule `*/5 * * * *` (UTC)",
+        "source": {
+          "bytes": 39334,
+          "language": "javascript",
+          "member": "flow.js",
+          "sha256": "e97c91727822181c5f8d5f2c49bbb35d966e78757b7f5169869d0683f37ca5c8"
+        },
+        "title": "Tidy this agent's board",
+        "warnings": []
+      },
+      "name": "@cortexkit/flow-board-tidy",
+      "status": "added",
+      "version": "5.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [
+          "Resolves board waits"
+        ],
+        "can_read": [],
+        "explanation": "Wakes the agent that created the reminder once, at the time it asked for, with the reminder's note. If Automations was stopped at that time, it wakes the agent once when Automations is back. It also marks that agent's board wait on this reminder as met, then ends. It reads nothing and changes nothing on any board or repository.",
+        "extra": [
+          {
+            "label": "Notifies",
+            "value": "Wakes this Alfonso"
+          },
+          {
+            "label": "Settings",
+            "value": "When: A time at most 365 days ahead"
+          },
+          {
+            "label": "Settings",
+            "value": "Note: Text up to 4096 bytes"
+          }
+        ],
+        "purpose": "Wake the creating agent once at a requested time, including one catch-up after downtime.",
+        "runs": "once, at a time each Alfonso sets",
+        "source": {
+          "bytes": 3979,
+          "language": "javascript",
+          "member": "flow.js",
+          "sha256": "7a4aaaffe935f7362aff3d5a74b94a3c69659c0355fed2e67f86a706e606aee5"
+        },
+        "title": "Reminder at a set time",
+        "warnings": []
+      },
+      "name": "@cortexkit/flow-remind-at",
+      "status": "added",
+      "version": "6.0.0"
+    }
+  ],
+  "ok": true
+}

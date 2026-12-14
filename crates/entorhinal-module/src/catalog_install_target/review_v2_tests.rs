@@ -21,6 +21,9 @@ type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 struct Modules {
     answers: Mutex<BTreeMap<&'static str, Answer>>,
     calls: Mutex<Vec<(String, String, Value)>>,
+    next_v2_check: Mutex<Option<Arc<Gate>>>,
+    no_automations: std::sync::atomic::AtomicBool,
+    refusal: Mutex<Option<TransportError>>,
 }
 
 struct Route(Arc<Modules>, &'static str);
@@ -34,6 +37,15 @@ impl LogTransport for Route {
             .unwrap()
             .push((self.1.into(), method.into(), params.clone()));
         let result = if method == "catalog_consumer.check" {
+            if let Some(error) = self.0.refusal.lock().unwrap().clone() {
+                return Err(error);
+            }
+            if params["review"] == "compact/v2" {
+                let gate = self.0.next_v2_check.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    gate.pause().await;
+                }
+            }
             let answer = self.0.answers.lock().unwrap()[self.1].clone();
             answer(&params)
         } else {
@@ -48,10 +60,17 @@ struct Daemon(Arc<Modules>);
 #[async_trait]
 impl ConsumerDiscovery for Daemon {
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
-        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], vec![
-            json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}}),
+        let mut modules = vec![
             json!({"module_id":"prefrontal","display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PERSONA],"requires":[]}}),
-        ]).catalog)
+        ];
+        if !self
+            .0
+            .no_automations
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            modules.push(json!({"module_id":"basal","display_name":"Automations","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::FLOW],"requires":[]}}));
+        }
+        Ok(crate::fake_daemon::DaemonSnapshot::new(1, vec![], modules).catalog)
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
@@ -171,6 +190,16 @@ fn coordination(params: &Value) -> Value {
 /// Serves a flow package cloned from the hello-flow vector, with `script` as
 /// its `flow.js`, signed so the test registry verifies it.
 fn serve_flow(registry: &FakeRegistry, name: &str, version: &str, script: &[u8]) {
+    serve_flow_with_readme(registry, name, version, script, None);
+}
+
+fn serve_flow_with_readme(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    script: &[u8],
+    readme: Option<&[u8]>,
+) {
     use base64::Engine as _;
     let records = vectors("record");
     let flow = &records["packages"]["flow"];
@@ -195,13 +224,21 @@ fn serve_flow(registry: &FakeRegistry, name: &str, version: &str, script: &[u8])
         file["sha256"] = json!(sha256_hex(bytes));
         file["bytes"] = json!(bytes.len());
     }
+    if let Some(readme) = readme {
+        manifest["files"].as_array_mut().unwrap().push(json!({
+            "path":"README.md","sha256":sha256_hex(readme),"bytes":readme.len(),
+        }));
+    }
     let manifest = manifest.to_string();
-    let bytes = archive::write(&[
+    let mut members = vec![
         archive::Member::regular("ck.json", manifest.as_bytes()),
         archive::Member::regular("flow.json", &flow_bytes),
         archive::Member::regular("flow.js", script),
-    ])
-    .unwrap();
+    ];
+    if let Some(readme) = readme {
+        members.push(archive::Member::regular("README.md", readme));
+    }
+    let bytes = archive::write(&members).unwrap();
     serve_signed(
         registry,
         name,
@@ -280,6 +317,42 @@ struct V2 {
     f: Fixture,
     modules: Arc<Modules>,
     confirm: Arc<AppConfirmation>,
+}
+
+#[derive(Default)]
+struct Gate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl Gate {
+    async fn pause(&self) {
+        self.entered.notify_one();
+        self.release.notified().await;
+    }
+
+    async fn wait(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.entered.notified())
+            .await
+            .expect("request did not reach the gate");
+    }
+}
+
+#[async_trait]
+impl OperatorConfirmer for Gate {
+    async fn confirm_operator(&self, _: &str, _: RouteKey) -> Result<(), OperatorConfirmError> {
+        self.pause().await;
+        Ok(())
+    }
+
+    async fn confirm_operation(
+        &self,
+        summary: &str,
+        key: RouteKey,
+        _: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        self.confirm_operator(summary, key).await
+    }
 }
 
 async fn v2_fixture() -> V2 {
@@ -371,26 +444,51 @@ fn apply(review: &Value, key: &str) -> Value {
     json!({"request_key":key,"review_id":review["review_id"],"review_digest":review["review_digest"]})
 }
 
-/// Replaces each random review id with a stable placeholder, in order of
+/// Replaces each random review and source handle with a placeholder in order of
 /// first appearance.
 fn publish(name: &str, mut records: Vec<String>) {
-    let mut ids: Vec<String> = Vec::new();
-    for row in &records {
-        let mut rest = row.as_str();
-        while let Some(at) = rest.find("review-") {
-            let candidate: String = rest[at + 7..].chars().take(32).collect();
-            if candidate.len() == 32 && entorhinal_catalog::is_hex(&candidate, 32) {
-                let id = format!("review-{candidate}");
-                if !ids.contains(&id) {
-                    ids.push(id);
+    for (prefix, label) in [("review-", "review"), ("src-", "source")] {
+        let mut ids = Vec::new();
+        for row in &records {
+            let mut rest = row.as_str();
+            while let Some(at) = rest.find(prefix) {
+                rest = &rest[at + prefix.len()..];
+                let candidate: String = rest.chars().take(32).collect();
+                if entorhinal_catalog::is_hex(&candidate, 32) && candidate != "0".repeat(32) {
+                    let id = format!("{prefix}{candidate}");
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
                 }
             }
-            rest = &rest[at + 7..];
+        }
+        for row in &mut records {
+            for (index, id) in ids.iter().enumerate() {
+                *row = row.replace(id, &format!("<{label}-{}>", index + 1));
+            }
         }
     }
-    for row in &mut records {
-        for (index, id) in ids.iter().enumerate() {
-            *row = row.replace(id, &format!("<review-{}>", index + 1));
+    // These reviews start from an existing install. Their digests bind the
+    // randomly allocated identities of those installations.
+    if matches!(name, "cto-pair.json" | "compare.json") {
+        let marker = "\\\"review_digest\\\":\\\"";
+        let mut digests = Vec::new();
+        for row in &records {
+            for (at, _) in row.match_indices(marker) {
+                let start = at + marker.len();
+                if let Some(digest) = row.get(start..start + 64) {
+                    if entorhinal_catalog::is_hex(digest, 64)
+                        && !digests.iter().any(|seen| seen == digest)
+                    {
+                        digests.push(digest.to_owned());
+                    }
+                }
+            }
+        }
+        for row in &mut records {
+            for (index, digest) in digests.iter().enumerate() {
+                *row = row.replace(digest, &format!("<review-digest-{}>", index + 1));
+            }
         }
     }
     published_file(DIR, name, records);
@@ -1134,4 +1232,1137 @@ async fn catalog_review_v2_tool_card_carries_a_review_only_after_cutover() {
             .count()
             >= 2
     );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_rejects_signed_non_executable_source() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    let readme = b"This document describes the flow.";
+    serve_flow_with_readme(
+        &f.registry,
+        BOARD_TIDY,
+        "1.0.0",
+        &board_tidy_script(),
+        Some(readme),
+    );
+    modules.answer("basal", edited_v2(move |reply| {
+        reply["flows"][0]["flow"]["source"] = json!({
+            "member":"README.md","language":"javascript","sha256":sha256_hex(readme),"bytes":readme.len(),
+        });
+    }));
+    let reply = app(&f, PREPARE, add(BOARD_TIDY)).await;
+    assert_eq!(
+        crate::tool_provider::tests::error_code(reply),
+        "consumer_contract_violation"
+    );
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_source_references_are_review_local() {
+    let V2 { f, .. } = v2_fixture().await;
+    let first = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    let second = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    assert_ne!(
+        first["sources"][0]["source_ref"],
+        second["sources"][0]["source_ref"]
+    );
+    let wrong = app(
+        &f,
+        SOURCE,
+        json!({"review_id":second["review_id"],"source_ref":first["sources"][0]["source_ref"]}),
+    )
+    .await;
+    assert_eq!(
+        crate::tool_provider::tests::error_code(wrong),
+        "source_unknown"
+    );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_source_refuses_replaced_review() {
+    let V2 { f, .. } = v2_fixture().await;
+    let first = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    let mut replacement = add(BOARD_TIDY);
+    replacement["replaces"] = first["review_id"].clone();
+    let second = result(app(&f, PREPARE, replacement).await);
+    let refused = refusal(
+        app(
+            &f,
+            SOURCE,
+            json!({"review_id":first["review_id"],"source_ref":first["sources"][0]["source_ref"]}),
+        )
+        .await,
+    );
+    assert_eq!(refused["code"], "review_replaced");
+    assert_eq!(refused["detail"]["review_id"], second["review_id"]);
+}
+
+async fn prepare_skill_update(f: &Fixture) -> Value {
+    let before = script_free_version(&f.registry, "1.0.0");
+    assert_eq!(
+        result(app(f, SET, target_args(NAME, "seed")).await)["noop"],
+        false
+    );
+    let next = script_free_version(&f.registry, "2.0.0");
+    f.registry.serve(
+        "/v1/packages/example/hello-skill",
+        Reply::bytes(json!({"name":NAME,"versions":[before,next]}).to_string()),
+    );
+    json!({"change":{"update":{"name":NAME,"version":"2.0.0"}},"review":"v2"})
+}
+
+#[tokio::test]
+async fn catalog_review_v2_compare_refuses_replaced_or_expired_review() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    let mut update = prepare_skill_update(&f).await;
+    let first = result(app(&f, PREPARE, update.clone()).await);
+    update["replaces"] = first["review_id"].clone();
+    let second = result(app(&f, PREPARE, update).await);
+    let compare = |review: &Value| json!({"review_id":review["review_id"],"package":NAME});
+    let replaced = refusal(app(&f, COMPARE, compare(&first)).await);
+    assert_eq!(replaced["code"], "review_replaced");
+    assert_eq!(replaced["detail"]["review_id"], second["review_id"]);
+    f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
+    let expired = refusal(app(&f, COMPARE, compare(&second)).await);
+    assert_eq!(expired["code"], "review_expired");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_bounds_consumer_refusal() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    let answer = automations(scripts());
+    modules.answer("basal", move |params| {
+        if params["review"] == "compact/v2" {
+            json!({"ok":false,"refusals":[{"message":"a".repeat(1_048_577)}]})
+        } else {
+            answer(params)
+        }
+    });
+    let refused = refusal(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    assert_eq!(refused["code"], "review_too_large");
+    assert_eq!(
+        refused["detail"]["packages"],
+        json!([{"package":BOARD_TIDY,"version":"1.0.0"}])
+    );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_bounds_flow_script() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    let script = vec![b'x'; 1_048_577];
+    serve_flow(&f.registry, BOARD_TIDY, "1.0.0", &script);
+    modules.answer(
+        "basal",
+        automations(BTreeMap::from([(BOARD_TIDY.to_owned(), script)])),
+    );
+    assert_eq!(
+        crate::tool_provider::tests::error_code(app(&f, PREPARE, add(BOARD_TIDY)).await),
+        "review_too_large"
+    );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_status_and_retry_age_out() {
+    let V2 { mut f, confirm, .. } = v2_fixture().await;
+    let review = result(app(&f, PREPARE, add(NAME)).await);
+    let args = apply(&review, "aged-out");
+    assert_eq!(
+        result(app(&f, APPLY, args.clone()).await)["state"],
+        "applied"
+    );
+    f.tools.handler.clock = || clock() + 31 * 24 * 60 * 60 * 1000;
+    for bound in [
+        json!({"request_key":"aged-out"}),
+        json!({"review_id":review["review_id"]}),
+    ] {
+        assert_eq!(result(app(&f, STATUS, bound).await)["state"], "unknown");
+    }
+    let retry = refusal(app(&f, APPLY, args).await);
+    assert_eq!(retry["code"], "review_expired");
+    assert_eq!(confirm.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_fleet_key_cannot_replay_legacy_receipt() {
+    let V2 { f, .. } = v2_fixture().await;
+    let key = "v2-remove";
+    let old_fleet_key = format!("review-apply:{}", sha256_hex(key));
+    assert_eq!(
+        result(app(&f, SET, target_args(NAME, "install-first")).await)["noop"],
+        false
+    );
+    let removed = result(
+        app(
+            &f,
+            SET,
+            json!({"request_key":old_fleet_key,"remove":[NAME]}),
+        )
+        .await,
+    );
+    assert_eq!(removed["noop"], false);
+    assert_eq!(
+        result(app(&f, SET, target_args(NAME, "install-again")).await)["noop"],
+        false
+    );
+    let review = result(
+        app(
+            &f,
+            PREPARE,
+            json!({"review":"v2","change":{"remove":{"name":NAME}}}),
+        )
+        .await,
+    );
+    let applied = result(app(&f, APPLY, apply(&review, key)).await);
+    assert_ne!(applied["generation"], removed["generation"]);
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_replacement_refuses_pending_apply() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 64, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let args = apply(&review, "pending-replacement");
+    let (applied, replaced) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        let mut replacement = add(NAME);
+        replacement["replaces"] = review["review_id"].clone();
+        let replaced = app(&f, PREPARE, replacement).await;
+        gate.release.notify_one();
+        replaced
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(replaced),
+        "review_applying"
+    );
+    assert_eq!(result(applied)["state"], "applied");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_expiry_during_confirmation_prevents_write() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static EXPIRED: AtomicBool = AtomicBool::new(false);
+    let V2 { mut f, .. } = v2_fixture().await;
+    f.tools.handler.clock = || {
+        clock()
+            + if EXPIRED.load(Ordering::Relaxed) {
+                crate::consent::CARD_LIFETIME_MS
+            } else {
+                0
+            }
+    };
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 65, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let args = apply(&review, "expires-during-prompt");
+    let before = f.store().generation().unwrap();
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        EXPIRED.store(true, Ordering::Relaxed);
+        gate.release.notify_one();
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(applied),
+        "review_expired"
+    );
+    assert_eq!(f.store().generation().unwrap(), before);
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_conflicting_key_precedes_lease_and_review_lookup() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 66, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let args = apply(&review, "conflicting-key");
+    let (applied, conflict) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        let mut other = args.clone();
+        other["review_id"] = json!("never-prepared");
+        let conflict = app(&f, APPLY, other).await;
+        gate.release.notify_one();
+        conflict
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(conflict),
+        "request_key_conflict"
+    );
+    assert_eq!(result(applied)["state"], "applied");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_route_closed_after_confirmation_cancels_apply() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    let confirm = Arc::new(Gate::default());
+    let recheck = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+    let route = bind(&f, 67, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let args = apply(&review, "gone-after-confirmation");
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        confirm.wait().await;
+        *modules.next_v2_check.lock().unwrap() = Some(recheck.clone());
+        confirm.release.notify_one();
+        recheck.wait().await;
+        f.tools
+            .handler
+            .on_route_gone(&RouteHandle::detached(67, 1))
+            .await;
+        recheck.release.notify_one();
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(applied),
+        "operator_declined"
+    );
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_status_recovers_committed_attempt_without_new_prompt() {
+    let V2 { mut f, confirm, .. } = v2_fixture().await;
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    let review = result(app(&f, PREPARE, add(NAME)).await);
+    let args = apply(&review, "lost-reply");
+    assert_eq!(
+        result(app(&f, APPLY, args.clone()).await)["state"],
+        "applied"
+    );
+    let original = result(app(&f, STATUS, json!({"request_key":"lost-reply"})).await);
+    // Reproduce an install that committed before the attempt's result was recorded.
+    db.execute("UPDATE catalog_review_v2_attempt SET state='pending', reply_json=NULL WHERE request_key='lost-reply'", []).unwrap();
+    f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
+    assert_eq!(
+        result(app(&f, STATUS, json!({"request_key":"lost-reply"})).await),
+        original
+    );
+    let replay = result(app(&f, APPLY, args).await);
+    assert_eq!(replay["state"], "applied");
+    assert_eq!(replay["generation"], original["generation"]);
+    assert_eq!(confirm.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_binds_exact_archive_across_registries() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    let other = FakeRegistry::start().await;
+    other.serve_vectors();
+    let upstream = vectors("record");
+    let mut manifest: Value = serde_json::from_str(
+        upstream["packages"]["skill"]["manifest_text"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let skill = b"# Hello\n\nGreet the caller with a different example.\n";
+    manifest["body"]["scripts"] = json!([]);
+    manifest["files"] = json!([{"path":"SKILL.md","sha256":sha256_hex(skill),"bytes":skill.len()}]);
+    let manifest = manifest.to_string();
+    let archive = archive::write(&[
+        archive::Member::regular("ck.json", manifest.as_bytes()),
+        archive::Member::regular("SKILL.md", skill),
+    ])
+    .unwrap();
+    // The second registry has a different archive but shows the same summary and publisher.
+    serve_signed(&other, NAME, "1.0.0", manifest, archive, Value::Null);
+    let store = f.store();
+    let status_key = vectors("statements")["keys"]["registry_status"][0]["public_key_hex"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store.catalog_registry_remove(URL).unwrap();
+    store
+        .catalog_registry_add_test(URL, &[], true, "test-registry-1", &status_key, clock())
+        .unwrap();
+    const OTHER: &str = "https://second-registry.example.invalid";
+    other.serve(
+        "/v1/registry/keys",
+        Reply::bytes(crate::fake_registry::key_list(OTHER, &[]).to_string()),
+    );
+    let listing: Value = serde_json::from_slice(
+        &other.replies.lock().unwrap()["/v1/packages/example/hello-skill"].body,
+    )
+    .unwrap();
+    let mut entry = listing["versions"][0]["status"].clone();
+    entry["feed_seq"] = json!(1);
+    other.serve(
+        "/v1/scopes/example/status",
+        Reply::bytes(
+            json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":1,"records":[entry]})
+                .to_string(),
+        ),
+    );
+    let urls = (f.registry.url.clone(), other.url.clone());
+    f.tools.handler.catalog_agent.sources = Arc::new(move |store, scope| {
+        let url = if store.catalog_registry_for_scope(scope).unwrap().as_deref() == Some(OTHER) {
+            &urls.1
+        } else {
+            &urls.0
+        };
+        let mut trust = CatalogTrust::with_client(
+            store,
+            scope,
+            RegistryClient::loopback(url, std::slice::from_ref(url), Limits::MODULE),
+        )?;
+        trust.clock = clock;
+        Ok(trust)
+    });
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 68, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let args = apply(&review, "archive-changed");
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        store
+            .catalog_registry_add_test(
+                OTHER,
+                &["@example".into()],
+                false,
+                "test-registry-1",
+                &status_key,
+                clock(),
+            )
+            .unwrap();
+        gate.release.notify_one();
+    });
+    let changed = refusal(applied);
+    assert_eq!(changed["code"], "review_changed");
+    assert_eq!(changed["detail"]["subject"], review["subject"]);
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_tool_card_installs_the_reviewed_version() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    let path = "/v1/packages/example/hello-skill";
+    let before = script_free_version(&f.registry, "1.0.0");
+    let old = f.registry.replies.lock().unwrap()[path].clone();
+    let next = script_free_version(&f.registry, "2.0.0");
+    let both = Reply::bytes(json!({"name":NAME,"versions":[before,next]}).to_string());
+    f.registry.serve(path, old);
+    let replies = f.registry.replies.clone();
+    modules.answer("prefrontal", move |params| {
+        if params["review"] != "compact/v2" {
+            replies.lock().unwrap().insert(path.into(), both.clone());
+        }
+        coordination(params)
+    });
+    f.tools.handler.legacy_review_retired = true;
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    let applied = tool_result(f.install_package(NAME).await);
+    assert_eq!(applied["state"], "installed");
+    let card = f
+        .cingulate
+        .calls()
+        .into_iter()
+        .find(|call| call.method == "consent.request")
+        .unwrap()
+        .params;
+    let text = card.to_string();
+    let at = text.find("\"review_id\":\"").unwrap() + 13;
+    let review = result(app(&f, GET, json!({"review_id":&text[at..at + 39]})).await);
+    assert_eq!(applied["version"], review["subject"]["version"]);
+    assert_eq!(installed(&f)[0].1, review["subject"]["version"]);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_prepare_does_not_persist_revocation() {
+    let V2 { f, .. } = v2_fixture().await;
+    let listing: Value = serde_json::from_slice(
+        &f.registry.replies.lock().unwrap()["/v1/packages/example/flow-board-tidy"].body,
+    )
+    .unwrap();
+    let status = listing["versions"][0]["status"]["record"].clone();
+    let saved = result(app(&f, SET, target_args(BOARD_TIDY, "before-revocation")).await);
+    assert_eq!(saved["noop"], false);
+    prepare_generation(&f, "generation:install:revocation").await;
+    let _ = f
+        .op(
+            crate::tests::reserved("basal"),
+            crate::catalog_agent::ACK_ACTIVATION,
+            json!({"target":"install","generation":"generation:install:revocation"}),
+        )
+        .await;
+    let before = f.store().catalog_install_generations().unwrap();
+    assert_eq!(before[0].0.state, "active");
+    let mut revoked = status;
+    revoked["state"] = json!("revoked");
+    revoked["sequence"] = json!(2);
+    revoked["reason"] = json!("test publisher compromise");
+    revoked["compromise_from"] = json!("2026-01-02T00:00:00Z");
+    revoked["changed_at"] = json!("2026-11-15T00:00:00Z");
+    let mut entry = signed(
+        revoked,
+        &vectors("statements")["keys"]["registry_status"][0],
+    );
+    entry["feed_seq"] = json!(2);
+    f.registry.serve(
+        "/v1/scopes/example/status?after=1",
+        Reply::bytes(
+            json!({"schema":"ck-status-feed/v1","scope":"example","feed_seq":2,"records":[entry]})
+                .to_string(),
+        ),
+    );
+    let statuses = || {
+        f.store()
+            .catalog_statuses(URL)
+            .unwrap()
+            .into_iter()
+            .map(|status| status.canonical)
+            .collect::<Vec<_>>()
+    };
+    let status_before = statuses();
+    let _ = app(&f, PREPARE, add(REMIND_AT)).await;
+    assert_eq!(
+        serde_json::to_value(f.store().catalog_install_generations().unwrap()).unwrap(),
+        serde_json::to_value(before).unwrap()
+    );
+    assert_eq!(statuses(), status_before);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_missing_flow_consumer_marks_review_incomplete() {
+    let V2 {
+        f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
+    modules
+        .no_automations
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let review = result(app(&f, PREPARE, add(BOARD_TIDY)).await);
+    assert_eq!(review["complete"], false);
+    assert_eq!(
+        crate::tool_provider::tests::error_code(app(&f, APPLY, apply(&review, "incomplete")).await),
+        "review_incomplete"
+    );
+    assert!(confirm.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_held_manifest_is_required_for_removal() {
+    let V2 { f, .. } = v2_fixture().await;
+    assert_eq!(
+        result(app(&f, SET, target_args(NAME, "before-missing")).await)["noop"],
+        false
+    );
+    let store = f.store();
+    let pin = store.catalog_install_selection().unwrap().closure.remove(0);
+    let digest = &pin.source.catalog().unwrap().manifest_sha256;
+    let path = entorhinal_core::catalog_blob::blob_root(store.store_folder()).join(digest);
+    std::fs::remove_file(path).unwrap();
+    let remove = json!({"review":"v2","change":{"remove":{"name":NAME}}});
+    assert_eq!(
+        crate::tool_provider::tests::error_code(app(&f, PREPARE, remove).await),
+        "review_incomplete"
+    );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_removed_first_party_package_keeps_its_provenance() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    serve_first_party(&mut f, true);
+    let proposed = result(app(&f, PREPARE, add(FIRST_PARTY)).await);
+    assert_eq!(
+        result(app(&f, SET, target_args(FIRST_PARTY, "pin-first-party")).await)["noop"],
+        false
+    );
+    let removed = result(
+        app(
+            &f,
+            PREPARE,
+            json!({
+                "review":"v2", "change":{"remove":{"name":FIRST_PARTY}},
+            }),
+        )
+        .await,
+    );
+    let root = removed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == FIRST_PARTY)
+        .unwrap();
+    assert_eq!(root["status"], "removed");
+    assert_eq!(root["publisher"]["first_party"], true);
+    assert_eq!(root["summary"], proposed["subject"]["summary"]);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_can_remove_a_root_retained_as_dependency() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    serve_first_party(&mut f, true);
+    assert_eq!(
+        result(app(&f, SET, target_args(NAME, "base-root")).await)["noop"],
+        false
+    );
+    assert_eq!(
+        result(app(&f, SET, target_args(FIRST_PARTY, "dependent-root")).await)["noop"],
+        false
+    );
+    let remove = json!({"review":"v2","change":{"remove":{"name":NAME}}});
+    let review = result(app(&f, PREPARE, remove).await);
+    assert_eq!(review["subject"]["name"], NAME);
+    assert_eq!(review["packages"][0]["status"], "present");
+    assert_eq!(
+        result(app(&f, APPLY, apply(&review, "remove-root")).await)["state"],
+        "applied"
+    );
+    let selection = f.store().catalog_install_selection().unwrap();
+    assert!(!selection.pins.iter().any(|pin| pin.name == NAME));
+    assert!(selection.closure.iter().any(|pin| pin.name == NAME));
+}
+
+#[tokio::test]
+async fn catalog_review_v2_flow_update_requires_consumer_before_after() {
+    let V2 { f, .. } = v2_fixture().await;
+    let path = "/v1/packages/example/flow-board-tidy";
+    let old =
+        serde_json::from_slice::<Value>(&f.registry.replies.lock().unwrap()[path].body).unwrap();
+    assert_eq!(
+        result(app(&f, SET, target_args(BOARD_TIDY, "flow-v1")).await)["noop"],
+        false
+    );
+    serve_flow(&f.registry, BOARD_TIDY, "2.0.0", &board_tidy_script());
+    let new =
+        serde_json::from_slice::<Value>(&f.registry.replies.lock().unwrap()[path].body).unwrap();
+    f.registry.serve(
+        path,
+        Reply::bytes(
+            json!({"name":BOARD_TIDY,"versions":[old["versions"][0],new["versions"][0]]})
+                .to_string(),
+        ),
+    );
+    let update = json!({"review":"v2","change":{"update":{"name":BOARD_TIDY,"version":"2.0.0"}}});
+    let refusal = refusal(app(&f, PREPARE, update).await);
+    assert_eq!(refusal["code"], "consumer_contract_violation");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_cutover_retires_legacy_target_offer_and_approval() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    modules.answer("prefrontal", |_| {
+        card_picks_case("check_answer_with_picks")["reply"].clone()
+    });
+    let args = target_args(NAME, "old-target");
+    let old = result(app(&f, SET, args.clone()).await);
+    assert_eq!(old["state"], "review");
+    let mut approve = args.clone();
+    approve["approve"] = json!({"review_digest":old["review_digest"]});
+    assert_ne!(
+        crate::tool_provider::tests::error_code(app(&f, SET, approve.clone()).await),
+        "review_required"
+    );
+    f.tools.handler.legacy_review_retired = true;
+    for params in [args, approve, target_args(NAME, "new-legacy-target")] {
+        assert_eq!(
+            crate::tool_provider::tests::error_code(app(&f, SET, params).await),
+            "review_required"
+        );
+    }
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_binds_the_base_selection() {
+    use entorhinal_core::catalog_install_target::{InstallPinRequest, InstallSelection};
+    let V2 { mut f, .. } = v2_fixture().await;
+    assert_eq!(
+        result(app(&f, SET, target_args(NAME, "unrelated-root")).await)["noop"],
+        false
+    );
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 69, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &add(BOARD_TIDY)).await);
+    let args = apply(&review, "peer-edited");
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        let store = f.store();
+        let held = store.catalog_install_selection().unwrap();
+        store
+            .with_principal("peer")
+            .catalog_set_install_pins(
+                InstallPinRequest {
+                    request_key: "peer-edit".into(),
+                    request_digest: "peer-edit".into(),
+                    base_pin_digest: held.digest().unwrap(),
+                    base_incarnation_digest: held.incarnation_digest(),
+                    confirmation_stamp: store.catalog_install_confirmation_stamp(&[]).unwrap(),
+                    selection: InstallSelection::default(),
+                },
+                clock(),
+            )
+            .unwrap();
+        gate.release.notify_one();
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(applied),
+        "review_changed"
+    );
+    assert!(installed(&f).is_empty());
+}
+
+fn seed_many_skill_uses(f: &Fixture) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    let held = f.store().catalog_install_selection().unwrap();
+    db.execute("WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<256) INSERT INTO catalog_use SELECT ?1,'project',printf('project_%04d',i),'plexus','auto',?2 FROM n", (NAME, held.incarnation(NAME))).unwrap();
+    db
+}
+
+#[tokio::test]
+async fn catalog_review_v2_binds_uses_outside_the_visible_prefix() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    let update = prepare_skill_update(&f).await;
+    let db = seed_many_skill_uses(&f);
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 70, crate::tests::phone_stamp(None)).await;
+    let review = result(on_route(&f, route, PREPARE, &update).await);
+    assert_eq!(review["update"]["used_by_total"], 257);
+    let args = apply(&review, "hidden-use-change");
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        assert_eq!(
+            db.execute(
+                "UPDATE catalog_use SET user_id='project_0257' WHERE user_id='project_0256'",
+                []
+            )
+            .unwrap(),
+            1
+        );
+        gate.release.notify_one();
+    });
+    let changed = refusal(applied);
+    assert_eq!(changed["code"], "review_changed");
+    assert_eq!(
+        changed["detail"]["update"]["used_by"],
+        review["update"]["used_by"]
+    );
+    assert_eq!(installed(&f)[0].1, "1.0.0");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_compare_keeps_the_review_use_total() {
+    let V2 { f, .. } = v2_fixture().await;
+    let update = prepare_skill_update(&f).await;
+    let _db = seed_many_skill_uses(&f);
+    let review = result(app(&f, PREPARE, update).await);
+    assert_eq!(review["update"]["used_by_total"], 257);
+    let compared = result(
+        app(
+            &f,
+            COMPARE,
+            json!({"review_id":review["review_id"],"package":NAME}),
+        )
+        .await,
+    );
+    assert_eq!(compared["used_by_total"], 257);
+    assert_eq!(compared["used_by"].as_array().unwrap().len(), 256);
+    assert_eq!(compared["truncated"], true);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_applies_picks_offered_only_by_v2() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    modules.answer("prefrontal", |params| {
+        if params["review"] == "compact/v2" {
+            card_picks_case("check_answer_with_picks")["reply"].clone()
+        } else {
+            coordination(params)
+        }
+    });
+    let review = result(app(&f, PREPARE, add(NAME)).await);
+    assert!(review["picks"].is_object());
+    let mut args = apply(&review, "v2-picks-only");
+    args["selections"] = json!({"calendar":["cal-personal"],"digest":["room-updates"]});
+    let applied = result(app(&f, APPLY, args).await);
+    assert_eq!(applied["state"], "applied");
+}
+
+#[tokio::test]
+async fn catalog_review_v2_new_provider_need_changes_review() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 71, crate::tests::phone_stamp(None)).await;
+    modules.answer("prefrontal", |params| {
+        let mut answer = coordination(params);
+        if params["review"] == "compact/v2" {
+            answer["needs"] =
+                json!([{"provider":"existing","resource":"https://resource.example/"}]);
+        }
+        answer
+    });
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let args = apply(&review, "provider-added");
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        modules.answer("prefrontal", |params| {
+            let mut answer = coordination(params);
+            if params["review"] == "compact/v2" {
+                answer["needs"] = json!([{"provider":"existing","resource":"https://resource.example/"},{"provider":"example"}]);
+            }
+            answer
+        });
+        gate.release.notify_one();
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(applied),
+        "review_changed"
+    );
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_proof_uses_v2_facts_and_pick_labels() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    let gate = Arc::new(Gate::default());
+    f.tools.handler.operator_confirmer = gate.clone();
+    let route = bind(&f, 72, crate::tests::phone_stamp(None)).await;
+    let legacy_changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let changed = legacy_changed.clone();
+    modules.answer("prefrontal", move |params| {
+        let v2 = params["review"] == "compact/v2";
+        let mut answer = card_picks_case("check_answer_with_picks")["reply"].clone();
+        let text = if v2 {
+            "Approved v2 facts"
+        } else if changed.load(std::sync::atomic::Ordering::Relaxed) {
+            "Unreviewed legacy facts"
+        } else {
+            "Earlier legacy facts"
+        };
+        answer["card_facts"] = json!({"proof":text});
+        if !v2 {
+            answer["card_picks"]["sections"][0]["options"][1]["label"] =
+                json!("Different meaning, same id");
+        }
+        answer
+    });
+    let review = result(on_route(&f, route, PREPARE, &add(NAME)).await);
+    let mut args = apply(&review, "v2-approved-facts");
+    args["selections"] = json!({"calendar":["cal-personal"],"digest":["room-updates"]});
+    let (applied, ()) = tokio::join!(on_route(&f, route, APPLY, &args), async {
+        gate.wait().await;
+        legacy_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+        gate.release.notify_one();
+    });
+    assert_eq!(result(applied)["state"], "applied");
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let proof = review_status(&f, "prefrontal", &json!(card)).await;
+    assert_eq!(proof["facts"]["prefrontal"]["proof"], "Approved v2 facts");
+    let mut picks = review["picks"].clone();
+    for section in picks["sections"].as_array_mut().unwrap() {
+        let section = section.as_object_mut().unwrap();
+        section.remove("package");
+        section.remove("version");
+    }
+    let picks = entorhinal_core::catalog_agent::CardPicks::from_check(&picks).unwrap();
+    assert_eq!(proof["picks_digest"], picks.picks_digest);
+    assert_eq!(proof["selections"]["prefrontal"], args["selections"]);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_cutover_refuses_an_existing_legacy_tool_card() {
+    let V2 { mut f, .. } = v2_fixture().await;
+    let awaiting = Arc::new(tokio::sync::Notify::new());
+    f.cingulate
+        .script("consent.await", Effect::SignalAndHang(awaiting.clone()));
+    let input = json!({"package":NAME});
+    let mut call = Box::pin(f.tools.call("catalog_install", input.clone()));
+    tokio::select! {
+        _ = awaiting.notified() => {},
+        reply = &mut call => panic!("card was not offered: {reply:?}"),
+    }
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(111)).await;
+    assert_eq!(tool_result(call.await)["state"], "waiting_for_approval");
+    tokio::time::resume();
+    f.tools.handler.legacy_review_retired = true;
+    f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    let refused = f.tools.call("catalog_install", input).await;
+    assert_eq!(
+        crate::tool_provider::tests::error_code(refused),
+        "review_required"
+    );
+    assert!(installed(&f).is_empty());
+}
+
+#[tokio::test]
+async fn catalog_review_v2_hire_cap_includes_the_agent_id() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    let prepare = |key| {
+        f.op(
+            crate::tests::reserved("prefrontal"),
+            crate::catalog_hire::METHOD,
+            hire_request(key),
+        )
+    };
+    let small = result(prepare("measure-hire").await);
+    let before = entorhinal_catalog::jcs::to_string(&small).unwrap().len();
+    let target = 2 * 1_048_576 + 1;
+    let params = modules
+        .checks("basal")
+        .into_iter()
+        .find(|params| params["review"] == "compact/v2")
+        .unwrap();
+    let raw = automations(scripts())(&params);
+    let flow_padding = 1_048_576 - entorhinal_catalog::jcs::to_string(&raw).unwrap().len();
+    let persona_padding = target - before - flow_padding;
+    modules.answer(
+        "basal",
+        edited_v2(move |reply| {
+            let existing = reply["flows"][0]["flow"]["explanation"].as_str().unwrap();
+            reply["flows"][0]["flow"]["explanation"] =
+                json!(format!("{existing}{}", "x".repeat(flow_padding)));
+        }),
+    );
+    modules.answer("prefrontal", move |params| {
+        let mut reply = coordination(params);
+        if params["review"] == "compact/v2" {
+            reply["card_section"] = json!(format!(
+                "{}{}",
+                reply["card_section"].as_str().unwrap(),
+                "x".repeat(persona_padding)
+            ));
+        }
+        reply
+    });
+    assert_eq!(
+        crate::tool_provider::tests::error_code(prepare("oversize-hire").await),
+        "review_too_large"
+    );
+    assert!(f
+        .store()
+        .catalog_review_v2_for_hire("oversize-hire")
+        .unwrap()
+        .is_none());
+}
+
+struct RecordedFlow {
+    name: &'static str,
+    version: &'static str,
+    member: &'static str,
+    digest: &'static str,
+    bytes: u64,
+    present: bool,
+    updating: bool,
+}
+
+#[tokio::test]
+async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
+    use crate::catalog_consumer::review_v2::{self, ReviewPackage};
+    use crate::catalog_install_target::review_v2::assemble;
+    use entorhinal_catalog::{record, Kind};
+    use entorhinal_core::{
+        catalog_agent::{CatalogPin, PreparedPackage},
+        catalog_pin_source::{CatalogDigests, PinSource},
+    };
+
+    const CTO_FLOWS: &[RecordedFlow] = &[
+        RecordedFlow {
+            name: "@cortexkit/flow-board-tidy",
+            version: "5.0.0",
+            member: "flow.js",
+            digest: "e97c91727822181c5f8d5f2c49bbb35d966e78757b7f5169869d0683f37ca5c8",
+            bytes: 39_334,
+            present: false,
+            updating: false,
+        },
+        RecordedFlow {
+            name: "@cortexkit/flow-remind-at",
+            version: "6.0.0",
+            member: "flow.js",
+            digest: "7a4aaaffe935f7362aff3d5a74b94a3c69659c0355fed2e67f86a706e606aee5",
+            bytes: 3_979,
+            present: false,
+            updating: false,
+        },
+    ];
+    const PRESENT_AND_ADDED: &[RecordedFlow] = &[
+        RecordedFlow {
+            name: "@example/flow-watch",
+            version: "1.0.0",
+            member: "src/main.js",
+            digest: "f70d3f188acd6e6342dd8982a6c8be4cc11b46e0456b3833a37829d585d9beed",
+            bytes: 34,
+            present: true,
+            updating: false,
+        },
+        RecordedFlow {
+            name: "@example/flow-note",
+            version: "1.0.0",
+            member: "src/main.js",
+            digest: "03ccf94258869a1d57d7ec8cef1da2f5df6f3de4b5cdfd14ecb027d0c8ad71ba",
+            bytes: 25,
+            present: false,
+            updating: false,
+        },
+    ];
+    const UPDATE: RecordedFlow = RecordedFlow {
+        name: "@example/flow-watch",
+        version: "2.0.0",
+        member: "src/main.js",
+        digest: "b12614db51d35b77d3f5d09c5c33fe9f810e17b649a3ba22a83289ab27a2cece",
+        bytes: 33,
+        present: false,
+        updating: true,
+    };
+    const CHANGED: RecordedFlow = RecordedFlow {
+        digest: "77f5db919b73e1c328e225521d1451de67caf659111992ce75c4ed4fd59b70b7",
+        ..UPDATE
+    };
+    let cto = include_str!("../../tests/fixtures/catalog-flow-view-v2/cto-added.json");
+    let legacy = include_str!("../../tests/fixtures/catalog-flow-view-v2/cto-added-legacy.json");
+    let present = include_str!("../../tests/fixtures/catalog-flow-view-v2/present-and-added.json");
+    let empty = include_str!("../../tests/fixtures/catalog-flow-view-v2/update-empty.json");
+    let changed = include_str!("../../tests/fixtures/catalog-flow-view-v2/update-changed.json");
+    let too_large: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/catalog-flow-view-v2/review-too-large.json"
+    ))
+    .unwrap();
+    let modules = Arc::new(Modules::default());
+    let registry = vectors("record");
+    for (recording, flows, expected_error) in [
+        (cto, CTO_FLOWS, None),
+        (present, PRESENT_AND_ADDED, None),
+        (empty, &[UPDATE][..], None),
+        (changed, &[CHANGED][..], None),
+        (legacy, CTO_FLOWS, Some("consumer_unavailable")),
+        (cto, CTO_FLOWS, Some("review_too_large")),
+    ] {
+        let reply: Value = serde_json::from_str(recording).unwrap();
+        let returned = reply.clone();
+        modules.answer("basal", move |params| {
+            assert_eq!(params["review"], "compact/v2");
+            returned.clone()
+        });
+        if expected_error == Some("review_too_large") {
+            *modules.refusal.lock().unwrap() = Some(TransportError::Refusal {
+                code: "review_too_large".into(),
+                message: too_large["message"].as_str().map(str::to_owned),
+                detail: Some(too_large["detail"].clone()),
+            });
+        }
+        // The recordings contain replies, not the archives. Give the assembler
+        // independent manifest-side expectations for those exact source members.
+        let mut candidates = BTreeMap::new();
+        let packages: Vec<_> = flows
+            .iter()
+            .map(|flow| {
+                let mut record: record::Record =
+                    serde_json::from_value(registry["valid"][0]["record"].clone()).unwrap();
+                record.name = flow.name.into();
+                record.version = flow.version.into();
+                let mut manifest: record::Manifest = serde_json::from_str(
+                    registry["packages"]["flow"]["manifest_text"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+                manifest.name = flow.name.into();
+                manifest.version = flow.version.into();
+                manifest.body = json!({"script":flow.member});
+                manifest.files = vec![record::File {
+                    path: flow.member.into(),
+                    sha256: flow.digest.into(),
+                    bytes: flow.bytes,
+                }];
+                let source = PinSource::Catalog(CatalogDigests {
+                    archive_sha256: record.archive_sha256.clone(),
+                    manifest_sha256: record.manifest_sha256.clone(),
+                    publisher_fingerprint: "00".repeat(32),
+                });
+                candidates.insert(
+                    (flow.name.into(), flow.version.into()),
+                    (
+                        record::VerifiedPackage {
+                            record,
+                            manifest,
+                            canonical_record: String::new(),
+                        },
+                        false,
+                    ),
+                );
+                PreparedPackage {
+                    pin: CatalogPin {
+                        name: flow.name.into(),
+                        version: flow.version.into(),
+                        kind: Kind::Flow,
+                        role: None,
+                        source,
+                        root: true,
+                        range: None,
+                    },
+                    trust: "verified".into(),
+                    capabilities: vec![],
+                    has_scripts: true,
+                    root_certified: false,
+                }
+            })
+            .collect();
+        let consumers = catalog_consumer::discover(&Daemon(modules.clone()), &packages)
+            .await
+            .unwrap();
+        let offered: Vec<_> = packages
+            .iter()
+            .zip(flows)
+            .map(|(package, flow)| ReviewPackage {
+                package,
+                present: flow.present,
+                updating: flow.updating,
+            })
+            .collect();
+        let checked = review_v2::check(&consumers, "real-recording", &offered, None).await;
+        if let Some(code) = expected_error {
+            let error = checked.err().expect("fixture should refuse");
+            assert_eq!(error.code, code);
+            if code == "review_too_large" {
+                assert_eq!(error.detail, Some(too_large["detail"].clone()));
+            }
+            continue;
+        }
+        let (sections, sources, _, _, proof) =
+            assemble(checked.unwrap(), &candidates, "unissued").unwrap();
+        assert_eq!(sections[0]["module_id"], "basal");
+        assert_eq!(sources.len(), flows.len());
+        assert_eq!(
+            proof[0].card_facts,
+            reply["card_facts"].as_object().cloned()
+        );
+        for flow in flows {
+            let expected = reply["flows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"] == flow.name)
+                .unwrap();
+            let fact = sections[0]["facts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["package"] == flow.name)
+                .unwrap();
+            assert_eq!(
+                fact["status"],
+                if flow.present { "present" } else { "added" }
+            );
+            let actual_source = &fact["flow"]["source"];
+            assert_eq!(actual_source["bytes"], flow.bytes);
+            assert!(actual_source["source_ref"]
+                .as_str()
+                .unwrap()
+                .starts_with("src-"));
+            assert!(actual_source.get("member").is_none());
+            assert_eq!(fact["flow"]["update"], expected["flow"]["update"]);
+        }
+    }
 }

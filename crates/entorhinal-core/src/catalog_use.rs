@@ -11,7 +11,8 @@ pub const ENTRY_OP: &str = "catalog.use";
 
 mod report;
 pub(crate) use report::counted_uses;
-pub use report::{Membership, WriteContext};
+pub(crate) use report::summarize_uses;
+pub use report::{Membership, UseSummary, WriteContext};
 #[cfg(test)]
 mod tests;
 

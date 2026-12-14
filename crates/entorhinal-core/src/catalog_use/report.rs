@@ -316,6 +316,15 @@ fn plan(
 }
 
 impl RegistryStore {
+    pub fn catalog_summarize_uses(
+        &self,
+        packages: &BTreeSet<&str>,
+        membership: Membership<'_>,
+        limit: usize,
+    ) -> Result<UseSummary, RegistryError> {
+        self.read(|conn| summarize_uses(conn, packages, membership, limit))
+    }
+
     pub fn catalog_uses_for(
         &self,
         packages: &BTreeSet<&str>,
@@ -344,14 +353,64 @@ pub(crate) fn counted_uses(
     packages: &BTreeSet<&str>,
     membership: Membership<'_>,
 ) -> rusqlite::Result<Vec<Value>> {
+    let mut users = Vec::new();
+    visit_counted_uses(conn, packages, membership, |row| {
+        users.push(row);
+        Ok(())
+    })?;
+    Ok(users)
+}
+
+pub struct UseSummary {
+    pub users: Vec<Value>,
+    pub total: usize,
+    pub digest: String,
+    pub by_package: BTreeMap<String, usize>,
+}
+
+pub(crate) fn summarize_uses(
+    conn: &Connection,
+    packages: &BTreeSet<&str>,
+    membership: Membership<'_>,
+    limit: usize,
+) -> rusqlite::Result<UseSummary> {
+    let mut users = Vec::new();
+    let mut digest = entorhinal_catalog::jcs::ArrayDigest::default();
+    let mut total = 0;
+    let mut by_package = BTreeMap::new();
+    visit_counted_uses(conn, packages, membership, |row| {
+        digest
+            .push(&row)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        total += 1;
+        let package = row["package"].as_str().expect("counted package");
+        *by_package.entry(package.to_owned()).or_default() += 1;
+        if users.len() < limit {
+            users.push(row);
+        }
+        Ok(())
+    })?;
+    Ok(UseSummary {
+        users,
+        total,
+        digest: digest.finish(),
+        by_package,
+    })
+}
+
+fn visit_counted_uses(
+    conn: &Connection,
+    packages: &BTreeSet<&str>,
+    membership: Membership<'_>,
+    mut visit: impl FnMut(Value) -> rusqlite::Result<()>,
+) -> rusqlite::Result<()> {
     if packages.is_empty() {
-        return Ok(vec![]);
+        return Ok(());
     }
     let members = membership.at(conn)?;
     let mut query = conn.prepare(
         "SELECT user_kind,user_id,owner,detach FROM catalog_use WHERE package=?1 ORDER BY user_kind,user_id,owner",
     )?;
-    let mut users = Vec::new();
     for package in packages {
         let rows = query.query_map([package], |r| {
             Ok((
@@ -364,11 +423,13 @@ pub(crate) fn counted_uses(
         for row in rows {
             let (kind, id, owner, detach) = row?;
             if kind != "computer" || members.contains(&id) {
-                users.push(json!({"package":package,"user":{"kind":kind,"id":id},"owner":owner,"detach":detach}));
+                visit(
+                    json!({"package":package,"user":{"kind":kind,"id":id},"owner":owner,"detach":detach}),
+                )?;
             }
         }
     }
-    Ok(users)
+    Ok(())
 }
 
 impl JournalWriter<'_> {

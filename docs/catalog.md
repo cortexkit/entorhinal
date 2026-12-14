@@ -819,8 +819,11 @@ id as its `card_id`.
 
 Apps prepare, read and approve an install by review id. The operations are
 admitted from the local operator route (including the trusted desktop), a
-paired desktop (`app`) and a paired phone (`phone`), never from an agent or
-flow claim. A review lives only on the computer that prepared it; another
+paired desktop (`app`) and a paired phone (`phone`), never from a route acting
+as an agent or an automation flow. A local `ck` session on the unscoped `Direct`
+route is also admitted without a trusted Desktop assertion. Apply still goes
+through the daemon's device check.
+A review lives only on the computer that prepared it; another
 computer answers `review_unknown`. See the
 [served samples](../test-vectors/catalog-review-v2/).
 
@@ -829,9 +832,11 @@ computer answers `review_unknown`. See the
 `{name, commit, content_sha256}`) or `{remove: {name}}`. It resolves,
 verifies and checks the change with the same machinery as
 `catalog.install_target_set`, for every package kind, and never prompts or
-writes the selection, a pin, a grant or a generation. Its only write is the
-review, in a machine-local table outside the journal. The reply is
-`{state: "review", review_id, review_digest, expires_at_ms, complete: true,
+writes the selection, a pin, a grant, a generation, or trust and status state.
+Verified blobs may stay in the local content-addressed cache. The review is
+stored in a machine-local table outside the journal, cleared when this computer
+adopts a registry store copied from another machine. The reply is
+`{state: "review", review_id, review_digest, expires_at_ms, complete,
 change, requested_by?, subject, packages, sections, picks?, needs?, sources,
 update?}`:
 
@@ -843,7 +848,8 @@ update?}`:
   fingerprint, first_party?}, summary}`. `first_party` is `true` only for a
   key certified by the pinned CortexKit root; absent means it is not. GitHub
   skill rows carry `source: "github"` and `content_sha256` instead of a
-  publisher.
+   publisher. A removed catalog package uses its held verified manifest;
+   preparation refuses if that manifest is missing.
 - `sections` has one entry per consumer module, in module-id order. A
   consumer that serves v2 gives `{module_id, label, facts}`, where each fact
   carries `{package, version}`; the flow consumer's facts are
@@ -855,24 +861,32 @@ update?}`:
   version}`. `needs` rows are `{provider, resource?, consumer, connect_ref,
   package, version}`.
 - `sources` lists `{source_ref, package, version, language, bytes, sha256}`
-  for each script a consumer named. `source_ref` is opaque; the archive
-  member stays inside Entorhinal.
+   for each script a consumer named. `source_ref` is opaque and belongs only to
+   the review that issued it; the archive member stays inside Entorhinal.
 - For an update, `update` is `{package, rows: [{package, from: {version,
   archive_sha256}, to: {version, archive_sha256}}], used_by, used_by_total,
   truncated}`.
 
-`review_digest` is the SHA-256 of the canonical review without its id,
-expiry, connection reference and provider-only needs, plus what a proposal
-is bound to. A review expires ten minutes after it is prepared. Before a
-review is returned, every script a consumer names must be a file in the
-package's signed `ck.json` `files` list with the same SHA-256 and size;
+`complete` is false when a required consumer check was skipped or unavailable;
+an incomplete review cannot be applied. `review_digest` binds the canonical
+review, the proposing agent and any hire identity and project, the exact
+manifest and archive digests, the base pins and the identities of those
+installations, the resulting pins, and the full `used_by`
+digest, including rows not displayed. Review handles, expiry and connection
+references do not change what is approved. A provider-only need may disappear
+after a connection, but a new or changed need requires a new review. A review
+expires ten minutes after it is prepared. Before a review is returned, every
+script a consumer names must be the executable (`body.script` or `body.module`)
+in the signed `ck.json` with the same SHA-256 and size listed in `files`;
 otherwise preparation refuses `consumer_contract_violation` with the package
-in `detail`. A consumer reply over 1 MiB of canonical JSON refuses
+in `detail`. A script over 1 MiB or a consumer reply (including a refusal) over
+1 MiB of canonical JSON refuses
 `review_too_large`, and so does a whole review over 2 MiB; both name the
 packages in `detail.packages`. `replaces` names a current review of the same
 change and requester, which is invalidated at once; a review already
 replaced refuses `review_replaced` with the newer `review_id` in `detail`,
-and a different change refuses `replace_mismatch`.
+and a different change refuses `replace_mismatch`. A review with a pending
+apply refuses replacement with `review_applying`; try again after it settles.
 
 `catalog.review_get {review_id}` returns the stored review. Apps use it for a
 proposal's review too. `catalog.review_source {review_id, source_ref,
@@ -881,7 +895,9 @@ expires_at_ms}` in chunks of at most 1 MiB, from the verified archive, which
 is hashed again on every read; a member that no longer hashes to the
 review's value refuses `source_mismatch`. `catalog.review_compare
 {review_id, package}` returns the `catalog.update_preview` comparison between
-that update row's exact `from` and `to` archives.
+that update row's exact `from` and `to` archives. Source and compare refuse
+replaced or expired reviews before opening blobs. Compare reports the reviewed
+package's stored use total even when the displayed list was clipped.
 
 `catalog.review_apply {request_key, review_id, review_digest, selections?}`
 is the approval. It refuses a review with `requested_by`
@@ -892,13 +908,22 @@ stores the new review as the replacement and refuses `review_changed` with
 it in `detail`, without a prompt. Otherwise it asks for the route's device
 check exactly as `catalog.install_target_set` does (the computer, the asking
 paired desktop or the paired phone), checks everything again, and saves the
-change through the same shared install write. Success is `{state:
+change to the fleet's install selection, as `catalog.install_target_set` does.
+A route that closes during the post-confirmation checks cancels the apply.
+A local transaction checks the
+review's currentness before committing. For a hub write, current at commit
+means current when the write was sent: the computer records its authorization
+before the first append and honors it when settling a late reply. A definitive
+refusal from the hub closes that authorization without waiting for a retry.
+Success is `{state:
 "applied", generation, pin_digest}`. The generation's `card_id` names the
-install proof consumers read through `catalog.card_status`. `request_key` is
+install proof consumers read through `catalog.card_status`, from the same v2
+check as the approved review. `request_key` is
 bound to `(review_id, review_digest, selections)`; another binding refuses
 `request_key_conflict`, and the same key returns the same reply. A refusal
-before the write is final for that key; a failure during the write leaves
-the attempt `pending`, and the same key resumes it.
+before the write is final for that key; an uncertain write leaves the attempt
+`pending`, and the same key resumes it. A committed result is recoverable from
+its receipt without a new prompt.
 
 `catalog.review_status {request_key}` or `{review_id}` returns `{state:
 pending|applied|refused|unknown, generation?, code?}` for that attempt only;
@@ -907,20 +932,29 @@ attempts are kept for 30 days. `catalog.installed` and
 follow readiness on each computer.
 
 Consumers get the v2 check as `catalog_consumer.check` with `review:
-"compact/v2"`. A consumer serving v2 answers with `review: "compact/v2"` and
-typed content: the flow consumer returns `flows`, one entry `{name, version,
+"compact/v2"`. The result's top-level `flows` or `facts` identifies a v2 reply;
+the consumer does not need to echo `review`. Automations returns `flows`, one entry `{name, version,
 status, flow}` for every requested flow, with no script text and
-`source: {language, member, sha256, bytes}`; another consumer returns
+`source: {language, member, sha256, bytes}`; for an updated flow it also returns
+`flow.update` with before/after rows (possibly empty) and a non-negative integer
+`from_version` for the runtime flow revision, not the package version. Service
+Connections and other typed non-flow consumers return
 `facts`, one entry per added package, each with `package` and `version`.
 `[]` is a checked "none". A missing or unrequested entry is
-`consumer_contract_violation`. A flow consumer that answers the old shape
+`consumer_contract_violation`. A v2 flow entry has `status` and a reference
+source with `member`, `sha256` and `bytes`; malformed reference-shaped entries
+are contract violations. A flow consumer that omits `flows` or includes inline
+`flow.source.text` answers the old shape and
 refuses `consumer_unavailable` with `reason: "review_v2_unsupported"`; any
-other consumer's old-shape `card_section` becomes its text section.
+other consumer's old-shape `card_section` becomes its text section. A bounded
+`review_too_large` refusal from a consumer keeps its `detail.packages`.
 
 A hire's review comes from `catalog.hire_prepare {…, review: "v2",
-requested_by: {agent_id}}`, and an Alfonso's `catalog_install` card can carry
+requested_by: {agent_id}}`, and an agent's `catalog_install` card can carry
 one (see below); both have `requested_by` and are approved on their card, not
-with `catalog.review_apply`.
+with `catalog.review_apply`. When the server is configured to retire legacy reviews, the old install-target
+review and approval, old hire reviews and unfinished old-card approvals refuse
+`review_required`.
 
 ## Hiring with a catalog persona
 

@@ -201,6 +201,44 @@ async fn catalog_hire_resumes_after_agent_write_failure() {
 }
 
 #[tokio::test]
+async fn catalog_review_v2_cutover_refuses_old_hire_offer_and_staged_create() {
+    let mut f = fixture().await;
+    let input = request(PERSONA, "prepare-before-cutover", None);
+    let review = offered(&f, input.clone()).await;
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_install BEFORE INSERT ON catalog_install_pin BEGIN SELECT RAISE(ABORT,'test install write failure'); END").unwrap();
+    let create = create(&review, "staged-before-cutover");
+    assert_eq!(
+        error_code(hire(&f, "agent.create", create.clone()).await),
+        "storage_error"
+    );
+    assert_eq!(
+        error_code(hire(&f, "agent.create", create.clone()).await),
+        "storage_error"
+    );
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    db.execute_batch("DROP TRIGGER fail_install").unwrap();
+    f.tools.handler.legacy_review_retired = true;
+    assert_eq!(error_code(hire(&f, METHOD, input).await), "review_required");
+    assert_eq!(
+        error_code(hire(&f, "agent.create", create).await),
+        "review_required"
+    );
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    assert!(f.store().agent_row(AGENT).unwrap().is_none());
+}
+
+#[tokio::test]
 async fn catalog_hire_retry_refuses_if_the_committed_persona_was_removed_or_updated() {
     let mut records = Vec::new();
     let mut reviews = Vec::new();
