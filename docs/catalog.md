@@ -799,7 +799,12 @@ To approve, send the same edit and `request_key` with
 `approve: {review_digest, selections?}`. If there are picks, `selections` maps
 each section key to an array of distinct offered IDs under the same rules as
 install-card picks. Missing or invalid selections refuse with `pick_invalid`.
-Entorhinal resolves and checks the edit again. If it changed, `review_changed`
+Entorhinal resolves and checks the edit again. Each resolution refreshes status
+and publisher trust per scope. Exact pins can reuse verified records from a
+process-local cache, with their publisher trust checked again and both blobs
+hashed on read. Unpinned versions still use a fresh listing. Another refresh
+after the person confirms their presence catches changes while they waited.
+If the review changed, `review_changed`
 returns a new review in `detail`. Redraw it and ask the person to approve the new
 digest. A review expires ten minutes after the first offer, even if replaced;
 on `review_expired`, start again with a new key.

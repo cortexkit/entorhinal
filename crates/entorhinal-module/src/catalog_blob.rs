@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub const CHUNK_LIMIT: u64 = 1_048_576;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CatalogError {
     pub code: Cow<'static, str>,
     pub message: String,

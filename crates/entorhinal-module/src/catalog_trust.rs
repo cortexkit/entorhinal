@@ -13,6 +13,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+mod install_cache;
+pub(crate) use install_cache::InstallRecords;
+
 pub(super) const REVOCATION_SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Public key of the offline CortexKit root that certifies publishing keys
@@ -232,6 +235,29 @@ fn scoped(scope: &str, name: &str, version: &str) -> Result<names::MappedName, C
     }
     Ok(mapped)
 }
+
+fn check_blocked(status: &status::StatusRecord) -> Result<(), CatalogError> {
+    let code = match status.state {
+        status::State::Tombstoned => "version_tombstoned",
+        status::State::Revoked
+            if status::revoked_at(
+                Some(&status.published_at),
+                status.compromise_from.as_deref().unwrap_or(""),
+            ) =>
+        {
+            "version_revoked"
+        }
+        _ => return Ok(()),
+    };
+    Err(CatalogError {
+        code: code.into(),
+        message: code.into(),
+        detail: Some(
+            json!({"code":code,"name":status.name,"version":status.version,"reason":status.reason}),
+        ),
+    })
+}
+
 fn scope_path(scope: &str) -> Result<&str, CatalogError> {
     let part = scope.strip_prefix('@').ok_or_else(|| mismatch("scope"))?;
     let mapped = names::map_name(&format!("{scope}/p")).map_err(|_| mismatch("scope"))?;
@@ -247,8 +273,14 @@ pub struct CatalogTrust {
     cortexkit_root: Option<String>,
     registry: CatalogRegistry,
     refused_statements: std::collections::BTreeSet<String>,
+    install: Option<install_cache::InstallVerification>,
     pub(crate) clock: fn() -> i64,
     pub(crate) sql: std::sync::Arc<crate::move_driver::SqlOperations>,
+}
+#[derive(Default)]
+struct HeldBlobs {
+    manifest: Option<Vec<u8>>,
+    archive: Option<Vec<u8>>,
 }
 enum StoreAccess {
     Held(RegistryStore),
@@ -302,6 +334,7 @@ impl CatalogTrust {
             cortexkit_root: CORTEXKIT_ROOT.map(str::to_owned),
             registry,
             refused_statements: Default::default(),
+            install: None,
             clock: crate::unix_millis,
             sql: Default::default(),
         })
@@ -330,6 +363,7 @@ impl CatalogTrust {
             cortexkit_root: CORTEXKIT_ROOT.map(str::to_owned),
             registry,
             refused_statements: Default::default(),
+            install: None,
             clock: crate::unix_millis,
             sql: Default::default(),
         })
@@ -510,9 +544,31 @@ impl CatalogTrust {
         name: &str,
         version: &str,
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
+        self.verify_install_version(name, version, false, None)
+            .await
+    }
+
+    pub(crate) async fn verify_install_version(
+        &mut self,
+        name: &str,
+        version: &str,
+        reuse_exact: bool,
+        listing: Option<&Value>,
+    ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
-        let first_party = self.has_cortexkit_root();
-        self.verify_version_with_root(name, version, root.as_deref(), |_| Ok(()))
+        let verified = async {
+            if reuse_exact {
+                if let Some(package) = self
+                    .verify_cached_version(name, version, root.as_deref())
+                    .await?
+                {
+                    return Ok(package);
+                }
+            }
+            self.verify_version_with_root(name, version, root.as_deref(), listing, |_| Ok(()))
+                .await
+        };
+        verified
             .await
             .map_err(|mut e| {
                 if let NetworkError::Failed(error) = &mut e {
@@ -523,7 +579,7 @@ impl CatalogTrust {
                 }
                 e
             })
-            .map(|verified| (verified, first_party))
+            .map(|verified| (verified, self.has_cortexkit_root()))
     }
 
     pub(crate) async fn verify_project_pack(
@@ -534,7 +590,7 @@ impl CatalogTrust {
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
         let first_party = self.has_cortexkit_root();
-        self.verify_version_with_root(name, version, root.as_deref(), check)
+        self.verify_version_with_root(name, version, root.as_deref(), None, check)
             .await
             .map(|verified| (verified, first_party))
     }
@@ -565,7 +621,7 @@ impl CatalogTrust {
                     && self.registry.url == registry
             })
             .ok_or_else(no_default)?;
-        self.verify_version_with_root(name, version, Some(&root), |package| {
+        self.verify_version_with_root(name, version, Some(&root), None, |package| {
             // This callback runs only after the scoped publisher certificate and signed package verify.
             let candidate = PackCandidate {
                 manifest: &package.manifest,
@@ -580,6 +636,11 @@ impl CatalogTrust {
         .await
     }
     pub async fn versions(&self, name: &str) -> Result<Vec<String>, NetworkError> {
+        self.versions_with_listing(name)
+            .await
+            .map(|(versions, _)| versions)
+    }
+    async fn package_listing(&self, name: &str) -> Result<Value, NetworkError> {
         let mapped = names::map_name(name)
             .map_err(|_| CatalogError::new("name_invalid", "invalid package name"))?;
         let reply = strict(
@@ -591,10 +652,17 @@ impl CatalogTrust {
         if reply["name"] != name {
             return Err(mismatch("name").into());
         }
+        Ok(reply)
+    }
+    pub(crate) async fn versions_with_listing(
+        &self,
+        name: &str,
+    ) -> Result<(Vec<String>, Value), NetworkError> {
+        let reply = self.package_listing(name).await?;
         let versions = reply["versions"]
             .as_array()
             .ok_or_else(|| CatalogError::new("invalid_reply", "missing versions"))?;
-        versions
+        let versions = versions
             .iter()
             .map(|v| {
                 v["version"]
@@ -602,22 +670,25 @@ impl CatalogTrust {
                     .map(str::to_owned)
                     .ok_or_else(|| CatalogError::new("invalid_reply", "invalid version").into())
             })
-            .collect()
+            .collect::<Result<Vec<_>, NetworkError>>()?;
+        Ok((versions, reply))
     }
     async fn verify_version_with_root(
         &mut self,
         name: &str,
         version: &str,
         root: Option<&str>,
+        listing: Option<&Value>,
         check: impl FnOnce(&record::VerifiedPackage) -> Result<(), CatalogError>,
     ) -> Result<record::VerifiedPackage, NetworkError> {
         let mapped = scoped(&self.scope, name, version)?;
-        let reply = strict(
-            &self
-                .client
-                .fetch_json(&format!("v1/packages/{}/{}", mapped.scope, mapped.name))
-                .await?,
-        )?;
+        let fetched;
+        let reply = if let Some(listing) = listing {
+            listing
+        } else {
+            fetched = self.package_listing(name).await?;
+            &fetched
+        };
         if reply["name"] != name {
             return Err(mismatch("name").into());
         }
@@ -680,32 +751,16 @@ impl CatalogTrust {
             })
             .await;
             match result {
-                Err(error) if error.code == "key_unknown" && !refreshed => {
+                Err(error)
+                    if error.code == "key_unknown" && !refreshed && self.install.is_none() =>
+                {
                     self.refresh_registry_keys().await?;
                     refreshed = true;
                 }
                 other => break other?,
             }
         };
-        let accepted_status = applied.held.record();
-        let blocked = accepted_status.state == status::State::Tombstoned
-            || (accepted_status.state == status::State::Revoked
-                && status::revoked_at(
-                    Some(&accepted_status.published_at),
-                    accepted_status.compromise_from.as_deref().unwrap_or(""),
-                ));
-        if blocked {
-            let code = if accepted_status.state == status::State::Tombstoned {
-                "version_tombstoned"
-            } else {
-                "version_revoked"
-            };
-            return Err(CatalogError {
-                code: code.into(),
-                message: code.into(),
-                detail: Some(json!({"code":code,"name":name,"version":version,"reason":accepted_status.reason})),
-            }.into());
-        }
+        check_blocked(applied.held.record())?;
         let served: record::Record = serde_json::from_value(entry["record"].clone())
             .map_err(|_| CatalogError::new("record_invalid", "invalid record"))?;
         if Some(applied.held.record().publisher_key.clone())
@@ -713,34 +768,46 @@ impl CatalogTrust {
         {
             return Err(mismatch("publisher_key").into());
         }
-        let keys = self.scope_keys(root).await?;
+        let keys = self.verification_keys(root).await?;
         let trust = record::Trust {
             keys: &keys,
             published_at: Some(&applied.held.record().published_at),
         };
-        record::verify_record_trust(
-            &record_text,
-            entry["signature"].as_str().unwrap_or(""),
-            &trust,
-        )?;
-        let manifest = self
-            .client
-            .fetch_manifest(&format!(
-                "v1/packages/{}/{}/{version}/ck.json",
-                mapped.scope, mapped.name
-            ))
-            .await?;
-        let archive = self
-            .client
-            .fetch_archive_bytes(&served.archive_sha256)
-            .await?;
-        let verified = record::verify_record(
-            &record_text,
-            entry["signature"].as_str().unwrap_or(""),
-            &manifest,
-            &archive,
-            &trust,
-        )?;
+        let signature = entry["signature"].as_str().unwrap_or("");
+        record::verify_record_trust(&record_text, signature, &trust)?;
+        let held = if self.install.is_some() {
+            self.held_blobs(&served).await?
+        } else {
+            HeldBlobs::default()
+        };
+        let cached = if held.manifest.is_some() && held.archive.is_some() {
+            self.cached_matching_record(name, version, &record_text, signature)
+        } else {
+            None
+        };
+        let manifest = match held.manifest {
+            Some(bytes) => bytes,
+            None => {
+                self.client
+                    .fetch_manifest(&format!(
+                        "v1/packages/{}/{}/{version}/ck.json",
+                        mapped.scope, mapped.name,
+                    ))
+                    .await?
+            }
+        };
+        let archive = match held.archive {
+            Some(bytes) => bytes,
+            None => {
+                self.client
+                    .fetch_archive_bytes(&served.archive_sha256)
+                    .await?
+            }
+        };
+        let verified = match cached {
+            Some(verified) => verified,
+            None => record::verify_record(&record_text, signature, &manifest, &archive, &trust)?,
+        };
         check(&verified)?;
         let store = self.store()?;
         let folder = store.store_folder().to_path_buf();
@@ -768,7 +835,27 @@ impl CatalogTrust {
             })
         })
         .await?;
+        self.remember_package(&verified, signature);
         Ok(verified)
+    }
+
+    async fn held_blobs(&self, record: &record::Record) -> Result<HeldBlobs, CatalogError> {
+        let folder = self.store()?.store_folder().to_path_buf();
+        let manifest = record.manifest_sha256.clone();
+        let archive = record.archive_sha256.clone();
+        sql(&self.sql, move || {
+            let blobs = BlobStore::new(&folder)?;
+            let read = |digest: &str| match blobs.read_verified(digest) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.code == "blob_unknown" => Ok(None),
+                Err(error) => Err(error),
+            };
+            Ok(HeldBlobs {
+                manifest: read(&manifest)?,
+                archive: read(&archive)?,
+            })
+        })
+        .await
     }
     pub(crate) async fn poll_defaults(&mut self) -> Result<(), NetworkError> {
         require_roots(&self.registry)?;
