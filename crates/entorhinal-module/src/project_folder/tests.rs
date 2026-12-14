@@ -639,15 +639,16 @@ async fn project_folder_existing_project_vectors() {
     assert!(!f.root.join("Ghost").exists());
 
     // The minted project id contains a hash of the scratch workspace path,
-    // so it and the scratch paths are replaced with placeholders.
-    let owned = |op: &str, request: Value, reply: Value| {
-        let record = format!(
+    // so it and the scratch paths are replaced with placeholders. Paths are
+    // rewritten as values, not in the JSON text, so Windows separators and
+    // their JSON escapes record the same bytes as on other systems.
+    let owned = |op: &str, mut request: Value, mut reply: Value| {
+        placeholders(&mut request, &f.root, &project);
+        placeholders(&mut reply, &f.root, &project);
+        format!(
             "  {}",
             json!({"op":op,"principal":{"kind":"direct"},"request":request,"reply":reply})
-        );
-        record
-            .replace(&f.root.to_string_lossy().into_owned(), "<workspace folder>")
-            .replace(&project, "<registered project id>")
+        )
     };
     published_file(
         DIR,
@@ -665,6 +666,35 @@ async fn project_folder_existing_project_vectors() {
         ],
     );
     f.handler.project_folders.stop().await;
+}
+
+/// Replaces the scratch project id and every path under `root` in `value`
+/// with placeholders, joining the remaining components with `/`.
+fn placeholders(value: &mut Value, root: &Path, project: &str) {
+    match value {
+        Value::String(text) => {
+            if let Ok(rest) = Path::new(text.as_str()).strip_prefix(root) {
+                let parts: Vec<_> = rest
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                *text = if parts.is_empty() {
+                    "<workspace folder>".into()
+                } else {
+                    format!("<workspace folder>/{}", parts.join("/"))
+                };
+            } else if text.contains(project) {
+                *text = text.replace(project, "<registered project id>");
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| placeholders(item, root, project)),
+        Value::Object(members) => members
+            .values_mut()
+            .for_each(|member| placeholders(member, root, project)),
+        _ => {}
+    }
 }
 
 #[derive(Clone, Default)]
