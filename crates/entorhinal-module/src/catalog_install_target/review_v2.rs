@@ -252,7 +252,13 @@ impl Rows<'_> {
         parents
     }
 
-    fn row(&self, pin: &CatalogPin, status: &str, from: Option<&CatalogPin>, summary: &str) -> Value {
+    fn row(
+        &self,
+        pin: &CatalogPin,
+        status: &str,
+        from: Option<&CatalogPin>,
+        summary: &str,
+    ) -> Value {
         let certified = self
             .facts
             .candidates
@@ -350,13 +356,21 @@ impl Work {
             let summary = rows
                 .manifest(pin)
                 .map_or_else(String::new, |manifest| manifest.summary.clone());
-            packages.push(rows.row(pin, status, before.filter(|_| status == "updated"), &summary));
+            packages.push(rows.row(
+                pin,
+                status,
+                before.filter(|_| status == "updated"),
+                &summary,
+            ));
             if status == "updated" {
                 let held = before.expect("updated package was held");
-                update_rows.push(json!({"package":pin.name,"from":archive_ref(held),"to":archive_ref(pin)}));
+                update_rows.push(
+                    json!({"package":pin.name,"from":archive_ref(held),"to":archive_ref(pin)}),
+                );
             }
             let applicable = facts.applicable.contains(&pin.name);
-            if applicable && (status != "present" || pin.kind == Kind::Flow && facts.flow_consumer) {
+            if applicable && (status != "present" || pin.kind == Kind::Flow && facts.flow_consumer)
+            {
                 checked.push((pin.name.clone(), status == "present"));
             }
         }
@@ -373,7 +387,9 @@ impl Work {
         let subject = packages
             .iter()
             .find(|row| row["name"] == change.subject())
-            .ok_or_else(|| HandlerError::new("not_found", "the review subject is not in the closure"))?;
+            .ok_or_else(|| {
+                HandlerError::new("not_found", "the review subject is not in the closure")
+            })?;
         let subject = json!({"name":subject["name"],"version":subject["version"],
             "kind":subject["kind"],"summary":subject["summary"]});
 
@@ -414,8 +430,7 @@ impl Work {
             .await
             .map_err(|_| crate::catalog_sql::expired("check install review"))??
         };
-        let (sections, sources, picks, needs) =
-            assemble(sections, &facts.candidates, connect_ref)?;
+        let (sections, sources, picks, needs) = assemble(sections, &facts.candidates, connect_ref)?;
 
         let mut body = json!({
             "complete":true,
@@ -437,7 +452,9 @@ impl Work {
         }
         if let Some(update) = &proposal.update_review {
             let users = update["used_by"].as_array().cloned().unwrap_or_default();
-            let total = update["used_by_total"].as_u64().unwrap_or(users.len() as u64);
+            let total = update["used_by_total"]
+                .as_u64()
+                .unwrap_or(users.len() as u64);
             body["update"] = json!({
                 "package":change.subject(),
                 "rows":update_rows,
@@ -641,14 +658,20 @@ impl ProjectsHandler {
     ) -> Result<StoredReview, HandlerError> {
         let id = id.to_owned();
         self.install_work()
-            .db_until(received + super::BUDGET, "read install review", move |store| {
-                Ok(store.catalog_review_v2(&id)?)
-            })
+            .db_until(
+                received + super::BUDGET,
+                "read install review",
+                move |store| Ok(store.catalog_review_v2(&id)?),
+            )
             .await?
             .ok_or_else(|| review_unknown().into())
     }
 
-    async fn review_prepare(&self, params: Value, received: Instant) -> Result<Vec<u8>, HandlerError> {
+    async fn review_prepare(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
         let Prepare {
             change,
             review,
@@ -695,7 +718,11 @@ impl ProjectsHandler {
         encode_result(stored.reply())
     }
 
-    async fn review_source(&self, params: Value, received: Instant) -> Result<Vec<u8>, HandlerError> {
+    async fn review_source(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
         let read: SourceRead = serde_json::from_value(params).map_err(invalid_params)?;
         let length = read.length.unwrap_or(MAX_CHUNK as u64);
         if length == 0 || length > MAX_CHUNK as u64 {
@@ -720,7 +747,10 @@ impl ProjectsHandler {
             .ok_or_else(|| {
                 HandlerError::new("source_unknown", "the review names no such source")
             })?;
-        let archive = source["archive_sha256"].as_str().unwrap_or_default().to_owned();
+        let archive = source["archive_sha256"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let member = source["member"].as_str().unwrap_or_default().to_owned();
         let expected = source["sha256"].as_str().unwrap_or_default().to_owned();
         let offset = read.offset.unwrap_or(0);
@@ -732,21 +762,31 @@ impl ProjectsHandler {
         };
         let bytes = self
             .install_work()
-            .db_until(received + super::BUDGET, "read review source", move |store| {
-                // `read_verified` hashes the whole archive before returning it.
-                let archive = entorhinal_core::catalog_blob::read_verified(store.store_folder(), &archive)
+            .db_until(
+                received + super::BUDGET,
+                "read review source",
+                move |store| {
+                    // `read_verified` hashes the whole archive before returning it.
+                    let archive = entorhinal_core::catalog_blob::read_verified(
+                        store.store_folder(),
+                        &archive,
+                    )
                     .map_err(|_| mismatch())?;
-                let members = super::update::read(&archive).map_err(|_| mismatch())?;
-                let bytes = members.get(member.as_str()).ok_or_else(mismatch)?;
-                if sha256_hex(bytes) != expected {
-                    return Err(mismatch());
-                }
-                Ok(bytes.to_vec())
-            })
+                    let members = super::update::read(&archive).map_err(|_| mismatch())?;
+                    let bytes = members.get(member.as_str()).ok_or_else(mismatch)?;
+                    if sha256_hex(bytes) != expected {
+                        return Err(mismatch());
+                    }
+                    Ok(bytes.to_vec())
+                },
+            )
             .await?;
         let total = bytes.len() as u64;
         if offset > total {
-            return Err(HandlerError::new("invalid_params", "offset is past the end of the source"));
+            return Err(HandlerError::new(
+                "invalid_params",
+                "offset is past the end of the source",
+            ));
         }
         let end = offset.saturating_add(length).min(total);
         use base64::Engine as _;
@@ -760,7 +800,11 @@ impl ProjectsHandler {
         }))
     }
 
-    async fn review_compare(&self, params: Value, received: Instant) -> Result<Vec<u8>, HandlerError> {
+    async fn review_compare(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
         let read: CompareRead = serde_json::from_value(params).map_err(invalid_params)?;
         let review = self.stored_review(&read.review_id, received).await?;
         let row = review.body["update"]["rows"]
@@ -788,23 +832,31 @@ impl ProjectsHandler {
         #[cfg(test)]
         let cap = self.install_update_reply_limit.unwrap_or(cap);
         self.install_work()
-            .db_until(received + super::BUDGET, "compare reviewed packages", move |store| {
-                let read = |digest: &str| {
-                    entorhinal_core::catalog_blob::read_verified(store.store_folder(), digest)
-                        .map_err(|error| HandlerError::new(error.code, error.message))
-                };
-                let (before, after) = (read(&from)?, read(&to)?);
-                super::update::Comparison::new(
-                    &super::update::read(&before)?,
-                    &super::update::read(&after)?,
-                    users,
-                )?
-                .reply(cap)
-            })
+            .db_until(
+                received + super::BUDGET,
+                "compare reviewed packages",
+                move |store| {
+                    let read = |digest: &str| {
+                        entorhinal_core::catalog_blob::read_verified(store.store_folder(), digest)
+                            .map_err(|error| HandlerError::new(error.code, error.message))
+                    };
+                    let (before, after) = (read(&from)?, read(&to)?);
+                    super::update::Comparison::new(
+                        &super::update::read(&before)?,
+                        &super::update::read(&after)?,
+                        users,
+                    )?
+                    .reply(cap)
+                },
+            )
             .await
     }
 
-    async fn review_status(&self, params: Value, received: Instant) -> Result<Vec<u8>, HandlerError> {
+    async fn review_status(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Status {
@@ -816,18 +868,22 @@ impl ProjectsHandler {
         let status: Status = serde_json::from_value(params).map_err(invalid_params)?;
         let attempt = self
             .install_work()
-            .db_until(received + super::BUDGET, "read review attempt", move |store| {
-                Ok(match (status.request_key, status.review_id) {
-                    (Some(key), None) => store.catalog_review_v2_attempt(&key)?,
-                    (None, Some(id)) => store.catalog_review_v2_attempt_for_review(&id)?,
-                    _ => {
-                        return Err(HandlerError::new(
-                            "invalid_params",
-                            "send exactly one of request_key or review_id",
-                        ))
-                    }
-                })
-            })
+            .db_until(
+                received + super::BUDGET,
+                "read review attempt",
+                move |store| {
+                    Ok(match (status.request_key, status.review_id) {
+                        (Some(key), None) => store.catalog_review_v2_attempt(&key)?,
+                        (None, Some(id)) => store.catalog_review_v2_attempt_for_review(&id)?,
+                        _ => {
+                            return Err(HandlerError::new(
+                                "invalid_params",
+                                "send exactly one of request_key or review_id",
+                            ))
+                        }
+                    })
+                },
+            )
             .await?;
         let Some(attempt) = attempt else {
             return encode_result(json!({"state":"unknown"}));

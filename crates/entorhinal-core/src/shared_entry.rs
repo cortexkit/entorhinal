@@ -1050,6 +1050,8 @@ mod tests {
                     "catalog_install_marker",
                     "catalog_install_pending_proof",
                     "catalog_install_source_failure",
+                    "catalog_review_v2",
+                    "catalog_review_v2_attempt",
                     "user_request",
                     // Hub transport state: this machine's cached KV values,
                     // unsettled writes, trust anchors and held key epochs.

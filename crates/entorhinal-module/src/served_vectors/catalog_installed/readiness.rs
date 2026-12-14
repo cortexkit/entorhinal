@@ -419,7 +419,7 @@ pub(super) async fn record_watch() {
             .iter()
             .find(|entry| entry["name"] == method)
             .unwrap();
-        assert_eq!(declaration["audience"], json!(["phone"]));
+        assert_eq!(declaration["audience"], json!(["app", "phone"]));
     }
     let (notices, mut received) = tokio::sync::mpsc::unbounded_channel();
     let sink = WatchSink {

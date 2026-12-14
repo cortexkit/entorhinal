@@ -1,7 +1,5 @@
 //! `catalog.review_apply`: the one approval of a v2 install review.
-use super::{
-    change_digest, Binding, Built, ReviewChange, APPLY, BUDGET_AFTER_CONFIRMATION,
-};
+use super::{change_digest, Binding, Built, ReviewChange, APPLY, BUDGET_AFTER_CONFIRMATION};
 use crate::agent_ops::{ConfirmationGuard, OperatorConfirmError};
 use crate::catalog_app_install::operator_request;
 use crate::catalog_install_target::SET;
@@ -116,9 +114,13 @@ impl ProjectsHandler {
             ));
         }
         let binding_digest = sha256_hex(
-            jcs::to_string(&json!({"review_id":input.review_id,"review_digest":input.review_digest,
-                "selections":input.selections}))
-            .map_err(|_| HandlerError::new("invalid_params", "selections are not canonical JSON"))?,
+            jcs::to_string(
+                &json!({"review_id":input.review_id,"review_digest":input.review_digest,
+                "selections":input.selections}),
+            )
+            .map_err(|_| {
+                HandlerError::new("invalid_params", "selections are not canonical JSON")
+            })?,
         );
         let _lease = self
             .consent_coordinator
@@ -164,9 +166,7 @@ impl ProjectsHandler {
             _ => {}
         }
         let review = review.expect("a pending attempt has its review");
-        let outcome = self
-            .apply_review(&input, review, key, peer, received)
-            .await;
+        let outcome = self.apply_review(&input, review, key, peer, received).await;
         let (state, code, reply, result) = match outcome {
             Ok(reply) => ("applied", None, reply.clone(), encode_result(reply)),
             Err(Failure {
@@ -224,7 +224,10 @@ impl ProjectsHandler {
         if built.digest == review.digest {
             return Ok(built);
         }
-        let hire_key = review.hire_key.as_deref().zip(review.args_digest.as_deref());
+        let hire_key = review
+            .hire_key
+            .as_deref()
+            .zip(review.args_digest.as_deref());
         let next = built.store(change, binding, hire_key, now)?;
         let saved = next.clone();
         let old = review.id.clone();
@@ -298,10 +301,7 @@ impl ProjectsHandler {
         let before = self
             .recheck(&review, &change, &binding, received + super::super::BUDGET)
             .await?;
-        let edit = change.change(&format!(
-            "review-apply:{}",
-            sha256_hex(&input.request_key)
-        ))?;
+        let edit = change.change(&format!("review-apply:{}", sha256_hex(&input.request_key)))?;
         let admission = self.admission_for(key);
         let (summary, operation, source) = match peer {
             Some(FederatedPeerClass::Phone) => (
@@ -310,7 +310,11 @@ impl ProjectsHandler {
                 InstallApprovalSource::FedPhone,
             ),
             Some(_) => (
-                format!("{}{}", before.proposal.summary, admission.paired_app_suffix()),
+                format!(
+                    "{}{}",
+                    before.proposal.summary,
+                    admission.paired_app_suffix()
+                ),
                 None,
                 InstallApprovalSource::ComputerPrompt,
             ),
@@ -331,7 +335,14 @@ impl ProjectsHandler {
         let after = self.recheck(&review, &change, &binding, deadline).await?;
         let mut proposal = after.proposal;
         let approval = self
-            .legacy_proof(&edit, &change, &mut proposal, source, input.selections.clone(), deadline)
+            .legacy_proof(
+                &edit,
+                &change,
+                &mut proposal,
+                source,
+                input.selections.clone(),
+                deadline,
+            )
             .await?;
         let bytes = Box::pin(self.commit_fleet_proposal(edit, proposal, approval, deadline))
             .await
@@ -343,8 +354,10 @@ impl ProjectsHandler {
             error: invalid_params(error),
             before_write: false,
         })?;
-        Ok(json!({"state":"applied","generation":body["result"]["generation"],
-            "pin_digest":body["result"]["pin_digest"]}))
+        Ok(
+            json!({"state":"applied","generation":body["result"]["generation"],
+            "pin_digest":body["result"]["pin_digest"]}),
+        )
     }
 
     /// Records the approval the way an approved `catalog.install_target_set`

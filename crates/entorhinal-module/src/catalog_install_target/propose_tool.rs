@@ -236,10 +236,7 @@ impl ProjectsHandler {
                     commit: commit.map(str::to_owned),
                     content_sha256: hash.map(str::to_owned),
                 };
-                Some(
-                    Box::pin(self.prepare_tool_review(add, caller, &connect_ref, deadline))
-                        .await?,
-                )
+                Some(Box::pin(self.prepare_tool_review(add, caller, &connect_ref, deadline)).await?)
             } else {
                 None
             };

@@ -67,8 +67,15 @@ impl ConsumerDiscovery for Daemon {
 }
 
 impl Modules {
-    fn answer(&self, module: &'static str, answer: impl Fn(&Value) -> Value + Send + Sync + 'static) {
-        self.answers.lock().unwrap().insert(module, Arc::new(answer));
+    fn answer(
+        &self,
+        module: &'static str,
+        answer: impl Fn(&Value) -> Value + Send + Sync + 'static,
+    ) {
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(module, Arc::new(answer));
     }
 
     fn checks(&self, module: &str) -> Vec<Value> {
@@ -87,7 +94,9 @@ fn board_tidy_script() -> Vec<u8> {
     // through `catalog.review_source`.
     let mut script = b"// Tidy the project board: archive done cards, merge duplicates.\n".to_vec();
     while script.len() < 20_000 {
-        script.extend_from_slice(b"export const step = (card) => card.done ? archive(card) : card;\n");
+        script.extend_from_slice(
+            b"export const step = (card) => card.done ? archive(card) : card;\n",
+        );
     }
     script
 }
@@ -173,7 +182,8 @@ fn serve_flow(registry: &FakeRegistry, name: &str, version: &str, script: &[u8])
         serde_json::from_str(std::str::from_utf8(parsed["flow.json"]).unwrap()).unwrap();
     flow_doc["id"] = json!(entorhinal_catalog::names::map_name(name).unwrap().id);
     let flow_bytes = flow_doc.to_string().into_bytes();
-    let mut manifest: Value = serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
+    let mut manifest: Value =
+        serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
     manifest["name"] = json!(name);
     manifest["version"] = json!(version);
     for file in manifest["files"].as_array_mut().unwrap() {
@@ -192,7 +202,14 @@ fn serve_flow(registry: &FakeRegistry, name: &str, version: &str, script: &[u8])
         archive::Member::regular("flow.js", script),
     ])
     .unwrap();
-    serve_signed(registry, name, version, manifest, bytes, flow_doc["version"].clone());
+    serve_signed(
+        registry,
+        name,
+        version,
+        manifest,
+        bytes,
+        flow_doc["version"].clone(),
+    );
 }
 
 fn serve_persona_with_flows(registry: &FakeRegistry, name: &str, flows: &[&str]) {
@@ -251,7 +268,10 @@ fn serve_signed(
     }]}).to_string()));
     registry.serve(&format!("{path}/{version}/ck.json"), Reply::bytes(manifest));
     registry.serve(
-        &format!("/v1/archives/{}", record["archive_sha256"].as_str().unwrap()),
+        &format!(
+            "/v1/archives/{}",
+            record["archive_sha256"].as_str().unwrap()
+        ),
         Reply::bytes(bytes),
     );
 }
@@ -310,8 +330,20 @@ async fn on_route(f: &Fixture, route: RouteKey, method: &str, params: &Value) ->
 }
 
 /// Calls `method` on the local operator route and records the exchange.
-async fn local(f: &Fixture, records: &mut Vec<String>, case: &str, method: &str, params: Value) -> Value {
-    record(case, method, &params, app(f, method, params.clone()).await, records)
+async fn local(
+    f: &Fixture,
+    records: &mut Vec<String>,
+    case: &str,
+    method: &str,
+    params: Value,
+) -> Value {
+    record(
+        case,
+        method,
+        &params,
+        app(f, method, params.clone()).await,
+        records,
+    )
 }
 
 async fn routed(
@@ -322,7 +354,13 @@ async fn routed(
     method: &str,
     params: Value,
 ) -> Value {
-    record(case, method, &params, on_route(f, route, method, &params).await, records)
+    record(
+        case,
+        method,
+        &params,
+        on_route(f, route, method, &params).await,
+        records,
+    )
 }
 
 fn add(name: &str) -> Value {
@@ -382,14 +420,29 @@ async fn prepare_generation(f: &Fixture, id: &'static str) {
 
 #[tokio::test]
 async fn catalog_review_v2_cto_pair_vectors() {
-    let V2 { f, modules, confirm } = v2_fixture().await;
+    let V2 {
+        f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
     // Board tidy is already installed, through the existing path.
-    let held = result(app(&f, SET, json!({"request_key":"board-tidy","add":[{"name":BOARD_TIDY,"version":"1.0.0"}]})).await);
+    let held = result(
+        app(
+            &f,
+            SET,
+            json!({"request_key":"board-tidy","add":[{"name":BOARD_TIDY,"version":"1.0.0"}]}),
+        )
+        .await,
+    );
     assert_eq!(held["noop"], false, "{held}");
     prepare_generation(&f, "generation:install:board-tidy").await;
     let acked = result(
-        f.op(crate::tests::reserved("basal"), crate::catalog_agent::ACK_ACTIVATION,
-            json!({"target":"install","generation":"generation:install:board-tidy"})).await,
+        f.op(
+            crate::tests::reserved("basal"),
+            crate::catalog_agent::ACK_ACTIVATION,
+            json!({"target":"install","generation":"generation:install:board-tidy"}),
+        )
+        .await,
     );
     assert_eq!(acked["generation"]["state"], "active", "{acked}");
     confirm.calls.lock().unwrap().clear();
@@ -400,14 +453,29 @@ async fn catalog_review_v2_cto_pair_vectors() {
     assert_eq!(review["state"], "review");
     assert_eq!(review["complete"], true);
     assert!(review.get("requested_by").is_none());
-    assert_eq!(review["subject"], json!({"name":CTO,"version":"1.0.0","kind":"persona","summary":"A chief technology officer"}));
+    assert_eq!(
+        review["subject"],
+        json!({"name":CTO,"version":"1.0.0","kind":"persona","summary":"A chief technology officer"})
+    );
     let statuses: Vec<_> = review["packages"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| (row["name"].as_str().unwrap(), row["status"].as_str().unwrap()))
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap(),
+                row["status"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(statuses, [(BOARD_TIDY, "present"), (REMIND_AT, "added"), (CTO, "added")]);
+    assert_eq!(
+        statuses,
+        [
+            (BOARD_TIDY, "present"),
+            (REMIND_AT, "added"),
+            (CTO, "added")
+        ]
+    );
     assert_eq!(review["packages"][0]["parents"], json!([CTO]));
     assert_eq!(review["packages"][0]["publisher"]["scope"], "@example");
     let flows = &review["sections"][0];
@@ -418,15 +486,24 @@ async fn catalog_review_v2_cto_pair_vectors() {
     assert_eq!(flows["facts"][1]["status"], "added");
     assert_eq!(flows["facts"][0]["flow"]["can_change"], json!([]));
     assert!(flows["facts"][0]["flow"]["source"].get("member").is_none());
-    assert!(!review.to_string().contains("archive done cards"), "no script text in a review");
+    assert!(
+        !review.to_string().contains("archive done cards"),
+        "no script text in a review"
+    );
     let coordination = &review["sections"][1];
     assert_eq!(coordination["module_id"], "prefrontal");
-    assert_eq!(coordination["packages"], json!([{"package":CTO,"version":"1.0.0"}]));
+    assert_eq!(
+        coordination["packages"],
+        json!([{"package":CTO,"version":"1.0.0"}])
+    );
     let sources = review["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2);
     let tidy = sources.iter().find(|s| s["package"] == BOARD_TIDY).unwrap();
     assert_eq!(tidy["bytes"], board_tidy_script().len());
-    assert_eq!(flows["facts"][0]["flow"]["source"]["source_ref"], tidy["source_ref"]);
+    assert_eq!(
+        flows["facts"][0]["flow"]["source"]["source_ref"],
+        tidy["source_ref"]
+    );
     // Flow checks asked for v2 and sent the present flow with its status.
     let check = modules.checks("basal").pop().unwrap();
     assert_eq!(check["review"], "compact/v2");
@@ -436,7 +513,14 @@ async fn catalog_review_v2_cto_pair_vectors() {
     assert_eq!(f.store().generation().unwrap(), generation);
     assert_eq!(installed(&f), [(BOARD_TIDY.to_owned(), "1.0.0".to_owned())]);
 
-    let got = local(&f, &mut records, "get", GET, json!({"review_id":review["review_id"]})).await;
+    let got = local(
+        &f,
+        &mut records,
+        "get",
+        GET,
+        json!({"review_id":review["review_id"]}),
+    )
+    .await;
     assert_eq!(got["result"], review);
 
     // The script is served in chunks and re-verified against the review.
@@ -449,14 +533,25 @@ async fn catalog_review_v2_cto_pair_vectors() {
         assert_eq!(chunk["total"], script.len());
         assert_eq!(chunk["sha256"], sha256_hex(&script));
         use base64::Engine as _;
-        read.extend(base64::engine::general_purpose::STANDARD.decode(chunk["bytes"].as_str().unwrap()).unwrap());
+        read.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk["bytes"].as_str().unwrap())
+                .unwrap(),
+        );
     }
     assert_eq!(read, script);
     let unknown = local(&f, &mut records, "source-unknown", SOURCE,
         json!({"review_id":review["review_id"],"source_ref":"src-00000000000000000000000000000000"})).await;
     assert_eq!(unknown["code"], "source_unknown");
 
-    let applied = local(&f, &mut records, "apply", APPLY, apply(&review, "cto-apply")).await;
+    let applied = local(
+        &f,
+        &mut records,
+        "apply",
+        APPLY,
+        apply(&review, "cto-apply"),
+    )
+    .await;
     assert_eq!(applied["result"]["state"], "applied", "{applied}");
     assert_eq!(confirm.calls.lock().unwrap().len(), 1, "one device check");
     assert_eq!(
@@ -467,22 +562,48 @@ async fn catalog_review_v2_cto_pair_vectors() {
             (CTO.to_owned(), "1.0.0".to_owned()),
         ]
     );
-    let status = local(&f, &mut records, "status", STATUS, json!({"request_key":"cto-apply"})).await;
+    let status = local(
+        &f,
+        &mut records,
+        "status",
+        STATUS,
+        json!({"request_key":"cto-apply"}),
+    )
+    .await;
     assert_eq!(status["result"]["state"], "applied");
-    assert_eq!(status["result"]["generation"], applied["result"]["generation"]);
+    assert_eq!(
+        status["result"]["generation"],
+        applied["result"]["generation"]
+    );
 
     // Readiness on a paired desktop: the board-tidy generation is acknowledged
     // and the new packages still wait for their consumers.
     prepare_generation(&f, "generation:install:cto").await;
     let desktop = bind(&f, 61, crate::tests::app_stamp()).await;
-    let inventory = routed(&f, desktop, &mut records, "installed-on-desktop", crate::catalog_installed::METHOD, json!({})).await;
+    let inventory = routed(
+        &f,
+        desktop,
+        &mut records,
+        "installed-on-desktop",
+        crate::catalog_installed::METHOD,
+        json!({}),
+    )
+    .await;
     let here: Vec<_> = inventory["result"]["packages"]
         .as_array()
         .unwrap()
         .iter()
         .map(|row| (row["name"].as_str().unwrap(), row["here"].as_str().unwrap()))
         .collect();
-    assert_eq!(here, [(BOARD_TIDY, "active"), (REMIND_AT, "waiting"), (CTO, "waiting")], "{inventory}");
+    assert_eq!(
+        here,
+        [
+            (BOARD_TIDY, "active"),
+            (REMIND_AT, "waiting"),
+            (CTO, "waiting")
+        ],
+        "{inventory}"
+    );
     publish("cto-pair.json", records);
 }
 
@@ -491,24 +612,74 @@ async fn catalog_review_v2_plain_skill_and_phone_vectors() {
     let V2 { f, confirm, .. } = v2_fixture().await;
     let phone = bind(&f, 62, crate::tests::phone_stamp(None)).await;
     let mut records = Vec::new();
-    let review = routed(&f, phone, &mut records, "phone-prepare-skill", PREPARE, add(NAME)).await["result"].clone();
+    let review = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-prepare-skill",
+        PREPARE,
+        add(NAME),
+    )
+    .await["result"]
+        .clone();
     assert_eq!(review["subject"]["kind"], "skill");
-    assert_eq!(review["sections"][0]["text"], format!("Adds {NAME} to this computer's Alfonsos."));
+    assert_eq!(
+        review["sections"][0]["text"],
+        format!("Adds {NAME} to this computer's Alfonsos.")
+    );
     assert_eq!(review["sources"], json!([]));
-    assert!(review["packages"][0]["publisher"].get("first_party").is_none());
-    let applied = routed(&f, phone, &mut records, "phone-apply", APPLY, apply(&review, "skill-apply")).await;
+    assert!(review["packages"][0]["publisher"]
+        .get("first_party")
+        .is_none());
+    let applied = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-apply",
+        APPLY,
+        apply(&review, "skill-apply"),
+    )
+    .await;
     assert_eq!(applied["result"]["state"], "applied", "{applied}");
     let calls = confirm.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0.as_deref(), Some(SET), "the phone confirms like install_target_set");
+    assert_eq!(
+        calls[0].0.as_deref(),
+        Some(SET),
+        "the phone confirms like install_target_set"
+    );
     assert_eq!(calls[0].2, phone);
     // The same key answers the same way, without another prompt or write.
-    let again = routed(&f, phone, &mut records, "phone-apply-again", APPLY, apply(&review, "skill-apply")).await;
+    let again = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-apply-again",
+        APPLY,
+        apply(&review, "skill-apply"),
+    )
+    .await;
     assert_eq!(again, applied);
     assert_eq!(confirm.calls.lock().unwrap().len(), 1);
-    let by_review = routed(&f, phone, &mut records, "phone-status-by-review", STATUS, json!({"review_id":review["review_id"]})).await;
+    let by_review = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-status-by-review",
+        STATUS,
+        json!({"review_id":review["review_id"]}),
+    )
+    .await;
     assert_eq!(by_review["result"]["state"], "applied");
-    let unseen = routed(&f, phone, &mut records, "phone-status-unknown", STATUS, json!({"request_key":"never-sent"})).await;
+    let unseen = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-status-unknown",
+        STATUS,
+        json!({"request_key":"never-sent"}),
+    )
+    .await;
     assert_eq!(unseen["result"], json!({"state":"unknown"}));
     publish("plain-skill.json", records);
 }
@@ -518,7 +689,8 @@ async fn catalog_review_v2_outside_publisher_dependency_vectors() {
     let V2 { mut f, .. } = v2_fixture().await;
     serve_first_party(&mut f, true);
     let mut records = Vec::new();
-    let review = local(&f, &mut records, "prepare", PREPARE, add(FIRST_PARTY)).await["result"].clone();
+    let review =
+        local(&f, &mut records, "prepare", PREPARE, add(FIRST_PARTY)).await["result"].clone();
     let rows = review["packages"].as_array().unwrap();
     let first = rows.iter().find(|r| r["name"] == FIRST_PARTY).unwrap();
     let outside = rows.iter().find(|r| r["name"] == NAME).unwrap();
@@ -531,30 +703,75 @@ async fn catalog_review_v2_outside_publisher_dependency_vectors() {
 
 #[tokio::test]
 async fn catalog_review_v2_refusals_vectors() {
-    let V2 { mut f, modules, confirm } = v2_fixture().await;
+    let V2 {
+        mut f,
+        modules,
+        confirm,
+    } = v2_fixture().await;
     let mut records = Vec::new();
 
     // A change after the review: nothing is written and the new review is in
     // the refusal.
-    let review = local(&f, &mut records, "prepare-flow", PREPARE, add(REMIND_AT)).await["result"].clone();
-    modules.answer("basal", edited_v2(|reply| {
-        for flow in reply["flows"].as_array_mut().unwrap() {
-            flow["flow"]["warnings"] = json!(["Now also posts to the team channel."]);
-        }
-    }));
-    let refused = local(&f, &mut records, "apply-changed", APPLY, apply(&review, "changed")).await;
+    let review =
+        local(&f, &mut records, "prepare-flow", PREPARE, add(REMIND_AT)).await["result"].clone();
+    modules.answer(
+        "basal",
+        edited_v2(|reply| {
+            for flow in reply["flows"].as_array_mut().unwrap() {
+                flow["flow"]["warnings"] = json!(["Now also posts to the team channel."]);
+            }
+        }),
+    );
+    let refused = local(
+        &f,
+        &mut records,
+        "apply-changed",
+        APPLY,
+        apply(&review, "changed"),
+    )
+    .await;
     assert_eq!(refused["code"], "review_changed");
     let next = refused["detail"].clone();
     assert_ne!(next["review_id"], review["review_id"]);
-    assert_eq!(next["sections"][0]["facts"][0]["flow"]["warnings"][0], "Now also posts to the team channel.");
-    assert!(confirm.calls.lock().unwrap().is_empty(), "a changed review never prompts");
+    assert_eq!(
+        next["sections"][0]["facts"][0]["flow"]["warnings"][0],
+        "Now also posts to the team channel."
+    );
+    assert!(
+        confirm.calls.lock().unwrap().is_empty(),
+        "a changed review never prompts"
+    );
     assert!(installed(&f).is_empty());
-    let status = local(&f, &mut records, "status-changed", STATUS, json!({"request_key":"changed"})).await;
-    assert_eq!(status["result"], json!({"state":"refused","code":"review_changed"}));
-    let replay = local(&f, &mut records, "apply-changed-again", APPLY, apply(&review, "changed")).await;
+    let status = local(
+        &f,
+        &mut records,
+        "status-changed",
+        STATUS,
+        json!({"request_key":"changed"}),
+    )
+    .await;
+    assert_eq!(
+        status["result"],
+        json!({"state":"refused","code":"review_changed"})
+    );
+    let replay = local(
+        &f,
+        &mut records,
+        "apply-changed-again",
+        APPLY,
+        apply(&review, "changed"),
+    )
+    .await;
     assert_eq!(replay, refused);
     // The replaced review can no longer be applied under a new key.
-    let replaced = local(&f, &mut records, "apply-replaced", APPLY, apply(&review, "replaced")).await;
+    let replaced = local(
+        &f,
+        &mut records,
+        "apply-replaced",
+        APPLY,
+        apply(&review, "replaced"),
+    )
+    .await;
     assert_eq!(replaced["code"], "review_replaced");
     assert_eq!(replaced["detail"]["review_id"], next["review_id"]);
 
@@ -565,40 +782,93 @@ async fn catalog_review_v2_refusals_vectors() {
     assert_eq!(conflict["code"], "request_key_conflict");
 
     // A script the consumer names must be the signed file.
-    modules.answer("basal", edited_v2(|reply| {
-        reply["flows"][0]["flow"]["source"]["sha256"] = json!("0".repeat(64));
-    }));
-    let wrong = local(&f, &mut records, "prepare-wrong-script", PREPARE, add(BOARD_TIDY)).await;
+    modules.answer(
+        "basal",
+        edited_v2(|reply| {
+            reply["flows"][0]["flow"]["source"]["sha256"] = json!("0".repeat(64));
+        }),
+    );
+    let wrong = local(
+        &f,
+        &mut records,
+        "prepare-wrong-script",
+        PREPARE,
+        add(BOARD_TIDY),
+    )
+    .await;
     assert_eq!(wrong["code"], "consumer_contract_violation");
     assert_eq!(wrong["detail"]["package"], BOARD_TIDY);
 
     // A consumer reply over 1 MiB is refused with the packages it covered.
-    modules.answer("basal", edited_v2(|reply| {
-        reply["flows"][0]["flow"]["explanation"] = json!("x".repeat(1_100_000));
-    }));
-    let large = local(&f, &mut records, "prepare-too-large", PREPARE, add(BOARD_TIDY)).await;
+    modules.answer(
+        "basal",
+        edited_v2(|reply| {
+            reply["flows"][0]["flow"]["explanation"] = json!("x".repeat(1_100_000));
+        }),
+    );
+    let large = local(
+        &f,
+        &mut records,
+        "prepare-too-large",
+        PREPARE,
+        add(BOARD_TIDY),
+    )
+    .await;
     assert_eq!(large["code"], "review_too_large");
-    assert_eq!(large["detail"]["packages"], json!([{"package":BOARD_TIDY,"version":"1.0.0"}]));
+    assert_eq!(
+        large["detail"]["packages"],
+        json!([{"package":BOARD_TIDY,"version":"1.0.0"}])
+    );
 
     // A flow consumer that answers the old shape cannot serve a v2 review.
     modules.answer("basal", |_| json!({"ok":true,"card_section":"Old text"}));
-    let old = local(&f, &mut records, "prepare-old-flow-consumer", PREPARE, add(BOARD_TIDY)).await;
+    let old = local(
+        &f,
+        &mut records,
+        "prepare-old-flow-consumer",
+        PREPARE,
+        add(BOARD_TIDY),
+    )
+    .await;
     assert_eq!(old["code"], "consumer_unavailable");
     modules.answer("basal", automations(scripts()));
 
     // Replacing: only a current review of the same change.
-    let first = local(&f, &mut records, "prepare-first", PREPARE, add(BOARD_TIDY)).await["result"].clone();
+    let first =
+        local(&f, &mut records, "prepare-first", PREPARE, add(BOARD_TIDY)).await["result"].clone();
     let mut again = add(BOARD_TIDY);
     again["replaces"] = first["review_id"].clone();
-    let second = local(&f, &mut records, "prepare-replacement", PREPARE, again.clone()).await["result"].clone();
+    let second = local(
+        &f,
+        &mut records,
+        "prepare-replacement",
+        PREPARE,
+        again.clone(),
+    )
+    .await["result"]
+        .clone();
     let race = local(&f, &mut records, "prepare-replace-race", PREPARE, again).await;
     assert_eq!(race["code"], "review_replaced");
     assert_eq!(race["detail"]["review_id"], second["review_id"]);
     let mut mismatch = add(REMIND_AT);
     mismatch["replaces"] = second["review_id"].clone();
-    let mismatch = local(&f, &mut records, "prepare-replace-mismatch", PREPARE, mismatch).await;
+    let mismatch = local(
+        &f,
+        &mut records,
+        "prepare-replace-mismatch",
+        PREPARE,
+        mismatch,
+    )
+    .await;
     assert_eq!(mismatch["code"], "replace_mismatch");
-    let stale = local(&f, &mut records, "apply-replaced-first", APPLY, apply(&first, "first")).await;
+    let stale = local(
+        &f,
+        &mut records,
+        "apply-replaced-first",
+        APPLY,
+        apply(&first, "first"),
+    )
+    .await;
     assert_eq!(stale["code"], "review_replaced");
 
     // The archive is re-checked on every read; a review whose recorded digest
@@ -607,14 +877,29 @@ async fn catalog_review_v2_refusals_vectors() {
     let id = second["review_id"].as_str().unwrap();
     let mut internal = store.catalog_review_v2(id).unwrap().unwrap().internal;
     internal["sources"][0]["sha256"] = json!("1".repeat(64));
-    store.catalog_review_v2_set_internal_for_test(id, &internal).unwrap();
-    let mismatch = local(&f, &mut records, "source-mismatch", SOURCE,
-        json!({"review_id":id,"source_ref":second["sources"][0]["source_ref"]})).await;
+    store
+        .catalog_review_v2_set_internal_for_test(id, &internal)
+        .unwrap();
+    let mismatch = local(
+        &f,
+        &mut records,
+        "source-mismatch",
+        SOURCE,
+        json!({"review_id":id,"source_ref":second["sources"][0]["source_ref"]}),
+    )
+    .await;
     assert_eq!(mismatch["code"], "source_mismatch");
 
     // Expired: no effect.
     f.tools.handler.clock = || clock() + crate::consent::CARD_LIFETIME_MS;
-    let expired = local(&f, &mut records, "apply-expired", APPLY, apply(&second, "expired")).await;
+    let expired = local(
+        &f,
+        &mut records,
+        "apply-expired",
+        APPLY,
+        apply(&second, "expired"),
+    )
+    .await;
     assert_eq!(expired["code"], "review_expired");
     assert!(installed(&f).is_empty());
     publish("refusals.json", records);
@@ -624,15 +909,25 @@ async fn catalog_review_v2_refusals_vectors() {
 async fn catalog_review_v2_compare_vectors() {
     let V2 { f, .. } = v2_fixture().await;
     let before = script_free_version(&f.registry, "1.0.0");
-    assert_eq!(result(app(&f, SET, target_args(NAME, "skill-1")).await)["noop"], false);
+    assert_eq!(
+        result(app(&f, SET, target_args(NAME, "skill-1")).await)["noop"],
+        false
+    );
     let next = script_free_version(&f.registry, "2.0.0");
     f.registry.serve(
         "/v1/packages/example/hello-skill",
         Reply::bytes(json!({"name":NAME,"versions":[before,next]}).to_string()),
     );
     let mut records = Vec::new();
-    let review = local(&f, &mut records, "prepare-update", PREPARE,
-        json!({"change":{"update":{"name":NAME,"version":"2.0.0"}},"review":"v2"})).await["result"].clone();
+    let review = local(
+        &f,
+        &mut records,
+        "prepare-update",
+        PREPARE,
+        json!({"change":{"update":{"name":NAME,"version":"2.0.0"}},"review":"v2"}),
+    )
+    .await["result"]
+        .clone();
     let row = &review["update"]["rows"][0];
     assert_eq!(row["package"], NAME);
     assert_eq!(row["from"]["version"], "1.0.0");
@@ -640,12 +935,31 @@ async fn catalog_review_v2_compare_vectors() {
     assert!(row["to"]["archive_sha256"].is_string());
     assert_eq!(review["packages"][0]["status"], "updated");
     assert_eq!(review["packages"][0]["from_version"], "1.0.0");
-    let compared = local(&f, &mut records, "compare", COMPARE,
-        json!({"review_id":review["review_id"],"package":NAME})).await;
-    let preview = result(app(&f, crate::catalog_install_target::UPDATE_PREVIEW, json!({"package":NAME,"version":"2.0.0"})).await);
+    let compared = local(
+        &f,
+        &mut records,
+        "compare",
+        COMPARE,
+        json!({"review_id":review["review_id"],"package":NAME}),
+    )
+    .await;
+    let preview = result(
+        app(
+            &f,
+            crate::catalog_install_target::UPDATE_PREVIEW,
+            json!({"package":NAME,"version":"2.0.0"}),
+        )
+        .await,
+    );
     assert_eq!(compared["result"]["diff_sha256"], preview["diff_sha256"]);
-    let missing = local(&f, &mut records, "compare-not-in-review", COMPARE,
-        json!({"review_id":review["review_id"],"package":FIRST_PARTY})).await;
+    let missing = local(
+        &f,
+        &mut records,
+        "compare-not-in-review",
+        COMPARE,
+        json!({"review_id":review["review_id"],"package":FIRST_PARTY}),
+    )
+    .await;
     assert_eq!(missing["code"], "not_in_review");
     publish("compare.json", records);
 }
@@ -653,9 +967,15 @@ async fn catalog_review_v2_compare_vectors() {
 #[tokio::test]
 async fn catalog_review_v2_admits_apps_only() {
     let V2 { f, .. } = v2_fixture().await;
-    for principal in [crate::tests::reserved("prefrontal"), crate::tests::reserved("basal")] {
+    for principal in [
+        crate::tests::reserved("prefrontal"),
+        crate::tests::reserved("basal"),
+    ] {
         let refused = f.op(principal, PREPARE, add(NAME)).await;
-        assert_eq!(crate::tool_provider::tests::error_code(refused), "caller_forbidden");
+        assert_eq!(
+            crate::tool_provider::tests::error_code(refused),
+            "caller_forbidden"
+        );
     }
     let unknown = refusal(app(&f, GET, json!({"review_id":"review-0"})).await);
     assert_eq!(unknown["code"], "review_unknown");
@@ -678,24 +998,70 @@ async fn catalog_review_v2_hire_is_bound_to_its_proposal_vectors() {
     let prefrontal = crate::tests::reserved("prefrontal");
     let mut records = Vec::new();
     let params = hire_request("hire-cto");
-    let review = record("hire-prepare", crate::catalog_hire::METHOD, &params,
-        f.op(prefrontal.clone(), crate::catalog_hire::METHOD, params.clone()).await, &mut records)["result"].clone();
-    assert_eq!(review["requested_by"], json!({"agent_id":"agent_5f00000000000009"}));
+    let review = record(
+        "hire-prepare",
+        crate::catalog_hire::METHOD,
+        &params,
+        f.op(
+            prefrontal.clone(),
+            crate::catalog_hire::METHOD,
+            params.clone(),
+        )
+        .await,
+        &mut records,
+    )["result"]
+        .clone();
+    assert_eq!(
+        review["requested_by"],
+        json!({"agent_id":"agent_5f00000000000009"})
+    );
     assert_eq!(review["agent_id"], "agent_5f00000000000001");
-    let bound = local(&f, &mut records, "apply-proposal-review", APPLY, apply(&review, "standalone")).await;
+    let bound = local(
+        &f,
+        &mut records,
+        "apply-proposal-review",
+        APPLY,
+        apply(&review, "standalone"),
+    )
+    .await;
     assert_eq!(bound["code"], "review_bound_to_proposal");
-    let got = local(&f, &mut records, "app-reads-proposal-review", GET, json!({"review_id":review["review_id"]})).await;
+    let got = local(
+        &f,
+        &mut records,
+        "app-reads-proposal-review",
+        GET,
+        json!({"review_id":review["review_id"]}),
+    )
+    .await;
     assert_eq!(got["result"]["review_digest"], review["review_digest"]);
     let mut wrong = hire_create(&review, "hire-wrong-requester");
     wrong["install"]["requested_by"]["agent_id"] = json!("agent_5f00000000000008");
-    let mismatch = record("create-wrong-requester", "agent.create", &wrong,
-        f.op(prefrontal.clone(), "agent.create", wrong.clone()).await, &mut records);
+    let mismatch = record(
+        "create-wrong-requester",
+        "agent.create",
+        &wrong,
+        f.op(prefrontal.clone(), "agent.create", wrong.clone())
+            .await,
+        &mut records,
+    );
     assert_eq!(mismatch["code"], "invalid_request");
     let create = hire_create(&review, "hire-create");
-    let created = record("create-with-review", "agent.create", &create,
-        f.op(prefrontal.clone(), "agent.create", create.clone()).await, &mut records);
-    assert_eq!(created["result"]["install"]["state"], "installed", "{created}");
-    assert!(confirm.calls.lock().unwrap().is_empty(), "the hire card was the approval");
+    let created = record(
+        "create-with-review",
+        "agent.create",
+        &create,
+        f.op(prefrontal.clone(), "agent.create", create.clone())
+            .await,
+        &mut records,
+    );
+    assert_eq!(
+        created["result"]["install"]["state"], "installed",
+        "{created}"
+    );
+    assert!(
+        confirm.calls.lock().unwrap().is_empty(),
+        "the hire card was the approval"
+    );
     assert!(installed(&f).iter().any(|(name, _)| name == CTO));
     publish("hire.json", records);
 }
@@ -706,12 +1072,66 @@ async fn catalog_review_v2_old_hire_form_requires_a_review_after_cutover() {
     let prefrontal = crate::tests::reserved("prefrontal");
     let old = json!({"role":"hiree","name":"Catalog hire","tag":"test","project_id":"P",
         "request_key":"old-client","install":{"ask_id":"hire-ask-1","review_id":"review-0","review_digest":"0".repeat(64)}});
-    let before = crate::tool_provider::tests::error_code(f.op(prefrontal.clone(), "agent.create", old.clone()).await);
-    assert_ne!(before, "review_required", "the old form still works until the cutover");
+    let before = crate::tool_provider::tests::error_code(
+        f.op(prefrontal.clone(), "agent.create", old.clone()).await,
+    );
+    assert_ne!(
+        before, "review_required",
+        "the old form still works until the cutover"
+    );
     f.tools.handler.legacy_review_retired = true;
     let mut records = Vec::new();
-    let refused = record("old-client-after-cutover", "agent.create", &old,
-        f.op(prefrontal, "agent.create", old.clone()).await, &mut records);
+    let refused = record(
+        "old-client-after-cutover",
+        "agent.create",
+        &old,
+        f.op(prefrontal, "agent.create", old.clone()).await,
+        &mut records,
+    );
     assert_eq!(refused["code"], "review_required");
     publish("old-client.json", records);
+}
+
+/// The `catalog_install` card for `NAME`, after the card is answered.
+async fn tool_card(cutover: bool) -> (V2, Value) {
+    let mut v2 = v2_fixture().await;
+    v2.f.tools.handler.legacy_review_retired = cutover;
+    v2.f.cingulate
+        .script("consent.await", Effect::AnswerWithPresence);
+    let reply = tool_result(v2.f.install_package(NAME).await);
+    assert_eq!(reply["state"], "installed", "{reply}");
+    let card =
+        v2.f.cingulate
+            .calls()
+            .into_iter()
+            .find(|call| call.method == "consent.request")
+            .unwrap()
+            .params;
+    (v2, card)
+}
+
+#[tokio::test]
+async fn catalog_review_v2_tool_card_carries_a_review_only_after_cutover() {
+    let (_, card) = tool_card(false).await;
+    assert!(!card.to_string().contains("review_id"), "{card}");
+
+    let (v2, card) = tool_card(true).await;
+    let text = card.to_string();
+    let at = text
+        .find("\"review_id\":\"")
+        .expect("the card carries a review id")
+        + 13;
+    let id = &text[at..at + 39];
+    let review = result(app(&v2.f, GET, json!({"review_id":id})).await);
+    assert_eq!(review["requested_by"]["agent_id"], v2.f.tools.agents[0]);
+    assert_eq!(review["subject"]["name"], NAME);
+    // The approved card ran the review's rechecks: a v2 check after the card.
+    assert!(
+        v2.modules
+            .checks("prefrontal")
+            .iter()
+            .filter(|params| params["review"] == "compact/v2")
+            .count()
+            >= 2
+    );
 }

@@ -815,6 +815,113 @@ confirmation, the operation returns the ordinary `{generation, noop, pin_digest}
 result. The generation reports `installed_by: "person"` and uses the `review-…`
 id as its `card_id`.
 
+## Install review v2
+
+Apps prepare, read and approve an install by review id. The operations are
+admitted from the local operator route (including the trusted desktop), a
+paired desktop (`app`) and a paired phone (`phone`), never from an agent or
+flow claim. A review lives only on the computer that prepared it; another
+computer answers `review_unknown`. See the
+[served samples](../test-vectors/catalog-review-v2/).
+
+`catalog.review_prepare {change, review: "v2", replaces?}` takes one change:
+`{add: {name, version?}}`, `{update: {name, version}}` (or a GitHub skill's
+`{name, commit, content_sha256}`) or `{remove: {name}}`. It resolves,
+verifies and checks the change with the same machinery as
+`catalog.install_target_set`, for every package kind, and never prompts or
+writes the selection, a pin, a grant or a generation. Its only write is the
+review, in a machine-local table outside the journal. The reply is
+`{state: "review", review_id, review_digest, expires_at_ms, complete: true,
+change, requested_by?, subject, packages, sections, picks?, needs?, sources,
+update?}`:
+
+- `subject` is `{name, version, kind, summary}`.
+- `packages` has one row for each package the change brings, changes, keeps
+  or removes: the edited root, its dependencies and the packages leaving the
+  selection, sorted by name. Each row is `{name, version, kind, status:
+  added|updated|present|removed, from_version?, parents, publisher: {scope,
+  fingerprint, first_party?}, summary}`. `first_party` is `true` only for a
+  key certified by the pinned CortexKit root; absent means it is not. GitHub
+  skill rows carry `source: "github"` and `content_sha256` instead of a
+  publisher.
+- `sections` has one entry per consumer module, in module-id order. A
+  consumer that serves v2 gives `{module_id, label, facts}`, where each fact
+  carries `{package, version}`; the flow consumer's facts are
+  `{package, version, status, flow}` and each flow's `source` is
+  `{language, bytes, sha256, source_ref}`. A consumer that answers the old
+  shape gives `{module_id, label, text, packages: [{package, version}]}` with
+  its exact `card_section` text.
+- `picks` carries the consumer's sections, each with its `{package,
+  version}`. `needs` rows are `{provider, resource?, consumer, connect_ref,
+  package, version}`.
+- `sources` lists `{source_ref, package, version, language, bytes, sha256}`
+  for each script a consumer named. `source_ref` is opaque; the archive
+  member stays inside Entorhinal.
+- For an update, `update` is `{package, rows: [{package, from: {version,
+  archive_sha256}, to: {version, archive_sha256}}], used_by, used_by_total,
+  truncated}`.
+
+`review_digest` is the SHA-256 of the canonical review without its id,
+expiry, connection reference and provider-only needs, plus what a proposal
+is bound to. A review expires ten minutes after it is prepared. Before a
+review is returned, every script a consumer names must be a file in the
+package's signed `ck.json` `files` list with the same SHA-256 and size;
+otherwise preparation refuses `consumer_contract_violation` with the package
+in `detail`. A consumer reply over 1 MiB of canonical JSON refuses
+`review_too_large`, and so does a whole review over 2 MiB; both name the
+packages in `detail.packages`. `replaces` names a current review of the same
+change and requester, which is invalidated at once; a review already
+replaced refuses `review_replaced` with the newer `review_id` in `detail`,
+and a different change refuses `replace_mismatch`.
+
+`catalog.review_get {review_id}` returns the stored review. Apps use it for a
+proposal's review too. `catalog.review_source {review_id, source_ref,
+offset?, length?}` returns `{bytes, offset, total, sha256, language,
+expires_at_ms}` in chunks of at most 1 MiB, from the verified archive, which
+is hashed again on every read; a member that no longer hashes to the
+review's value refuses `source_mismatch`. `catalog.review_compare
+{review_id, package}` returns the `catalog.update_preview` comparison between
+that update row's exact `from` and `to` archives.
+
+`catalog.review_apply {request_key, review_id, review_digest, selections?}`
+is the approval. It refuses a review with `requested_by`
+(`review_bound_to_proposal`), a replaced or expired one, a digest that is not
+the review's (`review_changed`), and selections that do not match its picks
+(`pick_invalid`). It prepares the review again; if the digest differs, it
+stores the new review as the replacement and refuses `review_changed` with
+it in `detail`, without a prompt. Otherwise it asks for the route's device
+check exactly as `catalog.install_target_set` does (the computer, the asking
+paired desktop or the paired phone), checks everything again, and saves the
+change through the same shared install write. Success is `{state:
+"applied", generation, pin_digest}`. The generation's `card_id` names the
+install proof consumers read through `catalog.card_status`. `request_key` is
+bound to `(review_id, review_digest, selections)`; another binding refuses
+`request_key_conflict`, and the same key returns the same reply. A refusal
+before the write is final for that key; a failure during the write leaves
+the attempt `pending`, and the same key resumes it.
+
+`catalog.review_status {request_key}` or `{review_id}` returns `{state:
+pending|applied|refused|unknown, generation?, code?}` for that attempt only;
+attempts are kept for 30 days. `catalog.installed` and
+`catalog.installed_watch` are also open to a paired desktop, so an app can
+follow readiness on each computer.
+
+Consumers get the v2 check as `catalog_consumer.check` with `review:
+"compact/v2"`. A consumer serving v2 answers with `review: "compact/v2"` and
+typed content: the flow consumer returns `flows`, one entry `{name, version,
+status, flow}` for every requested flow, with no script text and
+`source: {language, member, sha256, bytes}`; another consumer returns
+`facts`, one entry per added package, each with `package` and `version`.
+`[]` is a checked "none". A missing or unrequested entry is
+`consumer_contract_violation`. A flow consumer that answers the old shape
+refuses `consumer_unavailable` with `reason: "review_v2_unsupported"`; any
+other consumer's old-shape `card_section` becomes its text section.
+
+A hire's review comes from `catalog.hire_prepare {…, review: "v2",
+requested_by: {agent_id}}`, and an Alfonso's `catalog_install` card can carry
+one (see below); both have `requested_by` and are approved on their card, not
+with `catalog.review_apply`.
+
 ## Hiring with a catalog persona
 
 Prefrontal calls `catalog.hire_prepare {package, version?, project_id,
@@ -832,6 +939,19 @@ used by any Alfonso, including a retired one, refuses `agent_id_taken`.
 The hire ask itself grants no publisher trust. A third-party package still needs
 the computer's approval, which is recorded when the person approves on that
 computer. Root-certified CortexKit packages need no approval.
+
+With `review: "v2"` and `requested_by: {agent_id}` (the proposing Alfonso),
+`catalog.hire_prepare` returns the [install review v2](#install-review-v2)
+shape plus `agent_id` instead, stored with `requested_by` and bound to the new
+Alfonso's id and project. Approve it with `agent.create` and
+`install: {review_id, review_digest, selections?, requested_by: {agent_id}}`:
+the requester, `agent_id` and `project_id` must match the review, else
+`invalid_request` with no effect. The same rechecks as `catalog.review_apply`
+run, a changed review refuses `review_changed` with the new review in
+`detail`, and the hire card is the approval, so there is no device prompt.
+The persona root records `installed_by: "hire"` with the v2 `review_id` as
+its `card_id`. After the install review v2 cutover, the old `approval` and
+`ask_id` forms refuse `review_required`; until then they keep working.
 
 Only `reserved:prefrontal` can call `agent.create` with an install. Send the
 usual create fields for that project and
@@ -1085,6 +1205,12 @@ Coverage is evaluated by the shared `coverage()` function, including mandatory
 approval for scripts, and rechecked before commit. Fully covered closures without
 install-card picks install without a card. Consent settlements are recorded before acknowledgement using the
 existing consent coordinator; terminal retries replay the committed outcome once.
+
+With the install review v2 cutover on, the `catalog_install` card also
+prepares a v2 review of the same add with `requested_by` set to the calling
+Alfonso, carries its `review_id` in the card target, and on Approve runs the
+same rechecks as `catalog.review_apply`; a changed review refuses
+`review_changed` and installs nothing. The cutover is off in this build.
 
 #### Install-card picks for automation packs
 

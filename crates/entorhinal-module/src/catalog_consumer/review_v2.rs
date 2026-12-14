@@ -6,7 +6,9 @@
 //! package. A consumer that ignores the request and answers the old shape
 //! keeps its `card_section` text as its section, except a flow consumer, which
 //! must serve v2 because the review carries no script text.
-use super::{call, check_needs, refused, unavailable, wire_packages, Consumer, MAX_CHECKS_IN_FLIGHT};
+use super::{
+    call, check_needs, refused, unavailable, wire_packages, Consumer, MAX_CHECKS_IN_FLIGHT,
+};
 use crate::HandlerError;
 use entorhinal_catalog::{jcs, record::Manifest, Kind};
 use entorhinal_core::catalog_agent::{CardPicks, ConnectionNeed, PreparedPackage};
@@ -167,15 +169,19 @@ fn validate(
 ) -> Result<Section, HandlerError> {
     let module = consumer.module.as_str();
     let size = jcs::to_string(reply)
-        .map_err(|_| violation(module, "result", "returned a reply that is not canonical JSON"))?
+        .map_err(|_| {
+            violation(
+                module,
+                "result",
+                "returned a reply that is not canonical JSON",
+            )
+        })?
         .len();
     if size > MAX_CONSUMER_REPLY {
         return Err(too_large(checked, module));
     }
     let added: Vec<_> = checked.iter().filter(|pkg| !pkg.present).collect();
-    let flows_checked = checked
-        .iter()
-        .any(|pkg| pkg.package.pin.kind == Kind::Flow);
+    let flows_checked = checked.iter().any(|pkg| pkg.package.pin.kind == Kind::Flow);
     let typed = reply.get("review").and_then(Value::as_str) == Some(REVIEW);
     let content = if typed && consumer.declares_flow && flows_checked {
         Content::Flows(validate_flows(module, checked, reply)?)
@@ -235,7 +241,12 @@ fn validate(
         content,
         packages: checked
             .iter()
-            .map(|pkg| (pkg.package.pin.name.clone(), pkg.package.pin.version.clone()))
+            .map(|pkg| {
+                (
+                    pkg.package.pin.name.clone(),
+                    pkg.package.pin.version.clone(),
+                )
+            })
             .collect(),
         picks,
         needs,
@@ -252,16 +263,25 @@ fn owner(
 ) -> Result<(String, String), HandlerError> {
     match (row.get("package"), row.get("version")) {
         (Some(Value::String(name)), Some(Value::String(version)))
-            if checked
-                .iter()
-                .any(|pkg| pkg.package.pin.name == *name && pkg.package.pin.version == *version) =>
+            if checked.iter().any(|pkg| {
+                pkg.package.pin.name == *name && pkg.package.pin.version == *version
+            }) =>
         {
             Ok((name.clone(), version.clone()))
         }
         (None, None) => single
-            .map(|pkg| (pkg.package.pin.name.clone(), pkg.package.pin.version.clone()))
+            .map(|pkg| {
+                (
+                    pkg.package.pin.name.clone(),
+                    pkg.package.pin.version.clone(),
+                )
+            })
             .ok_or_else(|| violation(module, "needs", "returned a need without its package")),
-        _ => Err(violation(module, "needs", "returned a need for an unrequested package")),
+        _ => Err(violation(
+            module,
+            "needs",
+            "returned a need for an unrequested package",
+        )),
     }
 }
 
@@ -394,7 +414,8 @@ fn validate_flows(
     }
     let mut entries = entries.clone();
     entries.sort_by(|a, b| {
-        (a["name"].as_str(), a["version"].as_str()).cmp(&(b["name"].as_str(), b["version"].as_str()))
+        (a["name"].as_str(), a["version"].as_str())
+            .cmp(&(b["name"].as_str(), b["version"].as_str()))
     });
     Ok(entries)
 }
@@ -453,4 +474,135 @@ pub(crate) fn source_listed(manifest: &Manifest, source: &Value) -> bool {
             && source["sha256"] == file.sha256.as_str()
             && source["bytes"] == file.bytes
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log_client::{LogTransport, TransportError};
+    use entorhinal_core::catalog_install_target::{InstallPin, InstalledBy};
+    use std::sync::Arc;
+
+    struct Unused;
+
+    #[async_trait::async_trait]
+    impl LogTransport for Unused {
+        async fn call(&self, _: &str, _: Value) -> Result<Vec<u8>, TransportError> {
+            unreachable!("validation never calls the consumer")
+        }
+    }
+
+    fn consumer(module: &str, kind: Kind, declares_flow: bool) -> Consumer {
+        Consumer {
+            module: module.into(),
+            display_name: "Service Connections".into(),
+            kinds: vec![kind],
+            declares_flow,
+            route: Arc::new(Unused),
+        }
+    }
+
+    fn package(name: &str, kind: Kind) -> PreparedPackage {
+        let pin = InstallPin {
+            name: name.into(),
+            version: "1.0.0".into(),
+            kind,
+            role: None,
+            source: entorhinal_core::catalog_pin_source::PinSource::Catalog(
+                entorhinal_core::catalog_pin_source::CatalogDigests {
+                    manifest_sha256: "01".repeat(32),
+                    archive_sha256: "02".repeat(32),
+                    publisher_fingerprint: "03".repeat(32),
+                },
+            ),
+            installed_by: InstalledBy::Person,
+            card_id: None,
+            set_at_ms: 100,
+        };
+        PreparedPackage {
+            pin: pin.exact_pin(),
+            trust: "first_contact".into(),
+            capabilities: vec![],
+            has_scripts: false,
+            root_certified: false,
+        }
+    }
+
+    /// Service Connections' per-package facts, as its v2 reply carries them.
+    fn plexus_fact() -> Value {
+        json!({"package":"@example/plugin-notion","version":"1.0.0",
+            "connector":{"name":"Notion","url":"https://mcp.notion.example","tools":"from_server"},
+            "needs":[{"provider":"notion","resource":"https://mcp.notion.example"}],
+            "update":null,"warnings":[],"choices":[]})
+    }
+
+    #[test]
+    fn typed_facts_carry_their_package_and_needs() {
+        let plugin = package("@example/plugin-notion", Kind::Plugin);
+        let checked = [ReviewPackage {
+            package: &plugin,
+            present: false,
+        }];
+        let refs: Vec<_> = checked.iter().collect();
+        let consumer = consumer("plexus", Kind::Plugin, false);
+        let reply = json!({"ok":true,"review":REVIEW,"facts":[plexus_fact()]});
+        let section = validate(&consumer, &refs, &reply).unwrap();
+        assert!(matches!(&section.content, Content::Facts(facts) if facts[0] == plexus_fact()));
+        assert_eq!(section.needs.len(), 1);
+        assert_eq!(section.needs[0].1, "@example/plugin-notion");
+        assert_eq!(
+            section.needs[0].0.resource.as_deref(),
+            Some("https://mcp.notion.example")
+        );
+
+        // Every added package needs its entry; `[]` alone is not an answer.
+        let missing = json!({"ok":true,"review":REVIEW,"facts":[]});
+        assert_eq!(
+            validate(&consumer, &refs, &missing).err().unwrap().code,
+            "consumer_contract_violation"
+        );
+        // An old-shape answer keeps the consumer's text.
+        let old = json!({"ok":true,"card_section":"Connects Notion"});
+        assert!(matches!(
+            validate(&consumer, &refs, &old).unwrap().content,
+            Content::Text(text) if text == "Connects Notion"
+        ));
+    }
+
+    #[test]
+    fn flow_views_must_be_v2_and_cover_every_flow() {
+        let flow = package("@example/flow-watch", Kind::Flow);
+        let checked = [ReviewPackage {
+            package: &flow,
+            present: true,
+        }];
+        let refs: Vec<_> = checked.iter().collect();
+        let consumer = consumer("basal", Kind::Flow, true);
+        let old = json!({"ok":true,"card_section":"Installs flows"});
+        let refused = validate(&consumer, &refs, &old).err().unwrap();
+        assert_eq!(refused.code, "consumer_unavailable");
+        assert_eq!(refused.detail.unwrap()["reason"], "review_v2_unsupported");
+        let view = json!({"title":"Watch","purpose":"p","explanation":"e","runs":"r",
+            "can_read":[],"can_change":[],"extra":[],"warnings":[],
+            "source":{"language":"javascript","member":"flow.js","sha256":"0".repeat(64),"bytes":27}});
+        let entry =
+            json!({"name":"@example/flow-watch","version":"1.0.0","status":"present","flow":view});
+        let reply = json!({"ok":true,"review":REVIEW,"flows":[entry.clone()]});
+        assert!(validate(&consumer, &refs, &reply).is_ok());
+        let mut added = entry;
+        added["status"] = json!("added");
+        let wrong_status = json!({"ok":true,"review":REVIEW,"flows":[added]});
+        assert_eq!(
+            validate(&consumer, &refs, &wrong_status)
+                .err()
+                .unwrap()
+                .code,
+            "consumer_contract_violation"
+        );
+        let empty = json!({"ok":true,"review":REVIEW,"flows":[]});
+        assert_eq!(
+            validate(&consumer, &refs, &empty).err().unwrap().code,
+            "consumer_contract_violation"
+        );
+    }
 }
