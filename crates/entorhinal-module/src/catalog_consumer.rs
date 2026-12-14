@@ -142,6 +142,20 @@ impl InstalledCatalog {
         self.0.modules.iter().flat_map(declared_kinds).collect()
     }
 
+    pub(super) fn require_known_kinds(&self) -> Result<(), HandlerError> {
+        // The daemon can list a non-running module without its declarations.
+        // Missing declarations are not evidence that the module consumes nothing.
+        if let Some(entry) = self
+            .0
+            .modules
+            .iter()
+            .find(|entry| !entry.is_running() && entry.capabilities.is_none())
+        {
+            return Err(unavailable(&entry.module_id, &entry.state));
+        }
+        Ok(())
+    }
+
     pub(super) async fn discover(
         &self,
         daemon: &dyn ConsumerDiscovery,

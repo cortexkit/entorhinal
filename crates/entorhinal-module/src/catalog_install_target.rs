@@ -1414,6 +1414,7 @@ impl Work {
         let incarnation_digest = selection.incarnation_digest();
         let result = timeout_at(deadline, async {
             let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
+            catalog.require_known_kinds()?;
             if recent
                 .iter()
                 .find(|(g, _)| g.state == "ready")

@@ -601,9 +601,15 @@ statuses and signatures are still verified. Install planning rules are unchanged
 A module absent from `catalog.list` or in `disabled` state does not count as
 installed for this purpose. A declaring module in `starting`, `restarting`,
 `stopped`, `failed`, or an unknown state still counts as installed, so a package
-that needs it holds with `consumer_unavailable`. A `running` module must also be
-ready and routable. Entorhinal rechecks applicability when the daemon catalog
-changes, including when a module is installed, uninstalled, enabled or disabled.
+that needs it holds with `consumer_unavailable`. When a non-running, enabled
+module's entry omits its capability declarations, Entorhinal cannot tell which
+kinds it consumes and holds generation preparation with `consumer_unavailable`
+instead of skipping packages. A `running` module must also be ready and routable.
+Entorhinal rechecks applicability when the daemon catalog changes, including when
+a module is installed, uninstalled, enabled or disabled. This relies on the
+installed-module catalog in subc-daemon 0.62 and later to keep configured modules
+listed during a swap. On older daemons without that catalog, a swap can still
+look like absence.
 
 Run `ck packages status --computer [--json]` on this computer to see its active
 and ready generations and their skipped packages. This reads the Direct-only
