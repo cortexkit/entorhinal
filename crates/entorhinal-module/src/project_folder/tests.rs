@@ -64,6 +64,18 @@ impl GitFixture {
             assert_eq!(bytes, format!("x-access-token:{TOKEN}").as_bytes());
             *self.secret_seen.lock().unwrap() = true;
         }
+        if url.ends_with("/hold-with-progress") {
+            *command = git::git_command(program);
+            // Hold the fake clone open on stdin after writing a Git progress line.
+            command
+                .args([
+                    "-c",
+                    "alias.fixture-progress=!printf 'Receiving objects:  60%% (6/10), 1.50 MiB | 200 KiB/s\\r' >&2; read -r line",
+                    "fixture-progress",
+                ])
+                .stdin(Stdio::piped());
+            return Some(b"");
+        }
         if url.ends_with("/hold") {
             *command = git::git_command(program);
             command
@@ -153,6 +165,20 @@ impl InstallationTokens for FakeVault {
                 "the installation is not connected on this computer",
             ))
         }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RegistrationGate {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl RegistrationGate {
+    pub(super) async fn unsettled(&self) -> HandlerError {
+        self.entered.notify_one();
+        self.release.notified().await;
+        HandlerError::new("hub_write_unsettled", "no confirmed hub reply")
     }
 }
 
@@ -282,21 +308,29 @@ impl Fixture {
     }
 
     async fn settle(&self, id: &str) -> Value {
+        self.wait_for_job(id, |result| {
+            matches!(
+                result["state"].as_str(),
+                Some("done" | "cancelled" | "failed")
+            )
+        })
+        .await
+    }
+
+    async fn wait_for_job(&self, id: &str, ready: impl Fn(&Value) -> bool) -> Value {
         let mut changes = self.handler.project_folders.subscribe();
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let reply = call(&self.handler, JOB, json!({"job_id":id})).await;
-                let state = reply["result"]["state"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{reply}"));
-                if matches!(state, "done" | "cancelled" | "failed") {
+                let result = reply.get("result").unwrap_or_else(|| panic!("{reply}"));
+                if ready(result) {
                     return reply;
                 }
                 changes.changed().await.unwrap();
             }
         })
         .await
-        .expect("folder job did not finish")
+        .expect("folder job did not reach the expected state")
     }
 
     fn no_staging(&self) {
@@ -345,6 +379,10 @@ fn record(op: &str, request: Value, mut reply: Value, root: &Path) -> String {
             result.remove(field);
         }
     }
+    record_with_progress(op, request, reply, root)
+}
+
+fn record_with_progress(op: &str, request: Value, mut reply: Value, root: &Path) -> String {
     if let Some(path) = reply["result"]["path"].as_str() {
         let name = Path::new(path)
             .strip_prefix(root)
@@ -578,6 +616,85 @@ async fn project_folder_served_vectors() {
         ],
     );
     f.handler.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_states_vectors() {
+    let f = Fixture::new("folder-states", false).await;
+    f.set_root().await;
+    let mut records = Vec::new();
+
+    let request = add(
+        "Downloading",
+        json!({"kind":"url","url":"https://fixtures.invalid/hold-with-progress"}),
+    );
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let job = json!({"job_id":id});
+    let cloning = f
+        .wait_for_job(id, |result| result.get("received_bytes").is_some())
+        .await;
+    assert_eq!(cloning["result"]["state"], "cloning");
+    assert_eq!(cloning["result"]["received_bytes"], 1_572_864);
+    assert_eq!(cloning["result"]["objects"], 6);
+    assert_eq!(cloning["result"]["total_objects"], 10);
+    records.push(record(ADD, request, accepted, &f.root));
+    records.push(record_with_progress(JOB, job.clone(), cloning, &f.root));
+    let cancelled = call(&f.handler, CANCEL, job).await;
+    assert_eq!(cancelled["result"]["state"], "cancelled");
+
+    let request = add("Finished", json!({"kind":"empty"}));
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let job = json!({"job_id":id});
+    let done = f.settle(id).await;
+    assert_eq!(done["result"]["state"], "done");
+    let prompts = f.confirm.0.lock().unwrap().len();
+    let cancel_done = call(&f.handler, CANCEL, job.clone()).await;
+    assert_eq!(cancel_done, done);
+    let mut different = request.clone();
+    different["name"] = json!("Another name");
+    let reused = call(&f.handler, ADD, different.clone()).await;
+    assert_eq!(reused["code"], "request_key_reused");
+    assert_eq!(f.confirm.0.lock().unwrap().len(), prompts);
+    records.push(record(ADD, request, accepted, &f.root));
+    records.push(record(CANCEL, job, cancel_done, &f.root));
+    records.push(record(ADD, different, reused, &f.root));
+
+    let folders = &f.handler.project_folders;
+    folders
+        .registration_gate
+        .set(RegistrationGate::default())
+        .unwrap();
+    let gate = folders.registration_gate.get().unwrap();
+    let request = add("Pending", json!({"kind":"empty"}));
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let job = json!({"job_id":id});
+    tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
+        .await
+        .expect("folder job did not enter registration");
+    let prompts = f.confirm.0.lock().unwrap().len();
+    let refused = call(&f.handler, CANCEL, job.clone()).await;
+    gate.release.notify_one();
+    assert_eq!(refused["code"], "folder_job_not_cancellable");
+    assert_eq!(refused["message"], "the checkout is being registered");
+    assert_eq!(f.confirm.0.lock().unwrap().len(), prompts);
+    let unsettled = f
+        .wait_for_job(id, |result| result["reason"] == "hub_write_unsettled")
+        .await;
+    assert_eq!(unsettled["result"]["state"], "registering");
+    assert_eq!(
+        unsettled["result"]["message"],
+        "the folder was created; its hub registration has not settled"
+    );
+    assert!(f.root.join("Pending/.git").is_dir());
+    f.no_staging();
+    records.push(record(ADD, request, accepted, &f.root));
+    records.push(record(CANCEL, job.clone(), refused, &f.root));
+    records.push(record(JOB, job, unsettled, &f.root));
+    published_file(DIR, "states.json", records);
+    folders.stop().await;
 }
 
 #[tokio::test]

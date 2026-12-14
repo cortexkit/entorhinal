@@ -1,0 +1,10 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00"}},"request":{"name":"Downloading","request_key":"Downloading","source":{"kind":"url","url":"https://fixtures.invalid/hold-with-progress"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00","objects":6,"received_bytes":1572864,"state":"cloning","total_objects":10}},"request":{"job_id":"folder-fixture-00"}},
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-01"}},"request":{"name":"Finished","request_key":"Finished","source":{"kind":"empty"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_cancel","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":false,"has_submodules":false,"job_id":"folder-fixture-01","path":"<workspace folder>/Finished","project_id":"<registered project id>","state":"done"}},"request":{"job_id":"folder-fixture-01"}},
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"code":"request_key_reused","message":"this request key names a different folder add"},"request":{"name":"Another name","request_key":"Finished","source":{"kind":"empty"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-02"}},"request":{"name":"Pending","request_key":"Pending","source":{"kind":"empty"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_cancel","principal":{"kind":"direct"},"reply":{"code":"folder_job_not_cancellable","message":"the checkout is being registered"},"request":{"job_id":"folder-fixture-02"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":false,"has_submodules":false,"job_id":"folder-fixture-02","message":"the folder was created; its hub registration has not settled","reason":"hub_write_unsettled","state":"registering"}},"request":{"job_id":"folder-fixture-02"}}
+]
