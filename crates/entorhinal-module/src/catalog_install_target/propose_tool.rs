@@ -227,6 +227,22 @@ impl ProjectsHandler {
             } else {
                 CardPolicy::Once
             };
+            // With the review v2 cutover on, the card carries a v2 review the
+            // apps can read; Approve re-checks it like `catalog.review_apply`.
+            let review_id = if self.legacy_review_retired && !no_question {
+                let add = entorhinal_core::catalog_install_target::InstallAdd {
+                    name: name.into(),
+                    version: version.map(str::to_owned),
+                    commit: commit.map(str::to_owned),
+                    content_sha256: hash.map(str::to_owned),
+                };
+                Some(
+                    Box::pin(self.prepare_tool_review(add, caller, &connect_ref, deadline))
+                        .await?,
+                )
+            } else {
+                None
+            };
             let row = ConsentRequest {
                 identity,
                 args_digest: digest,
@@ -243,7 +259,13 @@ impl ProjectsHandler {
             let write = ConsentWrite {
                 tool: TOOL.into(),
                 arguments,
-                target: json!({"package":name,"prepared":detail,"proposal":proposal,"no_question":no_question}),
+                target: {
+                    let mut target = json!({"package":name,"prepared":detail,"proposal":proposal,"no_question":no_question});
+                    if let Some(id) = review_id {
+                        target["review_id"] = json!(id);
+                    }
+                    target
+                },
                 grant_class: None,
                 scope_id: None,
                 folder_checkout: None,
@@ -317,6 +339,9 @@ impl ProjectsHandler {
             if let Some(d) = publisher.pin.source.catalog() {
                 target_scope["target"]["publisher"] = json!(d.publisher_fingerprint);
             }
+            if let Some(id) = write.target.get("review_id") {
+                target_scope["target"]["review_id"] = id.clone();
+            }
             let context = CardContext {
                 caller_label: label,
                 target_kind: "catalog_plan".into(),
@@ -362,6 +387,9 @@ impl ProjectsHandler {
             };
             if let Some((_, picks)) = detail.picks() {
                 picks.verify(answer)?;
+            }
+            if let Some(id) = write.target["review_id"].as_str() {
+                Box::pin(self.recheck_tool_review(id, Instant::now(), deadline)).await?;
             }
             let checked = answer
                 .picks

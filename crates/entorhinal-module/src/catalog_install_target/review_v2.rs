@@ -842,3 +842,57 @@ impl ProjectsHandler {
         encode_result(reply)
     }
 }
+
+impl ProjectsHandler {
+    /// With the cutover switch on, an Alfonso's `catalog_install` card
+    /// carries a v2 review of the same add, bound to that Alfonso, so the apps
+    /// can read it with `catalog.review_get`.
+    pub(crate) async fn prepare_tool_review(
+        &self,
+        add: InstallAdd,
+        agent: &str,
+        connect_ref: &str,
+        deadline: Instant,
+    ) -> Result<String, HandlerError> {
+        let change = ReviewChange::Add(add);
+        let binding = Binding {
+            requested_by: Some(agent.to_owned()),
+            hire: None,
+        };
+        let now = (self.clock)();
+        let work = self.install_work();
+        let built = timeout_at(
+            deadline,
+            work.build_review(&change, &binding, connect_ref, now, deadline),
+        )
+        .await
+        .map_err(|_| crate::catalog_sql::expired("prepare install review"))??;
+        let stored = built.store(&change, &binding, None, now)?;
+        let id = stored.id.clone();
+        work.db_until(deadline, "save install review", move |store| {
+            Ok(store.catalog_review_v2_save(&stored, None, now)?)
+        })
+        .await?;
+        Ok(id)
+    }
+
+    /// The re-checks `catalog.review_apply` runs, for an approved card: the
+    /// review must be current and still prepare to the same digest.
+    pub(crate) async fn recheck_tool_review(
+        &self,
+        id: &str,
+        received: Instant,
+        deadline: Instant,
+    ) -> Result<(), HandlerError> {
+        let review = self.stored_review(id, received).await?;
+        review.check_current((self.clock)())?;
+        let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
+            .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+        let binding = Binding {
+            requested_by: review.requested_by.clone(),
+            hire: None,
+        };
+        self.recheck(&review, &change, &binding, deadline).await?;
+        Ok(())
+    }
+}
