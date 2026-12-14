@@ -178,12 +178,12 @@ fn package_members(v: &Value) -> Vec<Member<'_>> {
 fn reproduce_readme() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("README.md")).unwrap()),
-        "d0e6eeb1f09c13e881b2c92df44ca0ba4eb52018060d385e5f57862da7cf2429"
+        "1da22fe109e8fe981113b5d7b476dfc58733fcb6d8f7d39dc0ca67e8d52c9162"
     );
     let sums = fs::read_to_string(dir().join("SHA256SUMS")).unwrap();
     assert_eq!(
         c::sha256_hex(sums.as_bytes()),
-        "83ed4a6247a1b55bc5f0604364ea86d2986067d09ae96d2b0a6d9cb76058d140"
+        "c304a3e8e0c5256baa85305d2fa36dc77982d4b277b0832a47c263cd0878fa5c"
     );
     for line in sums.lines() {
         let (expected, path) = line.split_once("  ").unwrap();
@@ -411,18 +411,16 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "075094c3154a0d42e10607465c58d8bfadb7edee2624b2ae6535ed6543bb9d33"
+        "d96c9416df7ebd62d0ac2eefc8f12c64d5e63738ea36b7387b1c0bdf35b6086c"
     );
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains(
-        "1a1a0ca6f369cc7dc0605f68c9e20e44f2dee8d6 (tag ck-catalog-v1-ability-namespace)"
-    ));
+    assert!(text.contains("aceffde57cb5 (tag ck-catalog-v1-version-safe-integer)"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "3c2805dbe886cc13a4c638c38a7a78b269228a0de7ca9717208c8c44359adff0"
+        "0d352bfbf41d5d2694f7a142ffae9e9bd885cc4e736482884281636df01698ca"
     );
 }
 #[test]

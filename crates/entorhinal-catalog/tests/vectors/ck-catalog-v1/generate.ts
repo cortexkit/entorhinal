@@ -1696,7 +1696,7 @@ export function checkInstallList(value: unknown): { ok: true } | { ok: false; fi
     if (typeof name !== "string" || typeof version !== "string") return { ok: false, field: "install" }
     const mapped = mapName(name)
     if (!mapped.ok || mapped.canonical !== name || mapped.scope !== "cortexkit") return { ok: false, field: "install" }
-    if (Buffer.byteLength(version, "utf8") > PACKAGE_VERSION_MAX || !PACKAGE_VERSION_RE.test(version)) return { ok: false, field: "install" }
+    if (Buffer.byteLength(version, "utf8") > PACKAGE_VERSION_MAX || !parseVersion(version)) return { ok: false, field: "install" }
     if (seen.has(name)) return { ok: false, field: "install" }
     seen.add(name)
   }
@@ -4161,16 +4161,31 @@ const PRE = `${PRE_ID}(?:\\.${PRE_ID})*`
 const VERSION_RE = new RegExp(`^${NUM}\\.${NUM}\\.${NUM}(?:-(${PRE}))?$`)
 const PARTIAL_RE = new RegExp(`^${NUM}(?:\\.${NUM}(?:\\.${NUM}(?:-(${PRE}))?)?)?$`)
 
+// Core parts are at most 2^53 - 1; a larger part is invalid everywhere a
+// version appears. Compared as BigInt, never via Number(), which rounds.
+// Numeric prerelease identifiers are not bounded by this rule.
+const MAX_SAFE_CORE_PART = 9007199254740991n
+function isSafeCorePart(part: string): boolean {
+  try {
+    return BigInt(part) <= MAX_SAFE_CORE_PART
+  } catch {
+    return false
+  }
+}
+
 function numbers(parts: (string | undefined)[]): number[] | null {
-  const out = parts.filter((p): p is string => p !== undefined).map(Number)
-  return out.every(Number.isSafeInteger) ? out : null
+  const present = parts.filter((p): p is string => p !== undefined)
+  for (const part of present) {
+    if (!isSafeCorePart(part)) return null
+  }
+  return present.map(Number)
 }
 
 function preIds(pre: string | undefined): (string | number)[] {
   return pre === undefined ? [] : pre.split(".").map((id) => (/^\d+$/.test(id) ? Number(id) : id))
 }
 
-// Package versions are SemVer 2.0.0 without build metadata.
+// Package versions are SemVer 2.0.0 without build metadata, with every core part at most 2^53 - 1.
 export function parseVersion(text: string): Version | null {
   const m = VERSION_RE.exec(text)
   if (!m) return null
@@ -4609,6 +4624,7 @@ function resolverVectors() {
     ["^1", "1.3.0-beta.1", false], ["<1.3.0", "1.3.0-beta.1", false], ["1.3.0", "1.3.0-beta.1", false],
     ["1.3.0-beta.1", "1.3.0-beta.1", true], ["=1.3.0-beta.1", "1.3.0-beta.1", true], ["1.3.0-beta.1", "1.3.0-beta.2", false], ["1.3.0-beta.1", "1.3.0", false],
     ["1.3.0-beta.1 || ^2", "1.3.0-beta.1", true],
+    ["=9007199254740991.0.0", "9007199254740991.0.0", true],
   ]
   const ranges = rangeCases.map(([range, version, expected]) => {
     const r = parseRange(range)
@@ -4625,7 +4641,7 @@ function resolverVectors() {
   for (let i = 1; i < precedence.length; i++) {
     if (compareVersions(parseVersion(precedence[i - 1])!, parseVersion(precedence[i])!) >= 0) throw new Error(`precedence ${precedence[i]}`)
   }
-  const invalidVersions = ["1.0", "1", "1.0.0+build.1", "01.0.0", "1.0.0-01", "v1.0.0", "1.0.0-", "1.0.0-beta..1", "1.0.0 "].map((version) => {
+  const invalidVersions = ["1.0", "1", "1.0.0+build.1", "01.0.0", "1.0.0-01", "v1.0.0", "1.0.0-", "1.0.0-beta..1", "1.0.0 ", "9007199254740992.0.0", "0.9007199254740992.0", "0.0.9007199254740992"].map((version) => {
     if (parseVersion(version) !== null) throw new Error(`version ${version} should be invalid`)
     return { version, code: "version_invalid" }
   })
@@ -5065,7 +5081,7 @@ function resolverVectors() {
   return {
     schema: "ck-catalog-v1/resolver",
     rules: {
-      versions: "SemVer 2.0.0 without build metadata",
+      versions: "SemVer 2.0.0 without build metadata; every core part (major, minor, patch) is at most 2^53 - 1 everywhere a version appears",
       capability_token: CAPABILITY_TOKEN.source,
       range_grammar: 'range := set ("||" set)*; set := comparator (whitespace comparator)*; comparator := "*" | op? partial; op := ^ ~ >= <= > < =; partial := N | N.N | N.N.N | N.N.N-prerelease',
       prerelease: "a prerelease version satisfies a range only when one ||-set is exactly that version (bare or =); a prerelease anywhere else in a range is range_invalid",
@@ -5148,6 +5164,10 @@ function defaultsVectors() {
   ]
   const withInstall = { ...base, seq: 2, issued_at: "2030-10-08T09:00:01Z", install: installEntries }
   if (checkInstallList(withInstall.install).ok !== true) throw new Error("defaults install: accepted list was refused")
+  // Core parts are at most 2^53 - 1 everywhere a version appears. The
+  // max-safe list is accepted; one more in any core part is refused.
+  const withInstallMaxSafe = { ...base, seq: 2, issued_at: "2030-10-08T09:00:01Z", install: [{ name: "@cortexkit/persona-session", version: "9007199254740991.0.0" }] }
+  if (checkInstallList(withInstallMaxSafe.install).ok !== true) throw new Error("defaults install: max-safe list was refused")
   const manyInstallEntries = Array.from({ length: 17 }, (_, i) => ({ name: `@cortexkit/persona-extra-${String(i).padStart(2, "0")}`, version: "1.0.1" }))
   if (manyInstallEntries.length !== 17) throw new Error("defaults install: 17-entry fixture")
   const installRefusals: { name: string; statement: Record<string, unknown> }[] = [
@@ -5158,6 +5178,7 @@ function defaultsVectors() {
       statement: { ...base, install: [{ name: "@cortexkit/persona-session", version: "1.0.1" }, { name: "@cortexkit/persona-session", version: "1.0.1" }] },
     },
     { name: "install_17_entries", statement: { ...base, install: manyInstallEntries } },
+    { name: "install_version_above_safe_integer", statement: { ...base, install: [{ name: "@cortexkit/persona-session", version: "9007199254740992.0.0" }] } },
   ]
   for (const refusal of installRefusals) {
     if (checkInstallList((refusal.statement as Record<string, unknown>).install).ok !== false) {
@@ -5173,6 +5194,7 @@ function defaultsVectors() {
       two_domains: defaultsOut(base),
       clear: defaultsOut(clear),
       with_install: defaultsOut(withInstall),
+      with_install_max_safe_integer: defaultsOut(withInstallMaxSafe),
       unset: {
         http: {
           status: 404, headers: { "content-type": "application/json" },

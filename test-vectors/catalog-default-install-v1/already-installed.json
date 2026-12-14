@@ -1,0 +1,4 @@
+[
+  {"op":"catalog.installed","request":{},"principal":{"kind":"direct"},"reply":{"result":{"packages":[{"here":"unknown","kind":"persona","name":"@cortexkit/persona-session","pinned":true,"publisher":{"scope":"@cortexkit"},"used_by":{"agents":[],"computer":[],"projects":[]},"version":"1.0.0"}]}}},
+  {"op":"catalog.install_status","request":{},"principal":{"kind":"direct"},"reply":{"result":{"active":null,"ready":[]}}}
+]

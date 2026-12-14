@@ -10,6 +10,8 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "catalog_use",
     "catalog_kind_default",
     "catalog_kind_default_statement",
+    crate::catalog_default_install::RECORD_TABLE,
+    crate::catalog_default_install::FLEET_TABLE,
     "catalog_install_pin",
     "catalog_install_lock",
     "project_pack",

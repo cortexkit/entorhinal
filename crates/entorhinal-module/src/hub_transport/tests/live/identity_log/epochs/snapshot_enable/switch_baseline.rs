@@ -9,7 +9,8 @@ const HUB_ROLE: &str = "connector_home";
 
 fn switch_snapshot() -> HubSnapshot {
     let source = StoreFile::new("switch-image-source");
-    let store = source.open();
+    // The copied legacy snapshot predates the new-fleet marker.
+    let store = existing_registry(source.open());
     record::cutover(&store);
     record::add_agent(&store, &agent(1), "Legacy agent");
     record::add_agent(&store, &agent(2), "Hub agent");

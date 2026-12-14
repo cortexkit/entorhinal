@@ -584,6 +584,43 @@ fn add_catalog_install_proof_indexes(expected: &mut Vec<Vec<Value>>) {
     ]);
 }
 
+fn add_v59_default_install_tables(expected: &mut Vec<Vec<Value>>) {
+    let table = |name: &str, sql: &str| vec![json!("table"), json!(name), json!(name), json!(sql)];
+    expected.extend([
+        table(
+            "catalog_default_install_fleet",
+            "CREATE TABLE catalog_default_install_fleet (id INTEGER PRIMARY KEY CHECK(id=1))",
+        ),
+        table(
+            "catalog_default_install_record",
+            concat!(
+                "CREATE TABLE catalog_default_install_record (\n",
+                "        name TEXT PRIMARY KEY NOT NULL,\n",
+                "        state TEXT NOT NULL CHECK(state IN ('applied', 'removed'))\n",
+                "    )"
+            ),
+        ),
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_catalog_default_install_record_1"),
+            json!("catalog_default_install_record"),
+            Value::Null,
+        ],
+        table(
+            "catalog_default_install_genesis",
+            "CREATE TABLE catalog_default_install_genesis (id INTEGER PRIMARY KEY CHECK(id=1))",
+        ),
+        table(
+            "catalog_default_install_failure",
+            concat!(
+                "CREATE TABLE catalog_default_install_failure (\n",
+                "        id INTEGER PRIMARY KEY CHECK(id=1), errors TEXT NOT NULL\n",
+                "    )"
+            ),
+        ),
+    ]);
+}
+
 fn add_v56_registry_root_state(expected: &mut [Vec<Value>]) {
     let signer = expected
         .iter_mut()
@@ -1057,6 +1094,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     ]);
     add_v56_registry_root_state(&mut expected_schema);
     add_v58_review_tables(&mut expected_schema);
+    add_v59_default_install_tables(&mut expected_schema);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -1075,6 +1113,10 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "pack_seed_progress",
         "folder_presence",
         "project_folder_job",
+        "catalog_default_install_fleet",
+        "catalog_default_install_record",
+        "catalog_default_install_genesis",
+        "catalog_default_install_failure",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }

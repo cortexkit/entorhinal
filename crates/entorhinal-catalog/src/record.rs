@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const PACKAGE_VERSION_MAX_BYTES: usize = 64;
 const GUIDE_MAX_BYTES: usize = 16_384;
 
-fn valid_package_version(version: &str) -> bool {
+pub(crate) fn valid_package_version(version: &str) -> bool {
     version.len() <= PACKAGE_VERSION_MAX_BYTES && version.parse::<crate::semver::Version>().is_ok()
 }
 

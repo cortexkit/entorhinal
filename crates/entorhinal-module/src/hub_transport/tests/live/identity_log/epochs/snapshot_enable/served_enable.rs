@@ -209,7 +209,8 @@ async fn hub_served_enable_guards() {
     let fleet = pair_fleet(&rig);
     let leader = Machine::new(
         &rig,
-        store(&rig._processes, "enable-guards-a"),
+        // This fleet already has two computers and an older registry.
+        existing_registry(store(&rig._processes, "enable-guards-a")),
         &fleet,
         true,
         true,
@@ -330,10 +331,12 @@ async fn hub_served_enable_starts_a_fresh_registry_without_a_prompt() {
         return;
     };
     // This machine declines every prompt, so enabling proves none was shown.
+    let fleet = Arc::new(Fleet::default());
+    roster(&fleet, &rig, &[A]);
     let fresh = Machine::new(
         &rig,
         store(&rig._processes, "enable-fresh"),
-        &pair_fleet(&rig),
+        &fleet,
         true,
         false,
         false,
@@ -346,6 +349,12 @@ async fn hub_served_enable_starts_a_fresh_registry_without_a_prompt() {
         .unwrap();
     assert_eq!(fresh.log.log_head(deadline()).await.unwrap(), 0);
     assert_eq!(result(fresh.enable(json!({})).await)["state"], "enabled");
+    assert!(fresh
+        .store()
+        .installed_hub_snapshot()
+        .unwrap()
+        .tables
+        .contains_key(entorhinal_core::catalog_default_install::FLEET_TABLE));
     assert_eq!(fresh.requests.count("consent"), 0);
     assert!(fresh.log.log_head(deadline()).await.unwrap() > 0);
     let before = fresh.store().generation().unwrap();
@@ -511,7 +520,8 @@ async fn log_enable_cli_request_enables_through_operator_route() {
     };
     let a = Machine::new(
         &rig,
-        store(&rig._processes, "cli-enable"),
+        // The CLI is enabling sharing on a registry from before signed defaults.
+        existing_registry(store(&rig._processes, "cli-enable")),
         &pair_fleet(&rig),
         true,
         true,

@@ -1,4 +1,4 @@
-//! Reader and selection rules for registry-signed project pack defaults.
+//! Reader and selection rules for registry-signed catalog defaults.
 
 use crate::record::{Manifest, MemoryRole};
 use crate::registry::RegistryRoot;
@@ -6,10 +6,18 @@ use crate::{
     jcs, names, positive, shape, time, verify_signature, Refusal, RefusalCode, RollbackReason,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DOMAIN: &str = "ck-catalog-defaults/v2";
 const INVALID: RefusalCode = RefusalCode::StatementInvalid;
+const INSTALL_MAX_ENTRIES: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallEntry {
+    pub name: String,
+    pub version: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedDefaults {
@@ -17,6 +25,7 @@ pub struct VerifiedDefaults {
     canonical: String,
     signature: String,
     defaults: BTreeMap<String, String>,
+    install: Option<Vec<InstallEntry>>,
 }
 
 impl VerifiedDefaults {
@@ -30,6 +39,10 @@ impl VerifiedDefaults {
 
     pub fn defaults(&self) -> &BTreeMap<String, String> {
         &self.defaults
+    }
+
+    pub fn install(&self) -> Option<&[InstallEntry]> {
+        self.install.as_deref()
     }
 
     pub fn signature(&self) -> &str {
@@ -100,6 +113,30 @@ fn check_display_map(
     Ok(())
 }
 
+fn check_install(statement: &Value) -> Result<Option<Vec<InstallEntry>>, Refusal> {
+    let Some(value) = statement.get("install") else {
+        return Ok(None);
+    };
+    if !value
+        .as_array()
+        .is_some_and(|entries| entries.len() <= INSTALL_MAX_ENTRIES)
+    {
+        return Err(invalid("install"));
+    }
+    let entries: Vec<InstallEntry> =
+        serde_json::from_value(value.clone()).map_err(|_| invalid("install"))?;
+    let mut names = BTreeSet::new();
+    if !entries.iter().all(|entry| {
+        entry.name.starts_with("@cortexkit/")
+            && names::canonical(&entry.name)
+            && crate::record::valid_package_version(&entry.version)
+            && names.insert(&entry.name)
+    }) {
+        return Err(invalid("install"));
+    }
+    Ok(Some(entries))
+}
+
 fn valid_time(s: &str) -> bool {
     if !time(s) {
         return false;
@@ -151,7 +188,7 @@ pub fn verify(
             "issued_at",
             "defaults",
         ],
-        &["titles", "summaries"],
+        &["titles", "summaries", "install"],
         INVALID,
     )?;
     if statement["registry"] != registry {
@@ -176,6 +213,7 @@ pub fn verify(
     }
     check_display_map(&statement, "titles", 40, &defaults)?;
     check_display_map(&statement, "summaries", 160, &defaults)?;
+    let install = check_install(&statement)?;
     let key = roots
         .iter()
         .find(|key| key.root_id == root_id)
@@ -189,6 +227,7 @@ pub fn verify(
         canonical,
         signature: signature.into(),
         defaults,
+        install,
     })
 }
 
@@ -230,9 +269,11 @@ pub struct HeldDefaults {
     pub titles: BTreeMap<String, String>,
     #[serde(default)]
     pub summaries: BTreeMap<String, String>,
+    #[serde(default)]
+    pub install: Option<Vec<InstallEntry>>,
 }
 
-/// Read the mapping and display text from already verified and stored canonical bytes.
+/// Read defaults from already verified and stored canonical bytes.
 pub fn held_defaults(canonical: &str) -> Result<HeldDefaults, serde_json::Error> {
     serde_json::from_str(canonical)
 }

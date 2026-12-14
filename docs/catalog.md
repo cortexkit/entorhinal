@@ -1461,6 +1461,43 @@ unchanged. A signed newer statement with an empty mapping clears the defaults.
 Registry removal refuses with `registry_has_status` if a defaults statement is
 held, just as it does for accepted status history.
 
+### Signed default installs for new fleets
+
+The same signed statement can carry an `install` array of up to 16 unique
+`@cortexkit` package names with exact catalog versions. The list is covered by the
+root signature. Invalid entries refuse the statement as `statement_invalid`.
+Each major, minor and patch component is at most 2^53 − 1, as in other catalog
+versions.
+Only a fleet whose registry was created from scratch by this build is eligible.
+Migration 59 records the fleet marker at creation, not when upgrading a registry;
+if first creation is interrupted before migration 59, the fleet stays unmarked
+and the person can install the starters through a normal review. Joining a hub
+uses the hub's marker (or its absence), not the joining computer's local marker.
+
+An eligible fleet adds a listed package at its exact version only if that name
+is absent from the install set. The normal signature, dependency and consumer
+checks still run. The publisher and any new dependencies must be CortexKit
+root-certified; packages that require choices or connections still need a review.
+An automatic add does not prompt the person to approve the install. The list
+does not grant any permissions for using the installed package. An installed
+name is left at its current version. `ck packages status --computer --json` shows
+refusals under `default_install_errors` with the name, version and error code.
+See the [served examples](../test-vectors/catalog-default-install-v1/).
+
+The normal install-set write records a successful automatic add in the same
+transaction. The hub's ordered log settles simultaneous adds. On marked fleets,
+every removal of an `@cortexkit` root is also recorded, including an ordinarily
+installed root that was never in a defaults list. A later defaults list does not
+re-add a recorded name; a person can still explicitly install it again.
+
+Before a hub write or bootstrap snapshot can publish the marker or install
+history, every verified live peer must advertise `catalog.install.defaults` in
+its signed `shared_ops`, in addition to the capabilities required by the ordinary
+install write. Publish the list only after every computer has an Entorhinal
+reader for the list and a Prefrontal reader that can load the starter personas.
+A returning or joining older build must upgrade before it can read a log that
+already contains either table or an install write carrying default-install history.
+
 The hourly phase is a random millisecond offset in `[0, 3600000)`, saved once in
 machine-local `catalog_poll_clock` storage, not the shared identity journal. Startup
 polls immediately; subsequent successful passes align to that wall-clock phase.

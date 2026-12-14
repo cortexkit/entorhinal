@@ -304,6 +304,7 @@ impl Entry {
         }
         if let Some(selection) = &self.selection {
             InstallPinSet {
+                default_install: None,
                 op: install::SET_OP.into(),
                 selection: selection.clone(),
                 edit: None,

@@ -12,6 +12,80 @@ const NEW_OPS: &[&str] = &[CUTOVER, CONNECT_OP, INSTALL_SET, SET_OP];
 const FLOW: &str = "@example/flow-with-service";
 const PLAIN: &str = "@example/flow-without-service";
 
+#[tokio::test]
+async fn catalog_default_install_hub_gates_then_orders_concurrent_workers() {
+    let world = World::new().await;
+    world
+        .peers
+        .0
+        .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+    let mut a = world.machine(A, &[]);
+    let mut b = world.machine(B, &[]);
+    let registry = FakeRegistry::start().await;
+    let name = "@cortexkit/persona-session";
+    crate::served_vectors::serve_signed_install_fixture(&registry, &[name]);
+    for machine in [&mut a, &mut b] {
+        crate::served_vectors::load_signed_install_fixture(
+            machine.machine.hub_handler(),
+            &registry,
+        )
+        .await;
+        machine.enable_catalog_log();
+        machine.publish_node().await;
+    }
+    advertise(&world, &b, OLD_OPS).await;
+    let a_work = a.machine.handler.kind_default_work();
+    let b_work = b.machine.handler.kind_default_work();
+    let start = a
+        .machine
+        .store()
+        .identity_log_status()
+        .unwrap()
+        .last_applied_position;
+    a_work.reconcile_signed_installs().await.unwrap();
+    let blocked = a
+        .machine
+        .store()
+        .catalog_install_generation_snapshot()
+        .unwrap();
+    assert!(blocked.selection.pins.is_empty());
+    assert_eq!(blocked.default_errors[0].code, "peer_build_too_old");
+    assert_eq!(
+        a.machine
+            .store()
+            .identity_log_status()
+            .unwrap()
+            .last_applied_position,
+        start
+    );
+
+    b.publish_node().await;
+    let (a_result, b_result) = tokio::join!(
+        a_work.reconcile_signed_installs(),
+        b_work.reconcile_signed_installs()
+    );
+    a_result.unwrap();
+    b_result.unwrap();
+    for machine in [&a, &b] {
+        machine.catch_up_catalog_log().await;
+        let store = machine.machine.store();
+        let installed = store.catalog_install_generation_snapshot().unwrap();
+        assert_eq!(
+            installed.selection.pins.len(),
+            1,
+            "{:?}",
+            installed.default_errors
+        );
+        assert_eq!(installed.selection.pins[0].name, name);
+        assert!(installed.default_errors.is_empty());
+        assert_eq!(
+            store.identity_log_status().unwrap().last_applied_position,
+            start + 1
+        );
+    }
+    ArchiveMachine::close_all([a, b]).await;
+}
+
 struct Fleet {
     world: World,
     a: ArchiveMachine,

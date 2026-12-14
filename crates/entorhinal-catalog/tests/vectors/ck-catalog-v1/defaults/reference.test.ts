@@ -139,6 +139,7 @@ describe(DOMAIN_DEFAULTS, () => {
     install_name_outside_cortexkit: { ok: false, code: "statement_invalid", field: "install" },
     install_duplicate_name: { ok: false, code: "statement_invalid", field: "install" },
     install_17_entries: { ok: false, code: "statement_invalid", field: "install" },
+    install_version_above_safe_integer: { ok: false, code: "statement_invalid", field: "install" },
   } as const
   test("includes the defaults v2 client refusals", () => {
     expect(sample.client_refusals.map(({ name }) => name)).toEqual(Object.keys(refusalResults))

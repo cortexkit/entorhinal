@@ -310,6 +310,8 @@ fn reset(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     crate::store_origin::clear_local_projections(tx, true)?;
     tx.execute_batch(
         "DELETE FROM registry_journal;
+         DELETE FROM catalog_default_install_genesis;
+         DELETE FROM catalog_default_install_failure;
          DELETE FROM pending_entry;
          DELETE FROM hub_attempt;
          DELETE FROM hub_local_reply;

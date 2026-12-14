@@ -185,6 +185,8 @@ pub(crate) struct Entry {
     resets: Vec<Reset>,
     uses: Changes,
     set_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_install: Option<crate::catalog_default_install::History>,
 }
 
 impl Entry {
@@ -212,6 +214,7 @@ impl Entry {
             selection: self.selection.clone(),
             edit: None,
             base_pin_digest: None,
+            default_install: self.default_install.clone(),
         }
         .apply(tx)?;
         for reset in &self.resets {
@@ -332,6 +335,12 @@ impl JournalWriter<'_> {
                 &selection,
                 &checked.plan.project_resets,
             )?;
+            let default_install = crate::catalog_default_install::History::new(
+                tx,
+                &current.before,
+                &selection,
+                None,
+            )?;
             let entry = Entry {
                 op: OP.into(),
                 request: checked.request,
@@ -339,6 +348,7 @@ impl JournalWriter<'_> {
                 resets: checked.plan.project_resets,
                 uses,
                 set_at_ms: now,
+                default_install,
             };
             let pin_digest = entry.selection.digest()?;
             action.payload = json!({"entry":entry,"op_id":op_id});

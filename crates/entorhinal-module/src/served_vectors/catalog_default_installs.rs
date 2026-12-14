@@ -1,0 +1,304 @@
+use super::project_pack_defaults_tests::{
+    defaults_vectors, poll, poll_handler, trust_fixture_handler, vector_reply,
+};
+use super::*;
+use crate::catalog_install_target::{INSTALL_STATUS, SET};
+use crate::catalog_installed::METHOD;
+use crate::catalog_trust::tests::{signed, vectors};
+use crate::fake_registry::{FakeRegistry, Reply};
+use entorhinal_catalog::{archive, sha256_hex};
+use entorhinal_core::catalog_install_target::InstalledBy;
+
+const DIRECTORY: &str = "catalog-default-install-v1";
+const NAME: &str = "@cortexkit/persona-session";
+const SECOND: &str = "@cortexkit/persona-session-chat";
+const VERSION: &str = "1.0.1";
+
+fn serve_personas(fake: &FakeRegistry, scope_certified: bool, names: &[&str]) {
+    let statements = vectors("statements");
+    let publisher = &statements["keys"]["cortexkit_publish"][0];
+    let certificate = &statements["ck-key-cert/v1"]["cases"][0]["served"];
+    fake.serve("/v1/scopes/cortexkit", Reply::bytes(json!({"scope":"cortexkit","keys":[{
+        "public_key":publisher["public_key_hex"],"fingerprint":publisher["fingerprint"],
+        "valid_from":certificate["statement"]["valid_from"],"valid_until":certificate["statement"]["valid_until"],
+        "revocation":null,"rotation":null,"cert":scope_certified.then_some(certificate),
+    }]}).to_string()));
+    let feed = Reply::bytes(
+        json!({
+            "schema":"ck-status-feed/v1","scope":"cortexkit","feed_seq":0,"records":[],
+        })
+        .to_string(),
+    );
+    fake.serve("/v1/scopes/cortexkit/status", feed.clone());
+    fake.serve("/v1/scopes/cortexkit/status?after=0", feed);
+    let status_key = &vectors("status")["registry_keys"]["test-registry-2"];
+    for name in names {
+        let mut entries = Vec::new();
+        for version in ["1.0.0", VERSION] {
+            let prompt = b"A quick-session persona.\n";
+            let manifest = json!({
+                "schema":"ck-package/v1","name":name,"version":version,"kind":"persona",
+                "summary":"Quick-session test persona","license":"MIT","source":"https://example.invalid/persona",
+                "requires":{"capabilities":[],"packages":{}},
+                "files":[{"path":"PROMPT.md","sha256":sha256_hex(prompt),"bytes":prompt.len()}],
+                "body":{"prompt":"PROMPT.md","capabilities":[],"flows":[],"skills":[]},
+            }).to_string();
+            let bytes = archive::write(&[
+                archive::Member::regular("ck.json", manifest.as_bytes()),
+                archive::Member::regular("PROMPT.md", prompt),
+            ])
+            .unwrap();
+            let digest = sha256_hex(&bytes);
+            let mut record = vectors("record")["valid"][0]["record"].clone();
+            record["name"] = json!(name);
+            record["version"] = json!(version);
+            record["public_key"] = publisher["public_key_hex"].clone();
+            record["manifest_sha256"] = json!(sha256_hex(&manifest));
+            record["archive_sha256"] = json!(digest);
+            record["archive_bytes"] = json!(bytes.len());
+            let record = signed(record, publisher);
+            let mut status = vectors("status")["records"][0]["record"].clone();
+            status["name"] = json!(name);
+            status["version"] = json!(version);
+            status["archive_sha256"] = json!(digest);
+            status["publisher_key"] = publisher["fingerprint"].clone();
+            status["registry_key_id"] = json!("test-registry-2");
+            entries.push(json!({"version":version,"record":record["record"],"signature":record["signature"],"status":signed(status, status_key)}));
+            fake.serve(
+                &format!("/v1/packages/{}/{version}/ck.json", &name[1..]),
+                Reply::bytes(manifest),
+            );
+            fake.serve(&format!("/v1/archives/{digest}"), Reply::bytes(bytes));
+        }
+        fake.serve(
+            &format!("/v1/packages/{}", &name[1..]),
+            Reply::bytes(json!({"name":name,"versions":entries}).to_string()),
+        );
+    }
+}
+
+fn signed_list(fake: &FakeRegistry, seq: u64, names: &[&str]) {
+    let entries: Vec<_> = names.iter().map(|name| (*name, VERSION)).collect();
+    signed_entries(fake, seq, &entries);
+}
+
+fn signed_entries(fake: &FakeRegistry, seq: u64, entries: &[(&str, &str)]) {
+    let mut statement = defaults_vectors()["cases"]["with_install"]["statement"].clone();
+    statement["seq"] = json!(seq);
+    statement["install"] = json!(entries
+        .iter()
+        .map(|(name, version)| json!({"name":name,"version":version}))
+        .collect::<Vec<_>>());
+    let signed = signed(statement, &vectors("status")["registry_keys"]["root-1"]);
+    fake.serve("/v1/registry/defaults", Reply::bytes(json!({
+        "schema":entorhinal_catalog::defaults::DOMAIN,"statement":signed["record"],"signature":signed["signature"],
+    }).to_string()));
+}
+
+fn configure(handler: &mut ProjectsHandler, fake: &FakeRegistry) -> RegistryStore {
+    let store = trust_fixture_handler(handler, fake);
+    let consumer = crate::catalog_agent::tests::fixture_consumer_for_kind(
+        &store,
+        crate::catalog_consumer::PERSONA,
+    );
+    consumer.set_connection_needs(false);
+    handler.catalog_agent.consumers = consumer;
+    store
+}
+
+pub(crate) fn serve_signed_install_fixture(fake: &FakeRegistry, names: &[&str]) {
+    serve_personas(fake, true, names);
+    signed_list(fake, 2, names);
+}
+
+pub(crate) async fn load_signed_install_fixture(
+    handler: &mut ProjectsHandler,
+    fake: &FakeRegistry,
+) {
+    let store = configure(handler, fake);
+    poll_handler(handler, &store).await.unwrap();
+}
+
+async fn record(f: &Fixture, sample: &str, operations: &[&str]) -> Vec<Value> {
+    let mut records = Vec::new();
+    let mut results = Vec::new();
+    for &op in operations {
+        let HandlerOutcome::Response(reply) = f.outcome(DIRECT, op, json!({})).await else {
+            panic!("{op} refused a Direct read");
+        };
+        let reply = String::from_utf8(reply).unwrap();
+        results.push(serde_json::from_str::<Value>(&reply).unwrap()["result"].clone());
+        records.push(format!("  {{\"op\":{},\"request\":{{}},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{reply}}}", json!(op)));
+    }
+    published_file(DIRECTORY, sample, records);
+    results
+}
+
+#[tokio::test]
+async fn catalog_default_install_served() {
+    for (sample, existing, already_installed, removed, certified) in [
+        ("new-fleet.json", false, false, false, true),
+        ("existing-fleet.json", true, false, false, true),
+        ("already-installed.json", false, true, false, true),
+        ("removed.json", false, false, true, true),
+        ("non-first-party.json", false, false, false, false),
+    ] {
+        let confirmer = Arc::new(Approve {
+            summaries: Default::default(),
+        });
+        let mut f = Fixture::with_confirmer(sample, confirmer.clone()).await;
+        let fake = FakeRegistry::start().await;
+        let store = configure(&mut f.handler, &fake);
+        let all = [
+            NAME,
+            SECOND,
+            "@cortexkit/persona-session-code",
+            "@cortexkit/persona-session-code-web",
+        ];
+        serve_personas(&fake, certified, &all);
+        if existing {
+            // Model a registry created by a release that never marked fleets as eligible.
+            Connection::open(store.store_folder().join("store.db")).unwrap().execute_batch(
+                "DELETE FROM catalog_default_install_fleet; DELETE FROM catalog_default_install_genesis;"
+            ).unwrap();
+        }
+        if already_installed {
+            f.success(
+                DIRECT,
+                SET,
+                json!({"request_key":"manual-install","add":[{"name":NAME,"version":"1.0.0"}]}),
+            )
+            .await;
+        }
+        if sample == "new-fleet.json" || existing {
+            vector_reply(&fake, "two_domains");
+            poll(&f, &store).await.unwrap();
+            vector_reply(&fake, "with_install");
+        } else {
+            signed_list(&fake, 2, &[NAME]);
+        }
+        poll(&f, &store).await.unwrap();
+        let worker = f.handler.kind_default_work();
+        worker.reconcile_signed_installs().await.unwrap();
+        if removed {
+            assert_eq!(store.catalog_install_selection().unwrap().pins.len(), 1);
+            f.success(
+                DIRECT,
+                SET,
+                json!({"request_key":"manual-remove","remove":[NAME]}),
+            )
+            .await;
+            signed_list(&fake, 3, &[NAME, SECOND]);
+            poll(&f, &store).await.unwrap();
+            worker.reconcile_signed_installs().await.unwrap();
+        }
+        let selection = store.catalog_install_selection().unwrap();
+        let expected = if existing || !certified {
+            vec![]
+        } else if removed {
+            vec![(SECOND, VERSION)]
+        } else if already_installed {
+            vec![(NAME, "1.0.0")]
+        } else {
+            all.into_iter().map(|name| (name, VERSION)).collect()
+        };
+        assert_eq!(
+            selection
+                .pins
+                .iter()
+                .map(|pin| (pin.name.as_str(), pin.version.as_str()))
+                .collect::<Vec<_>>(),
+            expected,
+            "{sample}: {:?}",
+            store
+                .catalog_install_generation_snapshot()
+                .unwrap()
+                .default_errors
+        );
+        for pin in &selection.pins {
+            assert_eq!(
+                pin.installed_by,
+                if already_installed {
+                    InstalledBy::Person
+                } else {
+                    InstalledBy::Default
+                }
+            );
+            assert!(pin.card_id.is_none());
+        }
+        assert_eq!(
+            confirmer.summaries.lock().unwrap().len(),
+            usize::from(already_installed || removed)
+        );
+        assert!(store.rebuild().unwrap().replay.ok, "{sample}");
+        let replies = record(&f, sample, &[METHOD, INSTALL_STATUS]).await;
+        assert_eq!(
+            replies[0]["packages"].as_array().unwrap().len(),
+            expected.len()
+        );
+        if certified {
+            assert!(
+                replies[1].get("pending_error").is_none(),
+                "{sample}: {}",
+                replies[1]
+            );
+        } else {
+            assert_eq!(
+                replies[1]["default_install_errors"],
+                json!([{"name":NAME,"version":VERSION,"code":"key_unknown"}])
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn catalog_default_install_versions_check_every_core_part() {
+    const MAX: &str = "9007199254740991.0.0";
+    let fake = FakeRegistry::start().await;
+    let mut f = Fixture::new("signed-default-large-version").await;
+    let store = configure(&mut f.handler, &fake);
+    signed_entries(&fake, 2, &[(NAME, MAX)]);
+    poll(&f, &store).await.unwrap();
+    assert_eq!(store.pending_default_installs().unwrap()[0].version, MAX);
+    for version in [
+        "9007199254740992.0.0",
+        "0.9007199254740992.0",
+        "0.0.9007199254740992",
+    ] {
+        signed_entries(&fake, 3, &[(NAME, version)]);
+        assert_eq!(
+            poll(&f, &store).await.unwrap_err().code(),
+            "statement_invalid",
+            "{version}"
+        );
+        assert_eq!(store.pending_default_installs().unwrap()[0].version, MAX);
+    }
+}
+
+#[tokio::test]
+async fn catalog_default_install_never_restores_a_manually_removed_root() {
+    let fake = FakeRegistry::start().await;
+    let mut f = Fixture::new("signed-default-manual-removal").await;
+    let store = configure(&mut f.handler, &fake);
+    serve_signed_install_fixture(&fake, &[NAME]);
+    f.success(
+        DIRECT,
+        SET,
+        json!({"request_key":"manual-install","add":[{"name":NAME,"version":VERSION}]}),
+    )
+    .await;
+    f.success(
+        DIRECT,
+        SET,
+        json!({"request_key":"manual-remove","remove":[NAME]}),
+    )
+    .await;
+    assert!(store.rebuild().unwrap().replay.ok);
+    poll(&f, &store).await.unwrap();
+    f.handler
+        .kind_default_work()
+        .reconcile_signed_installs()
+        .await
+        .unwrap();
+    assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+}

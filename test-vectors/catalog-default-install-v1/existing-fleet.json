@@ -1,0 +1,4 @@
+[
+  {"op":"catalog.installed","request":{},"principal":{"kind":"direct"},"reply":{"result":{"packages":[]}}},
+  {"op":"catalog.install_status","request":{},"principal":{"kind":"direct"},"reply":{"result":{"active":null,"ready":[]}}}
+]

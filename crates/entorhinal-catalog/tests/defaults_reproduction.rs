@@ -82,10 +82,6 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
     ));
 
     for refusal in v["client_refusals"].as_array().unwrap() {
-        // Defer the cases for packages installed from signed defaults (Amendment 13).
-        if refusal["statement"].get("install").is_some() {
-            continue;
-        }
         let reply = refusal["candidate"].as_str().map_or_else(
             || {
                 json!({
@@ -106,7 +102,12 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
         });
         let expected = match refusal["name"].as_str().unwrap() {
             "lower_seq" | "same_seq_different_bytes" => RefusalCode::FeedRollback,
-            "unknown_field" => RefusalCode::StatementInvalid,
+            "unknown_field"
+            | "install_missing_version"
+            | "install_name_outside_cortexkit"
+            | "install_duplicate_name"
+            | "install_17_entries"
+            | "install_version_above_safe_integer" => RefusalCode::StatementInvalid,
             "bad_signature" => RefusalCode::SignatureInvalid,
             "wrong_registry" => RefusalCode::RecordMismatch,
             "online_key" => RefusalCode::KeyUnknown,
@@ -114,6 +115,49 @@ fn catalog_defaults_reproduce_signed_vectors_and_refusals() {
         };
         assert_eq!(result.unwrap_err().code, expected, "{}", refusal["name"]);
     }
+}
+
+#[test]
+fn catalog_defaults_reproduce_signed_install_vector() {
+    let vectors = vectors();
+    let keys = pinned_roots(&vectors);
+    let reply = body(&vectors, "with_install");
+    let verified = defaults::verify(&reply, REGISTRY, &keys).unwrap();
+    let example = &vectors["cases"]["with_install"];
+    assert_eq!(verified.seq(), 2);
+    assert_eq!(verified.canonical(), example["canonical"].as_str().unwrap());
+    assert_eq!(verified.signature(), example["signature"].as_str().unwrap());
+    let expected: Vec<defaults::InstallEntry> =
+        serde_json::from_value(example["statement"]["install"].clone()).unwrap();
+    assert_eq!(verified.install(), Some(expected.as_slice()));
+    assert_eq!(
+        defaults::held_defaults(verified.canonical())
+            .unwrap()
+            .install,
+        Some(expected)
+    );
+    assert_eq!(
+        defaults::verify(&reply.replace("1.0.1", "1.0.2"), REGISTRY, &keys)
+            .unwrap_err()
+            .code,
+        RefusalCode::SignatureInvalid
+    );
+}
+
+#[test]
+fn catalog_defaults_reproduce_max_safe_install_version() {
+    let vectors = vectors();
+    let case = "with_install_max_safe_integer";
+    let verified =
+        defaults::verify(&body(&vectors, case), REGISTRY, &pinned_roots(&vectors)).unwrap();
+    assert_eq!(
+        verified.canonical(),
+        vectors["cases"][case]["canonical"].as_str().unwrap()
+    );
+    assert_eq!(
+        verified.install().unwrap()[0].version,
+        "9007199254740991.0.0"
+    );
 }
 
 #[test]
