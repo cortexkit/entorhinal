@@ -2379,6 +2379,81 @@ async fn hub_or_local_sql<R: Send + 'static>(
 }
 
 impl ProjectsHandler {
+    pub(super) async fn register_project_folder(
+        &self,
+        registration: entorhinal_core::project_folder::Registration,
+        job_id: &str,
+        principal: &str,
+        sql: &Arc<crate::move_driver::SqlOperations>,
+    ) -> Result<String, HandlerError> {
+        self.admit_store_write()?;
+        let deadline = Instant::now() + DEADLINE;
+        let writer = timeout_at(deadline, self.writer.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                HandlerError::new("identity_log_contended", "writer lock deadline expired")
+            })?;
+        let store = self.with_store(|store| Ok(store.clone()))?;
+        let now = (self.clock)();
+        let request_key = crate::project_folder::registration_key(job_id);
+        let path = registration.path.clone();
+        let principal_owned = principal.to_owned();
+        let (body, hub_work) = crate::catalog_sql::until(deadline, "register project folder", sql.tracked(move || {
+            use entorhinal_core::{AddRootRequest, RegisterRequest};
+            let label = Some(registration.label.clone());
+            let (folder, params) = if let Some(project_id) = &registration.project_id {
+                let add = AddRootRequest { label, project_id: project_id.clone(), root: path, actor: None };
+                (FolderWrite::Add(add.clone()), json!({"projectId":add.project_id,"root":add.root,"label":add.label,"requestKey":request_key}))
+            } else {
+                let register = RegisterRequest { label, name: registration.label.clone(), workspace_id: Some(registration.destination.workspace_id.clone()), roots: vec![path], request_key: Some(request_key), ..Default::default() };
+                let params = serde_json::to_value(&register).map_err(invalid_params)?;
+                (FolderWrite::Register(register), params)
+            };
+            let request = WireRequest { method: folder.op().into(), params };
+            let state = store.identity_log_status().map_err(storage_error)?.state;
+            bootstrap_fence(&store, &state, &request)?;
+            let plan = match folder.precheck_project_folder_job(&store, now, registration)? {
+                FolderPrecheck::Cached(body) => return Ok((Some(body), None)),
+                FolderPrecheck::Ready(plan) => plan,
+            };
+            if store.hub_log_base()?.is_some() {
+                Ok((None, Some((request, Write::Folder(folder, Some(plan))))))
+            } else {
+                if Instant::now() >= deadline {
+                    return Err(crate::catalog_sql::expired("register project folder"));
+                }
+                let body = folder.commit(&store.with_principal(&principal_owned), &plan, now)?;
+                Ok((Some(body), None))
+            }
+        })).await?;
+        drop(writer);
+        let body = if let Some((request, write)) = hub_work {
+            self.health.hub.require_not_seeding()?;
+            if !self.residence().is_some_and(|residence| residence.ready()) {
+                return Err(HandlerError::new(
+                    "hub_not_ready",
+                    "hub snapshot and residence have not caught up",
+                ));
+            }
+            self.hub_shared_write(&request, write, principal, None, None, deadline)
+                .await?
+        } else {
+            body.expect("local folder write produced a reply")
+        };
+        self.commits.notify_waiters();
+        let body = self.record_mutation(Ok(body))?;
+        let value: Value = serde_json::from_slice(&body).map_err(invalid_params)?;
+        value["result"]["projectId"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                HandlerError::new(
+                    "storage_error",
+                    "project folder registration returned no project id",
+                )
+            })
+    }
+
     // Keep pack resolution and preview construction out of the ordinary write poll frame.
     #[inline(never)]
     fn prepare_pack_confirmation<'a>(

@@ -135,6 +135,7 @@ journal instead.
 | `user_request` | Original user.set bodies and replies, including no-ops; request-key reuse is checked locally and receipts survive rebuild. |
 | `self_identity` | This machine's own author pseudonym, once learned. |
 | `agent_move`, `move_setting` | Move checkpoints and the lid-close setting. |
+| `project_folder_job` | Project folder job checkpoints and request-key receipts, including any registration still settling on the hub. No credentials. |
 | `consent_grant`, `consent_request`, `consent_write_plan`, `consent_feed_cursor` | Consent state. |
 | `agent_audit` | The agent tool audit. |
 | `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
@@ -190,6 +191,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 39 | Drops the obsolete role cache and per-project limits on agent-requested hires. Removes requests, plans, grants and audit rows for the removed hiring, head-creation and hire-retirement tools; other consent state stays. |
 | 54 | Adds source-specific GitHub skill pins to `catalog_install_pin`. The install journal still reproduces both roots and closure. `catalog_install_source_failure` holds only the current computer's prefetch hash failure, outside the journal. |
 | 55 | Adds `folder_presence`. A background reconciler reports existing folders after open; the migration itself does not backfill rows or write journal entries. |
+| 57 | Adds `project_folder_job`, a machine-local table. Opening a store from this computer recovers unfinished jobs; the migration itself does not touch checkout folders. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by

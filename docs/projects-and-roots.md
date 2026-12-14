@@ -122,6 +122,45 @@ Reverse: `ck projects remove <project-id>`. The id stops resolving, its
 bindings are retired and approvals go with them. Removing a project that still
 has live agents bound to it is refused.
 
+## Create or clone a project folder in the app
+
+Choose an empty folder, a repository from a connected GitHub installation, or
+a public `https://` Git address. The app shows where the folder will go before
+starting. First set and approve the workspace's folder on this computer if it
+doesn't have one. The new folder is made inside that folder; an existing file
+or folder is never replaced. The name must work on Windows, macOS, and Linux.
+
+An empty folder starts with Git initialized and no commits. Cloning uses this
+computer's Git without its user configuration, hooks, prompts, or credential
+helpers. Submodules and LFS objects are not downloaded; a finished job tells
+the app if the checkout uses either. GitHub installation credentials, when
+available, are used only for the clone and are not saved with the checkout.
+GitHub cloning currently refuses `github_unavailable` until the Credential
+Vault client can mint these tokens. Empty folders and public URLs work without
+the vault.
+
+When the checkout is ready, it is registered, bound, and approved on this
+computer without another prompt. To get an existing project on this computer,
+choose that project and the same source; its recorded root key must match.
+Key ownership follows the same rules as hand-registered folders.
+
+Failed and cancelled clones remove their staging folders. Restarting Entorhinal
+cleans up unfinished jobs and marks them `interrupted`. If Git is not installed,
+the app receives `git_missing`; if a public server requires credentials, it
+receives `url_not_public`. A full disk fails with `disk_full`. Other Git
+failures report `clone_failed`; output from a Git process that received a
+credential is not returned. GitHub failures can also report
+`installation_not_bound`, `repository_not_in_installation`,
+`permission_not_accepted`, `installation_suspended`, `account_sign_in_required`,
+`rate_limited`, or `github_unavailable`.
+
+A clone that has already moved into its final folder is kept while the shared
+registry cannot confirm whether registration succeeded (`hub_write_unsettled`,
+or `interrupted` after restart). Do not remove it or retry with the same folder
+while that outcome is unknown. The job reports the result when the registry
+settles: `done` on success, or `failed` and the folder is removed on a definite
+refusal.
+
 ## Approve a project for autonomous work
 
 ```sh

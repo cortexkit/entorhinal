@@ -93,6 +93,7 @@ mod folder_presence;
 mod grant_revokes;
 mod liveness_bus;
 mod paired_app;
+mod project_folder;
 // Agent write execution asks for consent while holding the caller's tool call,
 // before committing any authorized mutation.
 #[allow(dead_code)]
@@ -738,6 +739,7 @@ struct ProjectsHandler {
     agent_requests: agent_requests::Setting,
     commits: Arc<tokio::sync::Notify>,
     folder_presence_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    project_folders: Arc<project_folder::Folders>,
     bus_changes_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     liveness_bus_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     grant_revoke_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -906,6 +908,8 @@ const PROJECTS_ENUMERATE_CONTROL_OP: &str = "projects.enumerate";
 const CONTROL_ENUMERATE_DEADLINE: Duration = Duration::from_secs(5);
 
 const MUTATING_METHODS: &[&str] = &[
+    project_folder::ADD,
+    project_folder::CANCEL,
     "placement.backfill",
     user_profile::SET,
     store_origin::ADOPT,
@@ -1000,6 +1004,8 @@ const CONFIRMED_FOLDER_WRITES: &[&str] = &[
 ];
 
 const ROUTINE_CONFIRM_OPERATIONS: &[&str] = &[
+    project_folder::ADD,
+    project_folder::CANCEL,
     "agent.create",
     "agent.rename",
     "agent.update_tag",
@@ -1051,7 +1057,9 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
     if SELF_ADMITTED_METHODS.contains(&method) {
         return Ok(());
     }
-    if (CONFIRMED_FOLDER_WRITES.contains(&method) || project_pack::CONFIRMED.contains(&method))
+    if (CONFIRMED_FOLDER_WRITES.contains(&method)
+        || project_pack::CONFIRMED.contains(&method)
+        || matches!(method, project_folder::ADD | project_folder::CANCEL))
         && matches!(principal, Some(Principal::Direct))
     {
         return Err(HandlerError::new(
@@ -1264,6 +1272,7 @@ impl ProjectsHandler {
             commits: Arc::new(tokio::sync::Notify::new()),
             bus_changes_task: Mutex::new(None),
             folder_presence_task: Mutex::new(None),
+            project_folders: Arc::default(),
             liveness_bus_task: Mutex::new(None),
             grant_revoke_task: Mutex::new(None),
             grant_revoke_drain: Arc::default(),
@@ -1376,6 +1385,15 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let admission = self.admission_for(key);
         admission.admit_peer_hub_move(Some(method))?;
+        if matches!(
+            method,
+            project_folder::ADD
+                | project_folder::JOB
+                | project_folder::WATCH
+                | project_folder::CANCEL
+        ) {
+            project_folder::admit(&admission)?;
+        }
         if matches!(method, user_profile::GET | user_profile::SET) {
             user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
@@ -1503,7 +1521,11 @@ impl ModuleHandler for ProjectsHandler {
             .unwrap_or_default();
         let _ = tokio::time::timeout(remaining, async {
             self.stop_folder_presence().await;
-            tokio::join!(self.served_reads.wait(), self.stop_hub_tasks());
+            tokio::join!(
+                self.served_reads.wait(),
+                self.stop_hub_tasks(),
+                self.project_folders.stop()
+            );
         })
         .await;
     }
@@ -1629,6 +1651,7 @@ impl ModuleHandler for ProjectsHandler {
                 let catalog_poll_wake = self.catalog_poll_wake.clone();
                 let catalog_sql = self.catalog_sql.clone();
                 let catch_up_wake = self.catch_up_wake.clone();
+                let project_folders = self.project_folders.clone();
                 tokio::spawn(async move {
                     let outcome = retry_open_while_lease_held(&descriptor, retry_budget).await;
                     install_store_with_time(
@@ -1644,6 +1667,7 @@ impl ModuleHandler for ProjectsHandler {
                     // ready and reported the store as failing, which the daemon
                     // counts against the module.
                     health.store_opening.store(false, Ordering::Release);
+                    project_folder::recover_after_install(project_folders, &store, &health);
                     catch_up_wake.notify_one();
                     move_wake.notify_one();
                     move_wake.notify_waiters();
@@ -1668,6 +1692,7 @@ impl ModuleHandler for ProjectsHandler {
         self.move_wake.notify_one();
         self.move_wake.notify_waiters();
         self.start_session_upkeep();
+        self.start_project_folder_recovery();
         // Tests that exercise the buses start their workers with fixture transports.
         #[cfg(not(test))]
         {
@@ -1919,6 +1944,22 @@ impl ProjectsHandler {
         }
         if let Err(error) = self.admit_store_method(&request.method) {
             return error.into_outcome();
+        }
+        if matches!(
+            request.method.as_str(),
+            project_folder::ADD | project_folder::JOB | project_folder::CANCEL
+        ) {
+            return match Box::pin(self.serve_project_folder(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
         }
         if request.method == archive_targets::METHOD {
             return match self.served_archive_targets(request, key).await {
@@ -3025,6 +3066,10 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("enumerate", &["app", "phone"]),
     (folder_presence::METHOD, &["app", "phone"]),
     (watches::PROJECT_COMPUTERS, &["app", "phone"]),
+    (project_folder::ADD, &["app"]),
+    (project_folder::JOB, &["app"]),
+    (project_folder::WATCH, &["app"]),
+    (project_folder::CANCEL, &["app"]),
     (project_pack::CLEAR, &["phone"]),
     ("project.get_domain", &["phone"]),
     ("project.get_pack", &["phone"]),
@@ -3191,6 +3236,26 @@ fn manifest() -> ModuleManifest {
                     "register",
                     ManagementOperationKind::Mutate,
                     "With operator confirmation, register a project and approve roots that can be bound.",
+                ),
+                management_operation(
+                    project_folder::ADD,
+                    ManagementOperationKind::Mutate,
+                    "With operator confirmation, start creating or cloning a project folder under its workspace's approved folder on this computer.",
+                ),
+                management_operation(
+                    project_folder::JOB,
+                    ManagementOperationKind::Query,
+                    "Read the state, progress, and outcome of a project folder job on this computer.",
+                ),
+                management_operation(
+                    project_folder::WATCH,
+                    ManagementOperationKind::Query,
+                    "Watch for changes to project folder jobs on this computer.",
+                ),
+                management_operation(
+                    project_folder::CANCEL,
+                    ManagementOperationKind::Mutate,
+                    "Stop a project folder job before registration and remove its staging checkout.",
                 ),
                 management_operation(
                     "assign_workspace",
@@ -3434,6 +3499,7 @@ fn manifest() -> ModuleManifest {
         (watches::CATALOG.to_owned(), OperationDelivery::WATCH),
         (watches::CATALOG_INSTALLED.to_owned(), OperationDelivery::WATCH),
         (watches::PROJECT_COMPUTERS.to_owned(), OperationDelivery::WATCH),
+        (project_folder::WATCH.to_owned(), OperationDelivery::WATCH),
         (watches::SESSIONS.to_owned(), OperationDelivery::WATCH),
         (role_leases::WATCH.to_owned(), OperationDelivery::WATCH),
     ]))
@@ -6186,6 +6252,10 @@ mod tests {
                 "enumerate",
                 "project.computers",
                 "project.computers_watch",
+                project_folder::ADD,
+                project_folder::JOB,
+                project_folder::WATCH,
+                project_folder::CANCEL,
                 "register",
                 "remove_root",
                 "resolve",
@@ -6194,7 +6264,13 @@ mod tests {
             .into_iter()
             .collect()
         );
-        for name in ["register", "assign_workspace", "set_workspace_root"] {
+        for name in [
+            "register",
+            "assign_workspace",
+            "set_workspace_root",
+            project_folder::ADD,
+            project_folder::CANCEL,
+        ] {
             assert!(phone
                 .iter()
                 .any(|entry| { entry["name"] == name && entry["audience"] == json!(["app"]) }));

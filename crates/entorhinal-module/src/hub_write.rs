@@ -560,7 +560,7 @@ pub(super) fn moved() -> HandlerError {
     HandlerError::new("head_moved", "hub log position is occupied")
 }
 
-fn reply(outcome: HubAttemptOutcome) -> Result<Landed, HandlerError> {
+pub(super) fn reply(outcome: HubAttemptOutcome) -> Result<Landed, HandlerError> {
     match serde_json::from_value(outcome.value).map_err(|_| invalid_attempt())? {
         Outcome::Landed { position } => Ok(Landed {
             op_id: outcome.op_id,

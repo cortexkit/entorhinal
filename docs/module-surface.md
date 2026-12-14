@@ -292,6 +292,10 @@ prints “nothing to seed” and does not prompt.
 | `resolve_project_id` | query | Look up a project by its durable id and return its registration record. |
 | `project.computers {}` | query | List current fleet computers with folders by project and workspace, without paths or approvals. `thisComputer` is the serving daemon's 32-hex machine ID (the same as `node.self.box_id`) and is omitted when unknown. Project computers include sorted `rootKeys` and `unkeyed`; a missing display name is omitted. Available to any local principal and to paired apps and phones. |
 | `project.computers_watch {}` | watch | Same audience as `project.computers`. Opens with `{kind: "resync", cursor: {incarnation, seq}}`, then sends the same cursor-only notice when the reply may have changed, including from local or remote folder presence, membership and display names, or sharing state. Notices can coalesce; re-read `project.computers` after each one. The cursor is scoped to the open stream; reconnect with `{}`. Uses the shared per-route and global watch limits. |
+| `project.folder_add {request_key, name, source, workspace_id?, project?}` | mutate | Confirm and start a machine-local job to create or clone one project folder. Returns `{job_id}`. |
+| `project.folder_job {job_id}` | query | Read the machine-local job state, progress, and outcome. |
+| `project.folder_jobs_watch {}` | watch | Sends cursor-only `resync` notices after opening and when jobs change; re-read `project.folder_job` after a notice. Uses the shared per-route and global watch limits. |
+| `project.folder_cancel {job_id}` | mutate | Confirm cancellation of a job before registration, stop its Git process, and remove its staging checkout. Returns the resulting job status. |
 | `resolve_remote` | query | Find the project owning a GitHub repository through its live owned remotes. |
 | `resolve_root_key` | query | List local roots mapped to a project's machine-neutral root key. |
 | `preview_attach_root` | query | Match a checkout to an existing project and root key without attaching it. |
@@ -331,6 +335,33 @@ A paired desktop uses the same daemon-stamped federated app route as `add_root`.
 Invalid writes are refused before prompting. Confirmation happens on the asking
 computer without a trusted-desktop shortcut. Folder paths are interpreted on
 the holding computer.
+
+Project folder jobs are available only on unclaimed Direct and paired desktop
+routes, never on a flow, a paired phone, or an agent tool. Local Alfonso Desktop
+can skip the prompt; other Direct callers confirm on this computer and paired
+desktops confirm on the asking computer. Folder add prompts once, naming the
+destination and source; registering and approving the checkout does not prompt
+again. Identical retries with the same `request_key` return the existing job.
+Use a new request key to retry a failed or cancelled job.
+
+New projects require `workspace_id`. With `project: {project_id}`, the project
+must be placed and its recorded root key must match the checkout's key. If also
+supplied, `workspace_id` must match that placement. The destination is the
+workspace's approved folder on the holding computer, joined with the portable
+folder `name`. Missing folders refuse `workspace_folder_missing`; existing
+destinations refuse `folder_exists`. Jobs do not accept a parent path.
+
+Sources are `{kind: "empty"}`, `{kind: "github", installation_id, repository}`
+(numeric installation ID, `owner/repo`), and `{kind: "url", url}` (public
+`https://`, no user information). A job reports `state` as `preparing`, `cloning`,
+`checking_out`, `registering`, `done`, `failed`, or `cancelled`. It includes
+`received_bytes`, `objects`, and `total_objects` when Git reports them. A `done`
+job includes `project_id`, `path`, `has_submodules`, and `has_lfs`. A `failed`
+job includes a machine-readable `reason` and a `message`. A registering job
+with `hub_write_unsettled` keeps its checkout until registration is settled;
+its status can still change after restart, even if it reads `interrupted`.
+See
+[projects and roots](projects-and-roots.md) for refusals and cleanup behavior.
 
 To register a rootless project, send `{name, roots: [], workspaceId?}` without
 `derivedRootParents`. Pass an existing `workspaceId` to place it immediately,

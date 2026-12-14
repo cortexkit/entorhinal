@@ -485,7 +485,7 @@ pub(crate) fn github_remotes(root: &Path) -> Result<Vec<GitRemote>, String> {
     Ok(remotes)
 }
 
-fn parse_github_url(url: &str) -> Option<(String, String)> {
+pub(crate) fn parse_github_url(url: &str) -> Option<(String, String)> {
     let rest = url
         .strip_prefix("git@github.com:")
         .or_else(|| url.strip_prefix("https://github.com/"))

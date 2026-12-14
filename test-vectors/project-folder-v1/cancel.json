@@ -1,0 +1,5 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-06"}},"request":{"name":"Stopped","request_key":"Stopped","source":{"kind":"url","url":"https://fixtures.invalid/hold"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-06","state":"cloning"}},"request":{"job_id":"folder-fixture-06"}},
+  {"op":"project.folder_cancel","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-06","state":"cancelled"}},"request":{"job_id":"folder-fixture-06"}}
+]

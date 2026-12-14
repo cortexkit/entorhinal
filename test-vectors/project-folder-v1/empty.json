@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00"}},"request":{"name":"Notes","request_key":"Notes","source":{"kind":"empty"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":false,"has_submodules":false,"job_id":"folder-fixture-00","path":"<workspace folder>/Notes","project_id":"<registered project id>","state":"done"}},"request":{"job_id":"folder-fixture-00"}}
+]

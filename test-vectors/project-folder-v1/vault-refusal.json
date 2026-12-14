@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-04"}},"request":{"name":"Unbound","request_key":"Unbound","source":{"installation_id":2,"kind":"github","repository":"Example/checkout"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-04","message":"the installation is not connected on this computer","reason":"installation_not_bound","state":"failed"}},"request":{"job_id":"folder-fixture-04"}}
+]

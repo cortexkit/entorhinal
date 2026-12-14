@@ -1,0 +1,3 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"code":"git_missing","message":"install Git on this computer and try again"},"request":{"name":"Notes","request_key":"Notes","source":{"kind":"empty"},"workspace_id":"wk-folder"}}
+]

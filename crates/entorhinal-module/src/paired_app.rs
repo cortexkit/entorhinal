@@ -7,6 +7,8 @@ pub(super) const PROJECT_WRITES: &[&str] = &[
     "register",
     "assign_workspace",
     "set_workspace_root",
+    crate::project_folder::ADD,
+    crate::project_folder::CANCEL,
 ];
 
 pub(super) fn is_write(method: &str) -> bool {

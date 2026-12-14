@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-05"}},"request":{"name":"Broken","request_key":"Broken","source":{"kind":"url","url":"https://fixtures.invalid/missing"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-05","message":"<last line from Git>","reason":"clone_failed","state":"failed"}},"request":{"job_id":"folder-fixture-05"}}
+]

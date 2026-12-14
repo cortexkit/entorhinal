@@ -1,0 +1,3 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"code":"folder_exists","message":"the destination already exists; choose a different folder name"},"request":{"name":"Notes","request_key":"notes-collision","source":{"kind":"empty"},"workspace_id":"wk-folder"}}
+]

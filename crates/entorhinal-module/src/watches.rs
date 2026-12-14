@@ -255,6 +255,7 @@ pub(super) fn is_watch(method: &str) -> bool {
             | CATALOG
             | CATALOG_INSTALLED
             | PROJECT_COMPUTERS
+            | crate::project_folder::WATCH
             | SESSIONS
             | crate::role_leases::WATCH
     )
@@ -309,7 +310,8 @@ impl ProjectsHandler {
             let catalog = request.method == CATALOG;
             let installed = request.method == CATALOG_INSTALLED;
             let computers = request.method == PROJECT_COMPUTERS;
-            if installed || computers {
+            let folders = request.method == crate::project_folder::WATCH;
+            if installed || computers || folders {
                 crate::catalog_installed::expect_empty(&request.method, request.params.clone())?;
             }
             let identity = if request.method == IDENTITY || catalog {
@@ -404,6 +406,8 @@ impl ProjectsHandler {
                         self.catalog_installed_watch(transport).await
                     } else if computers {
                         self.project_computers_watch(transport).await
+                    } else if folders {
+                        self.project_folder_watch(transport).await
                     } else if let Some((request, receiver, initial)) = sessions {
                         self.sessions_watch(transport, request, receiver, initial).await
                     } else if let Some((request, kind)) = cut {
@@ -749,6 +753,24 @@ impl ProjectsHandler {
             seq += 1;
             changed.await;
             debounce(&self.commits).await;
+        }
+    }
+
+    async fn project_folder_watch(
+        &self,
+        transport: &impl WatchTransport,
+    ) -> Result<(), HandlerError> {
+        let mut changes = self.project_folders.subscribe();
+        let mut seq = 0;
+        loop {
+            changes.borrow_and_update();
+            let resync =
+                json!({"kind":"resync","cursor":{"incarnation":self.incarnation,"seq":seq}});
+            self.notice(transport, resync.clone(), resync).await?;
+            seq += 1;
+            if changes.changed().await.is_err() {
+                return Ok(());
+            }
         }
     }
 

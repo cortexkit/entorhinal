@@ -88,6 +88,40 @@ fn workspace(conn: &Connection, id: &str) -> rusqlite::Result<Option<Workspace>>
     .optional()
 }
 
+pub(crate) fn project_folder_parent(
+    conn: &Connection,
+    id: &str,
+) -> Result<(String, String, i64), RegistryError> {
+    let workspace = workspace(conn, id)?.ok_or_else(|| domain("not_found", id))?;
+    let root = workspace.root.ok_or_else(|| {
+        domain(
+            "workspace_folder_missing",
+            "set a folder for this workspace on this computer",
+        )
+    })?;
+    let identity = FolderIdentity::read(&root).ok_or_else(|| {
+        domain(
+            "workspace_folder_missing",
+            "the workspace folder is not available on this computer",
+        )
+    })?;
+    let approved = workspace
+        .approved_seq
+        .filter(|_| {
+            workspace
+                .approved_file
+                .as_deref()
+                .is_some_and(|file| identity.matches(file, workspace.approved_volume.as_deref()))
+        })
+        .ok_or_else(|| {
+            domain(
+                "workspace_root_not_approved",
+                "approve the current workspace folder first",
+            )
+        })?;
+    Ok((root, identity.file_id, approved))
+}
+
 #[derive(Clone)]
 pub struct WorkspaceRootPlan {
     summary: String,

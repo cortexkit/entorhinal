@@ -1,0 +1,1251 @@
+//! Operator-approved, machine-local jobs that create one checkout.
+mod git;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc, Mutex, Weak,
+    },
+    time::Duration,
+};
+
+use entorhinal_core::{
+    file_id,
+    project_folder::{Destination, NewJob, State, Status, Unfinished},
+    RegistryStore, RootKey,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use subc_protocol::Principal;
+use tokio::{
+    sync::{watch, OnceCell, Semaphore},
+    time::{timeout_at, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    agent_ops::{ConfirmationGuard, OperatorConfirmError},
+    encode_result, invalid_params,
+    move_driver::SqlOperations,
+    principal_label, HandlerError, ProjectsHandler, RouteAdmission, RouteKey,
+};
+
+pub(super) const ADD: &str = "project.folder_add";
+pub(super) const JOB: &str = "project.folder_job";
+pub(super) const WATCH: &str = "project.folder_jobs_watch";
+pub(super) const CANCEL: &str = "project.folder_cancel";
+
+const SQL_BUDGET: Duration = Duration::from_secs(8);
+const PREPARING: u8 = 0;
+const CANCELLING: u8 = 1;
+const REGISTERING: u8 = 2;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    request_key: String,
+    name: String,
+    source: Source,
+    workspace_id: Option<String>,
+    project: Option<Project>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Project {
+    project_id: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Source {
+    Empty,
+    Github {
+        installation_id: u64,
+        repository: String,
+    },
+    Url {
+        url: String,
+    },
+}
+
+impl Source {
+    fn url(&self) -> Option<String> {
+        match self {
+            Self::Empty => None,
+            Self::Github { repository, .. } => Some(format!("https://github.com/{repository}")),
+            Self::Url { url } => Some(url.clone()),
+        }
+    }
+
+    fn description(&self) -> String {
+        match self {
+            Self::Empty => "empty folder".into(),
+            Self::Github { repository, .. } => format!("GitHub repository {repository}"),
+            Self::Url { url } => format!("public URL {url}"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobRequest {
+    job_id: String,
+}
+
+fn valid_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let numbered_device = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|number| {
+            matches!(
+                number,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        && !numbered_device
+}
+
+fn valid_repository(repository: &str) -> bool {
+    repository.split_once('/').is_some_and(|(owner, repo)| {
+        !owner.is_empty()
+            && !repo.is_empty()
+            && !matches!(repo, "." | "..")
+            && owner
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            && repo
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    })
+}
+
+fn public_url(url: &str) -> Option<reqwest::Url> {
+    let raw = url.strip_prefix("https://")?;
+    if raw.split(['/', '?', '#']).next()?.contains('@')
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    (parsed.host_str().is_some() && parsed.username().is_empty() && parsed.password().is_none())
+        .then_some(parsed)
+}
+
+impl Request {
+    fn validate(&self) -> Result<RootKey, HandlerError> {
+        if self.request_key.trim().is_empty() || self.request_key.len() > 512 {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "request_key must be nonempty and at most 512 bytes",
+            ));
+        }
+        if !valid_name(&self.name) {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "name must be a valid folder name on every supported computer",
+            ));
+        }
+        match &self.source {
+            Source::Empty => {}
+            Source::Github {
+                installation_id,
+                repository,
+            } => {
+                if *installation_id == 0 || !valid_repository(repository) || repository.len() > 150
+                {
+                    return Err(HandlerError::new(
+                        "invalid_params",
+                        "GitHub needs an installation_id and an owner/repository",
+                    ));
+                }
+            }
+            Source::Url { url } => {
+                if public_url(url).is_none() || url.len() > 2048 {
+                    return Err(HandlerError::new(
+                        "invalid_params",
+                        "use a public https:// URL without user information",
+                    ));
+                }
+            }
+        }
+        Ok(entorhinal_core::project_folder::source_key(
+            self.source.url().as_deref(),
+            &self.name,
+        ))
+    }
+
+    fn project_id(&self) -> Option<&str> {
+        self.project
+            .as_ref()
+            .map(|project| project.project_id.as_str())
+    }
+}
+
+#[async_trait::async_trait]
+trait InstallationTokens: Send + Sync {
+    async fn mint(&self, installation_id: u64, repository: &str) -> Result<String, HandlerError>;
+}
+
+struct Vault;
+
+#[async_trait::async_trait]
+impl InstallationTokens for Vault {
+    async fn mint(&self, _: u64, _: &str) -> Result<String, HandlerError> {
+        // Installation-token minting is not available through the published
+        // Credential Vault client yet.
+        Err(HandlerError::new(
+            "github_unavailable",
+            "GitHub installation tokens are not available on this computer",
+        ))
+    }
+}
+
+pub(super) struct Folders {
+    ready: OnceCell<()>,
+    sql: Arc<SqlOperations>,
+    changes: watch::Sender<u64>,
+    submissions: Semaphore,
+    active: Mutex<HashMap<String, Arc<Control>>>,
+    stop: CancellationToken,
+    pending_hub: tokio::sync::Notify,
+    settlement_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    git: git::Git,
+    tokens: Arc<dyn InstallationTokens>,
+}
+
+impl Default for Folders {
+    fn default() -> Self {
+        Self {
+            ready: OnceCell::new(),
+            sql: Arc::default(),
+            changes: watch::channel(0).0,
+            submissions: Semaphore::new(1),
+            active: Mutex::default(),
+            stop: CancellationToken::new(),
+            pending_hub: tokio::sync::Notify::new(),
+            settlement_task: Mutex::default(),
+            git: git::Git::default(),
+            tokens: Arc::new(Vault),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Control {
+    phase: AtomicU8,
+    cancel: CancellationToken,
+    settled: CancellationToken,
+}
+
+impl Control {
+    fn cancel(&self) -> bool {
+        if self
+            .phase
+            .compare_exchange(PREPARING, CANCELLING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.cancel.cancel();
+        }
+        self.phase.load(Ordering::Acquire) == CANCELLING
+    }
+
+    fn register(&self) -> bool {
+        self.phase
+            .compare_exchange(PREPARING, REGISTERING, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+type StoreSlot = Mutex<Option<RegistryStore>>;
+
+#[derive(Clone)]
+struct Work {
+    folders: Arc<Folders>,
+    store: Weak<StoreSlot>,
+}
+
+impl Work {
+    async fn sql<T: Send + 'static>(
+        &self,
+        deadline: Instant,
+        operation: impl FnOnce(&RegistryStore) -> Result<T, HandlerError> + Send + 'static,
+    ) -> Result<T, HandlerError> {
+        let slot = self.store.clone();
+        let worker = tokio::task::spawn_blocking(self.folders.sql.tracked(move || {
+            if Instant::now() >= deadline {
+                return Err(sql_timeout());
+            }
+            let slot = slot
+                .upgrade()
+                .ok_or_else(crate::hub_write::store_unavailable)?;
+            let store = slot
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(crate::hub_write::store_unavailable)?;
+            operation(&store)
+        }));
+        timeout_at(deadline, worker)
+            .await
+            .map_err(|_| sql_timeout())?
+            .map_err(|error| HandlerError::new("storage_error", error.to_string()))?
+    }
+
+    async fn checkpoint(
+        &self,
+        status: &Status,
+        checkout_file_id: Option<String>,
+    ) -> Result<(), HandlerError> {
+        self.save(status, checkout_file_id, false).await
+    }
+
+    async fn save(
+        &self,
+        status: &Status,
+        checkout_file_id: Option<String>,
+        awaiting_hub: bool,
+    ) -> Result<(), HandlerError> {
+        let status = status.clone();
+        self.sql(Instant::now() + SQL_BUDGET, move |store| {
+            Ok(store.checkpoint_project_folder_job(
+                &status,
+                checkout_file_id.as_deref(),
+                awaiting_hub,
+            )?)
+        })
+        .await?;
+        self.folders.changed();
+        if awaiting_hub {
+            self.folders.pending_hub.notify_one();
+        }
+        Ok(())
+    }
+}
+
+fn sql_timeout() -> HandlerError {
+    HandlerError::new(
+        "folder_job_timeout",
+        "project folder storage deadline expired; retry to read the job",
+    )
+}
+
+impl Folders {
+    fn changed(&self) {
+        self.changes.send_modify(|seq| *seq = seq.wrapping_add(1));
+    }
+
+    pub(super) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub(super) async fn stop(&self) {
+        self.stop.cancel();
+        let active = self
+            .active
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for job in &active {
+            job.cancel();
+        }
+        for job in active {
+            job.settled.cancelled().await;
+        }
+        let settlement = self.settlement_task.lock().unwrap().take();
+        if let Some(task) = settlement {
+            let _ = task.await;
+        }
+        self.sql.wait().await;
+    }
+}
+
+pub(super) fn admit(admission: &RouteAdmission) -> Result<(), HandlerError> {
+    if admission.flow_id.is_some() {
+        return Err(HandlerError::new(
+            "flow_scope_not_admitted",
+            "project folder jobs are not admitted on flow routes",
+        ));
+    }
+    if (admission.principal == Some(Principal::Direct) && admission.is_unscoped_local())
+        || (admission.paired_app_device().is_some() && admission.claim_scope().is_none())
+    {
+        return Ok(());
+    }
+    Err(HandlerError::new(
+        "caller_forbidden",
+        "project folder jobs require an unclaimed Direct or paired desktop route",
+    ))
+}
+
+struct Plan {
+    request: Request,
+    key: RootKey,
+    destination: Destination,
+    principal: String,
+}
+
+impl Plan {
+    fn target(&self) -> PathBuf {
+        Path::new(&self.destination.root).join(&self.request.name)
+    }
+
+    fn recheck(&self, store: &RegistryStore) -> Result<(), HandlerError> {
+        let latest = store
+            .project_folder_destination(
+                self.request.workspace_id.as_deref(),
+                self.request.project_id(),
+                &self.key,
+            )
+            .map_err(|_| stale())?;
+        if self.destination != latest {
+            return Err(stale());
+        }
+        Ok(())
+    }
+}
+
+fn stale() -> HandlerError {
+    HandlerError::new(
+        "operator_approval_stale",
+        "the workspace folder or project changed after confirmation",
+    )
+}
+
+fn existing(path: &Path) -> Result<(), HandlerError> {
+    match path.symlink_metadata() {
+        Ok(_) => Err(folder_exists()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(git::io_error(error)),
+    }
+}
+
+fn folder_exists() -> HandlerError {
+    HandlerError::new(
+        "folder_exists",
+        "the destination already exists; choose a different folder name",
+    )
+}
+
+fn job_not_found() -> HandlerError {
+    HandlerError::new(
+        "job_not_found",
+        "no such project folder job on this computer",
+    )
+}
+
+fn staging(parent: &Path, id: &str) -> PathBuf {
+    parent.join(format!(".ck-clone-{id}"))
+}
+
+impl Work {
+    async fn recover(&self) -> Result<(), HandlerError> {
+        self.folders
+            .ready
+            .get_or_try_init(|| async {
+                let jobs = self
+                    .sql(Instant::now() + SQL_BUDGET, |store| {
+                        Ok(store.unfinished_project_folders()?)
+                    })
+                    .await?;
+                for mut job in jobs {
+                    let parent = PathBuf::from(&job.parent);
+                    let stage = staging(&parent, &job.status.job_id);
+                    let target = parent.join(&job.name);
+                    let published = if job.awaiting_hub || job.status.state == State::Registering {
+                        Some(
+                            self.registration_outcome(&job.status.job_id, &target)
+                                .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    if matches!(&published, Some(RegistrationOutcome::Pending))
+                        || (job.awaiting_hub
+                            && matches!(&published, Some(RegistrationOutcome::Missing)))
+                    {
+                        job.status.state = State::Failed;
+                        job.status.reason = Some("interrupted".into());
+                        job.status.message = Some(
+                            "folder creation was interrupted while the hub was registering it"
+                                .into(),
+                        );
+                        self.save(&job.status, None, true).await?;
+                        continue;
+                    }
+                    if let Some(RegistrationOutcome::Done(project)) = published {
+                        self.done(job.status, project, &target).await?;
+                        continue;
+                    }
+                    if let Some(RegistrationOutcome::Refused(error)) = published {
+                        self.refused_pending(job, target, error).await?;
+                        continue;
+                    }
+                    disk(move || {
+                        if file_id(&parent).as_deref() == Some(job.parent_file_id.as_str()) {
+                            if let Some(id) = job.checkout_file_id {
+                                remove_owned(&stage, &id)?;
+                                if job.awaiting_hub || job.status.state == State::Registering {
+                                    remove_owned(&target, &id)?;
+                                }
+                            }
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                    job.status.state = State::Failed;
+                    job.status.reason = Some("interrupted".into());
+                    job.status.message =
+                        Some("folder creation was interrupted; start a new job to retry".into());
+                    self.checkpoint(&job.status, None).await?;
+                }
+                let work = self.clone();
+                *self.folders.settlement_task.lock().unwrap() =
+                    Some(tokio::spawn(work.follow_hub()));
+                Ok::<_, HandlerError>(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn done(
+        &self,
+        mut status: Status,
+        project: String,
+        path: &Path,
+    ) -> Result<(), HandlerError> {
+        status.state = State::Done;
+        status.project_id = Some(project);
+        status.path = Some(path.to_string_lossy().into_owned());
+        status.reason = None;
+        status.message = None;
+        self.checkpoint(&status, None).await
+    }
+
+    async fn registration_outcome(
+        &self,
+        job: &str,
+        path: &Path,
+    ) -> Result<RegistrationOutcome, HandlerError> {
+        let lookup = path.to_string_lossy().into_owned();
+        let key = registration_key(job);
+        self.sql(Instant::now() + SQL_BUDGET, move |store| {
+            if let Some(project) = store.project_folder_registered_path(&lookup)? {
+                return Ok(RegistrationOutcome::Done(project));
+            }
+            let Some(attempt) = store.hub_attempt(&key)? else {
+                return Ok(RegistrationOutcome::Missing);
+            };
+            Ok(match attempt.outcome.map(crate::hub_write::reply) {
+                Some(Err(error))
+                    if error.code != "hub_write_unsettled" && error.code != "storage_error" =>
+                {
+                    RegistrationOutcome::Refused(error)
+                }
+                _ => RegistrationOutcome::Pending,
+            })
+        })
+        .await
+    }
+
+    async fn follow_hub(self) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.folders.stop.cancelled() => return,
+                _ = self.folders.pending_hub.notified() => {},
+            }
+            loop {
+                if self.store.strong_count() == 0 {
+                    return;
+                }
+                match self.refresh_pending_hub().await {
+                    Ok(false) => break,
+                    Ok(true) => {}
+                    Err(error) => {
+                        tracing::warn!(target: "store", code = %error.code, "could not read pending project folder registrations")
+                    }
+                }
+                tokio::select! {
+                    _ = self.folders.stop.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {},
+                }
+            }
+        }
+    }
+
+    async fn refresh_pending_hub(&self) -> Result<bool, HandlerError> {
+        let jobs = self
+            .sql(Instant::now() + SQL_BUDGET, |store| {
+                Ok(store.unfinished_project_folders()?)
+            })
+            .await?;
+        let mut pending = false;
+        for job in jobs.into_iter().filter(|job| job.awaiting_hub) {
+            let path = Path::new(&job.parent).join(&job.name);
+            match self.registration_outcome(&job.status.job_id, &path).await? {
+                RegistrationOutcome::Done(project) => self.done(job.status, project, &path).await?,
+                RegistrationOutcome::Refused(error) => {
+                    self.refused_pending(job, path, error).await?
+                }
+                RegistrationOutcome::Pending | RegistrationOutcome::Missing => pending = true,
+            }
+        }
+        Ok(pending)
+    }
+
+    async fn refused_pending(
+        &self,
+        job: Unfinished,
+        path: PathBuf,
+        error: HandlerError,
+    ) -> Result<(), HandlerError> {
+        disk(move || {
+            if file_id(Path::new(&job.parent)).as_deref() == Some(job.parent_file_id.as_str()) {
+                if let Some(id) = job.checkout_file_id {
+                    remove_owned(&path, &id)?;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+        let mut status = job.status;
+        status.state = State::Failed;
+        status.reason = Some(error.code);
+        status.message = Some(error.message);
+        self.checkpoint(&status, None).await
+    }
+}
+
+enum RegistrationOutcome {
+    Missing,
+    Pending,
+    Done(String),
+    Refused(HandlerError),
+}
+
+pub(super) fn registration_key(id: &str) -> String {
+    format!("project.folder_add:{id}")
+}
+
+async fn disk<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, HandlerError> + Send + 'static,
+) -> Result<T, HandlerError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| HandlerError::new("clone_failed", error.to_string()))?
+}
+
+fn remove_owned(path: &Path, expected: &str) -> Result<(), HandlerError> {
+    if path.symlink_metadata().is_ok_and(|entry| entry.is_dir())
+        && file_id(path).as_deref() == Some(expected)
+    {
+        std::fs::remove_dir_all(path).map_err(git::io_error)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn rename_exclusive(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(windows)]
+fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<_>>()
+    };
+    let parent = from
+        .parent()
+        .expect("a staging checkout has a parent")
+        .canonicalize()?;
+    let from = wide(&parent.join(from.file_name().expect("a staging checkout has a name")));
+    let to = wide(&parent.join(to.file_name().expect("a project folder has a name")));
+    // Both paths are absolute and null-terminated. MoveFileW never replaces a
+    // destination, including when another process creates it after validation.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+impl ProjectsHandler {
+    fn folder_work(&self) -> Work {
+        Work {
+            folders: self.project_folders.clone(),
+            store: Arc::downgrade(&self.store),
+        }
+    }
+
+    pub(super) fn start_project_folder_recovery(&self) {
+        start_recovery(self.folder_work(), &self.health);
+    }
+
+    pub(super) async fn serve_project_folder(
+        &self,
+        method: &str,
+        params: Value,
+        route: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let admission = self.admission_for(route);
+        admit(&admission)?;
+        self.admit_store_method(method)?;
+        let work = self.folder_work();
+        if !self.health.origin.is_foreign() {
+            work.recover().await?;
+        }
+        match method {
+            ADD => {
+                self.add_project_folder(work, params, route, admission, received)
+                    .await
+            }
+            JOB | CANCEL => {
+                let request: JobRequest = serde_json::from_value(params).map_err(invalid_params)?;
+                let id = request.job_id;
+                let lookup = id.clone();
+                let status = work
+                    .sql(received + SQL_BUDGET, move |store| {
+                        store.project_folder_job(&lookup)?.ok_or_else(job_not_found)
+                    })
+                    .await?;
+                if method == JOB || status.state.finished() {
+                    return encode_result(status);
+                }
+                let control = self
+                    .project_folders
+                    .active
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        HandlerError::new(
+                            "folder_job_not_cancellable",
+                            "the job is no longer running",
+                        )
+                    })?;
+                if control.phase.load(Ordering::Acquire) == REGISTERING {
+                    return Err(HandlerError::new(
+                        "folder_job_not_cancellable",
+                        "the checkout is being registered",
+                    ));
+                }
+                let summary = format!(
+                    "Cancel project folder job {id}{}",
+                    admission.paired_app_suffix()
+                );
+                let _guard = self
+                    .confirm_project_folder(&summary, method, route, &admission, received)
+                    .await?;
+                if !control.cancel() {
+                    return Err(HandlerError::new(
+                        "folder_job_not_cancellable",
+                        "the checkout is being registered",
+                    ));
+                }
+                timeout_at(Instant::now() + SQL_BUDGET, control.settled.cancelled())
+                    .await
+                    .map_err(|_| sql_timeout())?;
+                let status = work
+                    .sql(Instant::now() + SQL_BUDGET, move |store| {
+                        store.project_folder_job(&id)?.ok_or_else(job_not_found)
+                    })
+                    .await?;
+                encode_result(status)
+            }
+            _ => Err(HandlerError::new(
+                "unknown_method",
+                "not a project folder operation",
+            )),
+        }
+    }
+
+    async fn confirm_project_folder(
+        &self,
+        summary: &str,
+        method: &str,
+        route: RouteKey,
+        admission: &RouteAdmission,
+        received: Instant,
+    ) -> Result<ConfirmationGuard, HandlerError> {
+        let mut guard = ConfirmationGuard::take(&self.confirmation_slot, route)?;
+        if !self.route_admissions().contains_key(&route) {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        let confirm = if admission.paired_app_device().is_some() {
+            self.operator_confirmer.confirm_operator(summary, route)
+        } else {
+            self.operator_confirmer
+                .confirm_operation(summary, route, method)
+        };
+        let deadline = received + crate::shared_write::OPERATOR_BOUND;
+        tokio::select! {
+            biased;
+            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
+            result = timeout_at(deadline, confirm) => {
+                result.map_err(|_| OperatorConfirmError::Declined)??;
+            }
+        }
+        if Instant::now() >= deadline || *guard.cancelled.borrow_and_update() {
+            return Err(OperatorConfirmError::Declined.into());
+        }
+        Ok(guard)
+    }
+
+    async fn add_project_folder(
+        &self,
+        work: Work,
+        params: Value,
+        route: RouteKey,
+        admission: RouteAdmission,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let request: Request = serde_json::from_value(params).map_err(invalid_params)?;
+        let key = request.validate()?;
+        let digest = crate::hub_write::params_digest(
+            ADD,
+            &serde_json::to_value(&request).map_err(invalid_params)?,
+        )?;
+        let deadline = received + SQL_BUDGET;
+        let _submission = timeout_at(deadline, self.project_folders.submissions.acquire())
+            .await
+            .map_err(|_| sql_timeout())?
+            .expect("folder admission semaphore is never closed");
+        let req_key = request.request_key.clone();
+        let proof = digest.clone();
+        if let Some(id) = work
+            .sql(deadline, move |store| {
+                Ok(store.project_folder_replay(&req_key, &proof)?)
+            })
+            .await?
+        {
+            return encode_result(json!({"job_id":id}));
+        }
+        let principal = principal_label(admission.principal.as_ref());
+        let plan = work
+            .sql(deadline, move |store| {
+                let destination = store.project_folder_destination(
+                    request.workspace_id.as_deref(),
+                    request.project_id(),
+                    &key,
+                )?;
+                let plan = Plan {
+                    request,
+                    key,
+                    destination,
+                    principal,
+                };
+                existing(&plan.target())?;
+                Ok(plan)
+            })
+            .await?;
+        let git = self.project_folders.git.preflight().await?;
+        let summary = entorhinal_core::folder_approval::folder_summary(
+            "Create and approve project folder:",
+            &plan.target().to_string_lossy(),
+            &format!(
+                " from {}{}",
+                plan.request.source.description(),
+                admission.paired_app_suffix()
+            ),
+        )
+        .ok_or_else(|| {
+            HandlerError::new(
+                "operator_summary_too_long",
+                "the folder and source do not fit in one presence prompt",
+            )
+        })?;
+        let guard = self
+            .confirm_project_folder(&summary, ADD, route, &admission, received)
+            .await?;
+        let handler = self.this.get().cloned().ok_or_else(|| {
+            HandlerError::new(
+                "storage_unavailable",
+                "project folder jobs need the served handler",
+            )
+        })?;
+        let id = crate::hub_write::new_op_id()?;
+        #[cfg(test)]
+        let id = self
+            .project_folders
+            .git
+            .fixture
+            .as_ref()
+            .map_or(id.clone(), |fixture| fixture.job_id(id));
+        // Once the job row commits, a lost response must not strand it. The
+        // detached task owns submission through both insert and worker launch.
+        let (ready, reply) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let deadline = Instant::now() + SQL_BUDGET;
+            let plan = Arc::new(plan);
+            let checked = plan.clone();
+            let job = id.clone();
+            let result = work
+                .sql(deadline, move |store| {
+                    if *guard.cancelled.borrow() {
+                        return Err(OperatorConfirmError::Declined.into());
+                    }
+                    checked.recheck(store)?;
+                    existing(&checked.target())?;
+                    Ok(store.insert_project_folder_job(NewJob {
+                        id: &job,
+                        request_key: &checked.request.request_key,
+                        digest: &digest,
+                        destination: &checked.destination,
+                        name: &checked.request.name,
+                        project: checked.request.project_id(),
+                        source_key: &checked.key,
+                        deadline: deadline.into_std(),
+                    })?)
+                })
+                .await;
+            let run = matches!(&result, Ok(saved) if saved == &id);
+            let control = Arc::new(Control::default());
+            if run {
+                let mut active = work.folders.active.lock().unwrap();
+                active.insert(id.clone(), control.clone());
+                if work.folders.stop.is_cancelled() {
+                    control.cancel();
+                }
+                work.folders.changed();
+            }
+            let _ = ready.send(result);
+            if run {
+                work.run(handler, plan, id, control, git).await;
+            }
+        });
+        let id = reply.await.map_err(|_| {
+            HandlerError::new("storage_error", "project folder admission task stopped")
+        })??;
+        encode_result(json!({"job_id": id}))
+    }
+}
+
+pub(super) fn recover_after_install(
+    folders: Arc<Folders>,
+    store: &Arc<StoreSlot>,
+    health: &crate::HealthGauges,
+) {
+    start_recovery(
+        Work {
+            folders,
+            store: Arc::downgrade(store),
+        },
+        health,
+    );
+}
+
+fn start_recovery(work: Work, health: &crate::HealthGauges) {
+    if health.origin.is_foreign() || !health.store_ready.load(Ordering::Acquire) {
+        return;
+    }
+    tokio::spawn(async move {
+        if let Err(error) = work.recover().await {
+            tracing::warn!(target: "store", code = %error.code, "could not recover interrupted project folder jobs");
+        }
+    });
+}
+
+struct CheckoutPaths {
+    stage: PathBuf,
+    final_path: PathBuf,
+    file: Option<String>,
+    published: bool,
+}
+
+impl Work {
+    async fn run(
+        self,
+        handler: Weak<ProjectsHandler>,
+        plan: Arc<Plan>,
+        id: String,
+        control: Arc<Control>,
+        git: git::LocatedGit,
+    ) {
+        let parent = Path::new(&plan.destination.root);
+        let mut paths = CheckoutPaths {
+            stage: staging(parent, &id),
+            final_path: plan.target(),
+            file: None,
+            published: false,
+        };
+        let mut status = Status::preparing(id.clone());
+        let result = self
+            .create_checkout(&handler, &plan, &control, &mut paths, &mut status, git)
+            .await;
+        match result {
+            Ok(project_id) => {
+                status.state = State::Done;
+                status.project_id = Some(project_id);
+                status.path = Some(paths.final_path.to_string_lossy().into_owned());
+            }
+            Err(error) if paths.published => {
+                // A reply deadline does not cancel a blocking registration.
+                // Check the durable outcome before touching the published path.
+                self.folders.sql.wait().await;
+                match self.registration_outcome(&id, &paths.final_path).await {
+                    Ok(RegistrationOutcome::Done(project)) => {
+                        if let Err(error) = self.done(status, project, &paths.final_path).await {
+                            tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
+                        }
+                    }
+                    Ok(RegistrationOutcome::Refused(refused)) => {
+                        self.fail(status, paths, refused).await
+                    }
+                    Ok(RegistrationOutcome::Missing) if error.code != "hub_write_unsettled" => {
+                        self.fail(status, paths, error).await
+                    }
+                    _ => {
+                        status.reason = Some("hub_write_unsettled".into());
+                        status.message = Some(
+                            "the folder was created; its hub registration has not settled".into(),
+                        );
+                        if let Err(error) = self.save(&status, None, true).await {
+                            tracing::warn!(target: "store", code = %error.code, "could not record unsettled project folder registration");
+                        }
+                    }
+                }
+                self.finish(&id, &control);
+                return;
+            }
+            Err(error) => {
+                self.fail(status, paths, error).await;
+                self.finish(&id, &control);
+                return;
+            }
+        }
+        if let Err(error) = self.checkpoint(&status, None).await {
+            tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
+        }
+        self.finish(&id, &control);
+    }
+
+    async fn fail(&self, mut status: Status, paths: CheckoutPaths, error: HandlerError) {
+        status.state = if error.code == "cancelled" {
+            State::Cancelled
+        } else {
+            State::Failed
+        };
+        if status.state == State::Failed {
+            status.reason = Some(error.code);
+            status.message = Some(error.message);
+        }
+        if let Err(cleanup) = self.cleanup(paths).await {
+            // Leave the durable checkpoint unfinished so startup can
+            // retry cleanup rather than forgetting this checkout.
+            tracing::warn!(target: "store", code = %cleanup.code, "could not clean up project folder job");
+            return;
+        }
+        if let Err(error) = self.checkpoint(&status, None).await {
+            tracing::warn!(target: "store", code = %error.code, "could not finish project folder checkpoint");
+        }
+    }
+
+    fn finish(&self, id: &str, control: &Control) {
+        self.folders.active.lock().unwrap().remove(id);
+        control.settled.cancel();
+    }
+
+    async fn cleanup(&self, paths: CheckoutPaths) -> Result<(), HandlerError> {
+        let Some(file) = paths.file else {
+            return Ok(());
+        };
+        let path = if paths.published {
+            let lookup = paths.final_path.to_string_lossy().into_owned();
+            if self
+                .sql(Instant::now() + SQL_BUDGET, move |store| {
+                    Ok(store.project_folder_registered_path(&lookup)?.is_some())
+                })
+                .await?
+            {
+                return Ok(());
+            }
+            paths.final_path
+        } else {
+            paths.stage
+        };
+        disk(move || remove_owned(&path, &file)).await
+    }
+
+    async fn create_checkout(
+        &self,
+        handler: &Weak<ProjectsHandler>,
+        plan: &Arc<Plan>,
+        control: &Control,
+        paths: &mut CheckoutPaths,
+        status: &mut Status,
+        git: git::LocatedGit,
+    ) -> Result<String, HandlerError> {
+        let cancel = &control.cancel;
+        let is_clone = !matches!(plan.request.source, Source::Empty);
+        let token = if let Source::Github {
+            installation_id,
+            repository,
+        } = &plan.request.source
+        {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(cancelled()),
+                token = self.folders.tokens.mint(*installation_id, repository) => Some(token?),
+            }
+        } else {
+            None
+        };
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let stage = paths.stage.clone();
+        let checked = plan.clone();
+        paths.file = Some(
+            disk(move || {
+                if file_id(Path::new(&checked.destination.root)).as_deref()
+                    != Some(&checked.destination.file_id)
+                {
+                    return Err(stale());
+                }
+                existing(&checked.target())?;
+                std::fs::create_dir(&stage).map_err(git::io_error)?;
+                file_id(&stage).ok_or_else(|| {
+                    let _ = std::fs::remove_dir(&stage);
+                    HandlerError::new("clone_failed", "cannot identify the staging folder")
+                })
+            })
+            .await?,
+        );
+        if is_clone {
+            status.state = State::Cloning;
+        }
+        self.checkpoint(status, paths.file.clone()).await?;
+        let (progress_tx, mut progress) = watch::channel(git::Progress::default());
+        let prepare = git.prepare(
+            &plan.request.source,
+            &paths.stage,
+            token,
+            &progress_tx,
+            cancel,
+        );
+        tokio::pin!(prepare);
+        let mut next = tokio::time::interval(Duration::from_millis(400));
+        next.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                result = &mut prepare => { result?; break; },
+                _ = next.tick(), if is_clone => {
+                    if progress.has_changed().unwrap_or(false) {
+                        copy_progress(status, *progress.borrow_and_update());
+                        if let Err(error) = self.checkpoint(status, None).await {
+                            tracing::warn!(target: "store", code = %error.code, "could not save clone progress");
+                        }
+                    }
+                }
+            }
+        }
+        copy_progress(status, *progress.borrow());
+        let contents = if is_clone {
+            status.state = State::CheckingOut;
+            self.checkpoint(status, None).await?;
+            git.checkout(&paths.stage, cancel).await?
+        } else {
+            git::Contents::default()
+        };
+        status.has_submodules = Some(contents.has_submodules);
+        status.has_lfs = Some(contents.has_lfs);
+        if !control.register() {
+            return Err(cancelled());
+        }
+        let checked = plan.clone();
+        self.sql(Instant::now() + SQL_BUDGET, move |store| {
+            checked.recheck(store)
+        })
+        .await?;
+        status.state = State::Registering;
+        self.checkpoint(status, None).await?;
+        let from = paths.stage.clone();
+        let to = paths.final_path.clone();
+        let checkout = paths.file.clone().expect("created checkout has a file id");
+        let checked = plan.clone();
+        let file = checkout.clone();
+        disk(move || {
+            if file_id(Path::new(&checked.destination.root)).as_deref()
+                != Some(&checked.destination.file_id)
+                || file_id(&from).as_deref() != Some(&file)
+            {
+                return Err(stale());
+            }
+            rename_exclusive(&from, &to).map_err(|error| {
+                if to.symlink_metadata().is_ok() {
+                    folder_exists()
+                } else {
+                    git::io_error(error)
+                }
+            })
+        })
+        .await?;
+        paths.published = true;
+        let registration = entorhinal_core::project_folder::Registration {
+            destination: plan.destination.clone(),
+            project_id: plan.request.project_id().map(str::to_owned),
+            root_key: plan.key.clone(),
+            path: paths.final_path.to_string_lossy().into_owned(),
+            file_id: checkout,
+            label: plan.request.name.clone(),
+        };
+        handler
+            .upgrade()
+            .ok_or_else(crate::hub_write::store_unavailable)?
+            .register_project_folder(
+                registration,
+                &status.job_id,
+                &plan.principal,
+                &self.folders.sql,
+            )
+            .await
+    }
+}
+
+fn copy_progress(status: &mut Status, progress: git::Progress) {
+    status.received_bytes = progress.received_bytes;
+    status.objects = progress.objects;
+    status.total_objects = progress.total_objects;
+}
+
+fn cancelled() -> HandlerError {
+    HandlerError::new("cancelled", "folder creation was cancelled")
+}

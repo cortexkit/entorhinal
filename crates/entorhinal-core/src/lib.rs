@@ -45,6 +45,7 @@ mod derived_tables;
 pub mod folder_approval;
 pub mod grant_revoke;
 mod memory;
+pub mod project_folder;
 pub mod project_kind;
 pub mod project_pack;
 pub mod workspace_approval;
@@ -305,7 +306,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 56] = [
+const MIGRATIONS: [Migration; 57] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -529,6 +530,10 @@ const MIGRATIONS: [Migration; 56] = [
     Migration {
         version: 56,
         statements: catalog_registry_keys::V56_CATALOG_REGISTRY_ROOTS,
+    },
+    Migration {
+        version: 57,
+        statements: project_folder::V57_PROJECT_FOLDER_JOBS,
     },
 ];
 

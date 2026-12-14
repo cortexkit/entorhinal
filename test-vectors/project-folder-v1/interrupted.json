@@ -1,0 +1,3 @@
+[
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"interrupted-fixture-job","message":"folder creation was interrupted; start a new job to retry","reason":"interrupted","state":"failed"}},"request":{"job_id":"interrupted-fixture-job"}}
+]

@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-03"}},"request":{"name":"Private","request_key":"Private","source":{"kind":"url","url":"https://fixtures.invalid/private"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-03","message":"the server requires credentials","reason":"url_not_public","state":"failed"}},"request":{"job_id":"folder-fixture-03"}}
+]

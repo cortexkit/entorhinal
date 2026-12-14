@@ -1,0 +1,3 @@
+[
+  {"frames":[{"body":{"cursor":{"incarnation":"folder-fixture-incarnation","seq":0},"kind":"resync"},"type":"StreamData"},{"body":{"cursor":{"incarnation":"folder-fixture-incarnation","seq":1},"kind":"resync"},"type":"StreamData"}],"op":"project.folder_jobs_watch","principal":{"kind":"direct"},"request":{}}
+]

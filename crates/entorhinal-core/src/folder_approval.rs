@@ -58,6 +58,7 @@ pub enum FolderPrecheck {
 pub struct FolderPlan {
     summary: Option<String>,
     checked: CheckedFolders,
+    job: Option<crate::project_folder::Registration>,
 }
 
 #[derive(Clone)]
@@ -336,7 +337,7 @@ pub fn quote_folder(root: &str) -> String {
     quoted
 }
 
-pub(crate) fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> {
+pub fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> {
     prompt::fit(prefix, suffix, &[vec![prompt::Folder::new("", root, "")]])
 }
 
@@ -560,6 +561,29 @@ impl FolderWrite {
         self.precheck_with_suffix(store, now, "")
     }
 
+    pub fn precheck_project_folder_job(
+        &self,
+        store: &RegistryStore,
+        now: i64,
+        job: crate::project_folder::Registration,
+    ) -> Result<FolderPrecheck, RegistryError> {
+        store.read(|conn| Ok(job.check(conn)))??;
+        match self.precheck(store, now)? {
+            FolderPrecheck::Ready(mut plan) => {
+                if !matches!(&plan.checked, CheckedFolders::Single(single) if single.roots.iter().all(|root| root.checkout.can_approve()))
+                {
+                    return Err(domain(
+                        "root_not_bound",
+                        "the new checkout cannot be bound and approved",
+                    ));
+                }
+                plan.job = Some(job);
+                Ok(FolderPrecheck::Ready(plan))
+            }
+            cached => Ok(cached),
+        }
+    }
+
     pub fn precheck_with_suffix(
         &self,
         store: &RegistryStore,
@@ -656,6 +680,7 @@ impl FolderWrite {
             )
         })?;
         Ok(FolderPrecheck::Ready(Box::new(FolderPlan {
+            job: None,
             summary: Some(summary),
             checked: CheckedFolders::Single(Box::new(SinglePlan {
                 target,
@@ -675,6 +700,7 @@ impl FolderWrite {
         plan: &FolderPlan,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        let job = &plan.job;
         let plan = match (&plan.checked, self) {
             (CheckedFolders::Batch(projects), Self::ApproveProjects(req)) => {
                 return self.commit_batch(writer, req, projects, now);
@@ -687,6 +713,9 @@ impl FolderWrite {
         request.normalize().map_err(stale_on_domain)?;
         let op = request.op();
         let body = writer.mutation(op, request.request_key(), |tx| {
+            if let Some(job) = job {
+                job.check(tx)?;
+            }
             if plan.workspace.is_some() && request.register_workspace(tx)? != plan.workspace {
                 return Err(stale());
             }
@@ -720,6 +749,18 @@ impl FolderWrite {
                     request.actor(),
                     now,
                 )?;
+                if job.is_some()
+                    && !action.value["folderApprovals"]
+                        .as_array()
+                        .is_some_and(|approvals| {
+                            approvals.len() == 1 && approvals[0]["state"] == "approved"
+                        })
+                {
+                    return Err(domain(
+                        "root_not_bound",
+                        "the new checkout could not be approved",
+                    ));
+                }
                 if !operation_changed && action.changed {
                     if let Some(key) = request.request_key() {
                         // The approvals have their own replay rows. This row
@@ -912,6 +953,7 @@ impl ApproveProjectsRequest {
             .as_ref()
             .is_none_or(|s| s.len() <= crate::agent::OPERATOR_SUMMARY_LIMIT));
         Ok(FolderPrecheck::Ready(Box::new(FolderPlan {
+            job: None,
             summary,
             checked: CheckedFolders::Batch(projects),
         })))

@@ -45,15 +45,15 @@ subc-client-rs = { workspace = true }
 subc-control = { workspace = true }
 subc-os = { workspace = true }
 subc-protocol = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util"] }
 tokio-util = "0.7"
 getrandom = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["time"] }
+rustix = { version = "1.1", features = ["time", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }

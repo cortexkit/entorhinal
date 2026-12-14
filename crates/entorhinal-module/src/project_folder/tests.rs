@@ -1,0 +1,945 @@
+use super::*;
+use crate::{
+    agent_ops::OperatorConfirmer,
+    install_store,
+    served_vectors::published_file,
+    tests::{canonical_test_path, hello_ack, scratch_descriptor},
+};
+use std::{process::Stdio, sync::atomic::AtomicU64};
+use subc_client_rs::{HandlerOutcome, ModuleHandler};
+use tokio::sync::mpsc;
+
+const ROUTE: RouteKey = (49, 1);
+const INCARNATION: &str = "folder-fixture-incarnation";
+const TOKEN: &str = "folder-fixture-token-not-a-credential";
+const DIR: &str = "project-folder-v1";
+
+#[derive(Clone)]
+pub(super) struct GitFixture {
+    fixture: PathBuf,
+    secret_seen: Arc<Mutex<bool>>,
+    started: Arc<tokio::sync::Notify>,
+    sequence: Arc<AtomicU64>,
+    missing: bool,
+}
+
+impl GitFixture {
+    pub(super) fn missing(&self) -> bool {
+        self.missing
+    }
+
+    pub(super) fn job_id(&self, _: String) -> String {
+        format!(
+            "folder-fixture-{:02}",
+            self.sequence.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    pub(super) fn clone_command(
+        &self,
+        program: &Path,
+        command: &mut tokio::process::Command,
+        source: &Source,
+    ) -> Option<&'static [u8]> {
+        let url = source.url()?;
+        let os_command = command.as_std();
+        let args = os_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>();
+        assert!(args
+            .iter()
+            .all(|arg| !arg.contains(TOKEN) && !arg.contains("Authorization:")));
+        if matches!(source, Source::Github { .. }) {
+            let header = os_command
+                .get_envs()
+                .find_map(|(key, value)| {
+                    (key == "GIT_CONFIG_VALUE_0").then(|| value.unwrap().to_string_lossy())
+                })
+                .unwrap();
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(header.strip_prefix("Authorization: Basic ").unwrap())
+                .unwrap();
+            assert_eq!(bytes, format!("x-access-token:{TOKEN}").as_bytes());
+            *self.secret_seen.lock().unwrap() = true;
+        }
+        if url.ends_with("/hold") {
+            *command = git::git_command(program);
+            command
+                .args(["hash-object", "--stdin"])
+                .stdin(Stdio::piped());
+            self.started.notify_one();
+            return Some(b"");
+        }
+        if url.ends_with("/private") {
+            *command = git::git_command(program);
+            command.args(["credential", "fill"]).stdin(Stdio::piped());
+            return Some(b"protocol=https\nhost=fixtures.invalid\n\n");
+        }
+        if matches!(
+            source,
+            Source::Github {
+                installation_id: 3,
+                ..
+            }
+        ) {
+            // Make Git echo the fake credential on stderr without putting it
+            // in argv or using the network, as a failing child could do.
+            *command = git::git_command(program);
+            command
+                .args(["-c", "credential.interactive=true", "credential", "fill"])
+                .stdin(Stdio::piped());
+            return Some(b"protocol=https\nhost=folder-fixture-token-not-a-credential\n\n");
+        }
+        let fixture = if url.ends_with("/missing") {
+            self.fixture.join("nonexistent")
+        } else {
+            self.fixture.clone()
+        };
+        let target = reqwest::Url::from_file_path(fixture).unwrap();
+        let header_count = usize::from(matches!(source, Source::Github { .. }));
+        command
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_CONFIG_COUNT", (header_count + 1).to_string())
+            .env(
+                format!("GIT_CONFIG_KEY_{header_count}"),
+                format!("url.{target}.insteadOf"),
+            )
+            .env(format!("GIT_CONFIG_VALUE_{header_count}"), url);
+        None
+    }
+}
+
+#[derive(Default)]
+struct Confirm(Mutex<Vec<(String, Option<String>)>>);
+
+#[async_trait::async_trait]
+impl OperatorConfirmer for Confirm {
+    async fn confirm_operator(
+        &self,
+        summary: &str,
+        _: RouteKey,
+    ) -> Result<(), OperatorConfirmError> {
+        self.0.lock().unwrap().push((summary.into(), None));
+        Ok(())
+    }
+
+    async fn confirm_operation(
+        &self,
+        summary: &str,
+        _: RouteKey,
+        method: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((summary.into(), Some(method.into())));
+        Ok(())
+    }
+}
+
+struct FakeVault;
+
+#[async_trait::async_trait]
+impl InstallationTokens for FakeVault {
+    async fn mint(&self, id: u64, repository: &str) -> Result<String, HandlerError> {
+        assert_eq!(repository, "Example/checkout");
+        if id == 1 || id == 3 {
+            Ok(TOKEN.into())
+        } else {
+            Err(HandlerError::new(
+                "installation_not_bound",
+                "the installation is not connected on this computer",
+            ))
+        }
+    }
+}
+
+struct Fixture {
+    dir: PathBuf,
+    root: PathBuf,
+    descriptor: crate::StorageDescriptor,
+    handler: Arc<ProjectsHandler>,
+    git: GitFixture,
+    confirm: Arc<Confirm>,
+}
+
+fn handler(git: GitFixture, confirm: Arc<Confirm>) -> Arc<ProjectsHandler> {
+    let mut handler =
+        ProjectsHandler::with_runtime(INCARNATION.into(), || 700).with_operator_confirmer(confirm);
+    handler.project_folders = Arc::new(Folders {
+        git: git::Git { fixture: Some(git) },
+        tokens: Arc::new(FakeVault),
+        ..Folders::default()
+    });
+    handler.route_admissions().insert(
+        ROUTE,
+        RouteAdmission::from_bind(Some(Principal::Direct), None),
+    );
+    handler.into_served().0
+}
+
+impl Fixture {
+    async fn new(label: &str, missing: bool) -> Self {
+        let (dir, descriptor) = scratch_descriptor(label);
+        let root = canonical_test_path(&dir).join("workspace");
+        std::fs::create_dir(&root).unwrap();
+        let repository = canonical_test_path(&dir).join("repo");
+        std::fs::create_dir(&repository).unwrap();
+        let git = GitFixture {
+            fixture: repository.clone(),
+            secret_seen: Arc::default(),
+            started: Arc::default(),
+            sequence: Arc::default(),
+            missing,
+        };
+        let confirm = Arc::new(Confirm::default());
+        let handler = handler(git.clone(), confirm.clone());
+        let store = RegistryStore::open(&descriptor).unwrap();
+        store
+            .with_principal("fixture")
+            .create_workspace_at(
+                entorhinal_core::CreateWorkspaceRequest {
+                    workspace_id: "wk-folder".into(),
+                    name: "Folders".into(),
+                },
+                700,
+            )
+            .unwrap();
+        install_store(
+            &handler.store,
+            &handler.health,
+            &handler.catalog_sql,
+            Ok(store),
+        );
+        handler.catalog_sql.wait().await;
+        if !missing {
+            async fn fixture_git(path: &Path, args: &[&str]) {
+                let output = git::git_command(Path::new("git"))
+                    .current_dir(path)
+                    .args(args)
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            fixture_git(&repository, &["init", "--quiet", "--template=", "."]).await;
+            std::fs::write(
+                repository.join("hello.txt"),
+                "hello from the local repository\n",
+            )
+            .unwrap();
+            std::fs::write(repository.join("image.bin"), "version https://git-lfs.github.com/spec/v1\noid sha256:0000000000000000000000000000000000000000000000000000000000000000\nsize 100\n").unwrap();
+            fixture_git(&repository, &["add", "--", "hello.txt", "image.bin"]).await;
+            fixture_git(
+                &repository,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "160000,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,other",
+                ],
+            )
+            .await;
+            fixture_git(
+                &repository,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@localhost",
+                    "commit",
+                    "-qm",
+                    "fixture checkout",
+                ],
+            )
+            .await;
+        }
+        Self {
+            dir,
+            root,
+            descriptor,
+            handler,
+            git,
+            confirm,
+        }
+    }
+
+    async fn set_root(&self) {
+        let answer = call(
+            &self.handler,
+            "set_workspace_root",
+            json!({"workspaceId":"wk-folder","root":self.root}),
+        )
+        .await;
+        assert!(answer.get("result").is_some(), "{answer}");
+        self.confirm.0.lock().unwrap().clear();
+    }
+
+    async fn settle(&self, id: &str) -> Value {
+        let mut changes = self.handler.project_folders.subscribe();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let reply = call(&self.handler, JOB, json!({"job_id":id})).await;
+                let state = reply["result"]["state"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{reply}"));
+                if matches!(state, "done" | "cancelled" | "failed") {
+                    return reply;
+                }
+                changes.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("folder job did not finish")
+    }
+
+    fn no_staging(&self) {
+        assert!(self.root.read_dir().unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".ck-clone-")));
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        *self.handler.store.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+async fn call(handler: &ProjectsHandler, op: &str, request: Value) -> Value {
+    let response = handler
+        .handle_served_request(
+            &serde_json::to_vec(&json!({"method":op,"params":request})).unwrap(),
+            ROUTE,
+        )
+        .await;
+    match response {
+        HandlerOutcome::Response(bytes) => serde_json::from_slice(&bytes).unwrap(),
+        HandlerOutcome::Error { code, message } => json!({"code":code,"message":message}),
+        HandlerOutcome::ErrorWithDetail {
+            code,
+            message,
+            detail,
+        } => json!({"code":code,"message":message,"detail":detail}),
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+}
+
+fn add(name: &str, source: Value) -> Value {
+    json!({"request_key":name,"workspace_id":"wk-folder","name":name,"source":source})
+}
+
+fn record(op: &str, request: Value, mut reply: Value, root: &Path) -> String {
+    if let Some(path) = reply["result"]["path"].as_str() {
+        let name = Path::new(path)
+            .strip_prefix(root)
+            .unwrap()
+            .to_string_lossy();
+        reply["result"]["path"] = json!(format!("<workspace folder>/{name}"));
+        reply["result"]["project_id"] = json!("<registered project id>");
+    }
+    format!(
+        "  {}",
+        json!({"op":op,"principal":{"kind":"direct"},"request":request,"reply":reply})
+    )
+}
+
+#[tokio::test]
+async fn project_folder_served_vectors() {
+    let f = Fixture::new("folder-vectors", false).await;
+    let empty = add("Notes", json!({"kind":"empty"}));
+    let missing_root = call(&f.handler, ADD, empty.clone()).await;
+    assert_eq!(missing_root["code"], "workspace_folder_missing");
+    published_file(
+        DIR,
+        "workspace-folder-missing.json",
+        vec![record(ADD, empty.clone(), missing_root, &f.root)],
+    );
+    f.set_root().await;
+
+    let missing = Fixture::new("folder-no-git", true).await;
+    missing.set_root().await;
+    let no_git = call(&missing.handler, ADD, empty.clone()).await;
+    assert_eq!(no_git["code"], "git_missing");
+    assert!(missing.confirm.0.lock().unwrap().is_empty());
+    published_file(
+        DIR,
+        "git-missing.json",
+        vec![record(ADD, empty.clone(), no_git, &missing.root)],
+    );
+
+    let accepted = call(&f.handler, ADD, empty.clone()).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let done = f.settle(id).await;
+    assert_eq!(done["result"]["state"], "done", "{done}");
+    assert!(f.root.join("Notes/.git").is_dir());
+    assert_eq!(call(&f.handler, ADD, empty.clone()).await, accepted);
+    let mut different = empty.clone();
+    different["name"] = json!("Another name");
+    assert_eq!(
+        call(&f.handler, ADD, different).await["code"],
+        "request_key_reused"
+    );
+    let trust = call(
+        &f.handler,
+        "trust",
+        json!({"canonicalRoot":f.root.join("Notes")}),
+    )
+    .await;
+    assert_eq!(
+        trust["result"]["rootRecords"][0]["approval"]["state"], "approved",
+        "{trust}"
+    );
+    let prompts = f.confirm.0.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(prompts[0].1.as_deref(), Some(ADD));
+    assert!(
+        prompts[0]
+            .0
+            .contains(&f.root.join("Notes").to_string_lossy().to_string()),
+        "{prompts:?}"
+    );
+    assert!(prompts[0].0.contains("empty folder"));
+    let job = json!({"job_id":id});
+    published_file(
+        DIR,
+        "empty.json",
+        vec![
+            record(ADD, empty.clone(), accepted, &f.root),
+            record(JOB, job, done, &f.root),
+        ],
+    );
+
+    let mut occupied = empty;
+    occupied["request_key"] = json!("notes-collision");
+    let exists = call(&f.handler, ADD, occupied.clone()).await;
+    assert_eq!(exists["code"], "folder_exists");
+    assert_eq!(f.confirm.0.lock().unwrap().len(), 1);
+    published_file(
+        DIR,
+        "folder-exists.json",
+        vec![record(ADD, occupied, exists, &f.root)],
+    );
+
+    for (name, filename, source) in [
+        (
+            "GitHub",
+            "github.json",
+            json!({"kind":"github","installation_id":1,"repository":"Example/checkout"}),
+        ),
+        (
+            "Public",
+            "public-url.json",
+            json!({"kind":"url","url":"https://fixtures.invalid/public"}),
+        ),
+        (
+            "Private",
+            "url-not-public.json",
+            json!({"kind":"url","url":"https://fixtures.invalid/private"}),
+        ),
+        (
+            "Unbound",
+            "vault-refusal.json",
+            json!({"kind":"github","installation_id":2,"repository":"Example/checkout"}),
+        ),
+        (
+            "Broken",
+            "clone-failed.json",
+            json!({"kind":"url","url":"https://fixtures.invalid/missing"}),
+        ),
+    ] {
+        let request = add(name, source.clone());
+        let accepted = call(&f.handler, ADD, request.clone()).await;
+        let id = accepted["result"]["job_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{accepted}"));
+        let mut done = f.settle(id).await;
+        if matches!(name, "GitHub" | "Public") {
+            assert_eq!(done["result"]["state"], "done", "{done}");
+            assert_eq!(done["result"]["has_submodules"], true);
+            assert_eq!(done["result"]["has_lfs"], true);
+            assert_eq!(
+                std::fs::read_to_string(f.root.join(name).join("hello.txt")).unwrap(),
+                "hello from the local repository\n"
+            );
+            let config = std::fs::read_to_string(f.root.join(name).join(".git/config")).unwrap();
+            let url = if name == "GitHub" {
+                "https://github.com/Example/checkout"
+            } else {
+                "https://fixtures.invalid/public"
+            };
+            assert!(config.contains(url), "{config}");
+            assert!(!config.contains("extraHeader"), "{config}");
+        } else {
+            assert_eq!(done["result"]["state"], "failed", "{done}");
+            assert_eq!(
+                done["result"]["reason"],
+                match name {
+                    "Private" => "url_not_public",
+                    "Unbound" => "installation_not_bound",
+                    _ => "clone_failed",
+                },
+                "{done}"
+            );
+            assert!(!f.root.join(name).exists());
+            if name == "Broken" {
+                assert!(done["result"]["message"]
+                    .as_str()
+                    .is_some_and(|line| !line.is_empty()));
+                // Git controls diagnostic wording, which varies by version.
+                done["result"]["message"] = json!("<last line from Git>");
+            }
+        }
+        let shown = f.confirm.0.lock().unwrap().last().unwrap().0.clone();
+        assert!(
+            shown.contains(source["url"].as_str().unwrap_or("Example/checkout")),
+            "{shown}"
+        );
+        f.no_staging();
+        let job = json!({"job_id":id});
+        published_file(
+            DIR,
+            filename,
+            vec![
+                record(ADD, request, accepted, &f.root),
+                record(JOB, job, done, &f.root),
+            ],
+        );
+    }
+    assert!(*f.git.secret_seen.lock().unwrap());
+    assert_no_secret(&f.root.join("GitHub"));
+    let sqlite = Connection::open(f.dir.join("store.db")).unwrap();
+    let mut query = sqlite
+        .prepare("SELECT request_key, request_digest, parent, status FROM project_folder_job")
+        .unwrap();
+    let mut rows = query.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        for i in 0..4 {
+            assert!(!row.get::<_, String>(i).unwrap().contains(TOKEN));
+        }
+    }
+    drop(rows);
+    drop(query);
+    drop(sqlite);
+
+    let request = add(
+        "Stopped",
+        json!({"kind":"url","url":"https://fixtures.invalid/hold"}),
+    );
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    tokio::time::timeout(Duration::from_secs(10), f.git.started.notified())
+        .await
+        .unwrap();
+    let job = json!({"job_id":accepted["result"]["job_id"]});
+    let cloning = call(&f.handler, JOB, job.clone()).await;
+    assert_eq!(cloning["result"]["state"], "cloning");
+    let cancel = call(&f.handler, CANCEL, job.clone()).await;
+    assert_eq!(cancel["result"]["state"], "cancelled", "{cancel}");
+    f.no_staging();
+    assert!(!f.root.join("Stopped").exists());
+    published_file(
+        DIR,
+        "cancel.json",
+        vec![
+            record(ADD, request, accepted, &f.root),
+            record(JOB, job.clone(), cloning, &f.root),
+            record(CANCEL, job, cancel, &f.root),
+        ],
+    );
+    f.handler.project_folders.stop().await;
+}
+
+#[derive(Clone, Default)]
+struct LogCapture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn project_folder_never_reports_credential_bearing_git_output() {
+    let f = Fixture::new("folder-secrets", false).await;
+    f.set_root().await;
+    let logs = LogCapture::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    tracing::info!("capturing project folder logs");
+    let request = add(
+        "Secret failure",
+        json!({"kind":"github","installation_id":3,"repository":"Example/checkout"}),
+    );
+    let accepted = call(&f.handler, ADD, request).await;
+    let id = accepted["result"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{accepted}"));
+    let done = f.settle(id).await;
+    assert_eq!(done["result"]["reason"], "clone_failed", "{done}");
+    assert!(!done.to_string().contains(TOKEN));
+    let db = Connection::open(f.dir.join("store.db")).unwrap();
+    let saved: String = db
+        .query_row(
+            "SELECT status FROM project_folder_job WHERE job_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!saved.contains(TOKEN));
+    let logs = logs.0.lock().unwrap();
+    let lines = String::from_utf8_lossy(&logs);
+    assert!(lines.contains("capturing project folder logs"));
+    assert!(lines.lines().all(|line| !line.contains(TOKEN)));
+    f.no_staging();
+}
+
+use rusqlite::Connection;
+
+fn assert_no_secret(path: &Path) {
+    use base64::Engine as _;
+    let auth = base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{TOKEN}"));
+    for entry in path.read_dir().unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            assert_no_secret(&entry.path());
+        } else {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(
+                !text.contains(TOKEN) && !text.contains(&auth),
+                "{} contained a credential",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn project_folder_restart_and_watch_vectors() {
+    let f = Fixture::new("folder-restart", false).await;
+    f.set_root().await;
+    let job_id = "interrupted-fixture-job";
+    let stage = staging(&f.root, job_id);
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::write(stage.join("incomplete"), "partial checkout").unwrap();
+    f.handler
+        .with_store(|store| {
+            let key = entorhinal_core::project_folder::source_key(None, "Incomplete");
+            let destination = store.project_folder_destination(Some("wk-folder"), None, &key)?;
+            store.insert_project_folder_job(NewJob {
+                id: job_id,
+                request_key: "restart",
+                digest: "fixture",
+                destination: &destination,
+                name: "Incomplete",
+                project: None,
+                source_key: &key,
+                deadline: (Instant::now() + SQL_BUDGET).into_std(),
+            })?;
+            let mut status = Status::preparing(job_id.into());
+            status.state = State::Cloning;
+            store.update_project_folder_job(&status, file_id(&stage).as_deref())?;
+            Ok(())
+        })
+        .unwrap();
+    *f.handler.store.lock().unwrap() = None;
+    let restarted = handler(f.git.clone(), f.confirm.clone());
+    restarted.on_hello_ack(&hello_ack(&f.descriptor)).await;
+    restarted.catalog_sql.wait().await;
+    let request = json!({"job_id":job_id});
+    let reply = call(&restarted, JOB, request.clone()).await;
+    assert_eq!(reply["result"]["reason"], "interrupted", "{reply}");
+    assert!(!stage.exists());
+    assert!(!f.root.join("Incomplete").exists());
+    published_file(
+        DIR,
+        "interrupted.json",
+        vec![record(JOB, request, reply, &f.root)],
+    );
+    let (sender, mut stream) = mpsc::unbounded_channel();
+    let sink = Watch {
+        sender,
+        close: CancellationToken::new(),
+    };
+    let body = json!({"method":WATCH,"params":{}}).to_string();
+    let serve = restarted.serve_watch(&sink, body.as_bytes(), ROUTE);
+    let client = async {
+        let first: Value = serde_json::from_slice(&stream.recv().await.unwrap()).unwrap();
+        let accepted = call(
+            &restarted,
+            ADD,
+            add("After restart", json!({"kind":"empty"})),
+        )
+        .await;
+        assert!(accepted["result"]["job_id"].is_string(), "{accepted}");
+        let second: Value = serde_json::from_slice(&stream.recv().await.unwrap()).unwrap();
+        sink.close.cancel();
+        [first, second]
+    };
+    let (outcome, frames) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(serve, client)
+    })
+    .await
+    .expect("folder job did not wake the watch");
+    assert!(matches!(outcome, HandlerOutcome::Streamed));
+    let frames = frames
+        .into_iter()
+        .enumerate()
+        .map(|(seq, frame)| {
+            assert_eq!(
+                frame,
+                json!({"kind":"resync","cursor":{"incarnation":INCARNATION,"seq":seq}})
+            );
+            json!({"type":"StreamData","body":frame})
+        })
+        .collect::<Vec<_>>();
+    published_file(
+        DIR,
+        "watch.json",
+        vec![format!(
+            "  {}",
+            json!({"op":WATCH,"request":{},"principal":{"kind":"direct"},"frames":frames})
+        )],
+    );
+    crate::tests::stop_store_tasks(&restarted).await;
+    restarted.project_folders.stop().await;
+}
+
+struct Watch {
+    sender: mpsc::UnboundedSender<Vec<u8>>,
+    close: CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl crate::watches::WatchTransport for Watch {
+    async fn emit(&self, body: Vec<u8>) -> Result<(), HandlerError> {
+        self.sender.send(body).unwrap();
+        Ok(())
+    }
+    async fn ended(&self) {
+        self.close.cancelled().await;
+    }
+}
+
+#[test]
+fn project_folder_validates_portable_names_and_public_https() {
+    for name in [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "a\\b",
+        "B:",
+        "a<",
+        "a>",
+        "a\"",
+        "a|",
+        "a*",
+        "a?",
+        "a.",
+        "a ",
+        "CON",
+        "con.txt",
+        "NUL",
+        "com1.doc",
+        "LPT².log",
+        "CONIN$",
+        "bad\0name",
+    ] {
+        assert!(!valid_name(name), "admitted {name:?}");
+    }
+    for name in ["docs", "Some Notes", "très bien", "chapter.2", "com10"] {
+        assert!(valid_name(name), "rejected {name:?}");
+    }
+    for url in [
+        "file:///etc",
+        "https://user:pass@example.com/one",
+        "https://@example.com/one",
+        "http://example.com/one",
+        "ssh://example.com/x",
+        "https://example.com\\x",
+    ] {
+        assert!(public_url(url).is_none(), "{url}");
+    }
+    assert!(public_url("https://example.com/one.git").is_some());
+}
+
+#[test]
+fn project_folder_rename_does_not_replace_an_empty_target() {
+    let (dir, _descriptor) = scratch_descriptor("folder-rename");
+    let stage = dir.join("stage");
+    let target = dir.join("target");
+    std::fs::create_dir(&stage).unwrap();
+    std::fs::write(stage.join("marker"), "checkout").unwrap();
+    std::fs::create_dir(&target).unwrap();
+    assert!(rename_exclusive(&stage, &target).is_err());
+    assert!(stage.join("marker").is_file());
+    assert_eq!(target.read_dir().unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn project_folder_preserves_an_unsettled_checkout_until_hub_refusal() {
+    use entorhinal_core::hub_store::{HubAttemptOutcome, HubAttemptSend, HubAttemptWrite};
+    let f = Fixture::new("folder-unsettled", true).await;
+    f.set_root().await;
+    let job_id = "fixture-unsettled";
+    let final_path = f.root.join("Unsettled");
+    std::fs::create_dir(&final_path).unwrap();
+    std::fs::write(final_path.join("payload"), "an already published checkout").unwrap();
+    let attempt = HubAttemptWrite {
+        request_key: registration_key(job_id),
+        params_digest: "fixture".into(),
+        key: "fixture-hub-key".into(),
+        expected: 0,
+        value: vec![],
+        step: "entry".into(),
+    };
+    f.handler
+        .with_store(|store| {
+            let key = entorhinal_core::project_folder::source_key(None, "Unsettled");
+            let destination = store.project_folder_destination(Some("wk-folder"), None, &key)?;
+            store.insert_project_folder_job(NewJob {
+                id: job_id,
+                request_key: job_id,
+                digest: "fixture",
+                destination: &destination,
+                name: "Unsettled",
+                project: None,
+                source_key: &key,
+                deadline: (Instant::now() + SQL_BUDGET).into_std(),
+            })?;
+            let mut status = Status::preparing(job_id.into());
+            status.state = State::Registering;
+            store.update_project_folder_job(&status, file_id(&final_path).as_deref())?;
+            assert!(store.persist_hub_attempt(
+                &attempt,
+                &HubAttemptSend {
+                    op_id: "fixture-hub-op".into(),
+                    sent_at_ms: 0,
+                    process: "prior-process".into(),
+                },
+                None
+            )?);
+            Ok(())
+        })
+        .unwrap();
+    *f.handler.store.lock().unwrap() = None;
+    let restarted = handler(f.git.clone(), f.confirm.clone());
+    restarted.on_hello_ack(&hello_ack(&f.descriptor)).await;
+    let interruption = call(&restarted, JOB, json!({"job_id":job_id})).await;
+    assert_eq!(interruption["result"]["reason"], "interrupted");
+    assert!(final_path.join("payload").is_file());
+    restarted.with_store(|store| {
+        assert!(store.record_hub_attempt_outcome(&attempt, &HubAttemptOutcome {
+            op_id: "fixture-hub-op".into(),
+            value: json!({"status":"refused","code":"root_key_conflict","message":"repository key changed","detail":null}),
+            recorded_at_ms: crate::unix_millis(),
+        })?);
+        Ok(())
+    }).unwrap();
+    let mut changes = restarted.project_folders.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let reply = call(&restarted, JOB, json!({"job_id":job_id})).await;
+            if reply["result"]["reason"] == "root_key_conflict" {
+                assert_eq!(reply["result"]["state"], "failed");
+                assert!(!final_path.exists());
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("hub refusal did not settle the folder job");
+    crate::tests::stop_store_tasks(&restarted).await;
+    restarted.project_folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_folder_refuses_claims_flows_and_phones_and_confirms_paired_desktop() {
+    use subc_protocol::scope::{
+        FederatedAttributes, FederatedPeerClass, ScopeAttributes, ScopeKind, ScopeStamp,
+    };
+    let f = Fixture::new("folder-admission", false).await;
+    f.set_root().await;
+    let request = add("Paired", json!({"kind":"empty"}));
+    let reserved = crate::tests::reserved;
+    let scope = |class| {
+        ScopeStamp::new(reserved("callosum"), "device", 1, ScopeKind::Federated).with_attributes(
+            ScopeAttributes::default().with_federated(Some(FederatedAttributes::new(
+                class,
+                "012345".into(),
+                "fixture-pairing".into(),
+                "Asking computer".into(),
+            ))),
+        )
+    };
+    for (principal, stamp, code) in [
+        (
+            Principal::Direct,
+            Some(crate::tests::flow_stamp(Some("flow-folder"))),
+            "flow_scope_not_admitted",
+        ),
+        (
+            Principal::Direct,
+            Some(crate::tests::flow_stamp(None)),
+            "caller_forbidden",
+        ),
+        (reserved("prefrontal"), None, "caller_forbidden"),
+        (
+            reserved("callosum"),
+            Some(scope(FederatedPeerClass::Phone)),
+            "caller_forbidden",
+        ),
+    ] {
+        f.handler.route_admissions().insert(
+            ROUTE,
+            RouteAdmission::from_bind(Some(principal), stamp.as_ref()),
+        );
+        assert_eq!(call(&f.handler, ADD, request.clone()).await["code"], code);
+        assert_eq!(
+            call(&f.handler, JOB, json!({"job_id":"none"})).await["code"],
+            code
+        );
+    }
+    assert!(f.confirm.0.lock().unwrap().is_empty());
+    assert!(!f.root.join("Paired").exists());
+    f.handler.route_admissions().insert(
+        ROUTE,
+        RouteAdmission::from_bind(
+            Some(reserved("callosum")),
+            Some(&scope(FederatedPeerClass::App)),
+        ),
+    );
+    let reply = call(&f.handler, ADD, request).await;
+    let id = reply["result"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    let done = f.settle(id).await;
+    assert_eq!(done["result"]["state"], "done", "{done}");
+    let prompts = f.confirm.0.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].0.contains("asked from ‹Asking computer›"));
+    assert_eq!(
+        prompts[0].1, None,
+        "paired desktop cannot use the trusted-local shortcut"
+    );
+}
