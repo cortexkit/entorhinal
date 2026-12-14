@@ -5,7 +5,9 @@ use crate::{
     served_vectors::published_file,
     tests::{canonical_test_path, hello_ack, scratch_descriptor},
 };
-use std::{process::Stdio, sync::atomic::AtomicU64};
+#[cfg(not(windows))]
+use std::process::Stdio;
+use std::sync::atomic::AtomicU64;
 use subc_client_rs::{HandlerOutcome, ModuleHandler};
 use tokio::sync::mpsc;
 
@@ -37,12 +39,13 @@ impl GitFixture {
 
     pub(super) fn clone_command(
         &self,
-        program: &Path,
         command: &mut tokio::process::Command,
         source: &Source,
     ) -> Option<&'static [u8]> {
         let url = source.url()?;
         let os_command = command.as_std();
+        #[cfg(not(windows))]
+        let program = PathBuf::from(os_command.get_program());
         let args = os_command
             .get_args()
             .map(|arg| arg.to_string_lossy())
@@ -65,29 +68,44 @@ impl GitFixture {
             *self.secret_seen.lock().unwrap() = true;
         }
         if url.ends_with("/hold-with-progress") {
-            *command = git::git_command(program);
-            // Hold the fake clone open on stdin after writing a Git progress line.
-            command
-                .args([
-                    "-c",
-                    "alias.fixture-progress=!printf 'Receiving objects:  60%% (6/10), 1.50 MiB | 200 KiB/s\\r' >&2; read -r line",
-                    "fixture-progress",
-                ])
-                .stdin(Stdio::piped());
-            return Some(b"");
+            #[cfg(windows)]
+            return windows_fixture(command, "tree");
+            #[cfg(not(windows))]
+            {
+                *command = git::git_command(&program);
+                // Hold the fake clone open on stdin after writing a Git progress line.
+                command
+                    .args([
+                        "-c",
+                        "alias.fixture-progress=!printf 'Receiving objects:  60%% (6/10), 1.50 MiB | 200 KiB/s\\r' >&2; read -r line",
+                        "fixture-progress",
+                    ])
+                    .stdin(Stdio::piped());
+                return Some(b"");
+            }
         }
         if url.ends_with("/hold") {
-            *command = git::git_command(program);
-            command
-                .args(["hash-object", "--stdin"])
-                .stdin(Stdio::piped());
             self.started.notify_one();
-            return Some(b"");
+            #[cfg(windows)]
+            return windows_fixture(command, "hold");
+            #[cfg(not(windows))]
+            {
+                *command = git::git_command(&program);
+                command
+                    .args(["hash-object", "--stdin"])
+                    .stdin(Stdio::piped());
+                return Some(b"");
+            }
         }
         if url.ends_with("/private") {
-            *command = git::git_command(program);
-            command.args(["credential", "fill"]).stdin(Stdio::piped());
-            return Some(b"protocol=https\nhost=fixtures.invalid\n\n");
+            #[cfg(windows)]
+            return windows_fixture(command, "private");
+            #[cfg(not(windows))]
+            {
+                *command = git::git_command(&program);
+                command.args(["credential", "fill"]).stdin(Stdio::piped());
+                return Some(b"protocol=https\nhost=fixtures.invalid\n\n");
+            }
         }
         if matches!(
             source,
@@ -98,11 +116,16 @@ impl GitFixture {
         ) {
             // Make Git echo the fake credential on stderr without putting it
             // in argv or using the network, as a failing child could do.
-            *command = git::git_command(program);
-            command
-                .args(["-c", "credential.interactive=true", "credential", "fill"])
-                .stdin(Stdio::piped());
-            return Some(b"protocol=https\nhost=folder-fixture-token-not-a-credential\n\n");
+            #[cfg(windows)]
+            return windows_fixture(command, "secret");
+            #[cfg(not(windows))]
+            {
+                *command = git::git_command(&program);
+                command
+                    .args(["-c", "credential.interactive=true", "credential", "fill"])
+                    .stdin(Stdio::piped());
+                return Some(b"protocol=https\nhost=folder-fixture-token-not-a-credential\n\n");
+            }
         }
         let fixture = if url.ends_with("/missing") {
             self.fixture.join("nonexistent")
@@ -120,6 +143,84 @@ impl GitFixture {
             )
             .env(format!("GIT_CONFIG_VALUE_{header_count}"), url);
         None
+    }
+}
+
+#[cfg(windows)]
+const FIXTURE_MODE: &str = "CK_PROJECT_FOLDER_FIXTURE_MODE";
+#[cfg(windows)]
+const HELD_FILE: &str = "held-open-by-clone-helper";
+
+#[cfg(windows)]
+fn fixture_process() -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args([
+        "--exact",
+        "project_folder::tests::project_folder_git_fixture",
+        "--ignored",
+        "--nocapture",
+    ]);
+    command
+}
+
+#[cfg(windows)]
+fn windows_fixture(command: &mut tokio::process::Command, mode: &str) -> Option<&'static [u8]> {
+    use std::process::Stdio;
+
+    let mut fixture = fixture_process();
+    fixture
+        .env_clear()
+        .envs(
+            command
+                .as_std()
+                .get_envs()
+                .filter_map(|(k, v)| Some((k, v?))),
+        )
+        .env(FIXTURE_MODE, mode)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    *command = fixture.into();
+    command.kill_on_drop(true);
+    None
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "started by the fake Git command"]
+fn project_folder_git_fixture() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mode = std::env::var(FIXTURE_MODE).unwrap();
+    let hold = || std::thread::sleep(Duration::from_secs(45));
+    match mode.as_str() {
+        "hold" => hold(),
+        "tree" => {
+            let status = fixture_process()
+                .env(FIXTURE_MODE, "lock")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        "lock" => {
+            let _file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .share_mode(0)
+                .open(HELD_FILE)
+                .unwrap();
+            eprint!("Receiving objects:  60% (6/10), 1.50 MiB | 200 KiB/s\r");
+            hold();
+        }
+        "private" => {
+            eprintln!("fatal: terminal prompts disabled");
+            std::process::exit(1);
+        }
+        "secret" => {
+            eprintln!("fatal: could not read username for 'https://{TOKEN}'");
+            std::process::exit(1);
+        }
+        _ => panic!("unknown fixture mode {mode}"),
     }
 }
 
@@ -701,10 +802,19 @@ async fn project_folder_states_vectors() {
     assert_eq!(cloning["result"]["received_bytes"], 1_572_864);
     assert_eq!(cloning["result"]["objects"], 6);
     assert_eq!(cloning["result"]["total_objects"], 10);
+    #[cfg(windows)]
+    assert_eq!(
+        std::fs::File::open(staging(&f.root, id).join(HELD_FILE))
+            .unwrap_err()
+            .raw_os_error(),
+        Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32),
+        "the helper must have the staging file open without delete sharing"
+    );
     records.push(record(ADD, request, accepted, &f.root));
     records.push(record_with_progress(JOB, job.clone(), cloning, &f.root));
     let cancelled = call(&f.handler, CANCEL, job).await;
     assert_eq!(cancelled["result"]["state"], "cancelled");
+    f.no_staging();
 
     let request = add("Finished", json!({"kind":"empty"}));
     let accepted = call(&f.handler, ADD, request.clone()).await;

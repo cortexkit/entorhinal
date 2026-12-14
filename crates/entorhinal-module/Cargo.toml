@@ -53,7 +53,8 @@ getrandom = { workspace = true }
 rustix = { version = "1.1", features = ["time", "fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+tokio = { workspace = true, features = ["fs"] }
+windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }

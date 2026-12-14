@@ -9,12 +9,19 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_claustrum_client::Secret;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
+    process::Command,
     sync::watch,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::{HandlerError, Source};
+
+#[cfg(not(windows))]
+use tokio::process::Child;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::{spawn, Child};
 
 const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
@@ -217,11 +224,12 @@ impl LocatedGit {
         let input = self
             .fixture
             .as_ref()
-            .and_then(|fixture| fixture.clone_command(&self.program, &mut command, source));
+            .and_then(|fixture| fixture.clone_command(&mut command, source));
         in_checkout(&mut command, directory)?;
-        let child = command.spawn().map_err(spawn_error)?;
-        drop(command);
-        #[cfg(test)]
+        let child = spawn(command).await.map_err(spawn_error)?;
+        #[cfg(all(test, windows))]
+        assert!(input.is_none(), "the Windows launcher uses NUL for stdin");
+        #[cfg(all(test, not(windows)))]
         let (child, _held_input) = if let Some(input) = input {
             let mut child = child;
             let mut stdin = child.stdin.take().expect("fixture stdin is piped");
@@ -247,66 +255,53 @@ impl LocatedGit {
     ) -> Result<Contents, HandlerError> {
         let local = |args: &[&str]| {
             let mut command = git_command(&self.program);
-            in_checkout(&mut command, directory)?;
+            let configured = in_checkout(&mut command, directory);
             command.args(args);
-            command.spawn().map_err(spawn_error)
+            async move {
+                configured?;
+                let child = spawn(command).await.map_err(spawn_error)?;
+                run(child, None, cancel).await
+            }
         };
-        let head = run(
-            local(&["rev-parse", "--verify", "--quiet", "HEAD"])?,
-            None,
-            cancel,
-        )
-        .await?;
+        let head = local(&["rev-parse", "--verify", "--quiet", "HEAD"]).await?;
         if head.code == Some(1) {
             return Ok(Contents::default());
         }
         head.success(false, false)?;
-        run(
-            local(&["checkout", "--force", "--no-recurse-submodules", "HEAD"])?,
-            None,
-            cancel,
-        )
-        .await?
-        .success(false, false)?;
-        let index = run(local(&["ls-files", "--stage", "-z"])?, None, cancel).await?;
+        local(&["checkout", "--force", "--no-recurse-submodules", "HEAD"])
+            .await?
+            .success(false, false)?;
+        let index = local(&["ls-files", "--stage", "-z"]).await?;
         index.success(false, false)?;
-        let lfs = run(
-            local(&[
+        let lfs = local(&[
+            "grep",
+            "-I",
+            "-l",
+            "--no-textconv",
+            "-e",
+            "^version https://git-lfs.github.com/spec/v1$",
+            "-e",
+            "filter=lfs",
+            "HEAD",
+            "--",
+            ".gitattributes",
+            ":(glob)**/.gitattributes",
+        ])
+        .await?;
+        if lfs.code != Some(1) {
+            lfs.success(false, false)?;
+        }
+        let pointers = if lfs.code == Some(1) {
+            let output = local(&[
                 "grep",
                 "-I",
                 "-l",
                 "--no-textconv",
                 "-e",
                 "^version https://git-lfs.github.com/spec/v1$",
-                "-e",
-                "filter=lfs",
                 "HEAD",
                 "--",
-                ".gitattributes",
-                ":(glob)**/.gitattributes",
-            ])?,
-            None,
-            cancel,
-        )
-        .await?;
-        if lfs.code != Some(1) {
-            lfs.success(false, false)?;
-        }
-        let pointers = if lfs.code == Some(1) {
-            let output = run(
-                local(&[
-                    "grep",
-                    "-I",
-                    "-l",
-                    "--no-textconv",
-                    "-e",
-                    "^version https://git-lfs.github.com/spec/v1$",
-                    "HEAD",
-                    "--",
-                ])?,
-                None,
-                cancel,
-            )
+            ])
             .await?;
             if output.code != Some(1) {
                 output.success(false, false)?;
@@ -358,13 +353,23 @@ impl Output {
     }
 }
 
+#[cfg(not(windows))]
+async fn spawn(mut command: Command) -> io::Result<Child> {
+    command.spawn()
+}
+
 async fn run(
     mut child: Child,
     progress: Option<&watch::Sender<Progress>>,
     cancel: &CancellationToken,
 ) -> Result<Output, HandlerError> {
-    let stderr = child.stderr.take().expect("Git stderr is piped");
-    let stdout = child.stdout.take().expect("Git stdout is piped");
+    #[cfg(not(windows))]
+    let (stdout, stderr) = (
+        child.stdout.take().expect("Git stdout is piped"),
+        child.stderr.take().expect("Git stderr is piped"),
+    );
+    #[cfg(windows)]
+    let (stdout, stderr) = child.take_output();
     let wait = async {
         let mut output = Output::default();
         let (status, err, submodules) = tokio::try_join!(
@@ -380,15 +385,19 @@ async fn run(
         output.submodules = submodules;
         Ok(output)
     };
-    let failure = tokio::select! {
+    let result = tokio::select! {
         biased;
-        _ = cancel.cancelled() => cancelled(),
-        result = wait => match result { Ok(output) => return Ok(output), Err(error) => io_error(error) },
+        _ = cancel.cancelled() => Err(cancelled()),
+        result = wait => result.map_err(io_error),
     };
-    // Only the child handle is used for cancellation. Git's helpers may still
-    // own copies of the pipes, so don't wait for EOF after killing the child.
-    let _ = child.kill().await;
-    Err(failure)
+    #[cfg(windows)]
+    child.stop().await.map_err(io_error)?;
+    #[cfg(not(windows))]
+    if result.is_err() {
+        // Git's helpers may still own copies of the pipes; don't wait for EOF.
+        let _ = child.kill().await;
+    }
+    result
 }
 
 async fn stderr_output(
