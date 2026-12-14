@@ -8,8 +8,9 @@ the exact request bytes, `response` or `error`, and the exact reply bytes.
 Random review ids and review-local source handles are replaced by
 `<review-N>` and `<source-N>` in order of first appearance; everything else is
 byte for byte except the digests of reviews with an existing install. Those
-digests bind randomly allocated installation identities and use
-`<review-digest-N>` in `cto-pair.json` and `compare.json`.
+digests bind randomly allocated installation identities. The recorder uses
+`<review-digest-N>` in files with such reviews: `cto-pair.json`, `compare.json`,
+`phone.json`, `removal.json`, and `states.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -48,6 +49,23 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   second prepare and create using `workspace_id` for a workspace head.
 - `old-client.json`: with legacy reviews retired on the server, `agent.create`'s old
   `install.ask_id` form refuses `review_required`.
+- `phone.json`: on the paired phone, prepare and get the CTO review with
+  board-tidy already installed, read its script in two chunks, and apply with
+  confirmation on the phone route. Read status by request key and
+  `catalog.installed` on the same route: board-tidy is `active`, but the phone
+  confirmation does not approve the new third-party packages for activation
+  on this computer. Then prepare and compare an update to board-tidy that
+  adds a README without changing the script.
+- `removal.json`: prepare and apply removal of the hello-skill root, which
+  stays `present` as a dependency of alpha-skill. Then review and apply
+  removal of alpha-skill, after which both packages are removed.
+- `states.json`: replacement is refused with `review_applying` while the
+  apply waits for phone confirmation. With no flow consumer, prepare returns
+  `complete: false` and apply refuses `review_incomplete`. Source reads and
+  comparisons refuse replaced or expired reviews even when their archives
+  are missing. After an apply commits but its reply is lost, status by the
+  same request key and an apply retry return `applied` with the original
+  generation and no new confirmation.
 
 Regenerate with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_review_v2`,
