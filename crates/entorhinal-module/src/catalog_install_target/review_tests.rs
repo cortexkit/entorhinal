@@ -30,14 +30,12 @@ impl ConsumerDiscovery for Consumers {
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
         let state = *self.plugin_state.lock().unwrap();
         self.catalog_read.notify_one();
-        Ok(DaemonSnapshot::new(
-            1,
-            vec![],
-            vec![
-                json!({"module_id":PLEXUS,"display_name":"Service Connections","state":state,"ready":state == "running","roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::PLUGIN],"requires":[]}}),
-                json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":self.other_kinds,"requires":[]}}),
-            ],
-        ).catalog)
+        let mut modules = Vec::new();
+        if state != "absent" {
+            modules.push(json!({"module_id":PLEXUS,"display_name":"Service Connections","state":state,"ready":state == "running","roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::PLUGIN],"requires":[]}}));
+        }
+        modules.push(json!({"module_id":crate::WRITER_MODULE,"display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":self.other_kinds,"requires":[]}}));
+        Ok(DaemonSnapshot::new(1, vec![], modules).catalog)
     }
 
     async fn open(&self, module: &str) -> Result<Arc<dyn LogTransport>, TransportError> {
@@ -574,6 +572,19 @@ async fn catalog_install_target_local_skips_follow_disabled_plexus_and_its_depen
         )
         .await,
     );
+    let held = work
+        .reconcile(
+            || panic!("a runtime stop must not drop the active plugin"),
+            101,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(held.code, "consumer_unavailable");
+    assert_eq!(held.detail.unwrap()["module_id"], PLEXUS);
+
+    // Uninstalling Plexus still skips the plugin, but the persona also needs
+    // the shared skill, so the skill must stay in the resulting generation.
+    *consumers.plugin_state.lock().unwrap() = "absent";
     assert!(work
         .reconcile(|| Ok("with-persona".into()), 101)
         .await

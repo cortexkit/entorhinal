@@ -23,6 +23,7 @@ struct Modules {
     calls: Mutex<Vec<(String, String, Value)>>,
     next_v2_check: Mutex<Option<Arc<Gate>>>,
     no_automations: std::sync::atomic::AtomicBool,
+    prefrontal_stopped: std::sync::atomic::AtomicBool,
     refusal: Mutex<Option<TransportError>>,
 }
 
@@ -60,8 +61,13 @@ struct Daemon(Arc<Modules>);
 #[async_trait]
 impl ConsumerDiscovery for Daemon {
     async fn catalog_list(&self) -> Result<CatalogList, TransportError> {
+        let stopped = self
+            .0
+            .prefrontal_stopped
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let state = if stopped { "disabled" } else { "running" };
         let mut modules = vec![
-            json!({"module_id":"prefrontal","display_name":"Agent Coordination","ready":true,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PERSONA],"requires":[]}}),
+            json!({"module_id":"prefrontal","display_name":"Agent Coordination","state":state,"ready":!stopped,"roles":[consumer_role()],"control_ops":[],"capabilities":{"provides":[catalog_consumer::SKILL,catalog_consumer::PERSONA],"requires":[]}}),
         ];
         if !self
             .0
@@ -514,6 +520,71 @@ async fn prepare_generation(f: &Fixture, id: &'static str) {
         .reconcile(|| Ok(id.into()), clock())
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn catalog_target_swap_runtime_stop_holds_active_persona_and_flows() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    let review = result(app(&f, PREPARE, add(CTO)).await);
+    let applied = result(app(&f, APPLY, apply(&review, "swap-cto")).await);
+    assert_eq!(applied["state"], "applied");
+    prepare_generation(&f, "before-swap").await;
+    for (module, state) in [("basal", "ready"), ("prefrontal", "active")] {
+        let acked = result(
+            f.op(
+                crate::tests::reserved(module),
+                crate::catalog_agent::ACK_ACTIVATION,
+                json!({"target":"install","generation":"before-swap"}),
+            )
+            .await,
+        );
+        assert_eq!(acked["generation"]["state"], state, "{acked}");
+    }
+    let changed = result(
+        app(
+            &f,
+            SET,
+            json!({"request_key":"swap-promote-board-tidy","add":[{"name":BOARD_TIDY,"version":"1.0.0"}]}),
+        )
+        .await,
+    );
+    assert_eq!(changed["noop"], false, "{changed}");
+
+    modules
+        .prefrontal_stopped
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = f
+        .tools
+        .handler
+        .install_work()
+        .reconcile(|| Ok("during-swap".into()), clock())
+        .await
+        .expect_err("reconciliation built a generation without the stopped consumer");
+    assert_eq!(error.code, "consumer_unavailable");
+    assert_eq!(error.detail.unwrap()["module_id"], "prefrontal");
+    let held = f.store().catalog_install_generations().unwrap();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].0.generation_id, "before-swap");
+
+    modules
+        .prefrontal_stopped
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    prepare_generation(&f, "after-swap").await;
+    let generations = f.store().catalog_install_generations().unwrap();
+    let (ready, facts) = generations
+        .iter()
+        .find(|(g, _)| g.state == "ready")
+        .unwrap();
+    assert_eq!(ready.generation_id, "after-swap");
+    assert!(facts.skipped.is_empty());
+    assert_eq!(
+        ready
+            .closure
+            .iter()
+            .map(|pin| pin.name.as_str())
+            .collect::<Vec<_>>(),
+        [BOARD_TIDY, REMIND_AT, CTO]
+    );
 }
 
 #[tokio::test]

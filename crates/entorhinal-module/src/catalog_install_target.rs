@@ -1523,7 +1523,7 @@ impl Work {
         let snapshot = timeout_at(deadline, self.review_commit.lock())
             .await
             .map_err(|_| catalog_sql::expired("read computer install proof"))?;
-        let (selection, recent, digest, card) = self
+        let (selection, recent, active_consumers, digest, card) = self
             .db_until(deadline, "read computer install selection", |store| {
                 let selection = store.catalog_install_selection()?;
                 let digest = selection
@@ -1533,6 +1533,7 @@ impl Work {
                 Ok((
                     selection,
                     store.catalog_install_generations()?,
+                    store.catalog_active_install_consumers()?,
                     digest,
                     card,
                 ))
@@ -1545,7 +1546,7 @@ impl Work {
         let incarnation_digest = selection.incarnation_digest();
         let result = timeout_at(deadline, async {
             let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
-            catalog.require_known_kinds()?;
+            catalog.require_known_kinds(&active_consumers)?;
             if recent
                 .iter()
                 .find(|(g, _)| g.state == "ready")
