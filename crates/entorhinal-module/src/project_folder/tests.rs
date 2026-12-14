@@ -141,12 +141,75 @@ impl OperatorConfirmer for Confirm {
 
 struct FakeVault;
 
+#[test]
+fn project_folder_maps_recorded_installation_token_replies() {
+    use cortexkit_claustrum_client::decode_installation_token_reply;
+
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/installation-token-v1/installation-token-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(vectors["v"], "ck-installation-token/v1");
+    let cases = vectors["cases"].as_array().unwrap();
+    let expected = [
+        ("mint", None),
+        ("disabled", Some("github_unavailable")),
+        ("wrong-method", Some("invalid_request")),
+        ("unauthorized", Some("account_sign_in_required")),
+        ("invalid-request", Some("invalid_request")),
+        ("installation-not-bound", Some("installation_not_bound")),
+        ("account-inactive", Some("account_inactive")),
+        ("rate-limited", Some("rate_limited")),
+        ("account-status-unavailable", Some("github_unavailable")),
+        ("relay-internal", Some("github_unavailable")),
+        (
+            "repository-not-in-installation",
+            Some("repository_not_in_installation"),
+        ),
+        ("permission-not-accepted", Some("permission_not_accepted")),
+        ("installation-suspended", Some("installation_suspended")),
+        ("github-unavailable", Some("github_unavailable")),
+        ("step-up-required", Some("step_up_required")),
+        ("scope-mismatch", Some("scope_mismatch")),
+        ("store-error", Some("store_error")),
+        ("not-found", Some("not_found")),
+    ];
+    assert_eq!(cases.len(), expected.len());
+    for (case, (name, code)) in cases.iter().zip(expected) {
+        assert_eq!(case["case"], name);
+        let reply = serde_json::to_vec(&case["reply"]).unwrap();
+        let mapped = decode_installation_token_reply(&reply).map_err(installation_token_refusal);
+        if let Some(code) = code {
+            assert_eq!(mapped.expect_err(name).code, code, "{name}");
+        } else {
+            let minted = mapped.expect(name);
+            assert_eq!(minted.repositories, ["fixture-org/example"]);
+            assert!(minted.token.expose() == "fake-github-repository-token");
+        }
+    }
+}
+
+#[test]
+fn project_folder_maps_unavailable_vault_route() {
+    for error in [
+        CredentialResolverError::unavailable(),
+        CredentialResolverError::transport("internal SDK diagnostic"),
+        cortexkit_claustrum_client::decode_wire_error(
+            br#"{"code":"not_found","message":"internal route diagnostic"}"#,
+        ),
+    ] {
+        let refusal = installation_token_refusal(error);
+        assert_eq!(refusal.code, "github_unavailable");
+        assert!(!refusal.message.contains("diagnostic"));
+    }
+}
+
 #[async_trait::async_trait]
 impl InstallationTokens for FakeVault {
-    async fn mint(&self, id: u64, repository: &str) -> Result<String, HandlerError> {
+    async fn mint(&self, id: u64, repository: &str) -> Result<Secret<String>, HandlerError> {
         assert_eq!(repository, "Example/checkout");
         if id == 1 || id == 3 {
-            Ok(TOKEN.into())
+            Ok(Secret::new(TOKEN.into()))
         } else {
             Err(HandlerError::new(
                 "installation_not_bound",

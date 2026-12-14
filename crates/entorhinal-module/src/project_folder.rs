@@ -13,6 +13,9 @@ use std::{
     time::Duration,
 };
 
+use cortexkit_claustrum_client::{
+    ClaustrumCredentialResolver, CredentialErrorClass, CredentialResolverError, Secret,
+};
 use entorhinal_core::{
     file_id,
     project_folder::{Destination, NewJob, State, Status, Unfinished},
@@ -206,20 +209,86 @@ impl Request {
 
 #[async_trait::async_trait]
 trait InstallationTokens: Send + Sync {
-    async fn mint(&self, installation_id: u64, repository: &str) -> Result<String, HandlerError>;
+    async fn mint(
+        &self,
+        installation_id: u64,
+        repository: &str,
+    ) -> Result<Secret<String>, HandlerError>;
 }
 
-struct Vault;
+struct Vault {
+    connector: crate::log_client::SubcConnector,
+    resolver: OnceCell<ClaustrumCredentialResolver>,
+}
 
 #[async_trait::async_trait]
 impl InstallationTokens for Vault {
-    async fn mint(&self, _: u64, _: &str) -> Result<String, HandlerError> {
-        // Installation-token minting is not available through the published
-        // Credential Vault client yet.
-        Err(HandlerError::new(
-            "github_unavailable",
-            "GitHub installation tokens are not available on this computer",
-        ))
+    async fn mint(
+        &self,
+        installation_id: u64,
+        repository: &str,
+    ) -> Result<Secret<String>, HandlerError> {
+        let resolver = self
+            .resolver
+            .get_or_try_init(|| async {
+                self.connector
+                    .consumer()
+                    .await
+                    .map(ClaustrumCredentialResolver::with_consumer)
+                    .map_err(|_| github_unavailable())
+            })
+            .await?;
+        resolver
+            .installation_token(installation_id, repository)
+            .await
+            .map(|minted| minted.token)
+            .map_err(installation_token_refusal)
+    }
+}
+
+fn github_unavailable() -> HandlerError {
+    HandlerError::new(
+        "github_unavailable",
+        "GitHub installation tokens are not available on this computer",
+    )
+}
+
+fn installation_token_refusal(error: CredentialResolverError) -> HandlerError {
+    // Job failures are saved to disk. Use local messages rather than recording
+    // text from the vault or the daemon.
+    if error.is_transport() || error.class == CredentialErrorClass::Unclassified {
+        return github_unavailable();
+    }
+    match error.code() {
+        "github_unavailable" | "route_busy" => github_unavailable(),
+        "account_sign_in_required" => HandlerError::new(
+            "account_sign_in_required",
+            "sign in to your account before cloning from GitHub",
+        ),
+        "rate_limited" => {
+            HandlerError::new("rate_limited", "GitHub limited installation token requests")
+        }
+        code @ ("invalid_request"
+        | "installation_not_bound"
+        | "account_inactive"
+        | "repository_not_in_installation"
+        | "permission_not_accepted"
+        | "installation_suspended"
+        | "step_up_required"
+        | "scope_mismatch"
+        | "store_error"
+        | "not_found") => HandlerError::new(
+            code,
+            "the Credential Vault refused the GitHub installation token",
+        ),
+        _ if error.class == CredentialErrorClass::InvalidResponse => HandlerError::new(
+            "invalid_reply",
+            "the Credential Vault returned an invalid installation token reply",
+        ),
+        _ => HandlerError::new(
+            "vault_refused",
+            "the Credential Vault refused the GitHub installation token",
+        ),
     }
 }
 
@@ -248,7 +317,10 @@ impl Default for Folders {
             pending_hub: tokio::sync::Notify::new(),
             settlement_task: Mutex::default(),
             git: git::Git::default(),
-            tokens: Arc::new(Vault),
+            tokens: Arc::new(Vault {
+                connector: crate::log_client::SubcConnector::from_args(std::env::args_os().skip(1)),
+                resolver: OnceCell::new(),
+            }),
         }
     }
 }
