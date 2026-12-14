@@ -1,4 +1,4 @@
 [
   {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-02"}},"request":{"name":"Public","request_key":"Public","source":{"kind":"url","url":"https://fixtures.invalid/public"},"workspace_id":"wk-folder"}},
-  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-02","objects":4,"path":"<workspace folder>/Public","project_id":"<registered project id>","state":"done","total_objects":4}},"request":{"job_id":"folder-fixture-02"}}
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-02","path":"<workspace folder>/Public","project_id":"<registered project id>","state":"done"}},"request":{"job_id":"folder-fixture-02"}}
 ]

@@ -2,9 +2,10 @@
 
 Requests, replies, and watch frames recorded through `ProjectsHandler` on a
 Direct route. The tests use a scratch workspace and local Git fixtures; Git
-never contacts an external server. The GitHub cases use a fake vault, not the
-placeholders. The generic clone error keeps the served reason but replaces
-Git's version-dependent diagnostic line.
+never contacts an external server. The GitHub cases use a fake vault. Progress
+counts are optional and left out of the recordings because Git doesn't always
+report them. The generic clone error keeps the served reason but replaces Git's
+version-dependent diagnostic line.
 
 `existing-project.json` covers the existing-project form of
 `project.folder_add`, which carries `project` instead of `workspace_id`: an
