@@ -1,0 +1,4 @@
+Repository: https://github.com/cortexkit/claustrum
+Tag: installation-token-v1
+Path: crates/credentials-module/tests/vectors/installation-token-v1.json
+SHA-256: d2cefd27c87f9cca0d8f8461a7c5ec419030d2abafa7532640772a9c3f9d774d

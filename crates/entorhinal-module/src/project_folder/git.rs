@@ -6,6 +6,7 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use cortexkit_claustrum_client::Secret;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
@@ -178,7 +179,7 @@ impl LocatedGit {
         &self,
         source: &Source,
         directory: &Path,
-        token: Option<String>,
+        token: Option<Secret<String>>,
         progress: &watch::Sender<Progress>,
         cancel: &CancellationToken,
     ) -> Result<(), HandlerError> {
@@ -204,11 +205,13 @@ impl LocatedGit {
         if let Some(token) = token {
             // Git reads the header from the environment, not argv or the saved
             // repository config. Only the clone child receives this variable.
-            let auth = STANDARD.encode(format!("x-access-token:{token}"));
+            let credentials = Secret::new(format!("x-access-token:{}", token.expose()));
+            let auth = Secret::new(STANDARD.encode(credentials.expose()));
+            let header = Secret::new(format!("Authorization: Basic {}", auth.expose()));
             command
                 .env("GIT_CONFIG_COUNT", "1")
                 .env("GIT_CONFIG_KEY_0", "http.https://github.com/.extraHeader")
-                .env("GIT_CONFIG_VALUE_0", format!("Authorization: Basic {auth}"));
+                .env("GIT_CONFIG_VALUE_0", header.expose());
         }
         #[cfg(test)]
         let input = self

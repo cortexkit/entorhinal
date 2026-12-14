@@ -133,11 +133,11 @@ or folder is never replaced. The name must work on Windows, macOS, and Linux.
 An empty folder starts with Git initialized and no commits. Cloning uses this
 computer's Git without its user configuration, hooks, prompts, or credential
 helpers. Submodules and LFS objects are not downloaded; a finished job tells
-the app if the checkout uses either. GitHub installation credentials, when
-available, are used only for the clone and are not saved with the checkout.
-GitHub cloning currently refuses `github_unavailable` until the Credential
-Vault client can mint these tokens. Empty folders and public URLs work without
-the vault.
+the app if the checkout uses either. Turn on GitHub repository access before
+cloning from a connected GitHub installation. The Credential Vault mints a
+short-lived token for the selected repository. Git uses it only for that clone
+and does not save it with the checkout. Empty folders and public URLs work
+without the vault.
 
 When the checkout is ready, it is registered, bound, and approved on this
 computer without another prompt. To get an existing project on this computer,
@@ -151,8 +151,10 @@ receives `url_not_public`. A full disk fails with `disk_full`. Other Git
 failures report `clone_failed`; output from a Git process that received a
 credential is not returned. GitHub failures can also report
 `installation_not_bound`, `repository_not_in_installation`,
-`permission_not_accepted`, `installation_suspended`, `account_sign_in_required`,
-`rate_limited`, or `github_unavailable`.
+`permission_not_accepted`, or `installation_suspended`. If the job reports
+`account_sign_in_required`, sign in before retrying. If it reports `rate_limited`,
+wait before retrying. `github_unavailable` means access is off or the vault
+couldn't provide GitHub access at the time.
 
 A clone that has already moved into its final folder is kept while the shared
 registry cannot confirm whether registration succeeded (`hub_write_unsettled`,
