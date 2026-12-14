@@ -681,6 +681,7 @@ fn rename_exclusive(_: &Path, _: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::MoveFileW;
@@ -696,8 +697,10 @@ fn rename_exclusive(from: &Path, to: &Path) -> std::io::Result<()> {
         .canonicalize()?;
     let from = wide(&parent.join(from.file_name().expect("a staging checkout has a name")));
     let to = wide(&parent.join(to.file_name().expect("a project folder has a name")));
-    // Both paths are absolute and null-terminated. MoveFileW never replaces a
-    // destination, including when another process creates it after validation.
+    // MoveFileW never replaces a destination, including when another process
+    // creates it after validation.
+    // SAFETY: both buffers are owned, null-terminated UTF-16 paths that live
+    // until the call returns, and MoveFileW only reads them.
     if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
         Err(std::io::Error::last_os_error())
     } else {
