@@ -195,14 +195,15 @@ earlier, removed entry even when URL, key and confirmation clock are identical.
 In-flight requests carry the old identifier and cannot write to the
 replacement. Repin preserves the identifier; registry list omits it.
 
-Writes are Direct-only, refused on flow routes, and require the daemon's operator
-confirmation on the asynchronous serving path. Prompts identify the URL and the
-SHA-256 of the canonical root set sorted by root id. Inputs whose complete prompt
-exceeds 200 characters are refused, including enough room for a later remove
-prompt. For an operator-managed endpoint, repeat `--root` to pin multiple roots,
-and supply the entire desired set on repin. Any one pinned root is enough. A root
-id is at most 64 lowercase ASCII letters, digits or hyphens and starts with
-`root-`. A root id or public key cannot be reused for a different signer.
+Writes are Direct-only, refused on flow routes, and require operator confirmation
+through the daemon (a presence prompt) before anything is written. Prompts
+identify the URL and the SHA-256 of the canonical root set sorted by root id.
+The write is refused if its confirmation prompt or a future remove prompt
+would exceed 200 characters. For an operator-managed endpoint, repeat `--root`
+to pin multiple roots and supply the entire desired set on repin. Any one pinned
+root is enough. A root id is at most 64 lowercase ASCII letters, digits or
+hyphens and starts with `root-`. A root id or public key cannot be reused for a
+different signer.
 
 Migration 11 reserves seven machine-local tables for registries, scope mappings,
 registry keys, feeds, held status (including signer index), publisher grants (with

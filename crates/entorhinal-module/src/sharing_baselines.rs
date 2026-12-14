@@ -584,6 +584,19 @@ fn add_catalog_install_proof_indexes(expected: &mut Vec<Vec<Value>>) {
     ]);
 }
 
+fn add_v56_registry_root_state(expected: &mut [Vec<Value>]) {
+    let signer = expected
+        .iter_mut()
+        .find(|item| item[0] == "table" && item[1] == "catalog_registry_key")
+        .unwrap();
+    // SQLite puts the new column before the retained table-level constraints.
+    let primary_key = ", PRIMARY KEY(registry_url,chain_index)";
+    let (columns, rest) = signer[3].as_str().unwrap().split_once(primary_key).unwrap();
+    signer[3] = json!(format!(
+        "{columns}, root_state INTEGER NOT NULL DEFAULT 0\n        CHECK(root_state IN (0,1,2)){primary_key}{rest}"
+    ));
+}
+
 fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     let conn = file.read();
     check_legacy_rows(&conn, name);
@@ -946,6 +959,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             )),
         ],
     ]);
+    add_v56_registry_root_state(&mut expected_schema);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -985,7 +999,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         }
     }
     assert_eq!(after_schema, expected_schema, "{name}: migrated schema");
-    for (table, (columns, data)) in before {
+    for (table, (columns, mut data)) in before {
         let mut actual_columns = table_info(&conn, &table);
         if RETIRED_PIN_TABLES.contains(&table.as_str()) {
             assert!(actual_columns.is_empty(), "{name}: retired {table} table");
@@ -1029,6 +1043,36 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 .is_empty(),
                 "{name}: migration must not classify historical projects as rootless"
             );
+        }
+        if table == "catalog_registry_key" {
+            assert_eq!(
+                actual_columns.split_off(columns.len()),
+                vec![vec![
+                    json!(columns.len()),
+                    json!("root_state"),
+                    json!("INTEGER"),
+                    json!(1),
+                    json!("0"),
+                    json!(0)
+                ]],
+                "{name}: registry signer state column"
+            );
+            assert!(
+                rows(
+                    &conn,
+                    "SELECT 1 FROM catalog_registry_key WHERE root_state IS NOT 0"
+                )
+                .is_empty(),
+                "{name}: old registry signers must not become roots"
+            );
+            for (index, column) in columns.iter().enumerate() {
+                if matches!(column[1].as_str(), Some("statement" | "valid_from")) {
+                    for row in &mut data {
+                        row[index] = Value::Null;
+                    }
+                }
+            }
+            data.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
         }
         if table == "catalog_generation" {
             let added = actual_columns.split_off(columns.len());

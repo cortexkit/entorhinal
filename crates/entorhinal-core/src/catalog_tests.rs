@@ -37,6 +37,17 @@ mod catalog_tests {
         drop(old);
 
         let store = RegistryStore::open(&descriptor).unwrap();
+        // Initialize the fresh store's write-ownership table, as the legacy
+        // store already did when its fixture rows were inserted.
+        scratch.store.db.with_conn_fenced(|_| Ok(())).unwrap();
+        let schema = |store: &RegistryStore| {
+            store.read(|conn| {
+                conn.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name")?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+                    .collect::<rusqlite::Result<Vec<(String, String, String, Option<String>)>>>()
+            }).unwrap()
+        };
+        assert_eq!(schema(&store), schema(&scratch.store), "migrated and fresh schemas differ");
         let registry = store.catalog_registries().unwrap().remove(0);
         assert!(registry.roots.is_empty());
         assert!(registry.keys[0].statements.is_empty());
