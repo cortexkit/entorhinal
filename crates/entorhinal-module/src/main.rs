@@ -765,6 +765,9 @@ struct ProjectsHandler {
     catalog_agent: catalog_agent::CatalogAgent,
     install_review_commit: Arc<tokio::sync::Mutex<()>>,
     catalog_use_writer: tokio::sync::Mutex<()>,
+    /// The install review v2 cutover switch; see
+    /// `catalog_install_target::review_v2::LEGACY_REVIEW_RETIRED`.
+    legacy_review_retired: bool,
     #[cfg(test)]
     install_platform_override: Option<&'static str>,
     #[cfg(test)]
@@ -946,6 +949,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
+    catalog_install_target::review_v2::APPLY,
     catalog_install_target::remove::REMOVE,
     "remove_root",
     "move_root_to_new_project",
@@ -1294,6 +1298,7 @@ impl ProjectsHandler {
             catalog_agent: catalog_agent::CatalogAgent::default(),
             install_review_commit: Arc::default(),
             catalog_use_writer: Default::default(),
+            legacy_review_retired: catalog_install_target::review_v2::LEGACY_REVIEW_RETIRED,
             #[cfg(test)]
             install_platform_override: None,
             #[cfg(test)]
@@ -2037,6 +2042,19 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if catalog_install_target::review_v2::handles(&request.method) {
+            return match Box::pin(self.serve_review_v2(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == catalog_installed::METHOD {
             return match self.catalog_installed(request.params, received).await {
                 Ok(body) => HandlerOutcome::Response(body),
@@ -2349,7 +2367,13 @@ impl ProjectsHandler {
             | catalog_publish::PUBLISH_RELEASE
             | catalog_seed::SEED
             | catalog_ops::READ_BLOB
-            | catalog_member::READ_MEMBER => Err(HandlerError::new(
+            | catalog_member::READ_MEMBER
+            | catalog_install_target::review_v2::PREPARE
+            | catalog_install_target::review_v2::GET
+            | catalog_install_target::review_v2::SOURCE
+            | catalog_install_target::review_v2::COMPARE
+            | catalog_install_target::review_v2::APPLY
+            | catalog_install_target::review_v2::STATUS => Err(HandlerError::new(
                 "served_path_required",
                 "catalog writes, release preview and blob reads require the asynchronous served path",
             )),
@@ -3059,8 +3083,20 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where_watch", &["phone"]),
     (catalog_install_target::SET, &["phone"]),
     (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
-    (catalog_installed::METHOD, &["phone"]),
-    (watches::CATALOG_INSTALLED, &["phone"]),
+    (catalog_installed::METHOD, &["app", "phone"]),
+    (catalog_install_target::review_v2::APPLY, &["app", "phone"]),
+    (
+        catalog_install_target::review_v2::COMPARE,
+        &["app", "phone"],
+    ),
+    (catalog_install_target::review_v2::GET, &["app", "phone"]),
+    (
+        catalog_install_target::review_v2::PREPARE,
+        &["app", "phone"],
+    ),
+    (catalog_install_target::review_v2::SOURCE, &["app", "phone"]),
+    (catalog_install_target::review_v2::STATUS, &["app", "phone"]),
+    (watches::CATALOG_INSTALLED, &["app", "phone"]),
     ("enumerate", &["app", "phone"]),
     (folder_presence::METHOD, &["app", "phone"]),
     (watches::PROJECT_COMPUTERS, &["app", "phone"]),
@@ -3150,6 +3186,12 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_use::SYNC, ManagementOperationKind::Mutate, "Report package uses for the listed users (owner must match the reserved caller: basal, prefrontal, plexus or cerebellum)."),
                     management_operation(catalog_install_target::UPDATE_PREVIEW, ManagementOperationKind::Query, "Preview verified file changes and use of packages affected by a computer-wide update."),
                      management_operation(catalog_install_target::SET, ManagementOperationKind::Mutate, "Change computer-wide package roots with operator confirmation."),
+                     management_operation(catalog_install_target::review_v2::PREPARE, ManagementOperationKind::Query, "Prepare a read-only install review v2 for one add, update or removal; stores only the machine-local review."),
+                     management_operation(catalog_install_target::review_v2::GET, ManagementOperationKind::Query, "Read a stored install review v2 by id."),
+                     management_operation(catalog_install_target::review_v2::SOURCE, ManagementOperationKind::Query, "Read a script a review names, in chunks, re-verified against the review."),
+                     management_operation(catalog_install_target::review_v2::COMPARE, ManagementOperationKind::Query, "Compare the verified files of a package between a review's exact from and to archives."),
+                     management_operation(catalog_install_target::review_v2::APPLY, ManagementOperationKind::Mutate, "Approve an install review v2 after the route's device check, then recheck and save the change for the fleet."),
+                     management_operation(catalog_install_target::review_v2::STATUS, ManagementOperationKind::Query, "Read the outcome of one review_apply attempt by request key or review id."),
                      management_operation(catalog_install_target::remove::PREVIEW, ManagementOperationKind::Query, "List the fleet uses and project pack resets that would result from removing a root."),
                      management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
@@ -4710,6 +4752,10 @@ mod tests {
         )
     }
 
+    pub(super) fn app_stamp() -> ScopeStamp {
+        device_stamp(FederatedPeerClass::App)
+    }
+
     pub(super) fn phone_stamp(claim: Option<subc_protocol::scope::RemoteClaim>) -> ScopeStamp {
         let mut stamp = device_stamp(FederatedPeerClass::Phone);
         stamp.attributes.federated.as_mut().unwrap().remote_claim = claim;
@@ -6251,6 +6297,14 @@ mod tests {
                 "agent.sessions",
                 "agent.sessions_watch",
                 "assign_workspace",
+                "catalog.installed",
+                "catalog.installed_watch",
+                "catalog.review_apply",
+                "catalog.review_compare",
+                "catalog.review_get",
+                "catalog.review_prepare",
+                "catalog.review_source",
+                "catalog.review_status",
                 "enumerate",
                 "project.computers",
                 "project.computers_watch",

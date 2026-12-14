@@ -70,6 +70,8 @@ pub struct HubContinuation {
     install_approval: Option<Box<crate::catalog_install_target::InstallApprovalWrite>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_replan: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_fence: Option<crate::catalog_review_v2::ReviewFence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) catalog_use_agents: Vec<String>,
 }
@@ -163,6 +165,7 @@ impl HubContinuation {
             catalog_generation: None,
             install_approval: None,
             install_replan: None,
+            review_fence: None,
             catalog_use_agents: Vec::new(),
         })
     }
@@ -359,6 +362,11 @@ pub(crate) fn apply_hub_local(
             })?;
             approval.apply(tx, digest, &reply, continuation.now)?;
         }
+        if let Some(review) = &continuation.review_fence {
+            // This continuation was authorized before the authoritative send.
+            // Neither expiry nor a late acknowledgement revokes that decision.
+            review.finish(tx, &reply["result"], crate::now_unix_millis())?;
+        }
         if let Some(consent) = continuation.consent.clone() {
             let consent = crate::agent::consent::ConsentCommit {
                 request: consent.request,
@@ -380,7 +388,11 @@ pub(crate) fn apply_hub_local(
             detail,
         }) => {
             tx.execute_batch("ROLLBACK TO hub_local_write")?;
-            json!({"error":{"code":code,"message":message,"detail":detail}})
+            let error = json!({"code":code,"message":message,"detail":detail});
+            if let Some(review) = &continuation.review_fence {
+                review.refuse(tx, &error, crate::now_unix_millis())?;
+            }
+            json!({"error":error})
         }
         Err(error) => return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(error))),
     };

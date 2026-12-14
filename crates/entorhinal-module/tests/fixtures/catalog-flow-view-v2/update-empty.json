@@ -1,0 +1,44 @@
+{
+  "card_facts": {
+    "@example/flow-watch": {
+      "basal_id": "example--flow-watch",
+      "code_hash": "cc496a0b04e87cf22b12cf36ebef0be8fb837c4f8a2fa7aebd6d2fc6dc65f34f",
+      "update": {
+        "clears_values": false,
+        "growth": [],
+        "wider": false
+      },
+      "version": 2
+    }
+  },
+  "card_section": "Flow update\nUpdate “Catalog fixture” to version 2?\nPackage: example--flow-watch\nVersion: 2\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [],
+        "explanation": "An automation for checking the install target. It does not run when installed.",
+        "extra": [],
+        "purpose": "Review or install a catalog flow",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 33,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "b12614db51d35b77d3f5d09c5c33fe9f810e17b649a3ba22a83289ab27a2cece"
+        },
+        "title": "Catalog fixture",
+        "update": {
+          "changes": null,
+          "from_version": 1,
+          "rows": []
+        },
+        "warnings": []
+      },
+      "name": "@example/flow-watch",
+      "status": "added",
+      "version": "2.0.0"
+    }
+  ],
+  "ok": true
+}

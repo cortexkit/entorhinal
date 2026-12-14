@@ -332,6 +332,26 @@ fn take_hire_create(
     let install = fields.remove("install").unwrap();
     if install.get("persona").is_some() {
         let _: crate::catalog_agent::HireAlready = decode(install)?;
+    } else if install.get("requested_by").is_some() {
+        // An install review v2 approval; the module checks it against the
+        // stored review before this write.
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct RequestedBy {
+            agent_id: String,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct ReviewInstall {
+            review_id: String,
+            review_digest: String,
+            #[serde(default)]
+            selections: Option<Value>,
+            requested_by: RequestedBy,
+        }
+        let _: ReviewInstall = decode(install)?;
     } else {
         let install: crate::catalog_agent::CatalogHireInstall = decode(install)?;
         install.ask_id()?;
@@ -472,6 +492,24 @@ fn head_conflict(
     }))
 }
 
+pub(crate) fn require_workspace(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<(), AgentMutationError> {
+    if conn
+        .query_row(
+            "SELECT 1 FROM workspace WHERE workspace_id=?1",
+            [workspace_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_none()
+    {
+        return Err(AgentMutationError::new("not_found", workspace_id));
+    }
+    Ok(())
+}
+
 fn validate_create(
     tx: &Connection,
     r: &Create,
@@ -503,20 +541,8 @@ fn validate_create(
     if let Some(id) = &project_id {
         project_id = Some(project(tx, id)?);
     }
-    if matches!(r.role, Role::WorkspaceHead)
-        && tx
-            .query_row(
-                "SELECT 1 FROM workspace WHERE workspace_id=?1",
-                [&workspace_id],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_none()
-    {
-        return Err(AgentMutationError::new(
-            "not_found",
-            workspace_id.as_deref().unwrap(),
-        ));
+    if matches!(r.role, Role::WorkspaceHead) {
+        require_workspace(tx, workspace_id.as_deref().unwrap())?;
     }
     if let Some(id) = &project_id {
         workspace_id = Some(placement(tx, id)?);

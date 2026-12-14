@@ -37,6 +37,7 @@ mod persona_review;
 mod propose_tool;
 pub(super) mod remove;
 mod replan;
+pub(super) mod review_v2;
 mod update;
 pub(super) use replan::HubInstall;
 
@@ -44,6 +45,8 @@ pub(super) enum ReviewUse {
     App,
     Hire,
     TextCard,
+    V2,
+    V2Hire,
 }
 
 pub(super) fn admit_target_write(admission: &crate::RouteAdmission) -> Result<bool, HandlerError> {
@@ -257,6 +260,17 @@ impl Change {
         }
         Ok(change)
     }
+
+    pub(super) fn decode_operator(value: Value) -> Result<Self, HandlerError> {
+        let change = Self::decode(value)?;
+        if change.request_key.starts_with(review_v2::FLEET_KEY_PREFIX) {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "request_key uses a reserved install prefix",
+            ));
+        }
+        Ok(change)
+    }
 }
 
 #[derive(Clone)]
@@ -265,6 +279,7 @@ pub(super) struct Work {
     sql: Arc<crate::move_driver::SqlOperations>,
     sources: Arc<TrustFactory>,
     install_records: crate::catalog_trust::InstallRecords,
+    read_only_trust: bool,
     daemon: Arc<dyn ConsumerDiscovery>,
     capabilities: Arc<dyn LocalCapabilities>,
     review_commit: Arc<tokio::sync::Mutex<()>>,
@@ -309,7 +324,12 @@ struct SelectionPlan {
 }
 
 impl Work {
-    async fn trust(
+    pub(crate) fn without_trust_writes(mut self) -> Self {
+        self.read_only_trust = true;
+        self
+    }
+
+    async fn open_trust(
         &self,
         scope: String,
     ) -> Result<crate::catalog_trust::CatalogTrust, HandlerError> {
@@ -324,6 +344,17 @@ impl Work {
                 Ok(trust)
             })
             .await?;
+        if self.read_only_trust {
+            trust.keep_observations_in_memory();
+        }
+        Ok(trust)
+    }
+
+    async fn trust(
+        &self,
+        scope: String,
+    ) -> Result<crate::catalog_trust::CatalogTrust, HandlerError> {
+        let mut trust = self.open_trust(scope).await?;
         crate::catalog_agent::refresh(&mut trust).await?;
         trust.use_install_records(self.install_records.clone());
         Ok(trust)
@@ -809,6 +840,8 @@ pub(super) struct Proposal {
     added: Vec<PreparedPackage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) approved_connect_refs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_fence: Option<entorhinal_core::catalog_review_v2::ReviewFence>,
 }
 
 impl Proposal {
@@ -858,6 +891,18 @@ impl Proposal {
         approval: Option<&InstallApprovalWrite>,
         now: i64,
     ) -> Result<Vec<u8>, entorhinal_core::RegistryError> {
+        self.apply_with_review_fence(writer, change, membership, approval, now, None)
+    }
+
+    pub(super) fn apply_with_review_fence(
+        &self,
+        writer: &entorhinal_core::JournalWriter<'_>,
+        change: Change,
+        membership: entorhinal_core::catalog_use::Membership<'_>,
+        approval: Option<&InstallApprovalWrite>,
+        now: i64,
+        clock: Option<fn() -> i64>,
+    ) -> Result<Vec<u8>, entorhinal_core::RegistryError> {
         let digest = change
             .digest()
             .map_err(|error| entorhinal_core::RegistryError::Domain {
@@ -870,7 +915,7 @@ impl Proposal {
         selection
             .connect_refs
             .extend(self.approved_connect_refs.clone());
-        writer.catalog_set_install_pins_approved(
+        writer.catalog_set_install_pins_fenced(
             entorhinal_core::catalog_install_target::InstallPinRequest {
                 request_digest: digest,
                 request_key: change.request_key,
@@ -886,6 +931,7 @@ impl Proposal {
             }),
             approval,
             now,
+            self.review_fence.as_ref().zip(clock),
         )
     }
     pub(super) fn serializes_review(&self) -> bool {
@@ -923,6 +969,20 @@ impl Proposal {
     fn persona_review(&self) -> Option<&PersonaReview> {
         self.review_detail.as_ref()?.persona_review.as_ref()
     }
+}
+
+/// The verified inputs behind a proposal: the selection before the edit, each
+/// resolved package's verified record and manifest, the direct dependencies of
+/// every package in the new closure, and which packages this computer applies.
+pub(super) struct ProposeFacts {
+    pub old: InstallSelection,
+    pub candidates: Candidates,
+    pub requires: BTreeMap<String, Vec<String>>,
+    pub packages: Vec<PreparedPackage>,
+    pub applicable: BTreeSet<String>,
+    pub flow_consumer: bool,
+    pub discovery_unavailable: bool,
+    pub uses_by_package: BTreeMap<String, usize>,
 }
 
 pub(super) enum Precheck {
@@ -1034,6 +1094,22 @@ impl Work {
         deadline: Instant,
         review_use: ReviewUse,
     ) -> Result<Proposal, HandlerError> {
+        Ok(self
+            .propose_detailed(change, now, connect_ref, deadline, review_use)
+            .await?
+            .0)
+    }
+
+    /// Plans an edit like `propose`, and also returns the verified facts the
+    /// v2 install review is built from.
+    pub(super) async fn propose_detailed(
+        &self,
+        change: Change,
+        now: i64,
+        connect_ref: Option<&str>,
+        deadline: Instant,
+        review_use: ReviewUse,
+    ) -> Result<(Proposal, ProposeFacts), HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
@@ -1053,7 +1129,8 @@ impl Work {
             candidates,
             requires,
         } = plan;
-        if matches!(review_use, ReviewUse::Hire) {
+        let v2 = matches!(review_use, ReviewUse::V2 | ReviewUse::V2Hire);
+        if matches!(review_use, ReviewUse::Hire | ReviewUse::V2Hire) {
             let kind = Kind::Persona;
             let name = &change.add[0].name;
             if !selection
@@ -1069,33 +1146,47 @@ impl Work {
             }
         }
         self.refuse_leaving_uses(&old, &selection, deadline).await?;
-        let (update_review, _) = self
+        let (update_review, comparison) = self
             .review_update(&old, &selection, change.update.as_ref(), deadline)
             .await?;
         let digest = selection
             .digest()
             .map_err(entorhinal_core::RegistryError::from)?;
         let packages = prepared_packages(&selection, &candidates);
-        let persona = if matches!(review_use, ReviewUse::TextCard) {
+        let persona = if v2 || matches!(review_use, ReviewUse::TextCard) {
             None
         } else {
             persona_review::PersonaClosure::new(&change, &packages, &candidates, &requires, &old)
         };
+        let mut flow_consumer = false;
+        let mut discovery_unavailable = false;
         let (applicable, present_flows): (Vec<_>, _) = if packages.is_empty() {
             (vec![], vec![])
         } else {
-            let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
-            let skipped = skipped_packages(&selection, &requires, &catalog);
-            let applicable = packages
-                .iter()
-                .filter(|pkg| !skipped.contains_key(&pkg.pin.name))
-                .cloned()
-                .collect();
-            let present = persona
-                .as_ref()
-                .filter(|_| catalog.kinds().contains(&Kind::Flow))
-                .map_or_else(Vec::new, persona_review::PersonaClosure::present_flows);
-            (applicable, present)
+            let catalog = match InstalledCatalog::read(self.daemon.as_ref()).await {
+                Ok(catalog) => Some(catalog),
+                Err(error) if v2 && error.code == "consumer_unavailable" => {
+                    discovery_unavailable = true;
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            if let Some(catalog) = catalog {
+                flow_consumer = catalog.kinds().contains(&Kind::Flow);
+                let skipped = skipped_packages(&selection, &requires, &catalog);
+                let applicable = packages
+                    .iter()
+                    .filter(|pkg| !skipped.contains_key(&pkg.pin.name))
+                    .cloned()
+                    .collect();
+                let present = persona
+                    .as_ref()
+                    .filter(|_| flow_consumer)
+                    .map_or_else(Vec::new, persona_review::PersonaClosure::present_flows);
+                (applicable, present)
+            } else {
+                (vec![], vec![])
+            }
         };
         // Check the whole generation, but offer consumer facts and picks only
         // for the packages that this edit actually changes.
@@ -1112,7 +1203,7 @@ impl Work {
             .cloned()
             .collect();
         let share_checks = added.len() == applicable.len() && present_flows.is_empty();
-        let whole_check = if applicable.is_empty() {
+        let whole_check = if v2 || applicable.is_empty() {
             ReviewChecks::default()
         } else {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &applicable).await?;
@@ -1150,7 +1241,7 @@ impl Work {
         }
         let stamp =
             entorhinal_catalog::sha256_hex(json!([trust, packages, proof_checks]).to_string());
-        let review_detail = if let Some(subject) = change.review_subject() {
+        let review_detail = if let Some(subject) = change.review_subject().filter(|_| !v2) {
             let ReviewChecks { mut checks, flows } = if share_checks {
                 whole_check
             } else if added.is_empty() && present_flows.is_empty() {
@@ -1212,8 +1303,10 @@ impl Work {
             .map(|p| p.pin.clone())
             .collect();
         let summary = change.summary(&old, packages.len(), third_party.len(), &digest);
-        Ok(Proposal {
+        let applicable = applicable.into_iter().map(|p| p.pin.name).collect();
+        let proposal = Proposal {
             base_pin_digest,
+            review_fence: None,
             base_incarnation_digest: old.incarnation_digest(),
             selection,
             confirmation_stamp: trust,
@@ -1225,7 +1318,21 @@ impl Work {
             third_party,
             added,
             approved_connect_refs: BTreeMap::new(),
-        })
+        };
+        Ok((
+            proposal,
+            ProposeFacts {
+                old,
+                candidates,
+                requires,
+                packages,
+                applicable,
+                flow_consumer,
+                discovery_unavailable,
+                uses_by_package: comparison
+                    .map_or_else(BTreeMap::new, |comparison| comparison.users_by_package),
+            },
+        ))
     }
 
     async fn resolve_edit(
@@ -1819,6 +1926,15 @@ impl ProjectsHandler {
         change: Change,
         hub: bool,
     ) -> Result<Precheck, HandlerError> {
+        let review_required = || {
+            HandlerError::new(
+                "review_required",
+                "prepare a v2 install review with catalog.review_prepare",
+            )
+        };
+        if self.legacy_review_retired && change.approve.is_some() {
+            return Err(review_required());
+        }
         let work = self.install_work();
         let now = (self.clock)();
         let request = operator_request(change.identity(), change.digest()?, now);
@@ -1868,6 +1984,9 @@ impl ProjectsHandler {
                 }
                 return saved_install_reply(row);
             }
+            if self.legacy_review_retired {
+                return Err(review_required());
+            }
             review.check_expiry(now)?;
             if !approving {
                 return Ok(Precheck::Reply(encode_result(review.reply())?));
@@ -1914,6 +2033,9 @@ impl ProjectsHandler {
                     .any(|p| p.pin.source.github().is_some())
                 || !detail.card_modules().is_empty()
             {
+                if self.legacy_review_retired {
+                    return Err(review_required());
+                }
                 let _offer_lease = (!approving)
                     .then(|| self.take_install_review_lease(&change))
                     .transpose()?;
@@ -2004,6 +2126,7 @@ impl ProjectsHandler {
             sql: self.catalog_sql.clone(),
             sources: self.catalog_agent.sources.clone(),
             install_records: self.catalog_agent.install_records.clone(),
+            read_only_trust: false,
             daemon: self.catalog_agent.consumers.clone(),
             capabilities: self.catalog_agent.capabilities.clone(),
             review_commit: self.install_review_commit.clone(),

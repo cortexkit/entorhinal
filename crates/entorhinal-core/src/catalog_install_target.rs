@@ -863,6 +863,17 @@ impl JournalWriter<'_> {
         approval: Option<&InstallApprovalWrite>,
         now: i64,
     ) -> Result<Vec<u8>, RegistryError> {
+        self.catalog_set_install_pins_fenced(req, check, approval, now, None)
+    }
+
+    pub fn catalog_set_install_pins_fenced(
+        &self,
+        req: InstallPinRequest,
+        check: Option<InstallEditCheck<'_>>,
+        approval: Option<&InstallApprovalWrite>,
+        now: i64,
+        review: Option<crate::catalog_review_v2::LocalReviewFence<'_>>,
+    ) -> Result<Vec<u8>, RegistryError> {
         self.mutation_checked(
             SET_OP,
             Some(&req.request_key),
@@ -873,6 +884,10 @@ impl JournalWriter<'_> {
                 Ok(())
             },
             |tx| {
+                let review = review.map(|(review, clock)| (review, clock()));
+                if let Some((review, now)) = review {
+                    review.check(tx, now)?;
+                }
                 let old = read(tx)?;
                 if let Some(check) = &check {
                     let users = crate::catalog_use::counted_uses(
@@ -884,12 +899,13 @@ impl JournalWriter<'_> {
                         return Err(pack_in_use(users));
                     }
                     if let Some(expected) = check.used_by_digest {
-                        let rows = crate::catalog_use::counted_uses(
+                        let rows = crate::catalog_use::summarize_uses(
                             tx,
                             &old.changing(&req.selection),
                             check.membership,
+                            0,
                         )?;
-                        if used_by_digest(&rows) != expected {
+                        if rows.digest != expected {
                             return Err(stale_confirmation());
                         }
                     }
@@ -907,9 +923,15 @@ impl JournalWriter<'_> {
                 if old.pins == req.selection.pins && old.closure == req.selection.closure
                     && req.selection.connect_refs.iter().all(|(name, reference)| old.connect_refs.get(name) == Some(reference))
                 {
-                    if let Some(approval) = approval {
+                    if approval.is_some() || review.is_some() {
                         let generation: i64 = tx.query_row("SELECT COALESCE(MAX(seq),0) FROM registry_journal", [], |row| row.get(0))?;
-                        approval.apply(tx, &pin_digest, &json!({"result":{"pin_digest":pin_digest,"generation":generation,"noop":true}}), now)?;
+                        let reply = json!({"result":{"pin_digest":pin_digest,"generation":generation,"noop":true}});
+                        if let Some(approval) = approval {
+                            approval.apply(tx, &pin_digest, &reply, now)?;
+                        }
+                        if let Some((review, at)) = review {
+                            review.finish(tx, &reply["result"], at)?;
+                        }
                     }
                     return Ok(crate::mutations::Action {
                         seq: None,
@@ -940,6 +962,9 @@ impl JournalWriter<'_> {
                 entry.apply(tx)?;
                 if let Some(approval) = approval {
                     approval.apply(tx, &pin_digest, &json!({"result":{"pin_digest":pin_digest,"generation":seq,"noop":false}}), now)?;
+                }
+                if let Some((review, at)) = review {
+                    review.finish(tx, &json!({"pin_digest":pin_digest,"generation":seq}), at)?;
                 }
                 Ok(crate::mutations::Action {
                     seq: Some(seq),

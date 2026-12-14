@@ -5,7 +5,7 @@ use crate::{
 };
 use entorhinal_catalog::{archive, jcs, names, record, semver, sha256_hex};
 use entorhinal_core::catalog_agent::CatalogPin;
-use entorhinal_core::catalog_install_target::{pack_in_use, used_by_digest};
+use entorhinal_core::{catalog_install_target::pack_in_use, catalog_use::UseSummary};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -16,7 +16,7 @@ mod tests;
 mod text_diff;
 
 pub(crate) const PREVIEW: &str = "catalog.update_preview";
-const MAX_REPLY: usize = 1_048_576;
+pub(super) const MAX_REPLY: usize = 1_048_576;
 const MAX_USERS: usize = 256;
 const MAX_TEXT: usize = 65_536;
 
@@ -234,7 +234,20 @@ impl Work {
         let Some(update) = update else {
             return Ok((None, None));
         };
-        let users = self.uses_for(old.changing(next), deadline).await?;
+        let changed: BTreeSet<_> = old.changing(next).into_iter().map(str::to_owned).collect();
+        let membership = self.membership(deadline).await;
+        let users = self
+            .db_until(deadline, "summarize update uses", move |store| {
+                let shared = store.hub_log_base()?.is_some();
+                membership.with(shared, |membership| {
+                    Ok(store.catalog_summarize_uses(
+                        &changed.iter().map(String::as_str).collect(),
+                        membership,
+                        MAX_USERS,
+                    )?)
+                })
+            })
+            .await?;
         if update.name.starts_with(super::GITHUB) {
             let before = super::github::lookup(old, &update.name)?;
             let after = super::github::lookup(next, &update.name)?;
@@ -249,8 +262,8 @@ impl Work {
                 Some(json!({
                     "source":"github", "package":update.name, "from":before.version, "to":after.version,
                     "from_content_sha256":hashes(before), "to_content_sha256":hashes(after),
-                    "used_by_digest":used_by_digest(&users), "used_by_total":users.len(),
-                    "used_by":users.into_iter().take(MAX_USERS).collect::<Vec<_>>(),
+                    "used_by_digest":users.digest, "used_by_total":users.total,
+                    "used_by":users.users,
                 })),
                 None,
             ));
@@ -269,7 +282,7 @@ impl Work {
     }
 }
 
-fn read(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, HandlerError> {
+pub(super) fn read(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, HandlerError> {
     archive::read(bytes).map_err(|error| HandlerError::new("blob_corrupt", error.to_string()))
 }
 
@@ -292,13 +305,14 @@ pub(super) struct Comparison {
     users: Vec<Value>,
     total: usize,
     users_digest: String,
+    pub(super) users_by_package: BTreeMap<String, usize>,
 }
 
 impl Comparison {
-    fn new(
+    pub(super) fn new(
         old: &BTreeMap<String, &[u8]>,
         new: &BTreeMap<String, &[u8]>,
-        mut users: Vec<Value>,
+        uses: UseSummary,
     ) -> Result<Self, HandlerError> {
         let mut counts = BTreeMap::from([("added", 0), ("removed", 0), ("changed", 0)]);
         let mut diff = Vec::new();
@@ -335,16 +349,14 @@ impl Comparison {
         }
         let digest =
             sha256_hex(jcs::to_string(&json!(diff)).expect("file comparisons are canonicalizable"));
-        let total = users.len();
-        let users_digest = used_by_digest(&users);
-        users.truncate(MAX_USERS);
         Ok(Self {
             diff,
             digest,
             counts,
-            users,
-            total,
-            users_digest,
+            users: uses.users,
+            total: uses.total,
+            users_digest: uses.digest,
+            users_by_package: uses.by_package,
         })
     }
 
@@ -352,14 +364,27 @@ impl Comparison {
         json!({"package":package,"from":from,"to":to,"diff_sha256":self.digest,"files":self.counts,"used_by":self.users,"used_by_total":self.total,"used_by_digest":self.users_digest})
     }
 
-    fn reply(self, cap: usize) -> Result<Vec<u8>, HandlerError> {
-        let mut result = json!({"diff":self.diff,"diff_sha256":self.digest,"used_by":self.users,"used_by_total":self.total,"truncated":false});
+    pub(super) fn reply(self, cap: usize) -> Result<Vec<u8>, HandlerError> {
+        self.reply_with_truncation(cap, false)
+    }
+
+    pub(super) fn reply_for_review(self, cap: usize) -> Result<Vec<u8>, HandlerError> {
+        let clipped_uses = self.users.len() < self.total;
+        self.reply_with_truncation(cap, clipped_uses)
+    }
+
+    fn reply_with_truncation(
+        self,
+        cap: usize,
+        clipped_uses: bool,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let mut result = json!({"diff":self.diff,"diff_sha256":self.digest,"used_by":self.users,"used_by_total":self.total,"truncated":clipped_uses});
         let full = encode_result(&result)?;
         if full.len() <= cap {
             return Ok(full);
         }
         result["truncated"] = json!(true);
-        let mut size = full.len() - 1; // `true` is one byte shorter than `false`.
+        let mut size = full.len() - usize::from(!clipped_uses);
         if size <= cap {
             return encode_result(result);
         }

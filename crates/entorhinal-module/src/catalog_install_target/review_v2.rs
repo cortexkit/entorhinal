@@ -1,0 +1,1198 @@
+//! Install review v2: a read-only review an app prepares, reads and applies
+//! by id (`catalog.review_prepare`, `catalog.review_get`,
+//! `catalog.review_source`, `catalog.review_compare`, `catalog.review_apply`
+//! and `catalog.review_status`). Preparing resolves, verifies and checks the
+//! change exactly like `catalog.install_target_set`, but never prompts and
+//! never writes the selection; the review is stored in a machine-local table.
+use super::{Candidates, Change, InstallAdd, InstallUpdate, ProposeFacts, ReviewUse, Work};
+use crate::catalog_consumer::{
+    self,
+    review_v2::{self as consumer_v2, Content, ReviewPackage},
+};
+use crate::{encode_result, invalid_params, HandlerError, ProjectsHandler, RouteKey};
+use entorhinal_catalog::{jcs, names, sha256_hex, Kind};
+use entorhinal_core::catalog_agent::{
+    mint_connect_ref, CatalogPin, ConsumerCheck, PreparedPackage, PreparedPlan,
+};
+use entorhinal_core::catalog_review_v2::{review_unknown, StoredReview};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use subc_protocol::scope::FederatedPeerClass;
+use tokio::time::{timeout_at, Instant};
+
+mod apply;
+use apply::check_complete;
+pub(crate) use apply::{check_selections, review_changed};
+
+pub(crate) const PREPARE: &str = "catalog.review_prepare";
+pub(crate) const GET: &str = "catalog.review_get";
+pub(crate) const SOURCE: &str = "catalog.review_source";
+pub(crate) const COMPARE: &str = "catalog.review_compare";
+pub(crate) const APPLY: &str = "catalog.review_apply";
+pub(crate) const STATUS: &str = "catalog.review_status";
+pub(crate) const METHODS: [&str; 6] = [PREPARE, GET, SOURCE, COMPARE, APPLY, STATUS];
+pub(super) const FLEET_KEY_PREFIX: &str = "review-v2-";
+/// A whole review reply (prepare, get, and a `review_changed` detail).
+pub(crate) const MAX_REVIEW: usize = 2 * 1_048_576;
+const MAX_CHUNK: usize = 1_048_576;
+const MAX_USERS: usize = 256;
+/// Time for the checks and the write after the person confirms.
+const BUDGET_AFTER_CONFIRMATION: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Cutover switch for the parts of review v2 that retire the old install
+/// review paths: `agent.create`'s old `approval: {ask_id}` form for a reviewed
+/// persona refuses `review_required`, and the `catalog_install` tool's consent
+/// card carries a v2 `review_id`. It stays off until both apps and prefrontal
+/// use v2; the new operations above are served either way.
+pub(crate) const LEGACY_REVIEW_RETIRED: bool = false;
+
+pub(crate) fn handles(method: &str) -> bool {
+    METHODS.contains(&method)
+}
+
+/// Apps only: the local operator route (including the trusted desktop), a
+/// paired desktop (`app`) or a paired phone (`phone`), never an agent or flow
+/// claim. Returns the paired peer's class, if any.
+pub(crate) fn admit(
+    admission: &crate::RouteAdmission,
+) -> Result<Option<FederatedPeerClass>, HandlerError> {
+    let forbidden = || {
+        HandlerError::new(
+            "caller_forbidden",
+            "install reviews are for the operator's apps: this computer, a paired desktop or a paired phone",
+        )
+    };
+    if admission.flow_id.is_some() {
+        return Err(HandlerError::new(
+            "flow_scope_not_admitted",
+            "install reviews are not accepted on a flow-scoped route",
+        ));
+    }
+    if matches!(admission.principal, Some(subc_protocol::Principal::Direct))
+        && admission.is_unscoped_local()
+    {
+        return Ok(None);
+    }
+    match admission.paired_peer() {
+        Some(peer)
+            if matches!(
+                peer.peer_class,
+                FederatedPeerClass::App | FederatedPeerClass::Phone
+            ) && admission.claim_scope().is_none() =>
+        {
+            Ok(Some(peer.peer_class))
+        }
+        _ => Err(forbidden()),
+    }
+}
+
+/// The change a review covers, as the app sends it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ReviewChange {
+    Add(InstallAdd),
+    Update(InstallUpdate),
+    Remove(RemoveName),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RemoveName {
+    name: String,
+}
+
+impl ReviewChange {
+    /// The equivalent `catalog.install_target_set` edit under `request_key`.
+    pub(crate) fn change(&self, request_key: &str) -> Result<Change, HandlerError> {
+        Change::decode(match self {
+            Self::Add(add) => json!({"request_key":request_key,"add":[add]}),
+            Self::Update(update) => json!({"request_key":request_key,"update":update}),
+            Self::Remove(remove) => json!({"request_key":request_key,"remove":[remove.name]}),
+        })
+    }
+
+    fn subject(&self) -> &str {
+        match self {
+            Self::Add(add) => &add.name,
+            Self::Update(update) => &update.name,
+            Self::Remove(remove) => &remove.name,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prepare {
+    change: ReviewChange,
+    review: String,
+    #[serde(default)]
+    replaces: Option<String>,
+}
+
+/// What a stored review is bound to besides its visible content.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub(crate) struct Binding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    /// A hire's new agent and its project or workspace placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hire: Option<Value>,
+}
+
+/// A freshly built review and the proposal it was built from.
+pub(crate) struct Built {
+    pub body: Value,
+    pub internal: Value,
+    pub digest: String,
+    pub proposal: super::Proposal,
+    authority: Value,
+}
+
+fn review_id() -> Result<String, HandlerError> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|_| HandlerError::new("entropy_unavailable", "cannot allocate review id"))?;
+    Ok(format!("review-{:032x}", u128::from_be_bytes(bytes)))
+}
+
+fn too_large(packages: &Value) -> HandlerError {
+    HandlerError {
+        code: "review_too_large".into(),
+        message: format!("the install review exceeds {MAX_REVIEW} bytes"),
+        detail: Some(json!({"packages":packages})),
+    }
+}
+
+pub(crate) fn check_review_size(reply: &Value) -> Result<(), HandlerError> {
+    let size = jcs::to_string(reply)
+        .map_err(|_| HandlerError::new("invalid_reply", "review is not canonical JSON"))?
+        .len();
+    if size > MAX_REVIEW {
+        return Err(too_large(&package_refs(reply)));
+    }
+    Ok(())
+}
+
+/// `{package, version}` for each row of a review's `packages`.
+fn package_refs(body: &Value) -> Value {
+    Value::Array(
+        body["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| json!({"package":row["name"],"version":row["version"]}))
+            .collect(),
+    )
+}
+
+pub(crate) fn change_digest(change: &ReviewChange, binding: &Binding) -> String {
+    sha256_hex(
+        jcs::to_string(&json!({"change":change,"binding":binding}))
+            .expect("review changes are canonicalizable"),
+    )
+}
+
+impl Built {
+    fn matches(&self, review: &StoredReview, binding: &Binding) -> Result<bool, HandlerError> {
+        if self.digest == review.digest {
+            return Ok(true);
+        }
+        // A provider can become connected while the card is open. An offered
+        // need may disappear, but an added or changed need requires a new press.
+        let offered = review.body["needs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let current = self.body["needs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let same = |a: &Value, b: &Value| {
+            ["provider", "consumer", "package", "version", "resource"]
+                .iter()
+                .all(|field| a[*field] == b[*field])
+        };
+        if current
+            .iter()
+            .any(|need| !offered.iter().any(|old| same(old, need)))
+            || offered.iter().any(|old| {
+                old.get("resource").is_some() && !current.iter().any(|need| same(old, need))
+            })
+        {
+            return Ok(false);
+        }
+        let mut body = self.body.clone();
+        if !offered.is_empty() {
+            body["needs"] = json!(offered);
+        }
+        Ok(digest(&body, binding, &self.authority)? == review.digest)
+    }
+
+    pub(crate) fn store(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        hire_key: Option<(&str, &str)>,
+        now: i64,
+    ) -> Result<StoredReview, HandlerError> {
+        let mut review = StoredReview {
+            id: review_id()?,
+            digest: self.digest.clone(),
+            change_digest: change_digest(change, binding),
+            requested_by: binding.requested_by.clone(),
+            hire_key: hire_key.map(|(key, _)| key.to_owned()),
+            args_digest: hire_key.map(|(_, digest)| digest.to_owned()),
+            body: self.body.clone(),
+            internal: self.internal.clone(),
+            created_at_ms: now,
+            expires_at_ms: now.saturating_add(crate::consent::CARD_LIFETIME_MS),
+            replaced_by: None,
+        };
+        let mut issued = BTreeMap::new();
+        for source in review.internal["sources"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let stable = source["source_ref"].as_str().expect("assembled source");
+            let hash = sha256_hex(format!("{}:{stable}", review.id));
+            let reference = format!("src-{}", &hash[..32]);
+            issued.insert(stable.to_owned(), reference.clone());
+            source["source_ref"] = json!(reference);
+        }
+        for source in review.body["sources"].as_array_mut().into_iter().flatten() {
+            source["source_ref"] =
+                json!(issued[source["source_ref"].as_str().expect("review source")]);
+        }
+        for section in review.body["sections"].as_array_mut().into_iter().flatten() {
+            for entry in section
+                .get_mut("facts")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(reference) = entry.pointer_mut("/flow/source/source_ref") {
+                    if let Some(new_reference) =
+                        reference.as_str().and_then(|last| issued.get(last))
+                    {
+                        *reference = json!(new_reference);
+                    }
+                }
+            }
+        }
+        check_review_size(&review.reply())?;
+        Ok(review)
+    }
+}
+
+fn digest(body: &Value, binding: &Binding, authority: &Value) -> Result<String, HandlerError> {
+    let mut bound = body.clone();
+    for row in bound
+        .get_mut("needs")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        row.as_object_mut().expect("need row").remove("connect_ref");
+    }
+    jcs::to_string(&json!({"review":bound,"binding":binding,"authority":authority}))
+        .map(sha256_hex)
+        .map_err(|_| HandlerError::new("invalid_reply", "review is not canonical JSON"))
+}
+
+/// A stable key for hashing a review before its local source handles are issued.
+fn source_ref(package: &str, version: &str, member: &str) -> String {
+    format!(
+        "src-{}",
+        &sha256_hex(format!("{package}\n{version}\n{member}"))[..32]
+    )
+}
+
+fn publisher(pin: &CatalogPin, certified: Option<bool>) -> Option<Value> {
+    let digests = pin.source.catalog()?;
+    let scope = names::map_name(&pin.name).ok()?.scope;
+    let mut publisher =
+        json!({"scope":format!("@{scope}"),"fingerprint":digests.publisher_fingerprint});
+    if certified == Some(true) {
+        publisher["first_party"] = json!(true);
+    }
+    Some(publisher)
+}
+
+struct Rows<'a> {
+    facts: &'a ProposeFacts,
+}
+
+impl Rows<'_> {
+    fn manifest(&self, pin: &CatalogPin) -> Option<&entorhinal_catalog::record::Manifest> {
+        self.facts
+            .candidates
+            .get(&(pin.name.clone(), pin.version.clone()))
+            .map(|(verified, _)| &verified.manifest)
+    }
+
+    fn parents(&self, name: &str) -> Vec<&str> {
+        let mut parents: Vec<_> = self
+            .facts
+            .requires
+            .iter()
+            .filter(|(_, children)| children.iter().any(|child| child == name))
+            .map(|(parent, _)| parent.as_str())
+            .collect();
+        parents.sort_unstable();
+        parents
+    }
+
+    fn row(
+        &self,
+        pin: &CatalogPin,
+        status: &str,
+        from: Option<&CatalogPin>,
+        summary: &str,
+    ) -> Value {
+        let certified = self
+            .facts
+            .candidates
+            .get(&(pin.name.clone(), pin.version.clone()))
+            .map(|(_, certified)| *certified);
+        let parents = if status == "removed" {
+            vec![]
+        } else {
+            self.parents(&pin.name)
+        };
+        let mut row = json!({"name":pin.name,"version":pin.version,"kind":pin.kind,
+            "status":status,"parents":parents,"summary":summary});
+        if let Some(from) = from {
+            row["from_version"] = json!(from.version);
+        }
+        match (publisher(pin, certified), pin.source.github()) {
+            (Some(publisher), _) => row["publisher"] = publisher,
+            (None, Some(skill)) => {
+                row["source"] = json!("github");
+                row["content_sha256"] = json!(skill.content_sha256);
+            }
+            (None, None) => {}
+        }
+        row
+    }
+}
+
+fn archive_ref(pin: &CatalogPin) -> Value {
+    match (pin.source.catalog(), pin.source.github()) {
+        (Some(d), _) => json!({"version":pin.version,"archive_sha256":d.archive_sha256}),
+        (None, Some(skill)) => json!({"version":pin.version,"content_sha256":skill.content_sha256}),
+        (None, None) => json!({"version":pin.version}),
+    }
+}
+
+impl Work {
+    /// Builds a review of `change` from a fresh resolution and fresh consumer
+    /// checks. Nothing is written.
+    pub(crate) async fn build_review(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        connect_ref: &str,
+        now: i64,
+        deadline: Instant,
+    ) -> Result<Built, HandlerError> {
+        let edit = change.change("review-v2")?;
+        let removing = matches!(change, ReviewChange::Remove(_));
+        let review_use = if binding.hire.is_some() {
+            ReviewUse::V2Hire
+        } else {
+            ReviewUse::V2
+        };
+        let (mut proposal, facts) = self
+            .propose_detailed(
+                edit,
+                now,
+                (!removing).then_some(connect_ref),
+                deadline,
+                review_use,
+            )
+            .await?;
+        let next = &proposal.selection.closure;
+        let old = &facts.old;
+        let rows = Rows { facts: &facts };
+        // The packages this change brings, changes or keeps: the edited root
+        // and its dependencies in the new closure.
+        let mut reached = BTreeSet::new();
+        let mut queue: VecDeque<&str> = VecDeque::new();
+        if !removing || next.iter().any(|pin| pin.name == change.subject()) {
+            queue.push_back(change.subject());
+        }
+        while let Some(name) = queue.pop_front() {
+            if reached.insert(name.to_owned()) {
+                queue.extend(
+                    facts
+                        .requires
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                );
+            }
+        }
+        let mut packages = Vec::new();
+        let mut complete = !facts.discovery_unavailable;
+        let mut checked = Vec::new();
+        let mut update_rows = Vec::new();
+        for pin in next.iter().filter(|pin| reached.contains(&pin.name)) {
+            let before = old.closure.iter().find(|held| held.name == pin.name);
+            let status = match before {
+                Some(held) if held.version == pin.version && held.same_content(pin) => "present",
+                Some(_) => "updated",
+                None => "added",
+            };
+            let summary = rows
+                .manifest(pin)
+                .map_or_else(String::new, |manifest| manifest.summary.clone());
+            packages.push(rows.row(
+                pin,
+                status,
+                before.filter(|_| status == "updated"),
+                &summary,
+            ));
+            if status == "updated" {
+                let held = before.expect("updated package was held");
+                update_rows.push(
+                    json!({"package":pin.name,"from":archive_ref(held),"to":archive_ref(pin)}),
+                );
+            }
+            let applicable = facts.applicable.contains(&pin.name);
+            complete &= applicable;
+            if !removing
+                && applicable
+                && (status != "present" || pin.kind == Kind::Flow && facts.flow_consumer)
+            {
+                checked.push((pin.name.clone(), status == "present", status == "updated"));
+            }
+        }
+        for name in old.leaving(&proposal.selection) {
+            let pin = old
+                .closure
+                .iter()
+                .find(|pin| pin.name == name)
+                .expect("leaving package was held");
+            let (summary, first_party) = self.held_summary(pin, deadline).await?;
+            let mut row = rows.row(pin, "removed", None, &summary);
+            if first_party {
+                row["publisher"]["first_party"] = json!(true);
+            }
+            packages.push(row);
+        }
+        packages.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        let subject = packages
+            .iter()
+            .find(|row| row["name"] == change.subject())
+            .ok_or_else(|| {
+                HandlerError::new("not_found", "the review subject is not in the closure")
+            })?;
+        let subject = json!({"name":subject["name"],"version":subject["version"],
+            "kind":subject["kind"],"summary":subject["summary"]});
+
+        let prepared: Vec<PreparedPackage> = checked
+            .iter()
+            .map(|(name, _, _)| {
+                facts
+                    .packages
+                    .iter()
+                    .find(|pkg| pkg.pin.name == *name)
+                    .expect("checked package is prepared")
+                    .clone()
+            })
+            .collect();
+        let review_packages: Vec<_> = prepared
+            .iter()
+            .zip(&checked)
+            .map(|(package, (_, present, updating))| ReviewPackage {
+                package,
+                present: *present,
+                updating: *updating,
+            })
+            .collect();
+        let sections = if review_packages.is_empty() {
+            vec![]
+        } else {
+            let plan = format!(
+                "install-review-v2:{}",
+                proposal
+                    .selection
+                    .digest()
+                    .map_err(entorhinal_core::RegistryError::from)?
+            );
+            let result = timeout_at(deadline, async {
+                let consumers = catalog_consumer::discover(self.daemon.as_ref(), &prepared).await?;
+                consumer_v2::check(&consumers, &plan, &review_packages, Some(connect_ref)).await
+            })
+            .await
+            .map_err(|_| crate::catalog_sql::expired("check install review"))?;
+            match result {
+                Ok(sections) => sections,
+                Err(error)
+                    if error.code == "consumer_unavailable"
+                        && error
+                            .detail
+                            .as_ref()
+                            .is_none_or(|detail| detail["reason"] != "review_v2_unsupported") =>
+                {
+                    complete = false;
+                    vec![]
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let (sections, sources, picks, needs, checks) =
+            assemble(sections, &facts.candidates, connect_ref)?;
+        let mut proof = json!(checks);
+        for check in proof.as_array_mut().expect("proof checks") {
+            check.as_object_mut().expect("proof check").remove("needs");
+        }
+        if !removing {
+            proposal.review_detail = Some(Box::new(PreparedPlan {
+                packages: facts.packages.clone(),
+                moves: Value::Null,
+                checks,
+                connect_ref: Some(connect_ref.into()),
+                persona_review: None,
+            }));
+        }
+
+        let mut body = json!({
+            "complete":complete,
+            "change":change,
+            "subject":subject,
+            "packages":packages,
+            "sections":sections,
+            "sources":sources.iter().map(|s| json!({"source_ref":s["source_ref"],"package":s["package"],
+                "version":s["version"],"language":s["language"],"bytes":s["bytes"],"sha256":s["sha256"]})).collect::<Vec<_>>(),
+        });
+        if let Some(agent) = &binding.requested_by {
+            body["requested_by"] = json!({"agent_id":agent});
+        }
+        if let Some(picks) = &picks {
+            body["picks"] = picks.clone();
+        }
+        if !needs.is_empty() {
+            body["needs"] = json!(needs);
+        }
+        if let Some(update) = &proposal.update_review {
+            let users = update["used_by"].as_array().cloned().unwrap_or_default();
+            let total = update["used_by_total"]
+                .as_u64()
+                .unwrap_or(users.len() as u64);
+            body["update"] = json!({
+                "package":change.subject(),
+                "rows":update_rows,
+                "used_by":users.iter().take(MAX_USERS).collect::<Vec<_>>(),
+                "used_by_total":total,
+                "truncated":total > MAX_USERS as u64,
+            });
+        }
+        // Appearance alone does not bind the archive or an unrelated base edit.
+        // Exact pins exclude commit-time metadata such as who approved and when.
+        let authority = json!({
+            "base":proposal.base_pin_digest,
+            "incarnations":proposal.base_incarnation_digest,
+            "roots":proposal.selection.pins.iter().map(super::InstallPin::exact_pin).collect::<Vec<_>>(),
+            "closure":proposal.selection.closure,
+            "used_by":proposal.used_by_digest(),
+            "proof":proof,
+        });
+        let digest = digest(&body, binding, &authority)?;
+        let mut internal = json!({"connect_ref":connect_ref,"sources":sources});
+        if let Some(hire) = &binding.hire {
+            internal["hire"] = hire.clone();
+        }
+        if let Some(picks) = picks {
+            internal["card_picks"] = picks;
+        }
+        if let Some(digest) = proposal.used_by_digest() {
+            internal["used_by_digest"] = json!(digest);
+            internal["uses_by_package"] = json!(facts.uses_by_package);
+        }
+        Ok(Built {
+            body,
+            internal,
+            digest,
+            proposal,
+            authority,
+        })
+    }
+
+    /// The removed archive may no longer be available from its registry.
+    async fn held_summary(
+        &self,
+        pin: &CatalogPin,
+        deadline: Instant,
+    ) -> Result<(String, bool), HandlerError> {
+        let Some(digests) = pin.source.catalog() else {
+            return Ok((String::new(), false));
+        };
+        let digest = digests.manifest_sha256.clone();
+        let summary = self
+            .db_until(deadline, "read held package manifest", move |store| {
+                Ok(
+                    entorhinal_core::catalog_blob::read_verified(store.store_folder(), &digest)
+                        .ok()
+                        .and_then(|bytes| {
+                            serde_json::from_slice::<entorhinal_catalog::record::Manifest>(&bytes)
+                                .ok()
+                        })
+                        .map(|manifest| manifest.summary),
+                )
+            })
+            .await?
+            .ok_or_else(|| HandlerError {
+                code: "review_incomplete".into(),
+                message: "the verified manifest of a removed package is not held here".into(),
+                detail: Some(json!({"packages":[{"package":pin.name,"version":pin.version}]})),
+            })?;
+        let scope = names::map_name(&pin.name).expect("catalog pin name").scope;
+        let first_party = if scope == "cortexkit" {
+            let trust = self.open_trust(format!("@{scope}")).await?;
+            trust
+                .certifies_publisher(&digests.publisher_fingerprint)
+                .await?
+        } else {
+            false
+        };
+        Ok((summary, first_party))
+    }
+}
+
+type Assembled = (
+    Vec<Value>,
+    Vec<Value>,
+    Option<Value>,
+    Vec<Value>,
+    Vec<ConsumerCheck>,
+);
+
+/// Turns validated consumer sections into review sections, script sources,
+/// picks and connection needs. Every script a flow consumer names must be a
+/// file the package's signed manifest lists with the same digest and size.
+pub(crate) fn assemble(
+    sections: Vec<consumer_v2::Section>,
+    candidates: &Candidates,
+    connect_ref: &str,
+) -> Result<Assembled, HandlerError> {
+    let mut rows = Vec::new();
+    let mut sources = BTreeMap::new();
+    let mut picks = None;
+    let mut needs = Vec::new();
+    let mut checks = Vec::new();
+    for section in sections {
+        checks.push(section.proof);
+        let module = section.module_id.clone();
+        let mut row = json!({"module_id":module,"label":section.label});
+        match section.content {
+            Content::Flows(entries) => {
+                let mut facts = Vec::new();
+                for entry in entries {
+                    let name = entry["name"].as_str().expect("validated flow name");
+                    let version = entry["version"].as_str().expect("validated flow version");
+                    let (verified, _) = candidates
+                        .get(&(name.to_owned(), version.to_owned()))
+                        .expect("checked flows were verified");
+                    let mut flow = entry["flow"].clone();
+                    let source = flow["source"].clone();
+                    if !consumer_v2::source_listed(&verified.manifest, &source) {
+                        return Err(HandlerError {
+                            code: "consumer_contract_violation".into(),
+                            message: format!(
+                                "{module} did not name the signed executable of {name}@{version}"
+                            ),
+                            detail: Some(json!({"module_id":module,"field":"flows",
+                                "package":name,"version":version})),
+                        });
+                    }
+                    if source["bytes"].as_u64().expect("validated source length")
+                        > consumer_v2::MAX_SCRIPT_BYTES
+                    {
+                        return Err(HandlerError {
+                            code: "review_too_large".into(),
+                            message: format!("the script of {name}@{version} exceeds 1 MiB"),
+                            detail: Some(json!({"packages":[{"package":name,"version":version}]})),
+                        });
+                    }
+                    let member = source["member"].as_str().expect("validated member");
+                    let reference = source_ref(name, version, member);
+                    sources.insert(
+                        reference.clone(),
+                        json!({"source_ref":reference,"package":name,"version":version,
+                            "language":source["language"],"bytes":source["bytes"],
+                            "sha256":source["sha256"],"member":member,
+                            "archive_sha256":verified.record.archive_sha256}),
+                    );
+                    flow["source"] = json!({"language":source["language"],"bytes":source["bytes"],
+                        "sha256":source["sha256"],"source_ref":reference});
+                    facts.push(json!({"package":name,"version":version,
+                        "status":entry["status"],"flow":flow}));
+                }
+                row["facts"] = json!(facts);
+            }
+            Content::Facts(facts) => row["facts"] = json!(facts),
+            Content::Text(text) => {
+                row["text"] = json!(text);
+                row["packages"] = json!(section
+                    .packages
+                    .iter()
+                    .map(|(name, version)| json!({"package":name,"version":version}))
+                    .collect::<Vec<_>>());
+            }
+        }
+        if let Some(section_picks) = section.picks {
+            picks = Some(section_picks);
+        }
+        for (need, package, version) in section.needs {
+            let mut need_row = json!({"provider":need.provider,"consumer":module,
+                "connect_ref":connect_ref,"package":package,"version":version});
+            if let Some(resource) = need.resource {
+                need_row["resource"] = json!(resource);
+            }
+            needs.push(need_row);
+        }
+        rows.push(row);
+    }
+    let key = |row: &Value| {
+        (
+            row["provider"].as_str().map(str::to_owned),
+            row["consumer"].as_str().map(str::to_owned),
+            row["resource"].as_str().map(str::to_owned),
+            row["package"].as_str().map(str::to_owned),
+        )
+    };
+    needs.sort_by_key(key);
+    needs.dedup();
+    Ok((rows, sources.into_values().collect(), picks, needs, checks))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ById {
+    review_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceRead {
+    review_id: String,
+    source_ref: String,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    length: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareRead {
+    review_id: String,
+    package: String,
+}
+
+impl ProjectsHandler {
+    pub(crate) async fn serve_review_v2(
+        &self,
+        method: &str,
+        params: Value,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        self.admit_store_method(method)?;
+        let peer = admit(&self.admission_for(key))?;
+        match method {
+            PREPARE => Box::pin(self.review_prepare(params, received)).await,
+            GET => {
+                let ById { review_id } = serde_json::from_value(params).map_err(invalid_params)?;
+                let review = self.stored_review(&review_id, received).await?;
+                encode_result(review.reply())
+            }
+            SOURCE => self.review_source(params, received).await,
+            COMPARE => self.review_compare(params, received).await,
+            APPLY => Box::pin(self.review_apply(params, key, peer, received)).await,
+            STATUS => self.review_status(params, received).await,
+            _ => unreachable!("review method was matched by handles"),
+        }
+    }
+
+    pub(crate) async fn stored_review(
+        &self,
+        id: &str,
+        received: Instant,
+    ) -> Result<StoredReview, HandlerError> {
+        let id = id.to_owned();
+        self.install_work()
+            .db_until(
+                received + super::BUDGET,
+                "read install review",
+                move |store| Ok(store.catalog_review_v2(&id)?),
+            )
+            .await?
+            .ok_or_else(|| review_unknown().into())
+    }
+
+    async fn review_prepare(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let Prepare {
+            change,
+            review,
+            replaces,
+        } = serde_json::from_value(params).map_err(invalid_params)?;
+        if review != "v2" {
+            return Err(HandlerError::new("invalid_params", "review must be \"v2\""));
+        }
+        let deadline = received + super::BUDGET;
+        let binding = Binding::default();
+        let now = (self.clock)();
+        let work = self.install_work().without_trust_writes();
+        // A replacement keeps the connection reference the app may already
+        // have used for a Connect button.
+        let connect_ref = match &replaces {
+            Some(old) => {
+                let id = old.clone();
+                let clock = self.clock;
+                let old = work
+                    .db_until(deadline, "check pending review replacement", move |store| {
+                        Ok(store.catalog_review_v2_for_replacement(&id, clock())?)
+                    })
+                    .await?;
+                if old.change_digest != change_digest(&change, &binding) {
+                    return Err(HandlerError::new(
+                        "replace_mismatch",
+                        "a replacement must review the same change for the same requester",
+                    ));
+                }
+                old.internal["connect_ref"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .map_or_else(mint_connect_ref, Ok)?
+            }
+            None => mint_connect_ref()?,
+        };
+        let built = timeout_at(
+            deadline,
+            work.build_review(&change, &binding, &connect_ref, now, deadline),
+        )
+        .await
+        .map_err(|_| crate::catalog_sql::expired(PREPARE))??;
+        let stored = built.store(&change, &binding, None, now)?;
+        let saved = stored.clone();
+        let clock = self.clock;
+        work.db_until(deadline, "save install review", move |store| {
+            Ok(store.catalog_review_v2_save(&saved, replaces.as_deref(), None, clock)?)
+        })
+        .await?;
+        encode_result(stored.reply())
+    }
+
+    async fn review_source(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let read: SourceRead = serde_json::from_value(params).map_err(invalid_params)?;
+        let length = read.length.unwrap_or(MAX_CHUNK as u64);
+        if length == 0 || length > MAX_CHUNK as u64 {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "length must be between 1 and 1048576",
+            ));
+        }
+        let review = self.stored_review(&read.review_id, received).await?;
+        review.check_current((self.clock)())?;
+        let source = review.internal["sources"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|source| source["source_ref"] == read.source_ref.as_str())
+            .cloned()
+            .ok_or_else(|| {
+                HandlerError::new("source_unknown", "the review names no such source")
+            })?;
+        let archive = source["archive_sha256"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let member = source["member"].as_str().unwrap_or_default().to_owned();
+        let expected = source["sha256"].as_str().unwrap_or_default().to_owned();
+        let offset = read.offset.unwrap_or(0);
+        let mismatch = || {
+            HandlerError::new(
+                "source_mismatch",
+                "the script no longer matches the review; prepare a new review",
+            )
+        };
+        let clock = self.clock;
+        let bytes = self
+            .install_work()
+            .db_until(
+                received + super::BUDGET,
+                "read review source",
+                move |store| {
+                    store
+                        .catalog_review_v2(&read.review_id)?
+                        .ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?
+                        .check_current(clock())?;
+                    // `read_verified` hashes the whole archive before returning it.
+                    let archive = entorhinal_core::catalog_blob::read_verified(
+                        store.store_folder(),
+                        &archive,
+                    )
+                    .map_err(|_| mismatch())?;
+                    let members = super::update::read(&archive).map_err(|_| mismatch())?;
+                    let bytes = members.get(member.as_str()).ok_or_else(mismatch)?;
+                    if bytes.len() as u64 > consumer_v2::MAX_SCRIPT_BYTES
+                        || sha256_hex(bytes) != expected
+                    {
+                        return Err(mismatch());
+                    }
+                    Ok(bytes.to_vec())
+                },
+            )
+            .await?;
+        let total = bytes.len() as u64;
+        if offset > total {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "offset is past the end of the source",
+            ));
+        }
+        let end = offset.saturating_add(length).min(total);
+        use base64::Engine as _;
+        encode_result(json!({
+            "bytes":base64::engine::general_purpose::STANDARD.encode(&bytes[offset as usize..end as usize]),
+            "offset":offset,
+            "total":total,
+            "sha256":source["sha256"],
+            "language":source["language"],
+            "expires_at_ms":review.expires_at_ms,
+        }))
+    }
+
+    async fn review_compare(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let read: CompareRead = serde_json::from_value(params).map_err(invalid_params)?;
+        let review = self.stored_review(&read.review_id, received).await?;
+        review.check_current((self.clock)())?;
+        let row = review.body["update"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["package"] == read.package.as_str())
+            .cloned()
+            .ok_or_else(|| HandlerError {
+                code: "not_in_review".into(),
+                message: "the review does not update this package".into(),
+                detail: Some(json!({"field":"package","package":read.package})),
+            })?;
+        let (Some(from), Some(to)) = (
+            row["from"]["archive_sha256"].as_str().map(str::to_owned),
+            row["to"]["archive_sha256"].as_str().map(str::to_owned),
+        ) else {
+            return Err(super::github::diff_unavailable());
+        };
+        let mut users = review.body["update"]["used_by"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let stored_total = review.body["update"]["used_by_total"]
+            .as_u64()
+            .and_then(|total| usize::try_from(total).ok())
+            .unwrap_or(users.len());
+        let total = if let Some(totals) = review.internal.get("uses_by_package") {
+            users.retain(|row| row["package"] == read.package.as_str());
+            totals[&read.package]
+                .as_u64()
+                .and_then(|total| usize::try_from(total).ok())
+                .unwrap_or_default()
+        } else {
+            stored_total
+        };
+        let uses = entorhinal_core::catalog_use::UseSummary {
+            users,
+            total,
+            digest: review.internal["used_by_digest"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            by_package: BTreeMap::new(),
+        };
+        let cap = super::update::MAX_REPLY;
+        #[cfg(test)]
+        let cap = self.install_update_reply_limit.unwrap_or(cap);
+        let clock = self.clock;
+        self.install_work()
+            .db_until(
+                received + super::BUDGET,
+                "compare reviewed packages",
+                move |store| {
+                    store
+                        .catalog_review_v2(&read.review_id)?
+                        .ok_or_else(entorhinal_core::catalog_review_v2::review_unknown)?
+                        .check_current(clock())?;
+                    let read = |digest: &str| {
+                        entorhinal_core::catalog_blob::read_verified(store.store_folder(), digest)
+                            .map_err(|error| HandlerError::new(error.code, error.message))
+                    };
+                    let (before, after) = (read(&from)?, read(&to)?);
+                    super::update::Comparison::new(
+                        &super::update::read(&before)?,
+                        &super::update::read(&after)?,
+                        uses,
+                    )?
+                    .reply_for_review(cap)
+                },
+            )
+            .await
+    }
+
+    async fn review_status(
+        &self,
+        params: Value,
+        received: Instant,
+    ) -> Result<Vec<u8>, HandlerError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Status {
+            #[serde(default)]
+            request_key: Option<String>,
+            #[serde(default)]
+            review_id: Option<String>,
+        }
+        let status: Status = serde_json::from_value(params).map_err(invalid_params)?;
+        let clock = self.clock;
+        let attempt = self
+            .install_work()
+            .db_until(
+                received + super::BUDGET,
+                "read review attempt",
+                move |store| {
+                    let now = clock();
+                    let attempt = match (status.request_key, status.review_id) {
+                        (Some(key), None) => store.catalog_review_v2_attempt(&key, now)?,
+                        (None, Some(id)) => store.catalog_review_v2_attempt_for_review(&id, now)?,
+                        _ => {
+                            return Err(HandlerError::new(
+                                "invalid_params",
+                                "send exactly one of request_key or review_id",
+                            ))
+                        }
+                    };
+                    attempt
+                        .map(|attempt| apply::recover_attempt(&store, attempt, now, false))
+                        .transpose()
+                },
+            )
+            .await?;
+        let Some(attempt) = attempt else {
+            return encode_result(json!({"state":"unknown"}));
+        };
+        let mut reply = json!({"state":attempt.state});
+        if let Some(generation) = attempt.reply.as_ref().and_then(|r| r.get("generation")) {
+            reply["generation"] = generation.clone();
+        }
+        if let Some(code) = attempt.code {
+            reply["code"] = json!(code);
+        }
+        encode_result(reply)
+    }
+}
+
+impl ProjectsHandler {
+    /// With the cutover switch on, an Alfonso's `catalog_install` card
+    /// carries a v2 review of the same add, bound to that Alfonso, so the apps
+    /// can read it with `catalog.review_get`.
+    pub(crate) async fn prepare_tool_review(
+        &self,
+        add: InstallAdd,
+        agent: &str,
+        connect_ref: &str,
+        deadline: Instant,
+    ) -> Result<(String, super::Proposal), HandlerError> {
+        let change = ReviewChange::Add(add);
+        let binding = Binding {
+            requested_by: Some(agent.to_owned()),
+            hire: None,
+        };
+        let now = (self.clock)();
+        let work = self.install_work().without_trust_writes();
+        let built = timeout_at(
+            deadline,
+            work.build_review(&change, &binding, connect_ref, now, deadline),
+        )
+        .await
+        .map_err(|_| crate::catalog_sql::expired("prepare install review"))??;
+        let stored = built.store(&change, &binding, None, now)?;
+        check_complete(&stored)?;
+        let id = stored.id.clone();
+        let clock = self.clock;
+        work.db_until(deadline, "save install review", move |store| {
+            Ok(store.catalog_review_v2_save(&stored, None, None, clock)?)
+        })
+        .await?;
+        Ok((id, built.proposal))
+    }
+
+    /// The re-checks `catalog.review_apply` runs, for an approved card: the
+    /// review must be current and still prepare to the same digest.
+    pub(crate) async fn recheck_tool_review(
+        &self,
+        id: &str,
+        agent: &str,
+        edit: &Change,
+        deadline: Instant,
+    ) -> Result<super::Proposal, HandlerError> {
+        let review = self.stored_review(id, Instant::now()).await?;
+        if review.requested_by.as_deref() != Some(agent) || review.hire_key.is_some() {
+            return Err(HandlerError::new(
+                "invalid_request",
+                "the review is not bound to this install card",
+            ));
+        }
+        let key = edit.request_key.clone();
+        let saved = self
+            .install_work()
+            .db_until(deadline, "read authorized card write", move |store| {
+                Ok(store.hub_install_continuation(&key)?)
+            })
+            .await?;
+        if let Some(saved) = saved.filter(|saved| {
+            saved
+                .review_fence
+                .as_ref()
+                .is_some_and(|fence| fence.id == id && fence.digest == review.digest)
+        }) {
+            return serde_json::from_value(saved.install_replan.ok_or_else(|| {
+                HandlerError::new("consent_lost", "authorized card write has no install plan")
+            })?)
+            .map_err(invalid_params);
+        }
+        review.check_current((self.clock)())?;
+        let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
+            .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+        let binding = Binding {
+            requested_by: review.requested_by.clone(),
+            hire: None,
+        };
+        let mut proposal = self
+            .recheck(&review, &change, &binding, deadline, None)
+            .await?
+            .proposal;
+        proposal.review_fence = Some(entorhinal_core::catalog_review_v2::ReviewFence {
+            id: review.id,
+            digest: review.digest,
+            attempt_key: None,
+        });
+        Ok(proposal)
+    }
+}

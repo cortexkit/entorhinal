@@ -495,6 +495,30 @@ pub(crate) fn record_attempt_outcome(
             outcome.recorded_at_ms,
         ],
     )?;
+    if changed == 1 {
+        let refusal = match outcome.value["status"].as_str() {
+            Some("refused") => Some(outcome.value.clone()),
+            Some("head_moved") => Some(serde_json::json!({
+                "code":"head_moved", "message":"hub log position is occupied",
+            })),
+            Some("superseded") => Some(serde_json::json!({
+                "code":"hub_write_superseded", "message":"a newer hub revision replaced the expected value",
+                "detail":{"op_id":outcome.op_id,"revision":outcome.value["revision"]},
+            })),
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
+            let fence: Option<String> = tx.query_row(
+                "SELECT json_extract(continuation,'$.review_fence') FROM hub_attempt WHERE request_key=?1",
+                [&write.request_key], |row| row.get(0),
+            )?;
+            if let Some(fence) = fence {
+                let fence: crate::catalog_review_v2::ReviewFence =
+                    serde_json::from_str(&fence).map_err(decode_error)?;
+                fence.refuse(tx, &refusal, outcome.recorded_at_ms)?;
+            }
+        }
+    }
     Ok(changed == 1)
 }
 
@@ -969,47 +993,64 @@ impl RegistryStore {
         previous: Option<&HubAttempt>,
         continuation: Option<&crate::HubContinuation>,
     ) -> Result<bool, RegistryError> {
+        self.persist_hub_attempt_with_local_at(
+            write,
+            send,
+            previous,
+            continuation,
+            crate::now_unix_millis,
+        )
+    }
+
+    pub fn persist_hub_attempt_with_local_at(
+        &self,
+        write: &HubAttemptWrite,
+        send: &HubAttemptSend,
+        previous: Option<&HubAttempt>,
+        continuation: Option<&crate::HubContinuation>,
+        clock: fn() -> i64,
+    ) -> Result<bool, RegistryError> {
         let mut moving = Vec::new();
-        let saved = self
-            .db
-            .with_conn_fenced(|tx| {
-                let current = load_attempt(tx, &write.request_key)?;
-                if current.as_ref() != previous
-                    || current.as_ref().is_some_and(|row| {
-                        row.outcome.is_some() || row.write.params_digest != write.params_digest
-                    })
+        let saved = self.review_transaction(|tx| {
+            let current = load_attempt(tx, &write.request_key)?;
+            if current.as_ref() != previous
+                || current.as_ref().is_some_and(|row| {
+                    row.outcome.is_some() || row.write.params_digest != write.params_digest
+                })
+            {
+                return Ok(false);
+            }
+            // The move admission and first send use the same database.
+            // If the send wins, the move source can find and settle it
+            // before handing over. If the move wins, the send is refused.
+            if previous.is_none() {
+                if let Some(review) = continuation.and_then(|local| local.review_fence.as_ref()) {
+                    review.check(tx, clock())?;
+                }
+                for agent in continuation
+                    .into_iter()
+                    .flat_map(|local| &local.catalog_use_agents)
                 {
+                    if crate::move_store::where_moves(tx, agent)?.0.is_some() {
+                        moving.push(serde_json::json!({"kind":"agent","id":agent}));
+                    }
+                }
+                if !moving.is_empty() {
                     return Ok(false);
                 }
-                // The move admission and first send use the same database.
-                // If the send wins, the move source can find and settle it
-                // before handing over. If the move wins, the send is refused.
-                if previous.is_none() {
-                    for agent in continuation
-                        .into_iter()
-                        .flat_map(|local| &local.catalog_use_agents)
-                    {
-                        if crate::move_store::where_moves(tx, agent)?.0.is_some() {
-                            moving.push(serde_json::json!({"kind":"agent","id":agent}));
-                        }
-                    }
-                    if !moving.is_empty() {
-                        return Ok(false);
-                    }
-                }
-                save_attempt(tx, write, send)?;
-                if let Some(continuation) = continuation {
-                    tx.execute(
-                        "UPDATE hub_attempt SET continuation=?1 WHERE request_key=?2",
-                        params![
-                            serde_json::to_string(continuation).map_err(decode_error)?,
-                            write.request_key
-                        ],
-                    )?;
-                }
-                Ok(true)
-            })
-            .map_err(RegistryError::Store)?;
+            }
+            save_attempt(tx, write, send)?;
+            if let Some(continuation) = continuation {
+                tx.execute(
+                    "UPDATE hub_attempt SET continuation=?1 WHERE request_key=?2",
+                    params![
+                        serde_json::to_string(continuation).map_err(decode_error)?,
+                        write.request_key
+                    ],
+                )?;
+            }
+            Ok(true)
+        })?;
         if !moving.is_empty() {
             return Err(RegistryError::Domain {
                 code: "use_user_not_resident".into(),

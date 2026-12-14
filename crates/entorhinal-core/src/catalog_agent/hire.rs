@@ -4,7 +4,7 @@ use super::{
     RegistryStore,
 };
 use crate::agent::consent::{self, ConsentRequest, ConsentWrite, RequestIdentity, RequestState};
-use crate::agent::{load_row, valid_agent_id, AgentMutationError};
+use crate::agent::{load_row, require_workspace, valid_agent_id, AgentMutationError};
 use crate::mutations::domain;
 use entorhinal_catalog::{jcs, sha256_hex};
 use rusqlite::{Connection, OptionalExtension};
@@ -96,9 +96,18 @@ CREATE TRIGGER catalog_install_generation_delete AFTER DELETE ON catalog_generat
 "#;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub enum CatalogHirePlacement {
+    #[serde(rename = "project_id")]
+    Project(String),
+    #[serde(rename = "workspace_id")]
+    Workspace(String),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CatalogHireSpec {
     pub request_key: String,
-    pub project_id: String,
+    #[serde(flatten)]
+    pub placement: CatalogHirePlacement,
     pub package: CatalogSpec,
 }
 
@@ -274,6 +283,16 @@ impl RegistryStore {
 
     pub fn catalog_hire_check_id(&self, agent: &str) -> Result<(), RegistryError> {
         self.read(|conn| Ok(require_unused_id(conn, agent)))??;
+        Ok(())
+    }
+
+    pub fn catalog_hire_check_placement(
+        &self,
+        placement: &CatalogHirePlacement,
+    ) -> Result<(), RegistryError> {
+        if let CatalogHirePlacement::Workspace(id) = placement {
+            self.read(|conn| Ok(require_workspace(conn, id)))??;
+        }
         Ok(())
     }
 

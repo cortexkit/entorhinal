@@ -21,7 +21,13 @@ fn catalog_update_matches_independent_golden_diff() {
         "../../../../../test-vectors/catalog-update-v1/golden-diff.json"
     ))
     .unwrap();
-    let actual = Comparison::new(&old, &new, vec![]).unwrap();
+    let uses = UseSummary {
+        users: vec![],
+        total: 0,
+        digest: sha256_hex(b"[]"),
+        by_package: BTreeMap::new(),
+    };
+    let actual = Comparison::new(&old, &new, uses).unwrap();
     assert_eq!(json!(actual.diff), golden["diff"]);
     assert_eq!(actual.digest, golden["diff_sha256"]);
 }

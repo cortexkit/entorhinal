@@ -115,6 +115,83 @@ async fn offered(f: &Fixture, request: Value) -> Value {
 }
 
 #[tokio::test]
+async fn catalog_hire_workspace_placement_binds_both_review_forms() {
+    for v2 in [false, true] {
+        let f = fixture().await;
+        let requested_by = json!({"agent_id": f.tools.agents[1]});
+        let mut prepare =
+            json!({"package":PERSONA,"workspace_id":" W ","request_key":"prepare-workspace"});
+        if v2 {
+            prepare["review"] = json!("v2");
+            prepare["requested_by"] = requested_by.clone();
+        }
+        let mut neither = prepare.clone();
+        neither.as_object_mut().unwrap().remove("workspace_id");
+        let mut both = prepare.clone();
+        both["project_id"] = json!("P");
+        let mut blank = prepare.clone();
+        blank["workspace_id"] = json!("  ");
+        let mut unknown = prepare.clone();
+        unknown["workspace_id"] = json!("other-workspace");
+        for (invalid, code) in [
+            (neither, "invalid_request"),
+            (both, "invalid_request"),
+            (blank, "invalid_role_shape"),
+            (unknown, "not_found"),
+        ] {
+            assert_eq!(error_code(hire(&f, METHOD, invalid).await), code, "v2={v2}");
+        }
+        let review = offered(&f, prepare.clone()).await;
+        assert_eq!(review["agent_id"], AGENT);
+        assert_eq!(offered(&f, prepare).await, review);
+
+        let mut create = json!({"role":"workspace_head","name":"Catalog workspace head","tag":"test",
+        "workspace_id":"W","request_key":"create-workspace","install":{
+            "review_id":review["review_id"],"review_digest":review["review_digest"],
+        }});
+        if v2 {
+            create["install"]["requested_by"] = requested_by;
+        } else {
+            create["install"]["ask_id"] = json!("hire-ask-workspace");
+        }
+        let before = f.store().generation().unwrap();
+        for (field, wrong_value) in [
+            ("workspace_id", "other-workspace"),
+            ("role", "hiree"),
+            ("project_id", "P"),
+        ] {
+            let mut wrong = create.clone();
+            wrong[field] = json!(wrong_value);
+            assert_eq!(
+                error_code(hire(&f, "agent.create", wrong).await),
+                "invalid_request",
+                "v2={v2}, changed {field}"
+            );
+            assert_eq!(f.store().generation().unwrap(), before);
+            assert!(f
+                .store()
+                .catalog_install_selection()
+                .unwrap()
+                .closure
+                .is_empty());
+        }
+        if v2 {
+            assert!(f
+                .store()
+                .catalog_hire_prepare_request("prepare-workspace")
+                .unwrap()
+                .is_none());
+        }
+
+        let result = result(hire(&f, "agent.create", create).await);
+        assert_eq!(result["agent"]["agent_id"], AGENT);
+        assert_eq!(result["agent"]["role"], "workspace_head");
+        assert_eq!(result["agent"]["workspace_id"], "W");
+        assert_eq!(result["install"]["state"], "installed");
+    }
+}
+
+#[tokio::test]
 async fn catalog_hire_review_publisher_marks_only_root_certified_signers() {
     let f = fixture().await;
     let input = request(PERSONA, "certified-review", None);
@@ -198,6 +275,44 @@ async fn catalog_hire_resumes_after_agent_write_failure() {
             .count(),
         2
     );
+}
+
+#[tokio::test]
+async fn catalog_review_v2_cutover_refuses_old_hire_offer_and_staged_create() {
+    let mut f = fixture().await;
+    let input = request(PERSONA, "prepare-before-cutover", None);
+    let review = offered(&f, input.clone()).await;
+    let db = rusqlite::Connection::open(f.tools.root.join("store.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_install BEFORE INSERT ON catalog_install_pin BEGIN SELECT RAISE(ABORT,'test install write failure'); END").unwrap();
+    let create = create(&review, "staged-before-cutover");
+    assert_eq!(
+        error_code(hire(&f, "agent.create", create.clone()).await),
+        "storage_error"
+    );
+    assert_eq!(
+        error_code(hire(&f, "agent.create", create.clone()).await),
+        "storage_error"
+    );
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    db.execute_batch("DROP TRIGGER fail_install").unwrap();
+    f.tools.handler.legacy_review_retired = true;
+    assert_eq!(error_code(hire(&f, METHOD, input).await), "review_required");
+    assert_eq!(
+        error_code(hire(&f, "agent.create", create).await),
+        "review_required"
+    );
+    assert!(f
+        .store()
+        .catalog_install_selection()
+        .unwrap()
+        .pins
+        .is_empty());
+    assert!(f.store().agent_row(AGENT).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -651,9 +766,40 @@ async fn catalog_hire_records_match_published_files() {
     );
     assert!(f.store().agent_row(OTHER).unwrap().is_none());
 
+    let f = fixture().await;
+    let params =
+        json!({"package":PERSONA,"workspace_id":"W","request_key":"hire-prepare-workspace"});
+    let workspace_review = record(
+        "prepare_workspace",
+        METHOD,
+        &params,
+        hire(&f, METHOD, params.clone()).await,
+        &mut records,
+    )["result"]
+        .clone();
+    let mut params = create(&workspace_review, "hire-create-workspace");
+    params.as_object_mut().unwrap().remove("project_id");
+    params["role"] = json!("workspace_head");
+    params["workspace_id"] = json!("W");
+    let workspace_head = record(
+        "create_workspace_head",
+        "agent.create",
+        &params,
+        hire(&f, "agent.create", params.clone()).await,
+        &mut records,
+    );
+    assert_eq!(workspace_head["result"]["agent"]["workspace_id"], "W");
+    assert_eq!(workspace_head["result"]["install"]["state"], "installed");
+
     normalize_review_ids(
         &mut records,
-        &[shown, fresh, other, changed["detail"].clone()],
+        &[
+            shown,
+            fresh,
+            other,
+            changed["detail"].clone(),
+            workspace_review,
+        ],
     );
     published_file("catalog-hire-v1", "hire.json", records);
 }

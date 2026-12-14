@@ -597,6 +597,72 @@ fn add_v56_registry_root_state(expected: &mut [Vec<Value>]) {
     ));
 }
 
+/// Migration 58 adds the machine-local install review v2 tables.
+fn add_v58_review_tables(expected: &mut Vec<Vec<Value>>) {
+    let table = |name: &str, sql: &str| vec![json!("table"), json!(name), json!(name), json!(sql)];
+    let index = |name: &str, table: &str, sql: Option<&str>| {
+        vec![json!("index"), json!(name), json!(table), json!(sql)]
+    };
+    expected.extend([
+        table(
+            "catalog_review_v2",
+            concat!(
+                "CREATE TABLE catalog_review_v2 (\n",
+                "    review_id TEXT PRIMARY KEY,\n",
+                "    digest TEXT NOT NULL,\n",
+                "    change_digest TEXT NOT NULL,\n",
+                "    requested_by TEXT,\n",
+                "    hire_key TEXT,\n",
+                "    args_digest TEXT,\n",
+                "    body_json TEXT NOT NULL,\n",
+                "    internal_json TEXT NOT NULL,\n",
+                "    created_at_ms INTEGER NOT NULL,\n",
+                "    expires_at_ms INTEGER NOT NULL,\n",
+                "    replaced_by TEXT\n",
+                ")"
+            ),
+        ),
+        index("sqlite_autoindex_catalog_review_v2_1", "catalog_review_v2", None),
+        index(
+            "catalog_review_v2_hire",
+            "catalog_review_v2",
+            Some(concat!(
+                "CREATE INDEX catalog_review_v2_hire ON catalog_review_v2(hire_key, created_at_ms)\n",
+                "    WHERE hire_key IS NOT NULL"
+            )),
+        ),
+        table(
+            "catalog_review_v2_attempt",
+            concat!(
+                "CREATE TABLE catalog_review_v2_attempt (\n",
+                "    request_key TEXT PRIMARY KEY,\n",
+                "    review_id TEXT NOT NULL,\n",
+                "    review_digest TEXT NOT NULL,\n",
+                "    binding_digest TEXT NOT NULL,\n",
+                "    state TEXT NOT NULL CHECK(state IN ('pending', 'applied', 'refused')),\n",
+                "    code TEXT,\n",
+                "    reply_json TEXT,\n",
+                "    created_at_ms INTEGER NOT NULL,\n",
+                "    updated_at_ms INTEGER NOT NULL\n",
+                ")"
+            ),
+        ),
+        index(
+            "sqlite_autoindex_catalog_review_v2_attempt_1",
+            "catalog_review_v2_attempt",
+            None,
+        ),
+        index(
+            "catalog_review_v2_attempt_review",
+            "catalog_review_v2_attempt",
+            Some(concat!(
+                "CREATE INDEX catalog_review_v2_attempt_review\n",
+                "    ON catalog_review_v2_attempt(review_id, updated_at_ms)"
+            )),
+        ),
+    ]);
+}
+
 fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     let conn = file.read();
     check_legacy_rows(&conn, name);
@@ -990,6 +1056,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         ],
     ]);
     add_v56_registry_root_state(&mut expected_schema);
+    add_v58_review_tables(&mut expected_schema);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()

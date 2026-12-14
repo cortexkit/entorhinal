@@ -1,6 +1,6 @@
 use super::{
-    catalog_sections, decode, hire::CatalogHireSpec, install_card, invalid, CatalogInstallCard,
-    PreparedPlan, RegistryStore,
+    catalog_sections, decode, install_card, invalid, CatalogHirePlacement, CatalogHireSpec,
+    CatalogInstallCard, PreparedPlan, RegistryStore,
 };
 use crate::agent::consent::{
     self, ConsentRequest, ConsentTransaction, ConsentWrite, RecordedPicks, RecordedSettlement,
@@ -144,7 +144,11 @@ impl CatalogReview {
                     proof["needs"] = json!(resource_needs);
                 }
                 if let Some(hire) = &spec.hire {
-                    proof["project_id"] = json!(hire.project_id);
+                    let (field, id) = match &hire.placement {
+                        CatalogHirePlacement::Project(id) => ("project_id", id),
+                        CatalogHirePlacement::Workspace(id) => ("workspace_id", id),
+                    };
+                    proof[field] = json!(id);
                 }
                 let canonical = jcs::to_string(&proof)
                     .map_err(|_| invalid("review cannot be canonicalized"))?;

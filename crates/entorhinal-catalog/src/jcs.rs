@@ -2,6 +2,7 @@
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Number, Value};
+use sha2::{Digest, Sha256};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +16,38 @@ impl fmt::Display for JsonError {
     }
 }
 impl std::error::Error for JsonError {}
+
+/// Hashes a canonical JSON array in order without retaining its elements.
+pub struct ArrayDigest {
+    hash: Sha256,
+    nonempty: bool,
+}
+
+impl Default for ArrayDigest {
+    fn default() -> Self {
+        Self {
+            hash: Sha256::new_with_prefix(b"["),
+            nonempty: false,
+        }
+    }
+}
+
+impl ArrayDigest {
+    pub fn push(&mut self, value: &Value) -> Result<(), JsonError> {
+        let canonical = to_string(value)?;
+        if self.nonempty {
+            self.hash.update(b",");
+        }
+        self.hash.update(canonical.as_bytes());
+        self.nonempty = true;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> String {
+        self.hash.update(b"]");
+        format!("{:x}", self.hash.finalize())
+    }
+}
 struct Strict(Value, Vec<String>);
 impl<'de> Deserialize<'de> for Strict {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

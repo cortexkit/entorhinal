@@ -215,6 +215,26 @@ fn accept(
     }
     Ok(applied)
 }
+
+fn status_for_review<'a>(
+    stored: &'a [CatalogStatus],
+    observed: &'a [CatalogStatus],
+    pin: &status::Pin,
+) -> &'a [CatalogStatus] {
+    let matches = |row: &&CatalogStatus| row.name == pin.name && row.version == pin.version;
+    let Some(fresh) = observed.iter().find(matches) else {
+        return stored;
+    };
+    if stored
+        .iter()
+        .find(matches)
+        .is_some_and(|row| row.sequence >= fresh.sequence)
+    {
+        stored
+    } else {
+        std::slice::from_ref(fresh)
+    }
+}
 fn scoped(scope: &str, name: &str, version: &str) -> Result<names::MappedName, CatalogError> {
     if names::map_name(name).is_err() || names::map_name(name).is_ok_and(|m| m.canonical != name) {
         return Err(CatalogError::new("name_invalid", "name must be canonical"));
@@ -274,6 +294,7 @@ pub struct CatalogTrust {
     registry: CatalogRegistry,
     refused_statements: std::collections::BTreeSet<String>,
     install: Option<install_cache::InstallVerification>,
+    review_statuses: Option<std::sync::Arc<Vec<CatalogStatus>>>,
     pub(crate) clock: fn() -> i64,
     pub(crate) sql: std::sync::Arc<crate::move_driver::SqlOperations>,
 }
@@ -293,6 +314,10 @@ async fn sql<T: Send + 'static>(
     crate::catalog_sql::run(tracker.tracked(work)).await
 }
 impl CatalogTrust {
+    pub(crate) fn keep_observations_in_memory(&mut self) {
+        self.review_statuses = Some(Default::default());
+    }
+
     pub(crate) fn use_weak_store(
         &mut self,
         store: std::sync::Weak<std::sync::Mutex<Option<RegistryStore>>>,
@@ -335,6 +360,7 @@ impl CatalogTrust {
             registry,
             refused_statements: Default::default(),
             install: None,
+            review_statuses: None,
             clock: crate::unix_millis,
             sql: Default::default(),
         })
@@ -364,6 +390,7 @@ impl CatalogTrust {
             registry,
             refused_statements: Default::default(),
             install: None,
+            review_statuses: None,
             clock: crate::unix_millis,
             sql: Default::default(),
         })
@@ -394,6 +421,7 @@ impl CatalogTrust {
             .clone();
         let expected = self.registry.clone();
         let scope = self.scope.clone();
+        let read_only = self.review_statuses.is_some();
         // Commit independently verified statements even when another item is
         // refused. In particular, a bad item must not conceal a later compromise.
         let store = self.store()?;
@@ -455,7 +483,7 @@ impl CatalogTrust {
                 Ok((
                     (next.clone(), refusals),
                     TrustWrite {
-                        keys: (next.keys != current.keys).then_some(next.keys),
+                        keys: (!read_only && next.keys != current.keys).then_some(next.keys),
                         ..Default::default()
                     },
                 ))
@@ -557,7 +585,7 @@ impl CatalogTrust {
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
         let verified = async {
-            if reuse_exact {
+            if reuse_exact && self.review_statuses.is_none() {
                 if let Some(package) = self
                     .verify_cached_version(name, version, root.as_deref())
                     .await?
@@ -597,6 +625,19 @@ impl CatalogTrust {
 
     fn has_cortexkit_root(&self) -> bool {
         uses_cortexkit_root(&self.scope, self.cortexkit_root.as_deref())
+    }
+
+    pub(crate) async fn certifies_publisher(
+        &self,
+        fingerprint: &str,
+    ) -> Result<bool, NetworkError> {
+        if !self.has_cortexkit_root() {
+            return Ok(false);
+        }
+        let keys = self.scope_keys(self.cortexkit_root.as_deref()).await?;
+        Ok(keys.iter().any(|key| {
+            entorhinal_catalog::key_fingerprint(&key.public_key).as_deref() == Some(fingerprint)
+        }))
     }
 
     pub(crate) async fn verify_default_pack(
@@ -730,17 +771,24 @@ impl CatalogTrust {
             let pin = pin.clone();
             let root = root.map(str::to_owned);
             let now = (self.clock)();
+            let observed = self.review_statuses.clone();
             let result = sql(&self.sql, move || {
                 store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, held, _| {
                     identity(&expected, current)?;
+                    let (registry, held) = observed.as_ref().map_or((current, held), |rows| {
+                        (&expected, status_for_review(held, rows, &pin))
+                    });
                     let applied = accept(
-                        current,
+                        registry,
                         held,
                         &status_text,
                         &status_sig,
                         &pin,
                         root.as_deref(),
                     )?;
+                    if observed.is_some() {
+                        return Ok((applied, TrustWrite::default()));
+                    }
                     let write = TrustWrite {
                         statuses: vec![row(&applied.held, &status_sig, &current.url)],
                         confirmed_at_ms: Some(now),
@@ -814,14 +862,18 @@ impl CatalogTrust {
         let scope = self.scope.clone();
         let root = root.map(str::to_owned);
         let status_sig = status_sig.to_owned();
+        let observed = self.review_statuses.clone();
         // Recheck this version's current status and selected registry after
         // downloads. A higher status sequence or a replacement registry makes
         // the earlier acceptance stale, so its bytes must not be published.
         sql(&self.sql, move || {
             store.catalog_trust_transaction::<_, CatalogError>(&scope, |current, held, _| {
                 identity(&expected, current)?;
+                let (registry, held) = observed.as_ref().map_or((current, held), |rows| {
+                    (&expected, status_for_review(held, rows, &pin))
+                });
                 accept(
-                    current,
+                    registry,
                     held,
                     &status_text,
                     &status_sig,
@@ -890,6 +942,7 @@ impl CatalogTrust {
     pub async fn apply_scope_feed(&mut self) -> Result<FeedApply, NetworkError> {
         // A refused key list may be missing a valid compromise statement.
         self.refresh_registry_keys().await?;
+        let read_only = self.review_statuses.is_some();
         let store = self.store()?;
         let scope = self.scope.clone();
         let (etag, after) = sql(&self.sql, move || {
@@ -942,10 +995,14 @@ impl CatalogTrust {
                         identity(&expected, current)?;
                         Ok((
                             (),
-                            TrustWrite {
-                                confirmed_at_ms: Some(now),
-                                confirmed_scope: true,
-                                ..Default::default()
+                            if read_only {
+                                TrustWrite::default()
+                            } else {
+                                TrustWrite {
+                                    confirmed_at_ms: Some(now),
+                                    confirmed_scope: true,
+                                    ..Default::default()
+                                }
                             },
                         ))
                     })
@@ -986,11 +1043,12 @@ impl CatalogTrust {
             let store = self.store()?;
             let root = self.cortexkit_root.clone();
             let now = (self.clock)();
-            let outcome = sql(&self.sql, move || {
+            let (outcome, observed) = sql(&self.sql, move || {
                 store.catalog_trust_transaction::<_, CatalogError>(
                     &scope,
                     |current, rows, cursor| {
                         identity(&expected, current)?;
+                        let current = if read_only { &expected } else { current };
                         let mut state = status::FeedState {
                             feed_seq: cursor,
                             ..Default::default()
@@ -1038,16 +1096,23 @@ impl CatalogTrust {
                             .is_some_and(|r| r.field.as_deref() == Some("feed_seq"))
                         {
                             return Ok((
-                                FeedApply {
-                                    results,
-                                    refusal: pure.refusal.map(Into::into),
-                                    fetch_full: matches!(
-                                        pure.next_step,
-                                        status::NextStep::FetchFullFeed
-                                    ),
-                                    cursor_advanced: false,
+                                (
+                                    FeedApply {
+                                        results,
+                                        refusal: pure.refusal.map(Into::into),
+                                        fetch_full: matches!(
+                                            pure.next_step,
+                                            status::NextStep::FetchFullFeed
+                                        ),
+                                        cursor_advanced: false,
+                                    },
+                                    None,
+                                ),
+                                if read_only {
+                                    TrustWrite::default()
+                                } else {
+                                    write
                                 },
-                                write,
                             ));
                         }
                         for (record, (_, result)) in records.iter().zip(pure.records) {
@@ -1089,13 +1154,20 @@ impl CatalogTrust {
                             .iter()
                             .any(|(_, r)| r.as_ref().is_err_and(|e| e.code == "feed_rollback"));
                         Ok((
-                            FeedApply {
-                                results,
-                                refusal: pure.refusal.map(Into::into),
-                                fetch_full: mode == status::FeedMode::After && rollback,
-                                cursor_advanced: all_ok,
+                            (
+                                FeedApply {
+                                    results,
+                                    refusal: pure.refusal.map(Into::into),
+                                    fetch_full: mode == status::FeedMode::After && rollback,
+                                    cursor_advanced: all_ok,
+                                },
+                                read_only.then(|| std::sync::Arc::new(holds)),
+                            ),
+                            if read_only {
+                                TrustWrite::default()
+                            } else {
+                                write
                             },
-                            write,
                         ))
                     },
                 )
@@ -1104,6 +1176,9 @@ impl CatalogTrust {
             if outcome.fetch_full && mode == status::FeedMode::After {
                 mode = status::FeedMode::Full;
                 continue;
+            }
+            if let Some(observed) = observed {
+                self.review_statuses = Some(observed);
             }
             return Ok(outcome);
         }

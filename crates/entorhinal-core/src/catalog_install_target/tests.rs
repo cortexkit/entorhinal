@@ -77,6 +77,132 @@ fn apply(store: &RegistryStore, position: i64, id: &str, body: &Value, snapshot:
         .unwrap();
 }
 
+fn saved_review(store: &RegistryStore) -> crate::catalog_review_v2::StoredReview {
+    let review = crate::catalog_review_v2::StoredReview {
+        id: "local-review".into(),
+        digest: "review-digest".into(),
+        change_digest: "change".into(),
+        requested_by: None,
+        hire_key: None,
+        args_digest: None,
+        body: json!({}),
+        internal: json!({}),
+        created_at_ms: 100,
+        expires_at_ms: 200,
+        replaced_by: None,
+    };
+    store
+        .catalog_review_v2_save(&review, None, None, || 100)
+        .unwrap();
+    review
+}
+
+#[test]
+fn catalog_review_v2_checks_expiry_at_the_local_write() {
+    use crate::catalog_review_v2::ReviewFence;
+    let f = Fixture::new("install-review-transaction-expiry");
+    let store = &f.store;
+    let review = saved_review(store);
+    let fence = ReviewFence {
+        id: review.id,
+        digest: review.digest,
+        attempt_key: None,
+    };
+    let edit = request(store, selection(vec![pin("@x/plugin")]), "local-write");
+    let seq = store.generation().unwrap();
+    let error = store
+        .with_principal("test")
+        .catalog_set_install_pins_fenced(edit, None, None, 100, Some((&fence, || 200)))
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::Domain {code, ..} if code == "review_expired"));
+    assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+    assert_eq!(store.generation().unwrap(), seq);
+}
+
+#[test]
+fn catalog_review_v2_hub_authorization_is_fenced_at_first_send() {
+    use crate::{
+        catalog_review_v2::{ReviewAttempt, ReviewFence},
+        hub_store::{HubAttemptOutcome, HubAttemptSend, HubAttemptWrite},
+        HubContinuation,
+    };
+    let f = Fixture::new("install-review-hub-send-expiry");
+    let store = &f.store;
+    let review = saved_review(store);
+    let mut local =
+        HubContinuation::prepare(store, "entry", 100, json!({}), None, None, None).unwrap();
+    local.review_fence = Some(ReviewFence {
+        id: review.id.clone(),
+        digest: review.digest.clone(),
+        attempt_key: None,
+    });
+    let write = HubAttemptWrite {
+        request_key: "hub-writing-review".into(),
+        params_digest: "approved-edit".into(),
+        key: "log".into(),
+        expected: 0,
+        value: vec![],
+        step: "local:catalog.install_target_set".into(),
+    };
+    let send = HubAttemptSend {
+        op_id: "entry".into(),
+        sent_at_ms: 10,
+        process: "test".into(),
+    };
+    let error = store
+        .persist_hub_attempt_with_local_at(&write, &send, None, Some(&local), || 200)
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::Domain {code, ..} if code == "review_expired"));
+    assert!(store.hub_attempt(&write.request_key).unwrap().is_none());
+    let attempt = ReviewAttempt {
+        request_key: "applying-review".into(),
+        review_id: review.id.clone(),
+        review_digest: review.digest.clone(),
+        binding_digest: "binding".into(),
+        state: "pending".into(),
+        code: None,
+        reply: None,
+        created_at_ms: 125,
+        updated_at_ms: 125,
+    };
+    store.catalog_review_v2_bind(&attempt, 125).unwrap();
+    local.review_fence.as_mut().unwrap().attempt_key = Some(attempt.request_key.clone());
+    assert!(store
+        .persist_hub_attempt_with_local_at(&write, &send, None, Some(&local), || 150)
+        .unwrap());
+    let continuation = store
+        .hub_install_continuation(&write.request_key)
+        .unwrap()
+        .unwrap();
+    assert_eq!(continuation.review_fence, local.review_fence);
+    let mut replacement = review.clone();
+    replacement.id = "another-review".into();
+    let error = store
+        .catalog_review_v2_save(
+            &replacement,
+            Some(&review.id),
+            Some(&attempt.request_key),
+            || 150,
+        )
+        .unwrap_err();
+    assert!(matches!(error, RegistryError::Domain {code, ..} if code == "review_applying"));
+    let outcome = HubAttemptOutcome {
+        op_id: send.op_id,
+        recorded_at_ms: 151,
+        value: json!({"status":"refused","code":"test_refusal","message":"not accepted"}),
+    };
+    assert!(store.record_hub_attempt_outcome(&write, &outcome).unwrap());
+    let attempt = store
+        .catalog_review_v2_attempt(&attempt.request_key, 151)
+        .unwrap()
+        .unwrap();
+    assert_eq!(attempt.state, "refused");
+    assert_eq!(attempt.code.as_deref(), Some("test_refusal"));
+    store
+        .catalog_review_v2_save(&replacement, Some(&review.id), None, || 151)
+        .unwrap();
+}
+
 #[test]
 fn catalog_install_target_refuses_local_65_byte_versions_without_writing() {
     let f = Fixture::new("install-version-length");

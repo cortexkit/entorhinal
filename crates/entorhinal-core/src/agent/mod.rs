@@ -32,11 +32,11 @@ pub(crate) use journal::{change_ops_sql, IDENTITY_CHANGE_OPS, IDENTITY_MARKER_OP
 pub use journal::{replay_agent_entry, AgentChangeEntry};
 pub use names::*;
 pub(crate) use reads::resolve_in as resolve_agent_in;
-pub(crate) use store::load_row;
 pub use store::{
     check_vault_github_write, valid_agent_id, AgentMutationError, AgentPrecheck, AgentRow,
     OperatorApproval, PlacementConfirmation, StoredAgentAvatar, OPERATOR_SUMMARY_LIMIT,
 };
+pub(crate) use store::{load_row, require_workspace};
 pub use supervisors::SET_OP as SET_SUPERVISOR_OP;
 pub use validate::*;
 

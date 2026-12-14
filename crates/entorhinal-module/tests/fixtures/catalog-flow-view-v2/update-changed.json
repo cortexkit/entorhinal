@@ -1,0 +1,84 @@
+{
+  "card_facts": {
+    "@example/flow-watch": {
+      "basal_id": "example--flow-watch",
+      "code_hash": "b1fa29a7f8028bdc9e3a1f7e3768c2b75b91c38be09129a7e7b736cc347df0f1",
+      "update": {
+        "clears_values": false,
+        "growth": [
+          {
+            "item": "new.example",
+            "kind": "web_host_added"
+          }
+        ],
+        "wider": true
+      },
+      "version": 2
+    }
+  },
+  "card_section": "Flow update\nUpdate “Catalog fixture” to version 2?\nPackage: example--flow-watch\nVersion: 2\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nWhat changed: Move to the new endpoint and allow the new writes.\nUpdates version 1, installed on your computers\nRuns: Every minute → Every 5 minutes\nCan change: + Web requests to new.example (POST)\nReaches the web: − old.example (GET)\nReaches the web: + new.example (GET, POST)\nScript: + New version. The source view shows it.",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [
+          "Web requests to new.example (POST)"
+        ],
+        "can_read": [
+          "new.example (GET)"
+        ],
+        "explanation": "An automation for checking the install target. It does not run when installed.",
+        "extra": [],
+        "purpose": "Review or install a catalog flow",
+        "runs": "Every 5 minutes",
+        "source": {
+          "bytes": 33,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "77f5db919b73e1c328e225521d1451de67caf659111992ce75c4ed4fd59b70b7"
+        },
+        "title": "Catalog fixture",
+        "update": {
+          "changes": "Move to the new endpoint and allow the new writes.",
+          "from_version": 1,
+          "rows": [
+            {
+              "after": "Every 5 minutes",
+              "before": "Every minute",
+              "change": "changed",
+              "label": "Runs"
+            },
+            {
+              "after": "Web requests to new.example (POST)",
+              "before": null,
+              "change": "added",
+              "label": "Can change"
+            },
+            {
+              "after": null,
+              "before": "old.example (GET)",
+              "change": "removed",
+              "label": "Reaches the web"
+            },
+            {
+              "after": "new.example (GET, POST)",
+              "before": null,
+              "change": "added",
+              "label": "Reaches the web"
+            },
+            {
+              "after": "New version. The source view shows it.",
+              "before": null,
+              "change": "changed",
+              "label": "Script"
+            }
+          ]
+        },
+        "warnings": []
+      },
+      "name": "@example/flow-watch",
+      "status": "added",
+      "version": "2.0.0"
+    }
+  ],
+  "ok": true
+}

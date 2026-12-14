@@ -39,6 +39,7 @@ pub(super) struct HubSql {
     slot: Weak<Mutex<Option<RegistryStore>>>,
     operations: Arc<SqlOperations>,
     refusal: Option<Arc<crate::store_open::Refusal>>,
+    clock: fn() -> i64,
     #[cfg(test)]
     test_job_cap: Duration,
 }
@@ -52,6 +53,7 @@ impl HubSql {
             slot: Arc::downgrade(slot),
             operations,
             refusal: None,
+            clock: crate::unix_millis,
             // A busy CI runner can delay blocking jobs. The caller deadline still applies.
             #[cfg(test)]
             test_job_cap: Duration::from_secs(15),
@@ -84,6 +86,11 @@ impl HubSql {
 
     pub(super) fn with_refusal(mut self, refusal: Arc<crate::store_open::Refusal>) -> Self {
         self.refusal = Some(refusal);
+        self
+    }
+
+    pub(super) fn with_clock(mut self, clock: fn() -> i64) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -983,13 +990,15 @@ impl<T: Transport, U: Trust> Writer<'_, T, U> {
         let write = write.clone();
         let row = row.cloned();
         let continuation = continuation.cloned();
+        let clock = self.sql.clock;
         self.sql
             .run(deadline, "persist_hub_attempt_with_local", move |store| {
-                Ok(store.persist_hub_attempt_with_local(
+                Ok(store.persist_hub_attempt_with_local_at(
                     &write,
                     &send,
                     row.as_ref(),
                     continuation.as_ref(),
+                    clock,
                 )?)
             })
             .await

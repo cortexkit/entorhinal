@@ -190,7 +190,7 @@ pub(super) struct IdentityLog<T, U> {
 
 impl ProjectsHandler {
     pub(super) fn hub_sql(&self) -> HubSql {
-        HubSql::new(&self.store, self.hub_sql.clone())
+        HubSql::new(&self.store, self.hub_sql.clone()).with_clock(self.clock)
     }
 
     pub(super) fn served_hub_sql(&self) -> HubSql {

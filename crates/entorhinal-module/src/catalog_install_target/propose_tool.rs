@@ -123,7 +123,12 @@ impl ProjectsHandler {
                 request_key: format!("{base_key}{rev:020}"),
             });
         let target_key = format!(
-            "agent-install:{}",
+            "{}:{}",
+            if self.legacy_review_retired {
+                "review-v2-tool"
+            } else {
+                "agent-install"
+            },
             entorhinal_catalog::sha256_hex(
                 json!([identity.agent_id, identity.request_key]).to_string()
             )
@@ -153,6 +158,15 @@ impl ProjectsHandler {
                     "install proposal arguments changed",
                 ));
             }
+            if self.legacy_review_retired
+                && write.target.get("review_id").is_none()
+                && write.target["no_question"] != true
+            {
+                return Err(HandlerError::new(
+                    "review_required",
+                    "the install card needs a v2 review",
+                ));
+            }
             let proposal: Proposal =
                 serde_json::from_value(write.target["proposal"].clone()).map_err(invalid_params)?;
             let detail: PreparedPlan =
@@ -160,21 +174,40 @@ impl ProjectsHandler {
             (row, write, proposal, detail)
         } else {
             let connect_ref = mint_connect_ref()?;
-            let mut proposal = match timeout_at(
-                deadline,
-                work.propose(
-                    change.clone(),
-                    now,
-                    Some(&connect_ref),
+            let (review_id, mut proposal) = if self.legacy_review_retired {
+                let add = entorhinal_core::catalog_install_target::InstallAdd {
+                    name: name.into(),
+                    version: version.map(str::to_owned),
+                    commit: commit.map(str::to_owned),
+                    content_sha256: hash.map(str::to_owned),
+                };
+                let (id, proposal) =
+                    match Box::pin(self.prepare_tool_review(add, caller, &connect_ref, deadline))
+                        .await
+                    {
+                        Ok(review) => review,
+                        Err(error) if error.code == "catalog_timeout" => return preparing(),
+                        Err(error) => return Err(error),
+                    };
+                (Some(id), proposal)
+            } else {
+                let proposal = match timeout_at(
                     deadline,
-                    super::ReviewUse::TextCard,
-                ),
-            )
-            .await
-            {
-                Ok(Ok(proposal)) => proposal,
-                Ok(Err(error)) if error.code != "catalog_timeout" => return Err(error),
-                _ => return preparing(),
+                    work.propose(
+                        change.clone(),
+                        now,
+                        Some(&connect_ref),
+                        deadline,
+                        super::ReviewUse::TextCard,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(proposal)) => proposal,
+                    Ok(Err(error)) if error.code != "catalog_timeout" => return Err(error),
+                    _ => return preparing(),
+                };
+                (None, proposal)
             };
             if proposal.serializes_review() {
                 let _guard = timeout_at(deadline, self.install_review_commit.clone().lock_owned())
@@ -243,7 +276,13 @@ impl ProjectsHandler {
             let write = ConsentWrite {
                 tool: TOOL.into(),
                 arguments,
-                target: json!({"package":name,"prepared":detail,"proposal":proposal,"no_question":no_question}),
+                target: {
+                    let mut target = json!({"package":name,"prepared":detail,"proposal":proposal,"no_question":no_question});
+                    if let Some(id) = review_id {
+                        target["review_id"] = json!(id);
+                    }
+                    target
+                },
                 grant_class: None,
                 scope_id: None,
                 folder_checkout: None,
@@ -317,6 +356,9 @@ impl ProjectsHandler {
             if let Some(d) = publisher.pin.source.catalog() {
                 target_scope["target"]["publisher"] = json!(d.publisher_fingerprint);
             }
+            if let Some(id) = write.target.get("review_id") {
+                target_scope["target"]["review_id"] = id.clone();
+            }
             let context = CardContext {
                 caller_label: label,
                 target_kind: "catalog_plan".into(),
@@ -360,7 +402,12 @@ impl ProjectsHandler {
                 }
                 ConsentDecision::Approved(answer) => answer,
             };
-            if let Some((_, picks)) = detail.picks() {
+            if let Some(id) = write.target["review_id"].as_str() {
+                proposal =
+                    Box::pin(self.recheck_tool_review(id, caller, &change, deadline)).await?;
+            }
+            let checked_detail = proposal.review_detail.as_deref().unwrap_or(&detail);
+            if let Some((_, picks)) = checked_detail.picks() {
                 picks.verify(answer)?;
             }
             let checked = answer
@@ -376,6 +423,12 @@ impl ProjectsHandler {
                 Some(answer.elicitation_id.clone()),
             )
         };
+        if no_question {
+            if let Some(id) = write.target["review_id"].as_str() {
+                proposal =
+                    Box::pin(self.recheck_tool_review(id, caller, &change, deadline)).await?;
+            }
+        }
         let root = proposal
             .selection
             .pins
@@ -387,8 +440,8 @@ impl ProjectsHandler {
         let version = root.version.clone();
         let approval = InstallApprovalWrite {
             source,
-            packages: detail
-                .packages
+            packages: proposal
+                .added
                 .iter()
                 .filter(|package| !package.root_certified)
                 .map(|p| p.pin.clone())

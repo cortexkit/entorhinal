@@ -140,6 +140,7 @@ journal instead.
 | `agent_audit` | The agent tool audit. |
 | `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
 | `catalog_plan`, `catalog_generation`, `catalog_transition` | Local catalog preparation, activation and transition receipts (each applied plan or generation transition's argument digest and original result, so a repeat returns the same result); never journaled or exported. |
+| `catalog_review_v2`, `catalog_review_v2_attempt` | Install reviews from `catalog.review_prepare` (and v2 hire and agent-tool reviews), with the archive member behind each `source_ref`, and each `catalog.review_apply` request key's outcome. Reviews are dropped 30 days after they expire; attempts 30 days after their last change. Never journaled or exported. |
 
 Session upkeep keeps head chat bindings (the default when no role is sent)
 indefinitely. It prunes delegated bindings more than 365 days after they end,
@@ -192,6 +193,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 54 | Adds source-specific GitHub skill pins to `catalog_install_pin`. The install journal still reproduces both roots and closure. `catalog_install_source_failure` holds only the current computer's prefetch hash failure, outside the journal. |
 | 55 | Adds `folder_presence`. A background reconciler reports existing folders after open; the migration itself does not backfill rows or write journal entries. |
 | 57 | Adds `project_folder_job`, a machine-local table. Opening a store from this computer recovers unfinished jobs; the migration itself does not touch checkout folders. |
+| 58 | Adds the machine-local `catalog_review_v2` and `catalog_review_v2_attempt` tables for install review v2. No journal row is written. |
 
 Migration 17 adds nullable `session_binding.held_on TEXT` (null for existing
 and locally created rows) and a partial index ordered by
