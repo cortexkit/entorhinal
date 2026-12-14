@@ -339,6 +339,12 @@ fn add(name: &str, source: Value) -> Value {
 }
 
 fn record(op: &str, request: Value, mut reply: Value, root: &Path) -> String {
+    if let (JOB, Some(Value::Object(result))) = (op, reply.get_mut("result")) {
+        // Git can report different progress for the same clone, depending on how it reads the pack.
+        for field in ["received_bytes", "objects", "total_objects"] {
+            result.remove(field);
+        }
+    }
     if let Some(path) = reply["result"]["path"].as_str() {
         let name = Path::new(path)
             .strip_prefix(root)
@@ -351,6 +357,22 @@ fn record(op: &str, request: Value, mut reply: Value, root: &Path) -> String {
         "  {}",
         json!({"op":op,"principal":{"kind":"direct"},"request":request,"reply":reply})
     )
+}
+
+#[test]
+fn project_folder_recorded_job_ignores_optional_git_progress() {
+    let root = Path::new("workspace");
+    let job = json!({"job_id":"folder-fixture-01"});
+    let done = json!({"result":{"job_id":"folder-fixture-01","state":"done"}});
+    let mut with_progress = done.clone();
+    with_progress["result"]["received_bytes"] = json!(363);
+    with_progress["result"]["objects"] = json!(4);
+    with_progress["result"]["total_objects"] = json!(4);
+
+    assert_eq!(
+        record(JOB, job.clone(), with_progress, root),
+        record(JOB, job, done, root)
+    );
 }
 
 #[tokio::test]

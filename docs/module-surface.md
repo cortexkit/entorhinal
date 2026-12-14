@@ -354,8 +354,8 @@ destinations refuse `folder_exists`. Jobs do not accept a parent path.
 Sources are `{kind: "empty"}`, `{kind: "github", installation_id, repository}`
 (numeric installation ID, `owner/repo`), and `{kind: "url", url}` (public
 `https://`, no user information). A job reports `state` as `preparing`, `cloning`,
-`checking_out`, `registering`, `done`, `failed`, or `cancelled`. It includes
-`received_bytes`, `objects`, and `total_objects` when Git reports them. A `done`
+`checking_out`, `registering`, `done`, `failed`, or `cancelled`. Git can supply
+optional `received_bytes`, `objects`, and `total_objects` counts. A `done`
 job includes `project_id`, `path`, `has_submodules`, and `has_lfs`. A `failed`
 job includes a machine-readable `reason` and a `message`. A registering job
 with `hub_write_unsettled` keeps its checkout until registration is settled;

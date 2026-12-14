@@ -1,4 +1,4 @@
 [
   {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-01"}},"request":{"name":"GitHub","request_key":"GitHub","source":{"installation_id":1,"kind":"github","repository":"Example/checkout"},"workspace_id":"wk-folder"}},
-  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-01","objects":4,"path":"<workspace folder>/GitHub","project_id":"<registered project id>","state":"done","total_objects":4}},"request":{"job_id":"folder-fixture-01"}}
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"has_lfs":true,"has_submodules":true,"job_id":"folder-fixture-01","path":"<workspace folder>/GitHub","project_id":"<registered project id>","state":"done"}},"request":{"job_id":"folder-fixture-01"}}
 ]

@@ -526,4 +526,22 @@ mod tests {
             "Receiving objects:  60% (6/10), 1.50 MiB | 200 KiB/s"
         ));
     }
+
+    #[tokio::test]
+    async fn project_folder_reports_git_progress_when_present() {
+        use crate::project_folder::{copy_progress, Status};
+
+        let stderr = concat!(
+            "Receiving objects:  25% (1/4)\r",
+            "Receiving objects: 100% (4/4), 363 bytes | 363 KiB/s, done.\n"
+        );
+        let (tx, rx) = watch::channel(Progress::default());
+        stderr_output(stderr.as_bytes(), Some(&tx)).await.unwrap();
+
+        let mut status = Status::preparing("folder-fixture-01".into());
+        copy_progress(&mut status, *rx.borrow());
+        assert_eq!(status.received_bytes, Some(363));
+        assert_eq!(status.objects, Some(4));
+        assert_eq!(status.total_objects, Some(4));
+    }
 }
