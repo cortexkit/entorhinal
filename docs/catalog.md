@@ -38,9 +38,9 @@ ck packages publish-release <release dir> --registry <url> --scope <name>
 The CortexKit registry at `https://catalog.cortexkit.io` is built in: startup
 adds it for **`@cortexkit` only**, never as a default. It uses the same allowlist,
 redirect policy and verification as an operator-added registry, but its roots
-come only from the build. Until the vault provisions `signing:catalog-operator:1`
-and a build pins its public key, the compiled set is empty: no new online status
-or defaults can be trusted. Health reports `catalogBuiltinRootUnavailable`.
+come only from the build. The compiled set pins `root-1` to the Ed25519 public key
+`1e5d2c254ad14a6c8a05849cf02a6fe31cfeb70910fb637ac4f9ecec62bcd087`
+(vault key `signing:catalog-operator:1`, vault key ID `ea3adba201f71fff`).
 An existing operator scope mapping is left untouched.
 
 To opt out, run `ck packages registry remove https://catalog.cortexkit.io`.

@@ -49,6 +49,13 @@ mod catalog_tests {
         assert_eq!(apply_status(Some(&held), text, signature, &keys, &pin).unwrap().result, Apply::Duplicate);
         assert_eq!(apply_status(None, text, signature, &keys, &pin).unwrap_err().code.as_str(), "key_unknown");
         assert!(store.read(|conn| crate::catalog_defaults::held(conn, url)).unwrap().is_none());
+
+        let roots = [root("root-1", "ab")];
+        assert!(!store.catalog_registry_bootstrap(url, "@example", &roots, 2).unwrap());
+        let bootstrapped = store.catalog_registries().unwrap().remove(0);
+        assert_eq!(bootstrapped.incarnation, registry.incarnation);
+        assert_eq!(bootstrapped.roots, roots);
+        assert_eq!(bootstrapped.keys[persisted.signer_index], registry.keys[persisted.signer_index]);
     }
 
     #[test]

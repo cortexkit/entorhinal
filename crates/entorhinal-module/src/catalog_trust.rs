@@ -41,9 +41,11 @@ pub const CORTEXKIT_REGISTRY: BuiltinRegistry = BuiltinRegistry {
     scope: "@cortexkit",
 };
 
-// Set root-1 to the public half of signing:catalog-operator:1 before release.
-// An empty set fails closed; published test keys must never be pinned here.
-const CORTEXKIT_REGISTRY_ROOTS: &[(&str, &str)] = &[];
+// Public half of vault key signing:catalog-operator:1 (key ID ea3adba201f71fff).
+const CORTEXKIT_REGISTRY_ROOTS: &[(&str, &str)] = &[(
+    "root-1",
+    "1e5d2c254ad14a6c8a05849cf02a6fe31cfeb70910fb637ac4f9ecec62bcd087",
+)];
 
 pub(super) fn builtin_roots() -> Vec<entorhinal_catalog::registry::RegistryRoot> {
     CORTEXKIT_REGISTRY_ROOTS
