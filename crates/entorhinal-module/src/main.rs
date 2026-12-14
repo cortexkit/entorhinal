@@ -949,6 +949,7 @@ const MUTATING_METHODS: &[&str] = &[
     catalog_seed::SEED,
     catalog_agent::ACK_ACTIVATION,
     catalog_install_target::SET,
+    catalog_install_target::review_v2::APPLY,
     catalog_install_target::remove::REMOVE,
     "remove_root",
     "move_root_to_new_project",
@@ -2366,7 +2367,13 @@ impl ProjectsHandler {
             | catalog_publish::PUBLISH_RELEASE
             | catalog_seed::SEED
             | catalog_ops::READ_BLOB
-            | catalog_member::READ_MEMBER => Err(HandlerError::new(
+            | catalog_member::READ_MEMBER
+            | catalog_install_target::review_v2::PREPARE
+            | catalog_install_target::review_v2::GET
+            | catalog_install_target::review_v2::SOURCE
+            | catalog_install_target::review_v2::COMPARE
+            | catalog_install_target::review_v2::APPLY
+            | catalog_install_target::review_v2::STATUS => Err(HandlerError::new(
                 "served_path_required",
                 "catalog writes, release preview and blob reads require the asynchronous served path",
             )),
