@@ -430,7 +430,7 @@ fn registration_records_runner_and_clears_end() {
         .register_session(&registration("s1", Some("broca"), 10))
         .unwrap();
     assert_eq!(f.lifecycle("s1"), Some((Some("broca".into()), None)));
-    f.store.end_session("broca", "s1", None, 20).unwrap();
+    f.store.end_session("broca", "s1", None, false, 20).unwrap();
     assert_eq!(f.lifecycle("s1"), Some((Some("broca".into()), Some(20))));
     f.store
         .register_session(&registration("s1", Some("broca"), 30))
@@ -785,7 +785,7 @@ fn end_session_fills_runner_refuses_mismatch_and_repeats_without_writing() {
     let f = Fixture::new();
     assert_eq!(
         f.store
-            .end_session("broca", "nobody", Some("broca"), 5)
+            .end_session("broca", "nobody", Some("broca"), false, 5)
             .unwrap(),
         SessionEnd::NotFound
     );
@@ -794,7 +794,7 @@ fn end_session_fills_runner_refuses_mismatch_and_repeats_without_writing() {
     f.bind(AGENT, "open", 1, None, None);
     assert_eq!(
         f.store
-            .end_session("broca", "open", Some("broca"), 50)
+            .end_session("broca", "open", Some("broca"), false, 50)
             .unwrap(),
         SessionEnd::Ended { ended_at_ms: 50 }
     );
@@ -803,7 +803,7 @@ fn end_session_fills_runner_refuses_mismatch_and_repeats_without_writing() {
     // The repeat keeps the first end time even with a later clock.
     assert_eq!(
         f.store
-            .end_session("broca", "open", Some("broca"), 90)
+            .end_session("broca", "open", Some("broca"), false, 90)
             .unwrap(),
         SessionEnd::AlreadyEnded { ended_at_ms: 50 }
     );
@@ -814,7 +814,7 @@ fn end_session_fills_runner_refuses_mismatch_and_repeats_without_writing() {
     f.bind(AGENT, "ended", 1, None, Some(7));
     assert_eq!(
         f.store
-            .end_session("broca", "ended", Some("broca"), 90)
+            .end_session("broca", "ended", Some("broca"), false, 90)
             .unwrap(),
         SessionEnd::AlreadyEnded { ended_at_ms: 7 }
     );
@@ -823,16 +823,18 @@ fn end_session_fills_runner_refuses_mismatch_and_repeats_without_writing() {
     f.bind(AGENT, "hosted", 1, Some("broca"), None);
     let refusal = f
         .store
-        .end_session("broca", "hosted", Some("thalamus-harness"), 60)
+        .end_session("broca", "hosted", Some("thalamus-harness"), false, 60)
         .unwrap_err();
     assert_eq!(refusal.code, "runner_mismatch");
     assert_eq!(refusal.detail, Some(serde_json::json!({"runner":"broca"})));
     assert_eq!(f.lifecycle("hosted"), Some((Some("broca".into()), None)));
     // The mismatch is refused even once the session has ended.
-    f.store.end_session("broca", "hosted", None, 61).unwrap();
+    f.store
+        .end_session("broca", "hosted", None, false, 61)
+        .unwrap();
     assert_eq!(
         f.store
-            .end_session("broca", "hosted", Some("thalamus-harness"), 62)
+            .end_session("broca", "hosted", Some("thalamus-harness"), false, 62)
             .unwrap_err()
             .code,
         "runner_mismatch"
@@ -840,6 +842,69 @@ fn end_session_fills_runner_refuses_mismatch_and_repeats_without_writing() {
     assert_eq!(
         f.lifecycle("hosted"),
         Some((Some("broca".into()), Some(61)))
+    );
+}
+
+#[test]
+fn end_session_if_runnerless_ends_only_runnerless_bindings() {
+    let f = Fixture::new();
+    f.bind(AGENT, "bare", 1, None, None);
+    f.bind(AGENT, "hosted", 1, Some("broca"), None);
+    f.bind(AGENT, "stale", 1, Some("broca"), Some(7));
+
+    // A runnerless binding ends, recording the end time.
+    assert_eq!(
+        f.store
+            .end_session("broca", "bare", None, true, 50)
+            .unwrap(),
+        SessionEnd::Ended { ended_at_ms: 50 }
+    );
+    assert_eq!(f.lifecycle("bare"), Some((None, Some(50))));
+
+    // A recorded runner refuses `runner_present` and writes nothing.
+    let refusal = f
+        .store
+        .end_session("broca", "hosted", None, true, 60)
+        .unwrap_err();
+    assert_eq!(refusal.code, "runner_present");
+    assert_eq!(refusal.detail, Some(serde_json::json!({"runner": "broca"})));
+    assert_eq!(f.lifecycle("hosted"), Some((Some("broca".into()), None)));
+
+    // Naming a runner as well contradicts the guard and writes nothing.
+    let refusal = f
+        .store
+        .end_session("broca", "hosted", Some("broca"), true, 61)
+        .unwrap_err();
+    assert_eq!(refusal.code, "invalid_params");
+    assert_eq!(f.lifecycle("hosted"), Some((Some("broca".into()), None)));
+
+    // An already-ended binding still answers its first end time, even with
+    // a recorded runner; an unknown session still answers not-found.
+    assert_eq!(
+        f.store
+            .end_session("broca", "stale", None, true, 90)
+            .unwrap(),
+        SessionEnd::AlreadyEnded { ended_at_ms: 7 }
+    );
+    assert_eq!(f.lifecycle("stale"), Some((Some("broca".into()), Some(7))));
+    assert_eq!(
+        f.store
+            .end_session("broca", "nobody", None, true, 90)
+            .unwrap(),
+        SessionEnd::NotFound
+    );
+    assert_eq!(f.count(), 3, "refusals and misses write nothing");
+
+    // Without the guard, today's request ends the hosted binding as before.
+    assert_eq!(
+        f.store
+            .end_session("broca", "hosted", None, false, 91)
+            .unwrap(),
+        SessionEnd::Ended { ended_at_ms: 91 }
+    );
+    assert_eq!(
+        f.lifecycle("hosted"),
+        Some((Some("broca".into()), Some(91)))
     );
 }
 
@@ -1046,7 +1111,7 @@ fn lifecycle_writes_append_no_journal_entry() {
     let mut request = registration("s1", Some("broca"), 10);
     request.role = Some("delegated");
     f.store.register_session(&request).unwrap();
-    f.store.end_session("broca", "s1", None, 20).unwrap();
+    f.store.end_session("broca", "s1", None, false, 20).unwrap();
     request.now_ms = 30;
     f.store.register_session(&request).unwrap();
     f.store
@@ -1202,7 +1267,7 @@ fn session_binding_for_runner_finds_only_runner_rows() {
         .register_session(&hosted("ref-1", "broca", "s1", Some("broca")))
         .unwrap();
     f.legacy_binding(&hosted("ref-2", "pi", "s2", None));
-    f.store.end_session("broca", "s1", None, 20).unwrap();
+    f.store.end_session("broca", "s1", None, false, 20).unwrap();
     assert_eq!(
         f.store.session_binding_for_runner("broca", "s1").unwrap(),
         Some(crate::RunnerSessionBinding {
@@ -1239,7 +1304,7 @@ fn session_binding_for_harness_includes_runnerless_rows() {
         .register_session(&hosted("ref-1", "pi", "s1", Some("broca")))
         .unwrap();
     f.legacy_binding(&hosted("ref-2", "opencode", "s2", None));
-    f.store.end_session("pi", "s1", None, 20).unwrap();
+    f.store.end_session("pi", "s1", None, false, 20).unwrap();
     assert_eq!(
         f.store.session_binding_for_harness("pi", "s1").unwrap(),
         f.store.session_binding_for_runner("broca", "s1").unwrap()
@@ -1274,7 +1339,9 @@ fn end_session_leaves_runner_empty_when_another_binding_holds_it() {
         .unwrap();
     f.legacy_binding(&hosted("ref-2", "pi", "s1", None));
     assert_eq!(
-        f.store.end_session("pi", "s1", Some("broca"), 30).unwrap(),
+        f.store
+            .end_session("pi", "s1", Some("broca"), false, 30)
+            .unwrap(),
         SessionEnd::Ended { ended_at_ms: 30 }
     );
     let rows: Vec<(Option<String>, Option<i64>)> = f

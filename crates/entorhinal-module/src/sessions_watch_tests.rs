@@ -144,7 +144,7 @@ async fn sessions_watch_rekeys_rebinds_reopens_and_prunes() {
         json!([{"harness":"broca","session":"new"}])
     );
     store(&f)
-        .end_session("opencode2", "new", None, 701)
+        .end_session("opencode2", "new", None, false, 701)
         .unwrap();
     debounce(watch.as_mut()).await;
     assert_eq!(notice(&mut receiver)["sessions"][0]["ended_at_ms"], 701);
@@ -201,7 +201,9 @@ async fn sessions_watch_truncates_opening_and_recovers_broadcast_lag() {
         notice(&mut receiver),
         json!({"kind":"resync","truncated":true})
     );
-    store(&f).end_session("broca", "s-100", None, 701).unwrap();
+    store(&f)
+        .end_session("broca", "s-100", None, false, 701)
+        .unwrap();
     debounce(watch.as_mut()).await;
     assert_eq!(
         notice(&mut receiver)["removed"],

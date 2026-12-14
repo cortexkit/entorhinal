@@ -5313,6 +5313,142 @@ async fn session_lifecycle_records_match_published_files() {
     );
 }
 
+/// Served samples for `agent.end_session` with `if_runnerless`: ending a
+/// runnerless row, the `runner_present` refusal on a row with a runner, the
+/// contradictory-params refusal, the repeat and unknown answers with the
+/// guard, and today's request without the guard.
+#[tokio::test]
+async fn end_session_if_runnerless_records_match_published_file() {
+    const GUARDED_LIVE_REF: &str = "55555555555555555555555555555555";
+    const GUARDED_BARE_REF: &str = "66666666666666666666666666666666";
+    let fixture = SessionFixture::new("served-session-if-runnerless").await;
+    let source = fixture.snapshot();
+    seed_agent(&source, SESSION_AGENT, "Session Agent", None, false, false);
+    drop(source);
+    let imported = fixture.import().await;
+    let HandlerOutcome::Response(_) = imported else {
+        panic!("if-runnerless import refused: {}", refusal(imported));
+    };
+    let (_, reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.register_session",
+            json!({
+                "agent_id": SESSION_AGENT,
+                "ref_kind": "broca-session",
+                "ref": GUARDED_LIVE_REF,
+                "harness": "broca",
+                "session_id": "guarded-live",
+                "project_root": "/workspace/session-vectors",
+                "runner": "broca"
+            }),
+        )
+        .await;
+    assert!(reply.get("result").is_some(), "{reply}");
+    fixture.seed_binding(
+        &json!({
+            "agent_id": SESSION_AGENT,
+            "ref_kind": "pi-session",
+            "ref": GUARDED_BARE_REF,
+            "harness": "pi",
+            "session_id": "runnerless-1",
+            "project_root": "/workspace/session-vectors"
+        }),
+        None,
+    );
+
+    let mut records = Vec::new();
+    let (guarded, guarded_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness": "broca", "session": "guarded-live", "if_runnerless": true}),
+        )
+        .await;
+    assert_eq!(guarded_reply["code"], "runner_present");
+    assert_eq!(guarded_reply["detail"], json!({"runner": "broca"}));
+    records.push(guarded);
+    assert!(
+        fixture
+            .store()
+            .session_binding_for_harness("broca", "guarded-live")
+            .unwrap()
+            .unwrap()
+            .ended_at_ms
+            .is_none(),
+        "the runner_present refusal writes nothing"
+    );
+
+    let (contradictory, contradictory_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness": "broca", "session": "guarded-live", "runner": "broca", "if_runnerless": true}),
+        )
+        .await;
+    assert_eq!(contradictory_reply["code"], "invalid_params");
+    records.push(contradictory);
+    assert!(
+        fixture
+            .store()
+            .session_binding_for_harness("broca", "guarded-live")
+            .unwrap()
+            .unwrap()
+            .ended_at_ms
+            .is_none(),
+        "the contradictory refusal writes nothing"
+    );
+
+    for params in [
+        json!({"harness": "pi", "session": "runnerless-1", "if_runnerless": true}),
+        json!({"harness": "pi", "session": "runnerless-1", "if_runnerless": true}),
+    ] {
+        let (record, reply) = fixture
+            .record(
+                SESSION_REGISTRAR,
+                WRITER_MODULE,
+                "agent.end_session",
+                params,
+            )
+            .await;
+        assert_eq!(
+            reply,
+            json!({"result": {"found": true, "ended_at_ms": 700}})
+        );
+        records.push(record);
+    }
+    let (unknown, unknown_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness": "pi", "session": "never-registered", "if_runnerless": true}),
+        )
+        .await;
+    assert_eq!(unknown_reply, json!({"result": {"found": false}}));
+    records.push(unknown);
+    let (plain, plain_reply) = fixture
+        .record(
+            SESSION_REGISTRAR,
+            WRITER_MODULE,
+            "agent.end_session",
+            json!({"harness": "broca", "session": "guarded-live"}),
+        )
+        .await;
+    assert_eq!(
+        plain_reply,
+        json!({"result": {"found": true, "ended_at_ms": 700}})
+    );
+    records.push(plain);
+    published_file(
+        "agent-sessions-v1",
+        "end-session-if-runnerless.json",
+        records,
+    );
+}
 #[tokio::test]
 async fn session_for_harness_records_match_published_file() {
     let fixture = SessionFixture::new("served-session-for-harness").await;
@@ -5358,7 +5494,7 @@ async fn session_for_harness_records_match_published_file() {
     }
     fixture
         .store()
-        .end_session("pi", "remote-ended", None, 710)
+        .end_session("pi", "remote-ended", None, false, 710)
         .unwrap();
     fixture
         .store()

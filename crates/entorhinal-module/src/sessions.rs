@@ -637,6 +637,10 @@ struct EndSessionRequest {
     session: String,
     #[serde(default)]
     runner: Option<String>,
+    /// End only a binding with no recorded runner. Absent is false, which
+    /// ends any binding of the session key exactly as before.
+    #[serde(default)]
+    if_runnerless: bool,
 }
 
 #[derive(Deserialize)]
@@ -1135,7 +1139,10 @@ impl ProjectsHandler {
 
 /// End the binding of `{harness, session}` at `now`, the handler's clock. An
 /// unknown session answers `{found: false}` rather than refusing, so a caller
-/// can end sessions it never registered here without checking first.
+/// can end sessions it never registered here without checking first. With
+/// `if_runnerless`, only a binding with no recorded runner ends; a recorded
+/// runner refuses `runner_present`, and a request naming a runner as well
+/// refuses `invalid_params`, both writing nothing.
 pub(super) fn end_session_on_store(
     store: &RegistryStore,
     params: Value,
@@ -1152,6 +1159,7 @@ pub(super) fn end_session_on_store(
             &request.harness,
             &request.session,
             request.runner.as_deref(),
+            request.if_runnerless,
             now,
         )
         .map_err(HandlerError::from)?;

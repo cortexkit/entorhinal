@@ -243,6 +243,84 @@ async fn end_session_replies_found_repeat_unknown_and_runner_mismatch() {
     }
 }
 
+/// `if_runnerless` ends only bindings with no recorded runner. A recorded
+/// runner refuses `runner_present`, and naming a runner as well refuses
+/// `invalid_params`; both write nothing. An already-ended binding repeats
+/// its first end time and an unknown session answers `found: false`, as
+/// without the guard.
+#[tokio::test]
+async fn end_session_if_runnerless_guards_runner_bindings() {
+    let f = Fixture::new("end-if-runnerless", true);
+    let agent = f.create("Runnerless");
+    f.providers(provider(WRITER_MODULE), provider(WRITER_MODULE));
+    let mut hosted = registration(&agent, "r1", "broca", "s1");
+    hosted["runner"] = json!("broca");
+    result(f.register(EXECUTIVE, hosted).await);
+    f.legacy_session(&agent, "r2", "broca", "s2");
+
+    let (refused, detail) = refusal(
+        end(
+            &f,
+            EXECUTIVE,
+            json!({"harness":"broca","session":"s1","if_runnerless":true}),
+        )
+        .await,
+    );
+    assert_eq!(refused, "runner_present");
+    assert_eq!(detail, Some(json!({"runner":"broca"})));
+    assert_eq!(ended_at(&f, &agent, "s1"), Value::Null);
+
+    let (refused, _) = refusal(
+        end(
+            &f,
+            EXECUTIVE,
+            json!({"harness":"broca","session":"s1","runner":"broca","if_runnerless":true}),
+        )
+        .await,
+    );
+    assert_eq!(refused, "invalid_params");
+    assert_eq!(ended_at(&f, &agent, "s1"), Value::Null);
+
+    assert_eq!(
+        result(
+            end(
+                &f,
+                EXECUTIVE,
+                json!({"harness":"broca","session":"s2","if_runnerless":true})
+            )
+            .await,
+        ),
+        json!({"found":true,"ended_at_ms":NOW})
+    );
+    assert_eq!(
+        result(
+            end(
+                &f,
+                EXECUTIVE,
+                json!({"harness":"broca","session":"s2","if_runnerless":true})
+            )
+            .await,
+        ),
+        json!({"found":true,"ended_at_ms":NOW}),
+        "the repeat keeps the first end time"
+    );
+    assert_eq!(
+        result(
+            end(
+                &f,
+                EXECUTIVE,
+                json!({"harness":"broca","session":"nobody","if_runnerless":true})
+            )
+            .await,
+        ),
+        json!({"found":false})
+    );
+    assert_eq!(
+        result(end(&f, EXECUTIVE, json!({"harness":"broca","session":"s1"})).await),
+        json!({"found":true,"ended_at_ms":NOW}),
+        "today's request without the guard is unchanged"
+    );
+}
 #[tokio::test]
 async fn registration_requires_runner_before_writing() {
     let f = Fixture::new("register-requires-runner", true);
@@ -549,9 +627,15 @@ async fn retention_runs_after_startup_then_hourly() {
         result(f.register(EXECUTIVE, params).await);
     }
     let s = store(&f);
-    s.end_session("broca", "s-old", None, LATE - SESSION_RETENTION_MS - 1)
-        .unwrap();
-    s.end_session("broca", "s-edge", None, LATE - SESSION_RETENTION_MS)
+    s.end_session(
+        "broca",
+        "s-old",
+        None,
+        false,
+        LATE - SESSION_RETENTION_MS - 1,
+    )
+    .unwrap();
+    s.end_session("broca", "s-edge", None, false, LATE - SESSION_RETENTION_MS)
         .unwrap();
     let present = |id: &str| listed(&f, &agent).iter().any(|(s, _, _)| s == id);
     let pruned = || {
@@ -573,7 +657,7 @@ async fn retention_runs_after_startup_then_hourly() {
     assert!(!present("s-old"));
     assert!(present("s-edge") && present("s-open"));
 
-    s.end_session("broca", "s-open", None, 0).unwrap();
+    s.end_session("broca", "s-open", None, false, 0).unwrap();
     tokio::time::advance(RETENTION_INTERVAL - Duration::from_millis(1)).await;
     for _ in 0..8 {
         tokio::task::yield_now().await;
@@ -684,7 +768,7 @@ async fn session_for_harness_resolves_all_rows_for_any_caller() {
     hosted["network"] = json!("no");
     result(f.register(EXECUTIVE, hosted).await);
     f.legacy_session(&agent, "r2", "opencode", "s2");
-    store(&f).end_session("pi", "s1", None, NOW).unwrap();
+    store(&f).end_session("pi", "s1", None, false, NOW).unwrap();
     let calls = f.resolver.calls();
     for principal in [None, Some(Principal::Direct), Some(reserved("thalamus"))] {
         f.bind(CALLER, principal, true);
