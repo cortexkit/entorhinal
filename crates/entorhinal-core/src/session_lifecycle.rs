@@ -266,19 +266,24 @@ impl RegistryStore {
     /// binding that has none, unless another binding already holds that
     /// runner and session id, in which case the end is still recorded and the
     /// runner left empty; one that differs from the recorded runner is
-    /// refused `runner_mismatch` with nothing written. Ending an ended session
-    /// returns its first end time and writes nothing, not even a missing
-    /// runner.
+    /// refused `runner_mismatch` with nothing written. With `if_runnerless`,
+    /// only a binding with no recorded runner may end: a recorded runner is
+    /// refused `runner_present` with nothing written, and naming a runner as
+    /// well refuses `invalid_params`. Ending an ended session returns its
+    /// first end time and writes nothing, not even a missing runner; an
+    /// already-ended binding stays ended under `if_runnerless` too.
     pub fn end_session(
         &self,
         harness: &str,
         session_id: &str,
         runner: Option<&str>,
+        if_runnerless: bool,
         now_ms: i64,
     ) -> Result<SessionEnd, AgentMutationError> {
         let mut key = None;
         let outcome = self.db.with_conn_fenced(|tx| {
-            let result = Self::end_session_in(tx, harness, session_id, runner, now_ms);
+            let result =
+                Self::end_session_in(tx, harness, session_id, runner, if_runnerless, now_ms);
             if matches!(result, Ok(SessionEnd::Ended { .. })) {
                 key = crate::session_notify::key_for_host(tx, harness, session_id)?;
             }
@@ -300,8 +305,16 @@ impl RegistryStore {
         harness: &str,
         session_id: &str,
         runner: Option<&str>,
+        if_runnerless: bool,
         now_ms: i64,
     ) -> Result<SessionEnd, AgentMutationError> {
+        if if_runnerless && runner.is_some() {
+            return Err(session_refusal(
+                "invalid_params",
+                "runner and if_runnerless cannot be combined",
+                None,
+            ));
+        }
         let row: Option<(Option<String>, Option<i64>)> = tx
             .query_row(
                 "SELECT runner, ended_at_ms FROM session_binding WHERE harness=?1 AND session_id=?2",
@@ -312,17 +325,28 @@ impl RegistryStore {
         let Some((recorded, ended_at_ms)) = row else {
             return Ok(SessionEnd::NotFound);
         };
-        if let (Some(recorded), Some(named)) = (recorded.as_deref(), runner) {
-            if recorded != named {
-                return Err(session_refusal(
-                    "runner_mismatch",
-                    format!("this session is hosted by runner {recorded}, not {named}"),
-                    Some(serde_json::json!({"runner": recorded})),
-                ));
+        if !if_runnerless {
+            if let (Some(recorded), Some(named)) = (recorded.as_deref(), runner) {
+                if recorded != named {
+                    return Err(session_refusal(
+                        "runner_mismatch",
+                        format!("this session is hosted by runner {recorded}, not {named}"),
+                        Some(serde_json::json!({"runner": recorded})),
+                    ));
+                }
             }
         }
         if let Some(ended_at_ms) = ended_at_ms {
             return Ok(SessionEnd::AlreadyEnded { ended_at_ms });
+        }
+        if if_runnerless {
+            if let Some(recorded) = recorded.as_deref() {
+                return Err(session_refusal(
+                    "runner_present",
+                    format!("this session is hosted by runner {recorded}"),
+                    Some(serde_json::json!({"runner": recorded})),
+                ));
+            }
         }
         let runner = match runner {
             Some(named)

@@ -76,9 +76,15 @@ objects deny unknown fields; a field outside the listed schema is an
   unknown-field refusal is unchanged, and it is never echoed in the reply.
   Missing, null or empty runners refuse `invalid_request` before any write;
   `register-session-missing-runner.json` records the missing-field refusal.
-- `agent.end_session`: exactly `{harness, session, runner?}`. Harness is 1–32
-  bytes, session 1–256 bytes, runner as above. Accepted only from the sole
+- `agent.end_session`: exactly `{harness, session, runner?, if_runnerless?}`. Harness is 1–32
+  bytes, session 1–256 bytes, runner as above, `if_runnerless` an optional boolean
+  (absent is false). Accepted only from the sole
   provider of `agent-orchestrator/v1`. The end time is the handler's clock.
+  With `if_runnerless: true`, only a binding with no recorded runner ends: a
+  recorded runner refuses `runner_present` with `detail: {runner}`, and naming
+  a runner as well refuses `invalid_params`; both write nothing. An
+  already-ended binding still repeats its first end time, and an unknown
+  session still answers `{found: false}`.
 - `agent.register_session` may also carry an optional `network`: `yes`,
   `no` or `unknown`, whether the session's agent can reach the network. It
   is taken out before the strict decode like `runner`, `null` reads as
@@ -226,6 +232,13 @@ a backfill makes the data local.
   the repeat (the same first end time, nothing written), an unknown session
   (`found: false`), and `runner_mismatch` for a runner other than the
   recorded one.
+- **`end-session-if-runnerless.json`**: ending a runnerless row with
+  `if_runnerless: true` (`found: true` with the end time), the repeat (the
+  same first end time, nothing written), the `runner_present` refusal on a
+  row with a recorded runner (nothing written), the contradictory
+  `invalid_params` refusal when `runner` is named as well (nothing written),
+  an unknown session with the guard (`found: false`), and today's request
+  without the guard, ending the guarded row (`found: true`).
 - **`sessions.json`**: one agent's two pages at `limit: 2`: a live Broca worker
   (`active` from the reconciled liveness bucket, network `no` after `yes`) and
   an ended worker (`gone`, network `unknown` with no history), then a Pi
@@ -344,6 +357,7 @@ not position.
 | `where.json` | `cb9931afebf82037605a860ec4133a67782b3a3ac61904469a3a0a97c03d10e4` |
 | `where-sharing-off.json` | `0b8fe82664439e2eb38e0816f900c08f7822bdfe29373a77579cfbbd080c6b63` |
 | `end-session.json` | `7d03afb09ac7a666435b4f0e6d4c47ee5a9219ad0d222c7e7ff7eccad830aff1` |
+| `end-session-if-runnerless.json` | `86f47918fdc3f7b2f4fed80f49ef427ede673c7f3b7fa6477b96a558449a474d` |
 | `register-session-runner.json` | `d339d3fb4f05b87b05a779be0a3898cc43f58a2f32ae45bfc7fa17216321745d` |
 | `session-for-runner.json` | `b62878e6c91d98cc81ff0f993205edd4a88b5eaf49d649bab81feca02696203e` |
 | `sessions.json` | `e9b77127661e0352b508d923c5cd2e718c0b14c63662b8b2cb8e2f8b872f79e1` |
@@ -387,6 +401,7 @@ From the repository root, generate the vector files with:
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked session_records_match_published_files -- --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked session_lifecycle_records_match_published_files -- --nocapture
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked end_session_if_runnerless_records_match_published_file -- --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked session_rekey_records_match_published_files -- --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors::session_lookup_cases_match_published_file -- --exact --nocapture
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked served_vectors::sessions_head_runners_match_published_file -- --exact --nocapture
