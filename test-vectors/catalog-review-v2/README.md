@@ -8,8 +8,9 @@ the exact request bytes, `response` or `error`, and the exact reply bytes.
 Random review ids are replaced by `<review-N>` in order of first
 appearance; everything else is byte for byte.
 
-The consumers are stand-ins built to the contract, because the Automations
-and Service Connections samples are not tagged yet: Automations (`basal`)
+The consumers are stand-ins built to the contract, because Automations and
+Service Connections have not yet published tagged v2 sample replies to pin.
+Automations (`basal`)
 answers `catalog_consumer.check {review: "compact/v2"}` with one typed flow
 view per requested flow (no script text, `source: {language, member, sha256,
 bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
