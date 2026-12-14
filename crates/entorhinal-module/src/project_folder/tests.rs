@@ -558,6 +558,115 @@ async fn project_folder_served_vectors() {
     f.handler.project_folders.stop().await;
 }
 
+#[tokio::test]
+async fn project_folder_existing_project_vectors() {
+    let f = Fixture::new("folder-existing-project", false).await;
+    f.set_root().await;
+    // The existing-project form matches the checkout's root key against the
+    // project's recorded keys, which needs the identity log. Enable the log
+    // without a hub base so the fixture keeps writing locally.
+    f.handler
+        .with_store(|store| {
+            store.apply_entry("identity_log.enable", "{}", "fixture", None, |tx| {
+                tx.execute("UPDATE identity_log_state SET state='enabled'", [])?;
+                Ok(())
+            })?;
+            Ok(())
+        })
+        .unwrap();
+    // Register the existing project through the real handler, then lift its
+    // checkout away: the root key stays recorded, so the project can later
+    // recreate the checkout on this computer. These setup rows are not part
+    // of the published sample.
+    let setup = add("Annex", json!({"kind":"empty"}));
+    let accepted = call(&f.handler, ADD, setup).await;
+    let setup_id = accepted["result"]["job_id"].as_str().unwrap();
+    let done = f.settle(setup_id).await;
+    assert_eq!(done["result"]["state"], "done", "{done}");
+    let project = done["result"]["project_id"].as_str().unwrap().to_owned();
+    let removed = call(
+        &f.handler,
+        "remove_root",
+        json!({"projectId":project,"root":f.root.join("Annex")}),
+    )
+    .await;
+    assert_eq!(
+        removed["result"]["projectId"].as_str(),
+        Some(project.as_str()),
+        "{removed}"
+    );
+    std::fs::remove_dir_all(f.root.join("Annex")).unwrap();
+
+    // An empty folder created as a root of the already-registered project.
+    // The workspace comes from the project's placement, so the request
+    // carries no workspace_id.
+    let request = json!({"request_key":"Annex rejoin","name":"Annex","source":{"kind":"empty"},"project":{"project_id":project}});
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    let id = accepted["result"]["job_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("existing add refused: {accepted}"))
+        .to_owned();
+    let done = f.settle(&id).await;
+    assert_eq!(done["result"]["state"], "done", "{done}");
+    assert_eq!(
+        done["result"]["project_id"].as_str(),
+        Some(project.as_str())
+    );
+    assert!(f.root.join("Annex/.git").is_dir());
+    f.no_staging();
+    let resolved = call(
+        &f.handler,
+        "resolve",
+        json!({"canonicalRoot":f.root.join("Annex")}),
+    )
+    .await;
+    assert_eq!(
+        resolved["result"]["projectId"].as_str(),
+        Some(project.as_str()),
+        "{resolved}"
+    );
+
+    let different = json!({"request_key":"Annex other","name":"Other","source":{"kind":"empty"},"project":{"project_id":project}});
+    let refused = call(&f.handler, ADD, different.clone()).await;
+    assert_eq!(refused["code"], "root_key_conflict", "{refused}");
+    assert!(!f.root.join("Other").exists());
+    let unknown = json!({"request_key":"Ghost annex","name":"Ghost","source":{"kind":"empty"},"project":{"project_id":"pj-unknown-project"}});
+    let unknown_refused = call(&f.handler, ADD, unknown.clone()).await;
+    assert_eq!(
+        unknown_refused["code"], "project_not_found",
+        "{unknown_refused}"
+    );
+    assert!(!f.root.join("Ghost").exists());
+
+    // The minted project id contains a hash of the scratch workspace path,
+    // so it and the scratch paths are replaced with placeholders.
+    let owned = |op: &str, request: Value, reply: Value| {
+        let record = format!(
+            "  {}",
+            json!({"op":op,"principal":{"kind":"direct"},"request":request,"reply":reply})
+        );
+        record
+            .replace(&f.root.to_string_lossy().into_owned(), "<workspace folder>")
+            .replace(&project, "<registered project id>")
+    };
+    published_file(
+        DIR,
+        "existing-project.json",
+        vec![
+            owned(ADD, request, accepted),
+            owned(JOB, json!({"job_id":id.as_str()}), done),
+            owned(
+                "resolve",
+                json!({"canonicalRoot":"<workspace folder>/Annex"}),
+                resolved,
+            ),
+            owned(ADD, different, refused),
+            owned(ADD, unknown, unknown_refused),
+        ],
+    );
+    f.handler.project_folders.stop().await;
+}
+
 #[derive(Clone, Default)]
 struct LogCapture(Arc<Mutex<Vec<u8>>>);
 
