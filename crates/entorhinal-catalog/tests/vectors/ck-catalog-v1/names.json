@@ -9,7 +9,8 @@
       "cortexkit",
       "ck",
       "catalog",
-      "registry"
+      "registry",
+      "local"
     ],
     "scope_claim_order": "fold ASCII case; grammar and length (name_invalid); reserved list on the folded scope (scope_reserved); the claimed text must equal the folded text (name_not_canonical)",
     "input_folding": "ASCII A-Z to a-z only, before validation; nothing else is normalized or trimmed",
@@ -445,6 +446,14 @@
     {
       "scope": "registry",
       "note": "reserved",
+      "expect": {
+        "ok": false,
+        "code": "scope_reserved"
+      }
+    },
+    {
+      "scope": "local",
+      "note": "reserved: names servers a person adds on their own computer (@local/plugin-<slug>), never published",
       "expect": {
         "ok": false,
         "code": "scope_reserved"

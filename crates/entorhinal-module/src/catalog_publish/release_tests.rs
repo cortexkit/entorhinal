@@ -89,6 +89,67 @@ async fn catalog_publish_release_refuses_malformed_scope_before_vault() {
 }
 
 #[tokio::test]
+async fn catalog_publish_release_checks_ability_guide_and_namespace_before_vault() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = path.join("calendar");
+    std::fs::create_dir(&package).unwrap();
+    let write_ability = |namespace: Option<&str>, guide: &str| {
+        let files = [
+            ("calendar.wasm", b"\0asm\x01\0\0\0".as_slice()),
+            ("ability.json", b"{}\n"),
+            ("GUIDE.md", guide.as_bytes()),
+        ];
+        let mut manifest = json!({
+            "schema":"ck-package/v1","name":"@example/ability-calendar","version":"1.0.0","kind":"ability",
+            "summary":"Calendar","license":"MIT","source":"https://example.invalid/calendar",
+            "requires":{"capabilities":[],"packages":{}},
+            "files":files.map(|(path, bytes)| json!({"path":path,"sha256":catalog::sha256_hex(bytes),"bytes":bytes.len()})),
+            "body":{
+                "ability":{"module":"calendar.wasm","manifest":"ability.json","actions":{"reads":0,"acts":0},"platforms":["macos"]},
+                "capability":{"tag":"ability:example.calendar/v1","title":"Calendar","summary":"Calendar","guide":"GUIDE.md"}
+            }
+        });
+        if let Some(namespace) = namespace {
+            manifest["body"]["ability"]["namespace"] = json!(namespace);
+        }
+        std::fs::write(package.join("ck.json"), manifest.to_string()).unwrap();
+        for (file, bytes) in files {
+            std::fs::write(package.join(file), bytes).unwrap();
+        }
+    };
+
+    write_ability(None, "Use calendar.\n");
+    let error = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "manifest_invalid");
+    assert_eq!(
+        error.detail,
+        Some(json!({"code":"manifest_invalid","field":"body.ability.namespace"}))
+    );
+
+    write_ability(Some("calendar"), "Use calendar.\n");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    write_ability(Some("calendar"), "Use Calendar.\n");
+    for (method, params) in [
+        (PREVIEW_RELEASE, preview_params(&path)),
+        (PUBLISH_RELEASE, publish_params(&path, &preview)),
+    ] {
+        let error = served(&f, method, params).await.unwrap_err();
+        assert_eq!(error.code, "manifest_invalid");
+        assert_eq!(
+            error.detail,
+            Some(json!({"code":"manifest_invalid","field":"body.capability.guide"}))
+        );
+    }
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn catalog_publish_release_missing_registered_key_refuses_before_prompt_or_upload() {
     let mut f = Fixture::new(
         FakeVault {

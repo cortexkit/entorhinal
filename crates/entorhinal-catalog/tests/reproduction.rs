@@ -178,12 +178,12 @@ fn package_members(v: &Value) -> Vec<Member<'_>> {
 fn reproduce_readme() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("README.md")).unwrap()),
-        "479c548abf8589158d9541ab5bbbc85470ce7ca782a5747c8e766c03c338e08c"
+        "d0e6eeb1f09c13e881b2c92df44ca0ba4eb52018060d385e5f57862da7cf2429"
     );
     let sums = fs::read_to_string(dir().join("SHA256SUMS")).unwrap();
     assert_eq!(
         c::sha256_hex(sums.as_bytes()),
-        "bb299e4bca54e1d6667050cf426187d5d98e5e8fc440a91a6f26f251fd221f5a"
+        "83ed4a6247a1b55bc5f0604364ea86d2986067d09ae96d2b0a6d9cb76058d140"
     );
     for line in sums.lines() {
         let (expected, path) = line.split_once("  ").unwrap();
@@ -411,23 +411,25 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "236a43024951eeffd72ce6d3999b02ba4017be1a9bad250dcbc44ff483675a60"
+        "075094c3154a0d42e10607465c58d8bfadb7edee2624b2ae6535ed6543bb9d33"
     );
     let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains("eb198537ab341c4a4e3e871bba7ad9d3fe07f94f (tag ck-catalog-v1-root-set)"));
+    assert!(text.contains(
+        "1a1a0ca6f369cc7dc0605f68c9e20e44f2dee8d6 (tag ck-catalog-v1-ability-namespace)"
+    ));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "7c24a590a982f894551382dfef4e6074a4d7c3da036bd3a07e4cf8042163a9c9"
+        "3c2805dbe886cc13a4c638c38a7a78b269228a0de7ca9717208c8c44359adff0"
     );
 }
 #[test]
 fn reproduce_generator_test() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.test.ts")).unwrap()),
-        "bbe8d6bdab2d8df525e45b414d50e440c9d009c1c77d91ca4ddf0418ba563106"
+        "2752836133b976cc2c58e914507eddfd1191971dbb6ea9f4fd87abedd2ca824c"
     );
 }
 #[test]
@@ -1332,62 +1334,50 @@ fn reproduce_ability() {
     let file = "ability-package.json";
     assert_eq!(
         c::sha256_hex(fs::read(dir().join(file)).unwrap()),
-        "298eed44006a199d61c582a700229a661da30cc5a6dc4dc07073ba4dbbca1f95"
+        "d909e1ec93fee67f94b9f71eb1b1a7355ebdb6016ad0e45d863c2fa9a60c6477"
     );
     let vectors = load(file);
     let cases = a(&vectors["cases"]);
-    assert_eq!(cases.len(), 21);
+    assert_eq!(cases.len(), 31);
     for case in cases {
         let name = s(&case["name"]);
         let text = s(&case["manifest_text"]);
-        let result = record::parse_manifest(text.as_bytes());
+        let manifest: Value = serde_json::from_str(text).unwrap();
+        let guide_path = s(&case["guide_file"]["path"]);
+        let guide_bytes = base64(s(&case["guide_file"]["bytes_base64"]));
+        let contents: [&[u8]; 2] = [b"\0asm\x01\0\0\0", b"{}\n"];
+        let mut contents = contents.into_iter();
+        let members = std::iter::once(Member::regular("ck.json", text.as_bytes()))
+            .chain(a(&manifest["files"]).iter().map(|file| {
+                let path = s(&file["path"]);
+                let bytes = if path == guide_path {
+                    guide_bytes.as_slice()
+                } else {
+                    contents.next().unwrap()
+                };
+                Member::regular(path, bytes)
+            }))
+            .collect::<Vec<_>>();
+        let archive = archive::write(&members).unwrap();
+        let scope = s(&manifest["name"]).split_once('/').unwrap().0;
+        let result = c::publish::check(&archive, scope);
         if name == "ability_capability_version_lowered" {
-            // A standalone manifest can only check the tag's shape. The registry
-            // compares its version against the name's publication history.
+            // The local check has no publication history to compare tag versions.
             assert_eq!(case["previous_publish"], "ability_all_platforms");
-            assert_eq!(result.unwrap().kind, c::Kind::Ability);
+            assert_eq!(result.unwrap().manifest.kind, c::Kind::Ability);
             continue;
         }
-        if let Ok(manifest) = &result {
+        if let Ok(checked) = &result {
+            let manifest = &checked.manifest;
             assert_eq!(manifest.kind, c::Kind::Ability, "{name}");
             if let Some(browse) = case.get("browse_entry_ability") {
                 let ability = &manifest.body["ability"];
                 assert_eq!(
                     *browse,
                     json!({"reads":ability["actions"]["reads"],"acts":ability["actions"]["acts"],
-                           "platforms":ability["platforms"]})
+                            "platforms":ability["platforms"], "namespace":ability["namespace"]})
                 );
             }
-            let mut manifest: Value = serde_json::from_str(text).unwrap();
-            // Content belongs to Cerebellum. A catalog publisher checks the bytes
-            // and metadata without interpreting any ability-specific files.
-            let contents: [&[u8]; 3] = [b"wasm bytes", b"opaque manifest", b"guide bytes"];
-            let members: Vec<_> = a(&manifest["files"])
-                .iter()
-                .zip(contents)
-                .map(|(file, bytes)| (s(&file["path"]).to_owned(), bytes))
-                .collect();
-            for (file, (_, bytes)) in manifest["files"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .zip(&members)
-            {
-                file["bytes"] = json!(bytes.len());
-                file["sha256"] = json!(c::sha256_hex(bytes));
-            }
-            let published = manifest.to_string();
-            let members = std::iter::once(Member::regular("ck.json", published.as_bytes()))
-                .chain(
-                    members
-                        .iter()
-                        .map(|(path, bytes)| Member::regular(path, bytes)),
-                )
-                .collect::<Vec<_>>();
-            let archive = archive::write(&members).unwrap();
-            let scope = s(&manifest["name"]).split_once('/').unwrap().0;
-            let checked = c::publish::check(&archive, scope).unwrap();
-            assert_eq!(checked.manifest.kind, c::Kind::Ability, "{name}");
         }
         assert_eq!(success(result), case["expect"], "{name}");
     }

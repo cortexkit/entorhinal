@@ -1,3 +1,3 @@
 Files copied byte for byte from test-vectors/ck-catalog-v1 in https://github.com/cortexkit/prefrontal.
-Git commit eb198537ab341c4a4e3e871bba7ad9d3fe07f94f (tag ck-catalog-v1-root-set).
+Git commit 1a1a0ca6f369cc7dc0605f68c9e20e44f2dee8d6 (tag ck-catalog-v1-ability-namespace).
 To regenerate a vector, use generate.ts from that commit.

@@ -43,6 +43,15 @@ pub fn check(archive_bytes: &[u8], scope: &str) -> Result<CheckedArchive, Refusa
     if manifest.kind == Kind::Role {
         record::validate_role_contract(&manifest.body)?;
     }
+    if manifest.kind == Kind::Ability {
+        let invalid = |field| Refusal::field(RefusalCode::ManifestInvalid, field);
+        let namespace = manifest.body["ability"]["namespace"]
+            .as_str()
+            .ok_or_else(|| invalid("body.ability.namespace"))?;
+        if !record::ability_guide_text(&manifest, &members)?.contains(namespace) {
+            return Err(invalid("body.capability.guide"));
+        }
+    }
     let flow_version = if manifest.kind == Kind::Flow {
         let flow = members
             .get(manifest.body["manifest"].as_str().unwrap_or_default())

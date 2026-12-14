@@ -14,6 +14,7 @@
 // bytes. The signing seeds below are published TEST-ONLY keys: anything signed
 // by them proves nothing and must never be trusted outside these vectors.
 
+import { isUtf8 } from "node:buffer"
 import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign, verify } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -268,7 +269,7 @@ export const PACKAGE_NAME_MAX = 64
 export const PACKAGE_VERSION_MAX = 64
 // Scopes no claim can obtain. CortexKit holds @cortexkit under its compiled
 // root; the others are kept so no publisher can pose as the registry itself.
-export const RESERVED_SCOPES = ["cortexkit", "ck", "catalog", "registry"]
+export const RESERVED_SCOPES = ["cortexkit", "ck", "catalog", "registry", "local"]
 export const BASAL_ID_MAX = 46
 const HASHED_PREFIX_BYTES = 29
 const HASHED_HEX_CHARS = 16
@@ -498,6 +499,7 @@ function namesVectors() {
     { scope: "ck", note: "reserved", expect: { ok: false, code: "scope_reserved" } },
     { scope: "catalog", note: "reserved", expect: { ok: false, code: "scope_reserved" } },
     { scope: "registry", note: "reserved", expect: { ok: false, code: "scope_reserved" } },
+    { scope: "local", note: "reserved: names servers a person adds on their own computer (@local/plugin-<slug>), never published", expect: { ok: false, code: "scope_reserved" } },
     { scope: "CortexKit", note: "a case variant of a reserved scope is reported as reserved", expect: { ok: false, code: "scope_reserved" } },
     { scope: "ck-tools", note: "only exact reserved names are reserved", expect: { ok: true } },
     { scope: "catalogs", note: "only exact reserved names are reserved", expect: { ok: true } },
@@ -632,7 +634,7 @@ export function writeTar(entries: TarEntry[], tail: Buffer = Buffer.alloc(1024))
   return Buffer.concat(parts)
 }
 
-export function buildTar(members: { path: string; content: string }[]): Buffer {
+export function buildTar(members: { path: string; content: string | Buffer }[]): Buffer {
   return writeTar(members.map((m) => tarEntry(m.path, m.content)))
 }
 
@@ -716,16 +718,16 @@ export function readArchive(archive: Buffer, requiredMember: string | null = "ck
 
 // ───────────────────────────── packages used by the vectors ─────────────────────────────
 
-interface VectorPackage {
+interface VectorPackage<Content extends string | Buffer = string> {
   label: string
   manifestText: string
   manifest: Record<string, unknown>
-  members: { path: string; content: string }[]
+  members: { path: string; content: Content | string }[]
   archive: Buffer
   flowJson?: { id: string; version: number }
 }
 
-function makePackage(label: string, envelope: Record<string, unknown>, contentFiles: { path: string; content: string }[]): VectorPackage {
+function makePackage<Content extends string | Buffer>(label: string, envelope: Record<string, unknown>, contentFiles: { path: string; content: Content }[]): VectorPackage<Content> {
   const files = contentFiles.map((f) => ({ path: f.path, sha256: sha256Hex(f.content), bytes: Buffer.byteLength(f.content) }))
   const { body, ...head } = envelope
   const manifest = { ...head, files, body }
@@ -739,7 +741,7 @@ function makePackage(label: string, envelope: Record<string, unknown>, contentFi
     manifest,
     members,
     archive: buildTar(members),
-    flowJson: flow ? (JSON.parse(flow.content) as { id: string; version: number }) : undefined,
+    flowJson: flow ? (JSON.parse(flow.content.toString()) as { id: string; version: number }) : undefined,
   }
 }
 
@@ -1310,7 +1312,7 @@ function verifyPublishedCapability(
   name: string,
   capability: unknown,
   files: ListedFiles,
-): { ok: true; tagVersion: string } | Extract<VerifyResult, { ok: false }> {
+): { ok: true; tagVersion: string; guidePath: string } | Extract<VerifyResult, { ok: false }> {
   if (!isObject(capability)) return manifestInvalid("body.capability")
   const field = closedObjectField(capability, ["tag", "title", "summary", "guide"])
   if (field) return manifestInvalid(`body.capability.${field}`)
@@ -1326,7 +1328,7 @@ function verifyPublishedCapability(
   if (typeof summary !== "string" || /[\r\n]/.test(summary)) return manifestInvalid("body.capability.summary")
   const guideFile = listedFile(files, guide)
   if (!guideFile || guideFile.bytes > 16_384) return manifestInvalid("body.capability.guide")
-  return { ok: true, tagVersion }
+  return { ok: true, tagVersion, guidePath: guideFile.path }
 }
 
 function verifyPluginBody(
@@ -1737,7 +1739,7 @@ export function verifyManifest(manifestText: string): VerifyResult {
 
 type AbilityManifest = { name: string; body: Record<string, unknown>; files: ListedFiles }
 
-function verifyAbilityPublish({ name, body, files }: AbilityManifest, previous?: AbilityManifest): VerifyResult {
+function verifyAbilityPublish({ name, body, files }: AbilityManifest, members: Map<string, Buffer>, previous?: AbilityManifest): VerifyResult {
   const mapped = mapName(name)
   if (!mapped.ok || mapped.canonical !== name) throw new Error(`expected a canonical ability package name: ${name}`)
   if (!previous && !mapped.name.startsWith("ability-")) return { ok: false, code: "name_kind_mismatch", field: "name" }
@@ -1746,9 +1748,13 @@ function verifyAbilityPublish({ name, body, files }: AbilityManifest, previous?:
   if (bodyField) return manifestInvalid(`body.${bodyField}`)
   const { ability, capability } = body
   if (!isObject(ability)) return manifestInvalid("body.ability")
-  const abilityField = closedObjectField(ability, ["module", "manifest", "actions", "platforms"])
+  const abilityField = closedObjectField(ability, ["module", "manifest", "actions", "platforms", "namespace"])
   if (abilityField) return manifestInvalid(`body.ability.${abilityField}`)
-  const { module, manifest, actions, platforms } = ability
+  const { module, manifest, actions, platforms, namespace } = ability
+  if (typeof namespace !== "string" || !/^[a-z][a-z0-9_]{0,31}$/.test(namespace) ||
+      ["constructor", "prototype", "then"].includes(namespace)) {
+    return manifestInvalid("body.ability.namespace")
+  }
   if (typeof module !== "string" || !module.endsWith(".wasm") || !listedFile(files, module)) {
     return manifestInvalid("body.ability.module")
   }
@@ -1769,6 +1775,10 @@ function verifyAbilityPublish({ name, body, files }: AbilityManifest, previous?:
 
   const result = verifyPublishedCapability("ability", name, capability, files)
   if (!result.ok) return result
+  const guide = members.get(result.guidePath)
+  if (!guide || guide.length === 0 || guide.length > 16_384 || !isUtf8(guide) || !guide.includes(namespace)) {
+    return manifestInvalid("body.capability.guide")
+  }
   if (previous) {
     if (previous.name !== name) throw new Error(`publish history is for a different ability package: ${previous.name}`)
     const prior = verifyPublishedCapability("ability", previous.name, previous.body.capability, previous.files)
@@ -1870,15 +1880,15 @@ function abilityPackageVectors() {
   const calendar = "@cortexkit/ability-calendar-read"
   const demo = "@cortexkit/ability-calendar-demo"
   const thirdParty = "@example-lab/ability-calendar-read"
-  const ability = { module: "ability.wasm", manifest: "ability.json", actions: { reads: 0, acts: 0 }, platforms: ["macos"] }
+  const ability = { module: "ability.wasm", manifest: "ability.json", actions: { reads: 0, acts: 0 }, platforms: ["macos"], namespace: "calendar" }
   const capability = { tag: "ability:cortexkit.calendar_read/v1", title: "Calendar read", summary: "Read sample calendar entries.", guide: "GUIDE.md" }
+  const guideText = "# Sample calendar ability\n"
   const withAbility = (overrides: Record<string, unknown>) => ({ ability: { ...ability, ...overrides }, capability })
   const withCapability = (overrides: Record<string, unknown>) => ({ ability, capability: { ...capability, ...overrides } })
   const sample = (name: string, body: Record<string, unknown>, expect: VerifyResult, options: {
-    packageName?: string; guideBytes?: number; moduleFile?: string; manifestFile?: string
+    packageName?: string; guideContent?: string | Buffer; moduleFile?: string; manifestFile?: string
     previous?: { name: string; manifest_text: string }
   } = {}) => {
-    const guide = "# Sample calendar ability\n"
     const pkg = makePackage(name, {
       schema: "ck-package/v1",
       name: options.packageName ?? calendar,
@@ -1890,37 +1900,55 @@ function abilityPackageVectors() {
       requires: { capabilities: [], packages: {} },
       body,
     }, [
-      // The registry checks the file list and sizes, not the contents of these files.
+      // The registry checks the guide text without interpreting the module or ability.json.
       { path: options.moduleFile ?? ability.module, content: "\0asm\x01\0\0\0" },
       { path: options.manifestFile ?? ability.manifest, content: "{}\n" },
-      { path: capability.guide, content: options.guideBytes === undefined ? guide : guide.padEnd(options.guideBytes) },
+      { path: capability.guide, content: options.guideContent ?? guideText },
     ])
     const manifest = JSON.parse(pkg.manifestText) as AbilityManifest
     const previous = options.previous ? JSON.parse(options.previous.manifest_text) as AbilityManifest : undefined
-    expectSame(name, verifyAbilityPublish(manifest, previous), expect)
+    const archive = readArchive(pkg.archive)
+    if (!archive.ok) throw new Error(`${name}: could not read the ability archive`)
+    const guideBytes = archive.members.get(capability.guide)
+    if (!guideBytes) throw new Error(`${name}: ability archive lacks the guide fixture`)
+    expectSame(name, verifyAbilityPublish(manifest, archive.members, previous), expect)
     return {
       name,
       manifest_text: pkg.manifestText,
+      guide_file: { path: capability.guide, bytes_base64: guideBytes.toString("base64") },
       ...(options.previous && { previous_publish: options.previous.name }),
       expect,
     }
   }
   const ok = { ok: true } as const
   const refuse = (name: string, body: Record<string, unknown>, field: string, options?: Parameters<typeof sample>[3]) => sample(name, body, manifestInvalid(field), options)
+  const refuseNamespace = (name: string, namespace: string) =>
+    refuse(name, withAbility({ namespace }), "body.ability.namespace", { guideContent: `# Sample ability: ${namespace}\n` })
+  const browseAbility = ({ actions, platforms, namespace }: typeof ability) => ({ ...actions, platforms, namespace })
 
   const allPlatforms = { ...ability, actions: { reads: 2, acts: 1 }, platforms: ["macos", "linux", "windows"] }
   const demoCapability = { ...capability, tag: "ability:cortexkit.calendar_demo/v2" }
   const demoPublish = sample("ability_all_platforms", { ability: allPlatforms, capability: demoCapability }, ok, { packageName: demo })
+  const namedAbility = { ...ability, namespace: "calendar_read_only_operations_v1" }
+  const namedPublish = sample("ability_namespace_and_guide", { ability: namedAbility, capability }, ok, {
+    guideContent: `# Sample ability: ${namedAbility.namespace}\n`,
+  })
 
   return {
     schema: "ck-catalog-v1/ability-package",
     cases: [
       sample("ability_minimal", { ability, capability }, ok),
-      { ...demoPublish, browse_entry_ability: { ...allPlatforms.actions, platforms: allPlatforms.platforms } },
+      { ...demoPublish, browse_entry_ability: browseAbility(allPlatforms) },
       sample("ability_third_party", withCapability({ tag: "ability:example_lab.calendar_read/v1" }), ok, { packageName: thirdParty }),
+      { ...namedPublish, browse_entry_ability: browseAbility(namedAbility) },
       sample("ability_wrong_prefix", { ability, capability }, { ok: false, code: "name_kind_mismatch", field: "name" }, { packageName: "@cortexkit/skill-calendar-read" }),
       refuse("ability_missing_ability", { capability }, "body.ability"),
       refuse("ability_missing_capability", { ability }, "body.capability"),
+      refuse("ability_namespace_missing", withAbility({ namespace: undefined }), "body.ability.namespace"),
+      refuseNamespace("ability_namespace_uppercase", "Calendar"),
+      refuseNamespace("ability_namespace_leading_digit", "1calendar"),
+      refuseNamespace("ability_namespace_over_32_bytes", `${namedAbility.namespace}x`),
+      refuseNamespace("ability_namespace_then", "then"),
       sample("ability_capability_wrong_name", withCapability({ tag: "ability:cortexkit.other/v1" }), { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" }),
       sample("ability_capability_version_lowered", {
         ability: allPlatforms,
@@ -1931,7 +1959,11 @@ function abilityPackageVectors() {
       refuse("ability_module_not_in_files", withAbility({ module: "missing.wasm" }), "body.ability.module"),
       refuse("ability_manifest_not_in_files", withAbility({ manifest: "missing/ability.json" }), "body.ability.manifest"),
       refuse("ability_guide_not_in_files", withCapability({ guide: "OTHER.md" }), "body.capability.guide"),
-      refuse("ability_guide_over_16_kib", { ability, capability }, "body.capability.guide", { guideBytes: 16_385 }),
+      refuse("ability_guide_empty", { ability, capability }, "body.capability.guide", { guideContent: "" }),
+      refuse("ability_guide_over_16_kib", { ability, capability }, "body.capability.guide", { guideContent: guideText.padEnd(16_385) }),
+      refuse("ability_guide_invalid_utf8", { ability, capability }, "body.capability.guide", { guideContent: Buffer.concat([Buffer.from(guideText), Buffer.from([0xff])]) }),
+      refuse("ability_guide_missing_namespace", { ability, capability }, "body.capability.guide", { guideContent: "# Read sample entries\n" }),
+      refuse("ability_guide_namespace_wrong_case", { ability, capability }, "body.capability.guide", { guideContent: "# Sample Calendar ability\n" }),
       refuse("ability_platforms_empty", withAbility({ platforms: [] }), "body.ability.platforms"),
       refuse("ability_platforms_duplicate", withAbility({ platforms: ["macos", "macos"] }), "body.ability.platforms"),
       refuse("ability_platforms_unknown", withAbility({ platforms: ["macos", "test-os"] }), "body.ability.platforms"),

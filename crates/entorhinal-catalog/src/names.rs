@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 pub const SCOPE_MAX: usize = 39;
 pub const PACKAGE_NAME_MAX: usize = 64;
 pub const BASAL_ID_MAX: usize = 46;
-pub const RESERVED_SCOPES: &[&str] = &["cortexkit", "ck", "catalog", "registry"];
+pub const RESERVED_SCOPES: &[&str] = &["cortexkit", "ck", "catalog", "registry", "local"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NamePart {

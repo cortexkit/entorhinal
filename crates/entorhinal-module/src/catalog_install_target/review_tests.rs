@@ -147,14 +147,23 @@ fn serve_ability(registry: &FakeRegistry) {
 }
 
 fn serve_ability_requiring(registry: &FakeRegistry, capabilities: &[&str]) {
+    serve_ability_with_guide(registry, capabilities, None, b"Read calendar entries.\n");
+}
+
+fn serve_ability_with_guide(
+    registry: &FakeRegistry,
+    capabilities: &[&str],
+    namespace: Option<&str>,
+    guide: &[u8],
+) {
     use entorhinal_catalog::{archive, sha256_hex};
 
     let files: [(&str, &[u8]); 3] = [
         ("calendar.wasm", b"\0asm\x01\0\0\0"),
         ("ability.json", b"{}\n"),
-        ("GUIDE.md", b"Read calendar entries.\n"),
+        ("GUIDE.md", guide),
     ];
-    let manifest = json!({
+    let mut manifest = json!({
         "schema":"ck-package/v1","name":ABILITY,"version":"1.0.0","kind":"ability",
         "summary":"Calendar read","license":"MIT","source":"https://example.invalid/calendar",
         "requires":{"capabilities":capabilities,"packages":{}},
@@ -163,7 +172,11 @@ fn serve_ability_requiring(registry: &FakeRegistry, capabilities: &[&str]) {
             "ability":{"module":"calendar.wasm","manifest":"ability.json","actions":{"reads":1,"acts":0},"platforms":["macos"]},
             "capability":{"tag":"ability:example.calendar_read/v1","title":"Calendar read","summary":"Read calendar entries","guide":"GUIDE.md"}
         }
-    }).to_string();
+    });
+    if let Some(namespace) = namespace {
+        manifest["body"]["ability"]["namespace"] = json!(namespace);
+    }
+    let manifest = manifest.to_string();
     let members = std::iter::once(archive::Member::regular("ck.json", manifest.as_bytes()))
         .chain(files.map(|(path, bytes)| archive::Member::regular(path, bytes)))
         .collect::<Vec<_>>();
@@ -624,6 +637,7 @@ async fn catalog_install_target_ability_platform_unsupported_served_vector() {
 #[tokio::test]
 async fn catalog_install_target_ability_review_picks_and_activation() {
     let mut f = Fixture::new().await;
+    // The served legacy ability has no namespace. It still reaches activation.
     let confirm = configure_ability(&mut f, "macos");
     let input = ability_install("review-ability");
     let review = result(f.op(Principal::Direct, SET, input.clone()).await);
@@ -706,6 +720,33 @@ async fn catalog_install_target_ability_review_picks_and_activation() {
     );
     assert_eq!(removed["noop"], false);
     assert!(store.catalog_install_selection().unwrap().pins.is_empty());
+}
+
+#[tokio::test]
+async fn catalog_install_target_ability_checks_guide_before_review() {
+    for guide in [b"".as_slice(), b"Read calendar entries.\xff"] {
+        let mut f = Fixture::new().await;
+        let confirm = configure_ability(&mut f, "macos");
+        serve_ability_with_guide(&f.registry, &[], None, guide);
+        let response = f
+            .op(Principal::Direct, SET, ability_install("bad-guide"))
+            .await;
+        let HandlerOutcome::ErrorWithDetail { code, detail, .. } = response else {
+            panic!("expected a guide refusal, got {response:?}");
+        };
+        assert_eq!(code, "manifest_invalid");
+        assert_eq!(detail["field"], "body.capability.guide");
+        assert!(confirm.0.lock().unwrap().is_empty());
+    }
+
+    let mut f = Fixture::new().await;
+    configure_ability(&mut f, "macos");
+    serve_ability_with_guide(&f.registry, &[], Some("calendar_read"), b"Read entries.\n");
+    let review = result(
+        f.op(Principal::Direct, SET, ability_install("guide-text"))
+            .await,
+    );
+    assert_eq!(review["state"], "review");
 }
 
 #[tokio::test]

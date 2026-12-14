@@ -861,6 +861,7 @@ describe("ck-catalog-v1 ability packages", () => {
   type Case = {
     name: string
     manifest_text: string
+    guide_file: { path: string; bytes_base64: string }
     expect: { ok: boolean }
     previous_publish?: string
     browse_entry_ability?: unknown
@@ -870,9 +871,10 @@ describe("ck-catalog-v1 ability packages", () => {
     name: string
     kind: string
     version: string
+    files: { path: string; bytes: number; sha256: string }[]
     body: {
-      ability: { actions: { reads: number; acts: number }; platforms: string[] }
-      capability: { tag: string }
+      ability: { actions: { reads: number; acts: number }; platforms: string[]; namespace: string }
+      capability: { tag: string; guide: string }
     }
   }
 
@@ -880,19 +882,44 @@ describe("ck-catalog-v1 ability packages", () => {
     const vector = readVector()
     expect(vector.schema).toBe("ck-catalog-v1/ability-package")
     const accepted = vector.cases.filter(({ expect }) => expect.ok)
-    expect(accepted.map(({ name }) => name)).toEqual(["ability_minimal", "ability_all_platforms", "ability_third_party"])
-    const [minimal, allPlatforms, thirdParty] = accepted
+    expect(accepted.map(({ name }) => name)).toEqual(["ability_minimal", "ability_all_platforms", "ability_third_party", "ability_namespace_and_guide"])
+    const [minimal, allPlatforms, thirdParty, named] = accepted
     expect(manifestOf(minimal)).toMatchObject({
       name: "@cortexkit/ability-calendar-read", kind: "ability",
-      body: { ability: { platforms: ["macos"] }, capability: { tag: "ability:cortexkit.calendar_read/v1" } },
+      body: { ability: { platforms: ["macos"], namespace: "calendar" }, capability: { tag: "ability:cortexkit.calendar_read/v1" } },
     })
     expect(manifestOf(thirdParty)).toMatchObject({
       name: "@example-lab/ability-calendar-read", kind: "ability",
-      body: { capability: { tag: "ability:example_lab.calendar_read/v1" } },
+      body: { ability: { namespace: "calendar" }, capability: { tag: "ability:example_lab.calendar_read/v1" } },
     })
     const { actions, platforms } = manifestOf(allPlatforms).body.ability
     expect({ actions, platforms }).toEqual({ actions: { reads: 2, acts: 1 }, platforms: ["macos", "linux", "windows"] })
-    expect(allPlatforms.browse_entry_ability).toEqual({ reads: 2, acts: 1, platforms: ["macos", "linux", "windows"] })
+    expect(allPlatforms.browse_entry_ability).toEqual({ reads: 2, acts: 1, platforms: ["macos", "linux", "windows"], namespace: "calendar" })
+    const { namespace } = manifestOf(named).body.ability
+    expect(Buffer.byteLength(namespace)).toBe(32)
+    expect(named.browse_entry_ability).toEqual({ reads: 0, acts: 0, platforms: ["macos"], namespace })
+    expect(Buffer.from(named.guide_file.bytes_base64, "base64").toString("utf8")).toContain(namespace)
+  })
+
+  test("pins the archive guide bytes independently of each publish outcome", () => {
+    const guides = new Map<string, Buffer>()
+    for (const entry of readVector().cases) {
+      const { path, bytes_base64 } = entry.guide_file
+      const bytes = Buffer.from(bytes_base64, "base64")
+      expect(manifestOf(entry).files.find((file) => file.path === path)).toEqual({
+        path, bytes: bytes.length, sha256: sha256Hex(bytes),
+      })
+      guides.set(entry.name, bytes)
+    }
+    expect(guides.get("ability_guide_empty")).toHaveLength(0)
+    expect(guides.get("ability_guide_over_16_kib")).toHaveLength(16_385)
+    const malformed = guides.get("ability_guide_invalid_utf8")!
+    expect(malformed.includes("calendar")).toBe(true)
+    expect(() => new TextDecoder("utf-8", { fatal: true }).decode(malformed)).toThrow()
+    expect(guides.get("ability_guide_missing_namespace")!.includes("calendar")).toBe(false)
+    const wrongCase = guides.get("ability_guide_namespace_wrong_case")!
+    expect(wrongCase.includes("Calendar")).toBe(true)
+    expect(wrongCase.includes("calendar")).toBe(false)
   })
 
   test("pins the prior publish for a lowered tag version", () => {
@@ -917,6 +944,11 @@ describe("ck-catalog-v1 ability packages", () => {
       ability_wrong_prefix: { ok: false, code: "name_kind_mismatch", field: "name" },
       ability_missing_ability: invalid("body.ability"),
       ability_missing_capability: invalid("body.capability"),
+      ability_namespace_missing: invalid("body.ability.namespace"),
+      ability_namespace_uppercase: invalid("body.ability.namespace"),
+      ability_namespace_leading_digit: invalid("body.ability.namespace"),
+      ability_namespace_over_32_bytes: invalid("body.ability.namespace"),
+      ability_namespace_then: invalid("body.ability.namespace"),
       ability_capability_wrong_name: { ok: false, code: "capability_name_mismatch", field: "body.capability.tag" },
       ability_capability_version_lowered: { ok: false, code: "capability_version_lowered", field: "body.capability.tag" },
       ability_module_wrong_extension: invalid("body.ability.module"),
@@ -924,7 +956,11 @@ describe("ck-catalog-v1 ability packages", () => {
       ability_module_not_in_files: invalid("body.ability.module"),
       ability_manifest_not_in_files: invalid("body.ability.manifest"),
       ability_guide_not_in_files: invalid("body.capability.guide"),
+      ability_guide_empty: invalid("body.capability.guide"),
       ability_guide_over_16_kib: invalid("body.capability.guide"),
+      ability_guide_invalid_utf8: invalid("body.capability.guide"),
+      ability_guide_missing_namespace: invalid("body.capability.guide"),
+      ability_guide_namespace_wrong_case: invalid("body.capability.guide"),
       ability_platforms_empty: invalid("body.ability.platforms"),
       ability_platforms_duplicate: invalid("body.ability.platforms"),
       ability_platforms_unknown: invalid("body.ability.platforms"),

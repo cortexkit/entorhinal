@@ -20,6 +20,16 @@ The catalog recognizes `skill`, `flow`, `persona`, `memory-profile`, `role`,
 `ability.json` manifest, its read and action counts, and the platforms it supports.
 Entorhinal checks the catalog metadata and files but does not parse `ability.json`.
 
+Publishing or previewing an ability release requires `body.ability.namespace`:
+1–32 bytes matching `[a-z][a-z0-9_]*`, excluding `constructor`, `prototype`,
+and `then`. Namespaces need not be unique. The file named by
+`body.capability.guide` must be non-empty UTF-8, at most 16,384 bytes, and must
+contain the namespace exactly as written. Before planning an install, Entorhinal
+checks the guide's encoding and size and validates the namespace if present;
+Cerebellum checks that the guide also names the namespace and each operation.
+Older versions without a namespace remain readable and installable; to publish
+them again from this client, add a namespace and use a new version.
+
 Flow bodies are `{manifest, script | module}`, with exactly one executable file.
 Entorhinal verifies either shape and stays engine-agnostic; the flow consumer's
 check refuses engines it cannot run, before any consent card is shown.

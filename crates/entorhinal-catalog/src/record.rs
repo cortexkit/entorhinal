@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximum byte length of a package version in the catalog contract.
 pub const PACKAGE_VERSION_MAX_BYTES: usize = 64;
+const GUIDE_MAX_BYTES: usize = 16_384;
 
 fn valid_package_version(version: &str) -> bool {
     version.len() <= PACKAGE_VERSION_MAX_BYTES && version.parse::<crate::semver::Version>().is_ok()
@@ -278,6 +279,10 @@ pub fn verify_record(
         if path != "ck.json" && !listed.contains(path.as_str()) {
             return Err(Refusal::field(RefusalCode::FilesMismatch, path));
         }
+    }
+    if manifest.kind == Kind::Ability {
+        // Install checks the guide's text, not whether it mentions the namespace.
+        ability_guide_text(&manifest, &members)?;
     }
     r["archive_bytes"] = len.into();
     if let Some(n) = r.get("flow_version").and_then(positive) {
@@ -919,8 +924,15 @@ fn validate_ability(m: &Manifest) -> Result<(), Refusal> {
         &m.body["ability"],
         "body.ability",
         &["module", "manifest", "actions", "platforms"],
-        &[],
+        &["namespace"],
     )?;
+    // Already-published versions may omit the namespace. Publishing requires it.
+    if ability
+        .get("namespace")
+        .is_some_and(|value| !value.as_str().is_some_and(valid_ability_namespace))
+    {
+        return Err(manifest_invalid("body.ability.namespace"));
+    }
     if !listed_file(m, &ability["module"]).is_some_and(|file| file.path.ends_with(".wasm")) {
         return Err(manifest_invalid("body.ability.module"));
     }
@@ -949,6 +961,26 @@ fn validate_ability(m: &Manifest) -> Result<(), Refusal> {
         matches!(platform, "macos" | "linux" | "windows")
     })?;
     validate_package_capability(m, &m.body["capability"], names::ability_capability_tag)
+}
+
+fn valid_ability_namespace(namespace: &str) -> bool {
+    let mut bytes = namespace.bytes();
+    namespace.len() <= 32
+        && !matches!(namespace, "constructor" | "prototype" | "then")
+        && bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub(crate) fn ability_guide_text<'a>(
+    manifest: &Manifest,
+    members: &BTreeMap<String, &'a [u8]>,
+) -> Result<&'a str, Refusal> {
+    manifest.body["capability"]["guide"]
+        .as_str()
+        .and_then(|path| members.get(path))
+        .filter(|bytes| !bytes.is_empty() && bytes.len() <= GUIDE_MAX_BYTES)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .ok_or_else(|| manifest_invalid("body.capability.guide"))
 }
 
 fn listed_file<'a>(m: &'a Manifest, value: &Value) -> Option<&'a File> {
@@ -986,7 +1018,7 @@ fn validate_package_capability(
     {
         return Err(manifest_invalid("body.capability.summary"));
     }
-    if listed_file(m, &capability["guide"]).is_none_or(|file| file.bytes > 16_384) {
+    if listed_file(m, &capability["guide"]).is_none_or(|file| file.bytes > GUIDE_MAX_BYTES as u64) {
         return Err(manifest_invalid("body.capability.guide"));
     }
     Ok(())
