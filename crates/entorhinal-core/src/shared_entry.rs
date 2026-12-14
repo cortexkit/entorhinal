@@ -1001,6 +1001,7 @@ mod tests {
                     "cortexkit_owner",
                     "agent_move",
                     "move_setting",
+                    "project_folder_job",
                     "sqlite_sequence",
                     // Machine-local agent session and role state.
                     "session_binding",

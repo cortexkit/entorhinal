@@ -1686,10 +1686,13 @@ pub(crate) mod tests {
                             | "add_root"
                             | crate::workspace_approval::APPROVE
                     );
+                    let folder_job_write =
+                        matches!(*method, "project.folder_add" | "project.folder_cancel");
                     // Project pack writes share the folder writes' rule: Direct must
                     // use the served operator prompt, and the executive is refused.
-                    let operator_confirmed =
-                        confirmed_folder_write || crate::project_pack::CONFIRMED.contains(method);
+                    let operator_confirmed = confirmed_folder_write
+                        || folder_job_write
+                        || crate::project_pack::CONFIRMED.contains(method);
                     let direct_only = operator_confirmed
                         || matches!(
                             *method,
@@ -1727,6 +1730,8 @@ pub(crate) mod tests {
                             Value::Null,
                             if *method == "workspace.set_document" {
                                 "direct_caller_required"
+                            } else if folder_job_write {
+                                "caller_forbidden"
                             } else {
                                 "write_not_permitted"
                             },

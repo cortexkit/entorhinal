@@ -1057,11 +1057,10 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
     if SELF_ADMITTED_METHODS.contains(&method) {
         return Ok(());
     }
-    if (CONFIRMED_FOLDER_WRITES.contains(&method)
+    let operator_confirmed = CONFIRMED_FOLDER_WRITES.contains(&method)
         || project_pack::CONFIRMED.contains(&method)
-        || matches!(method, project_folder::ADD | project_folder::CANCEL))
-        && matches!(principal, Some(Principal::Direct))
-    {
+        || matches!(method, project_folder::ADD | project_folder::CANCEL);
+    if operator_confirmed && matches!(principal, Some(Principal::Direct)) {
         return Err(HandlerError::new(
             "operator_presence_unavailable",
             format!("Direct {method} requires the served operator confirmation path"),
@@ -1091,8 +1090,7 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
             )),
         };
     }
-    if CONFIRMED_FOLDER_WRITES.contains(&method)
-        || project_pack::CONFIRMED.contains(&method)
+    if operator_confirmed
         || matches!(
             method,
             "unapprove_root"
@@ -4520,8 +4518,11 @@ mod tests {
             .iter()
             .filter(|method| !SELF_ADMITTED_METHODS.contains(method))
         {
+            let folder_job_write =
+                matches!(*method, "project.folder_add" | "project.folder_cancel");
             let direct = authorize_write(method, Some(&Principal::Direct));
             if *method == user_profile::SET
+                || folder_job_write
                 || CONFIRMED_FOLDER_WRITES.contains(method)
                 || project_pack::CONFIRMED.contains(method)
             {
@@ -4539,6 +4540,7 @@ mod tests {
             }
             let executive = authorize_write(method, Some(&reserved(WRITER_MODULE)));
             if *method == store_origin::ADOPT
+                || folder_job_write
                 || CONFIRMED_FOLDER_WRITES.contains(method)
                 || project_pack::CONFIRMED.contains(method)
                 || matches!(
@@ -6404,6 +6406,8 @@ mod tests {
                 "approve_workspace_root",
                 "attach_root",
                 "catalog.install_target_set",
+                "project.folder_add",
+                "project.folder_cancel",
                 "register",
                 "set_workspace_root",
                 "user.set",

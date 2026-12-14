@@ -1899,6 +1899,8 @@ mod tests {
             "resolve_project_id",
             "project.computers",
             "project.computers_watch",
+            "project.folder_job",
+            "project.folder_jobs_watch",
             "resolve_remote",
             "resolve_root_key",
             "preview_attach_root",
@@ -1978,6 +1980,8 @@ mod tests {
             "agent.apply_avatar_manifest",
             "agent.dispose_many",
             "register",
+            "project.folder_add",
+            "project.folder_cancel",
             "assign_workspace",
             "set_workspace_root",
             "approve_workspace_root",
@@ -2113,6 +2117,7 @@ mod tests {
                 "catalog.status_watch",
                 "catalog.installed_watch",
                 "project.computers_watch",
+                "project.folder_jobs_watch",
                 "role.lease",
             ])
         );
