@@ -37,6 +37,7 @@ mod persona_review;
 mod propose_tool;
 pub(super) mod remove;
 mod replan;
+pub(super) mod review_v2;
 mod update;
 pub(super) use replan::HubInstall;
 
@@ -925,6 +926,18 @@ impl Proposal {
     }
 }
 
+/// The verified inputs behind a proposal: the selection before the edit, each
+/// resolved package's verified record and manifest, the direct dependencies of
+/// every package in the new closure, and which packages this computer applies.
+pub(super) struct ProposeFacts {
+    pub old: InstallSelection,
+    pub candidates: Candidates,
+    pub requires: BTreeMap<String, Vec<String>>,
+    pub packages: Vec<PreparedPackage>,
+    pub applicable: BTreeSet<String>,
+    pub flow_consumer: bool,
+}
+
 pub(super) enum Precheck {
     Reply(Vec<u8>),
     Prompt(Box<Proposal>, Option<Box<ApprovedReview>>),
@@ -1034,6 +1047,22 @@ impl Work {
         deadline: Instant,
         review_use: ReviewUse,
     ) -> Result<Proposal, HandlerError> {
+        Ok(self
+            .propose_detailed(change, now, connect_ref, deadline, review_use)
+            .await?
+            .0)
+    }
+
+    /// Plans an edit like `propose`, and also returns the verified facts the
+    /// v2 install review is built from.
+    pub(super) async fn propose_detailed(
+        &self,
+        change: Change,
+        now: i64,
+        connect_ref: Option<&str>,
+        deadline: Instant,
+        review_use: ReviewUse,
+    ) -> Result<(Proposal, ProposeFacts), HandlerError> {
         let old = self
             .db(|store| Ok(store.catalog_install_selection()?))
             .await?;
@@ -1081,10 +1110,12 @@ impl Work {
         } else {
             persona_review::PersonaClosure::new(&change, &packages, &candidates, &requires, &old)
         };
+        let mut flow_consumer = false;
         let (applicable, present_flows): (Vec<_>, _) = if packages.is_empty() {
             (vec![], vec![])
         } else {
             let catalog = InstalledCatalog::read(self.daemon.as_ref()).await?;
+            flow_consumer = catalog.kinds().contains(&Kind::Flow);
             let skipped = skipped_packages(&selection, &requires, &catalog);
             let applicable = packages
                 .iter()
@@ -1212,7 +1243,8 @@ impl Work {
             .map(|p| p.pin.clone())
             .collect();
         let summary = change.summary(&old, packages.len(), third_party.len(), &digest);
-        Ok(Proposal {
+        let applicable = applicable.into_iter().map(|p| p.pin.name).collect();
+        let proposal = Proposal {
             base_pin_digest,
             base_incarnation_digest: old.incarnation_digest(),
             selection,
@@ -1225,7 +1257,18 @@ impl Work {
             third_party,
             added,
             approved_connect_refs: BTreeMap::new(),
-        })
+        };
+        Ok((
+            proposal,
+            ProposeFacts {
+                old,
+                candidates,
+                requires,
+                packages,
+                applicable,
+                flow_consumer,
+            },
+        ))
     }
 
     async fn resolve_edit(

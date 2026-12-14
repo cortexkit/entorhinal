@@ -16,7 +16,7 @@ mod tests;
 mod text_diff;
 
 pub(crate) const PREVIEW: &str = "catalog.update_preview";
-const MAX_REPLY: usize = 1_048_576;
+pub(super) const MAX_REPLY: usize = 1_048_576;
 const MAX_USERS: usize = 256;
 const MAX_TEXT: usize = 65_536;
 
@@ -269,7 +269,7 @@ impl Work {
     }
 }
 
-fn read(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, HandlerError> {
+pub(super) fn read(bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, HandlerError> {
     archive::read(bytes).map_err(|error| HandlerError::new("blob_corrupt", error.to_string()))
 }
 
@@ -295,7 +295,7 @@ pub(super) struct Comparison {
 }
 
 impl Comparison {
-    fn new(
+    pub(super) fn new(
         old: &BTreeMap<String, &[u8]>,
         new: &BTreeMap<String, &[u8]>,
         mut users: Vec<Value>,
@@ -352,7 +352,7 @@ impl Comparison {
         json!({"package":package,"from":from,"to":to,"diff_sha256":self.digest,"files":self.counts,"used_by":self.users,"used_by_total":self.total,"used_by_digest":self.users_digest})
     }
 
-    fn reply(self, cap: usize) -> Result<Vec<u8>, HandlerError> {
+    pub(super) fn reply(self, cap: usize) -> Result<Vec<u8>, HandlerError> {
         let mut result = json!({"diff":self.diff,"diff_sha256":self.digest,"used_by":self.users,"used_by_total":self.total,"truncated":false});
         let full = encode_result(&result)?;
         if full.len() <= cap {

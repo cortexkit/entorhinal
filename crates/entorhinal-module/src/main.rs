@@ -765,6 +765,9 @@ struct ProjectsHandler {
     catalog_agent: catalog_agent::CatalogAgent,
     install_review_commit: Arc<tokio::sync::Mutex<()>>,
     catalog_use_writer: tokio::sync::Mutex<()>,
+    /// The install review v2 cutover switch; see
+    /// `catalog_install_target::review_v2::LEGACY_REVIEW_RETIRED`.
+    legacy_review_retired: bool,
     #[cfg(test)]
     install_platform_override: Option<&'static str>,
     #[cfg(test)]
@@ -1294,6 +1297,7 @@ impl ProjectsHandler {
             catalog_agent: catalog_agent::CatalogAgent::default(),
             install_review_commit: Arc::default(),
             catalog_use_writer: Default::default(),
+            legacy_review_retired: catalog_install_target::review_v2::LEGACY_REVIEW_RETIRED,
             #[cfg(test)]
             install_platform_override: None,
             #[cfg(test)]
@@ -2026,6 +2030,19 @@ impl ProjectsHandler {
         }
         if catalog_use::handles(&request.method) {
             return match Box::pin(self.serve_catalog_use(
+                &request.method,
+                request.params,
+                key,
+                received,
+            ))
+            .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if catalog_install_target::review_v2::handles(&request.method) {
+            return match Box::pin(self.serve_review_v2(
                 &request.method,
                 request.params,
                 key,

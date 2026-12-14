@@ -29,6 +29,7 @@ const ROLE_NOT_PROVIDED: &str = "role_not_provided";
 const CARD_FACTS_MAX_BYTES: usize = 16_384;
 const FLOW_ENTRY_MAX_BYTES: usize = 16 * 1024;
 const MAX_CHECKS_IN_FLIGHT: usize = 8;
+pub(crate) mod review_v2;
 pub fn parse_kind(capability: &str) -> Option<Kind> {
     match capability {
         SKILL => Some(Kind::Skill),

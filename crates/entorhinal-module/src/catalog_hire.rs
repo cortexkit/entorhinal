@@ -34,7 +34,14 @@ struct Prepare {
     project_id: String,
     request_key: String,
     agent_id: Option<String>,
+    /// `"v2"` asks for the v2 review shape, bound to `requested_by`.
+    #[serde(default)]
+    review: Option<String>,
+    #[serde(default)]
+    requested_by: Option<review_v2::RequestedBy>,
 }
+
+mod review_v2;
 
 #[derive(Deserialize, Serialize)]
 struct CheckedHire {
@@ -118,6 +125,9 @@ impl ProjectsHandler {
             None => "*".into(),
         };
         let deadline = received + Duration::from_secs(60);
+        if input.review.is_some() || input.requested_by.is_some() {
+            return Box::pin(self.hire_prepare_v2(input, project_id, args_digest, deadline)).await;
+        }
         let db = Arc::downgrade(&self.store);
         let request_key = input.request_key.clone();
         let requested_id = input.agent_id;
@@ -340,7 +350,24 @@ impl ProjectsHandler {
                     .await?;
                 (row, received, None)
             }
+            None if fields.get("requested_by").is_some() => {
+                Box::pin(self.check_hire_v2(
+                    &request.params,
+                    &request_key,
+                    digest,
+                    fields,
+                    key,
+                    received,
+                ))
+                .await?
+            }
             None => {
+                if self.legacy_review_retired {
+                    return Err(HandlerError::new(
+                        "review_required",
+                        "hire with an install review from catalog.hire_prepare {review: \"v2\"}",
+                    ));
+                }
                 let install: CatalogHireInstall = serde_json::from_value(fields.clone())
                     .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
                 install.ask_id()?;
