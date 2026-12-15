@@ -121,6 +121,8 @@ pub struct Status {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 impl Status {
@@ -137,6 +139,7 @@ impl Status {
             has_lfs: None,
             reason: None,
             message: None,
+            retry_after_ms: None,
         }
     }
 }

@@ -254,6 +254,54 @@ impl OperatorConfirmer for Confirm {
 
 struct FakeVault;
 
+fn recorded_rate_limit_reply() -> Value {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/installation-token-v1/installation-token-v1.json"
+    ))
+    .unwrap();
+    vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case"] == "rate-limited")
+        .unwrap()["reply"]
+        .clone()
+}
+
+#[test]
+fn project_folder_retry_delay_mapping() {
+    use cortexkit_claustrum_client::decode_installation_token_reply;
+
+    let reply = recorded_rate_limit_reply();
+    for (value, expected) in [
+        (Some(json!(60000)), Some(60000)),
+        (None, None),
+        (Some(json!("bad")), None),
+    ] {
+        let mut reply = reply.clone();
+        let error = reply["result"]["error"].as_object_mut().unwrap();
+        if let Some(value) = value {
+            error.insert("retry_after_ms".into(), value);
+        } else {
+            error.remove("retry_after_ms");
+        }
+        let error = decode_installation_token_reply(&serde_json::to_vec(&reply).unwrap())
+            .map_err(installation_token_refusal)
+            .expect_err("refusal");
+        assert_eq!(error.code, "rate_limited");
+        assert_eq!(
+            error
+                .detail
+                .as_ref()
+                .and_then(|d| d["retry_after_ms"].as_u64()),
+            expected
+        );
+        if expected.is_some() {
+            assert!(error.message.contains("try again after 60000 milliseconds"));
+        }
+    }
+}
+
 #[test]
 fn project_folder_maps_recorded_installation_token_replies() {
     use cortexkit_claustrum_client::decode_installation_token_reply;
@@ -323,6 +371,12 @@ impl InstallationTokens for FakeVault {
         assert_eq!(repository, "Example/checkout");
         if id == 1 || id == 3 {
             Ok(Secret::new(TOKEN.into()))
+        } else if id == 4 {
+            cortexkit_claustrum_client::decode_installation_token_reply(
+                &serde_json::to_vec(&recorded_rate_limit_reply()).unwrap(),
+            )
+            .map(|minted| minted.token)
+            .map_err(installation_token_refusal)
         } else {
             Err(HandlerError::new(
                 "installation_not_bound",
@@ -330,6 +384,36 @@ impl InstallationTokens for FakeVault {
             ))
         }
     }
+}
+
+#[tokio::test]
+async fn project_folder_rate_limited_sample() {
+    let f = Fixture::new("folder-rate-limited", false).await;
+    f.set_root().await;
+    let request = add(
+        "RateLimited",
+        json!({"kind":"github","installation_id":4,"repository":"Example/checkout"}),
+    );
+    let accepted = call(&f.handler, ADD, request.clone()).await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let done = f.settle(id).await;
+    assert_eq!(done["result"]["state"], "failed");
+    assert_eq!(done["result"]["reason"], "rate_limited");
+    assert_eq!(done["result"]["retry_after_ms"], 60000);
+    assert!(done["result"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("try again after 60000 milliseconds"));
+    assert!(!f.root.join("RateLimited").exists());
+    f.no_staging();
+    published_file(
+        DIR,
+        "vault-rate-limited.json",
+        vec![
+            record(ADD, request, accepted.clone(), &f.root),
+            record(JOB, json!({"job_id":id}), done, &f.root),
+        ],
+    );
 }
 
 #[derive(Debug, Default)]
@@ -715,6 +799,7 @@ async fn project_folder_served_vectors() {
                 "{done}"
             );
             assert!(!f.root.join(name).exists());
+            assert!(done["result"].get("retry_after_ms").is_none());
             if name == "Broken" {
                 assert!(done["result"]["message"]
                     .as_str()

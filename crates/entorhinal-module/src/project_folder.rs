@@ -259,7 +259,8 @@ fn installation_token_refusal(error: CredentialResolverError) -> HandlerError {
     if error.is_transport() || error.class == CredentialErrorClass::Unclassified {
         return github_unavailable();
     }
-    match error.code() {
+    let retry_after_ms = error.retry_after_ms();
+    let mut refusal = match error.code() {
         "github_unavailable" | "route_busy" => github_unavailable(),
         "account_sign_in_required" => HandlerError::new(
             "account_sign_in_required",
@@ -289,7 +290,12 @@ fn installation_token_refusal(error: CredentialResolverError) -> HandlerError {
             "vault_refused",
             "the Credential Vault refused the GitHub installation token",
         ),
+    };
+    if let Some(delay) = retry_after_ms {
+        refusal.message = format!("{}; try again after {delay} milliseconds", refusal.message);
+        refusal.detail = Some(json!({"retry_after_ms": delay}));
     }
+    refusal
 }
 
 pub(super) struct Folders {
@@ -1143,6 +1149,11 @@ impl Work {
             State::Failed
         };
         if status.state == State::Failed {
+            status.retry_after_ms = error
+                .detail
+                .as_ref()
+                .and_then(|detail| detail.get("retry_after_ms"))
+                .and_then(Value::as_u64);
             status.reason = Some(error.code);
             status.message = Some(error.message);
         }

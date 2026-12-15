@@ -357,7 +357,10 @@ Sources are `{kind: "empty"}`, `{kind: "github", installation_id, repository}`
 `checking_out`, `registering`, `done`, `failed`, or `cancelled`. Git can supply
 optional `received_bytes`, `objects`, and `total_objects` counts. A `done`
 job includes `project_id`, `path`, `has_submodules`, and `has_lfs`. A `failed`
-job includes a machine-readable `reason` and a `message`. A registering job
+job includes a machine-readable `reason` and a `message`. If the Credential
+Vault supplies a retry delay for a GitHub installation token refusal, the failed
+job includes `retry_after_ms` as a number of milliseconds; otherwise the member
+is omitted. Use a new request key when retrying. A registering job
 with `hub_write_unsettled` keeps its checkout until registration is settled;
 its status can still change after restart, even if it reads `interrupted`.
 See

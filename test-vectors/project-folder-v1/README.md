@@ -24,6 +24,10 @@ changed request, and cancellation refusing `folder_job_not_cancellable` during
 registration. When the hub write's outcome is unknown, the job is still
 `registering` and reports `hub_write_unsettled` with an explanatory message.
 
+`vault-rate-limited.json` records a failed GitHub job using the recorded vault
+rate-limit refusal, including its retry delay and a message telling the operator
+when to try again.
+
 Regenerate from the repository root:
 
 ```sh

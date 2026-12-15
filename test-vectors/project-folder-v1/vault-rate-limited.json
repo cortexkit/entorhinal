@@ -1,0 +1,4 @@
+[
+  {"op":"project.folder_add","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00"}},"request":{"name":"RateLimited","request_key":"RateLimited","source":{"installation_id":4,"kind":"github","repository":"Example/checkout"},"workspace_id":"wk-folder"}},
+  {"op":"project.folder_job","principal":{"kind":"direct"},"reply":{"result":{"job_id":"folder-fixture-00","message":"GitHub limited installation token requests; try again after 60000 milliseconds","reason":"rate_limited","retry_after_ms":60000,"state":"failed"}},"request":{"job_id":"folder-fixture-00"}}
+]
