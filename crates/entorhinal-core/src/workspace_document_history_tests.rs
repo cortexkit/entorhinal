@@ -36,7 +36,13 @@ fn workspace_document_migration_drops_populated_table() {
     descriptor.backend = StorageBackend::Sqlite {
         path: f.root.join("previous.db").to_string_lossy().into_owned(),
     };
-    let (_, prior) = MIGRATIONS.split_last().unwrap();
+    // Stop just before the migration that drops the table; later migrations
+    // must not move this test's starting schema.
+    let drop_at = MIGRATIONS
+        .iter()
+        .position(|migration| migration.statements == crate::memory::V60_DROP_WORKSPACE_DOCUMENT)
+        .unwrap();
+    let prior = &MIGRATIONS[..drop_at];
     let store = RegistryStore::open_with_migrations(&descriptor, prior).unwrap();
     store
         .with_principal("direct")
