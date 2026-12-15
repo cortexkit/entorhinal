@@ -42,6 +42,10 @@ struct InstalledPackage {
     github: Option<crate::catalog_pin_source::GithubSource>,
     used_by: UsedBy,
     pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    required_by: Option<BTreeSet<String>>,
     here: Here,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_here: Option<ApprovalHere>,
@@ -196,6 +200,7 @@ struct UsedBy {
 #[serde(default)]
 struct GenerationFacts {
     pins: Vec<InstallPin>,
+    requires: BTreeMap<String, Vec<String>>,
     connect_refs: BTreeMap<String, String>,
     skipped: BTreeMap<String, SkippedInstallPackage>,
     skipped_pins: Vec<CatalogPin>,
@@ -274,6 +279,7 @@ fn key(pin: &CatalogPin) -> (&str, &str, &'static str) {
 struct Readiness<'a> {
     active: Option<&'a Generation>,
     ready: Option<&'a Generation>,
+    required_by: BTreeMap<&'a str, BTreeSet<String>>,
     generations: &'a [Generation],
     selection_digest: String,
     waiting_for: Vec<String>,
@@ -293,12 +299,25 @@ impl<'a> Readiness<'a> {
             .find(|g| matches!(g.state.as_str(), "active" | "degraded"));
         // A superseded selection can still have a ready row, but its acks
         // cannot activate it. Don't tell clients they are waiting for those acks.
-        let ready = generations.iter().find(|g| {
-            g.state == "ready"
-                && g.digest == selection_digest
+        let mut matching = generations.iter().filter(|g| {
+            g.digest == selection_digest
                 && g.incarnation.as_deref() == Some(&incarnation)
                 && g.facts.connect_refs == selection.connect_refs
         });
+        let ready = matching.clone().find(|g| g.state == "ready");
+        // The lock has exact roots and pins but no edges. An older or still
+        // active generation for a different selection cannot supply parents.
+        let mut required_by = BTreeMap::<_, BTreeSet<_>>::new();
+        if let Some(graph) = matching.find(|g| !g.facts.requires.is_empty()) {
+            for (parent, dependencies) in &graph.facts.requires {
+                for dependency in dependencies {
+                    required_by
+                        .entry(dependency.as_str())
+                        .or_default()
+                        .insert(parent.clone());
+                }
+            }
+        }
         let waiting_for = match ready {
             Some(g) => conn
                 .prepare(
@@ -321,6 +340,7 @@ impl<'a> Readiness<'a> {
         Ok(Self {
             active,
             ready,
+            required_by,
             generations,
             selection_digest,
             waiting_for,
@@ -413,6 +433,7 @@ fn read_installed(
         }
     }
     let selection = crate::catalog_install_target::read(conn)?;
+    let roots: BTreeSet<_> = selection.pins.iter().map(|pin| pin.name.as_str()).collect();
     let generations = Generation::read(conn)?;
     let readiness = Readiness::read(conn, &selection, &generations)?;
     let mut rows = BTreeMap::new();
@@ -451,6 +472,12 @@ fn read_installed(
                 version: pin.version.clone(),
                 kind: kind.into(),
                 pinned,
+                selected: (pinned && roots.contains(pin.name.as_str())).then_some(true),
+                required_by: if pinned {
+                    readiness.required_by.get(pin.name.as_str()).cloned()
+                } else {
+                    None
+                },
                 here,
                 approval_here,
                 waiting_for,

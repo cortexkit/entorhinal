@@ -376,9 +376,9 @@ async fn catalog_installed_partial_ack_advances_install_marker() {
     );
 }
 
-struct WatchSink {
-    notices: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-    cancel: tokio::sync::Notify,
+pub(super) struct WatchSink {
+    pub(super) notices: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    pub(super) cancel: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]

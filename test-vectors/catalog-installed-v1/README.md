@@ -26,6 +26,17 @@ Selecting a later version of the persona on the phone marks the new release
 as needing approval again, without changing approval of its dependency.
 The older samples retain their original bytes by omitting the new marker.
 
+`structure.json` records an explicit root, a dependency only, and an explicit
+root that another root also requires. `required_by` reports sorted direct
+parents from a local generation that exactly matches the fleet selection, not
+transitive roots. The first read has a selection but no matching generation.
+On a new build, a pinned row with neither `selected` nor `required_by` means
+its dependency graph isn't known yet on this computer. The later reads show
+the graph disappearing after an update changes the selection, then returning
+for the new selected version once its generation is ready. The old active
+copy beside that version carries neither member. The earlier samples keep
+their original bytes without these two members.
+
 `memory-profiles.json` records the same inventory on the local app route and a
 daemon-stamped paired phone route. It shows a project pack that serves one
 domain and declares it in `default_for`, a base pack with no `serves` in its

@@ -1426,6 +1426,14 @@ skill). If the lock and active generation have different archives for the same
 name, version and kind, the row shows the locked archive. `used_by` describes
 use of the package name regardless of version; it does not establish readiness.
 
+`selected: true` identifies a root the fleet chose explicitly, even if another
+root requires it. `required_by` lists the package's direct parents in the
+selected dependency graph, sorted by package name. Parents are reported only
+from a local generation matching the current selection exactly; if no matching
+graph is held, `required_by` is absent. A pinned row with neither field is a
+dependency whose graph is not known here yet. Rows that are no longer pinned,
+including old active versions, carry neither field.
+
 A catalog row of any kind includes `title` only if this computer holds the
 verified manifest for that exact row and the manifest declares a title. The
 local app and paired phone both use that local copy, not a registry listing or
@@ -1458,7 +1466,8 @@ been approved on this computer. It is absent otherwise and does not change
 
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
-notice, including when a release stops needing approval here. The stream
+notice, including when a release stops needing approval here or the selection
+graph becomes known. The stream
 carries invalidations, not rows. For modules using the bus,
 the `catalog.install` counter in `entorhinal.changes` also advances when a
 consumer acknowledges a ready generation without being the last to do so.
