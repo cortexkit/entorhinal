@@ -156,9 +156,6 @@ impl Fixture {
             .with_store(|store| {
                 store.apply_entry("register", &params.to_string(), "fixture", None, |_| Ok(()))?;
                 store.rebuild()?;
-                store
-                    .with_principal("entorhinal")
-                    .bind_unbound_roots("entorhinal")?;
                 Ok(())
             })
             .unwrap();
@@ -3044,6 +3041,12 @@ async fn project_enumerate_file_ids_records() -> Vec<String> {
     store
         .approve_root(&git_root, "project-enumerate-file-ids")
         .unwrap();
+    store
+        .bind_root(&plain_root, "project-enumerate-file-ids")
+        .unwrap();
+    store
+        .approve_root(&plain_root, "project-enumerate-file-ids")
+        .unwrap();
     fixture
         .handler
         .store
@@ -3077,10 +3080,18 @@ async fn project_enumerate_file_ids_records() -> Vec<String> {
         record = record.replace(&json_string_contents(served), stable);
     }
     assert_eq!(records[0]["identity"], "bound");
-    assert_eq!(records[1]["identity"], "unverifiable");
+    assert_eq!(records[1]["identity"], "bound");
+    assert_eq!(records[1]["approval"]["state"], "approved");
+    assert_eq!(records[1]["incarnation"]["kind"], "token");
+    let token = records[1]["incarnation"]["value"].as_str().unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    record = record.replace(token, &"b".repeat(64));
     if let Some(epoch) = records[0]["registrationEpoch"].as_str() {
         record = record.replace(epoch, "00000000000000000000000000000001");
     }
+    let epoch = records[1]["registrationEpoch"].as_str().unwrap();
+    record = record.replace(epoch, "00000000000000000000000000000002");
     let scratch_root = canonical(&fixture.dir);
     let paths = [
         (git_root, "/fixture/workspace/git-checkout".to_string()),
@@ -6643,6 +6654,11 @@ async fn memory_context_v1_records_match_published_files() {
     )
     .unwrap();
     fixture.seed_historical_project(json!({"projectId":"served-project","name":"Served project","roots":[root],"workspaceId":"served-workspace","domain":"@example/software"}));
+    // The historical fixture had a Git binding, but had not bound its plain folder.
+    fixture
+        .handler
+        .with_store(|store| store.bind_unbound_roots("entorhinal"))
+        .unwrap();
     let bare = crate::tests::canonical_test_path(&fixture.dir).join("bare");
     std::fs::create_dir_all(&bare).unwrap();
     fixture.seed_historical_project(

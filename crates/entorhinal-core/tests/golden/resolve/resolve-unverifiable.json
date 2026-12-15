@@ -2,8 +2,8 @@
   "result": {
     "bindingStatus": null,
     "canonicalRoot": "/fixture/plain-folder",
-    "generation": 8,
-    "gone": false,
+    "generation": 9,
+    "gone": true,
     "matchedRoot": "/fixture/plain-folder",
     "projectId": "pj-plain",
     "projectName": "pj-plain",

@@ -154,7 +154,8 @@ pub(crate) fn validate_root(root: &str) -> Result<(), RegistryError> {
     Ok(())
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct FolderIdentity {
     pub(crate) file_id: String,
     pub(crate) volume_uuid: Option<String>,
@@ -189,6 +190,18 @@ impl FolderIdentity {
                 .is_some_and(|((dev, ino), (stored_dev, stored_ino))| {
                     dev != stored_dev && ino == stored_ino
                 })
+    }
+
+    pub(crate) fn refreshed_volume(&self, stored: &Self) -> Option<&str> {
+        // An exact file ID can learn its UUID; a renumbered device already
+        // needs a matching UUID before it can refresh its file ID.
+        if self.matches(&stored.file_id, stored.volume_uuid.as_deref())
+            && (self.file_id != stored.file_id || stored.volume_uuid.is_none())
+        {
+            self.volume_uuid.as_deref()
+        } else {
+            None
+        }
     }
 }
 
@@ -584,14 +597,11 @@ fn maintain_identities_with(
         let Some(current) = observe(&root) else {
             continue;
         };
-        // Legacy approvals can only learn a UUID from an exact file ID
-        // match; refreshes of a renumbered device require an existing UUID.
-        if !current.matches(&stored_file, stored_volume.as_deref())
-            || (current.file_id == stored_file && stored_volume.is_some())
-        {
-            continue;
-        }
-        let Some(volume_uuid) = current.volume_uuid else {
+        let stored = FolderIdentity {
+            file_id: stored_file,
+            volume_uuid: stored_volume,
+        };
+        let Some(volume_uuid) = current.refreshed_volume(&stored).map(str::to_owned) else {
             continue;
         };
         let update = IdentityUpdate {

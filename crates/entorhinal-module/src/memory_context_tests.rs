@@ -587,17 +587,28 @@ async fn folder_presence_batch_names_all_blocked_folders_without_prompting() {
     let a = f.batch_project("pj-A", true);
     let b = f.batch_project("pj-B", false);
     let c = f.batch_project("pj-C", false);
-    std::fs::remove_dir_all(std::path::Path::new(&c).join(".git")).unwrap();
+    std::fs::write(
+        std::path::Path::new(&c).join(".git/cortexkit-root-incarnation"),
+        "bad-token\n",
+    )
+    .unwrap();
     let store = f.store();
     let before = store.generation().unwrap();
     let mut params = batch_params(&[("pj-A", &a)]);
     params["canonicalRoots"] = json!([a, b, c]);
-    let HandlerOutcome::Error { code, message, .. } =
-        f.outcome(DIRECT, "approve_projects", params).await
+    let HandlerOutcome::ErrorWithDetail {
+        code,
+        message,
+        detail,
+    } = f.outcome(DIRECT, "approve_projects", params).await
     else {
         panic!("expected a refusal")
     };
     assert_eq!(code, "root_not_bound");
+    assert_eq!(
+        detail,
+        json!({"reason":"git_identity_unavailable", "root":c})
+    );
     // Refusals quote folders as typed, not Debug-escaped, so Windows
     // backslashes appear once.
     assert!(
@@ -795,12 +806,14 @@ async fn folder_presence_register_approval_is_one_transaction() {
 }
 
 #[tokio::test]
-async fn folder_presence_register_non_git_is_confirmed_but_unapproved() {
+async fn folder_presence_register_with_unreadable_identity_is_confirmed_but_unapproved() {
     let f = Fixture::new(false);
-    let root = f.dir.join("plain");
-    std::fs::create_dir(&root).unwrap();
-    let root =
-        entorhinal_core::RegistryStore::canonical_mutation_root(root.to_str().unwrap()).unwrap();
+    let root = f.checkout("invalid-token");
+    std::fs::write(
+        std::path::Path::new(&root).join(".git/cortexkit-root-incarnation"),
+        "bad-token\n",
+    )
+    .unwrap();
     let store = f.store();
     let before = store.generation().unwrap();
     let reply = f
@@ -812,7 +825,7 @@ async fn folder_presence_register_non_git_is_confirmed_but_unapproved() {
     assert_eq!(reply["folderApprovals"][0]["state"], "unapproved");
     assert!(reply["folderApprovals"][0]["reason"]
         .as_str()
-        .is_some_and(|reason| !reason.is_empty()));
+        .is_some_and(|reason| reason.contains("malformed")));
     assert_eq!(approval(&store, &root), "unapproved");
     assert_eq!(store.generation().unwrap(), before + 1);
 }

@@ -1,9 +1,9 @@
 use cortexkit_store::{Isolation, StorageBackend, StorageDescriptor};
 use entorhinal_core::{
-    remote_apply::RemoteEntry, RefreshRootKeyRequest, RegisterRequest, RegistryError,
-    RegistryStore, SetOwnedRemotesRequest,
+    remote_apply::RemoteEntry, ExecutionBinding, RefreshRootKeyRequest, RegisterRequest,
+    RegistryError, RegistryStore, SetOwnedRemotesRequest,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -260,21 +260,157 @@ fn rebind_unregistered_checkout_refuses_before_token_creation() {
 }
 
 #[test]
+fn plain_project_folder_binds_and_approves() {
+    let f = Fixture::new();
+    f.register();
+    f.store.bind_root(&f.root, "entorhinal").unwrap();
+    f.store
+        .set_project_approval(&f.root, "operator", true)
+        .unwrap();
+    assert_eq!(f.record()["identity"], "bound");
+    assert_eq!(f.record()["approval"]["state"], "approved");
+    assert!(!Path::new(&f.root).join(".git").exists());
+    let tail = f.store.journal_tail(0, 10).unwrap();
+    let bind = tail
+        .entries
+        .iter()
+        .find(|row| row.op == "bind_root")
+        .unwrap();
+    let payload: Value = serde_json::from_str(&bind.payload_json).unwrap();
+    assert!(payload.get("folder").is_none());
+    assert!(payload.get("fileId").is_none());
+    assert!(payload.get("volumeUuid").is_none());
+    let approved = f.record();
+    assert!(f.store.rebuild().unwrap().replay.ok);
+    assert_eq!(f.record(), approved);
+    assert!(f.store.verify().unwrap().ok);
+}
+
+#[test]
+fn plain_project_folder_replacement_and_git_conversion_require_rebind() {
+    let f = Fixture::new();
+    f.register();
+    let reports = f.store.bind_unbound_roots("entorhinal").unwrap();
+    assert_eq!(reports[0].outcome, "bound");
+    assert!(f.store.bind_unbound_roots("entorhinal").unwrap().is_empty());
+    f.store.approve_root(&f.root, "operator").unwrap();
+    let old = f.record();
+    let execution = ExecutionBinding {
+        root: f.root.clone(),
+        incarnation: old["incarnation"]["value"].as_str().unwrap().into(),
+        registration_epoch: old["registrationEpoch"].as_str().unwrap().into(),
+    };
+    let status = || {
+        serde_json::to_value(
+            f.store
+                .resolve_with_binding(&f.root, Some(&execution))
+                .unwrap(),
+        )
+        .unwrap()["bindingStatus"]
+            .clone()
+    };
+    assert_eq!(status(), "active");
+
+    // Keep the original alive so the filesystem cannot reuse its file ID.
+    fs::rename(&f.root, f._scratch.0.join("original")).unwrap();
+    fs::create_dir(&f.root).unwrap();
+    assert_eq!(f.record()["identity"], "replaced");
+    assert_eq!(f.record()["approval"]["state"], "unapproved");
+    assert_eq!(status(), "replaced");
+    assert!(f.store.approve_root(&f.root, "operator").is_err());
+    let rebound = result(f.store.rebind_root(&f.root, "entorhinal").unwrap());
+    assert_ne!(rebound["registrationEpoch"], old["registrationEpoch"]);
+    assert_eq!(rebound["approval"]["state"], "unapproved");
+    assert_eq!(status(), "replaced");
+
+    f.store.approve_root(&f.root, "operator").unwrap();
+    f.init();
+    let token = Path::new(&f.root).join(".git").join(TOKEN);
+    assert!(!token.exists());
+    assert_eq!(f.record()["identity"], "replaced");
+    assert_eq!(f.record()["approval"]["state"], "unapproved");
+    assert!(f.store.approve_root(&f.root, "operator").is_err());
+    let git = result(f.store.rebind_root(&f.root, "entorhinal").unwrap());
+    assert_ne!(git["registrationEpoch"], rebound["registrationEpoch"]);
+    assert_eq!(git["approval"]["state"], "unapproved");
+    assert_eq!(
+        f.record()["incarnation"]["value"],
+        fs::read_to_string(token).unwrap().trim()
+    );
+    assert!(f.store.verify().unwrap().ok);
+}
+
+#[test]
+fn plain_project_folder_rebind_from_git_is_explicit_and_unapproved() {
+    let f = Fixture::new();
+    f.init();
+    f.register();
+    f.store.bind_root(&f.root, "entorhinal").unwrap();
+    f.store.approve_root(&f.root, "operator").unwrap();
+    let git = f.record();
+    fs::remove_dir_all(Path::new(&f.root).join(".git")).unwrap();
+    assert_eq!(f.record()["identity"], "unverifiable");
+    assert_eq!(f.record()["approval"]["state"], "unapproved");
+    assert!(f.store.bind_unbound_roots("entorhinal").unwrap().is_empty());
+    let detail = json!({"reason":"not_a_git_repository", "root":f.root});
+    assert!(matches!(f.store.bind_root(&f.root, "entorhinal"),
+        Err(RegistryError::Domain { code, detail: Some(actual), .. })
+            if code == "root_identity_unverifiable" && actual == detail));
+    assert!(matches!(f.store.approve_root(&f.root, "operator"),
+        Err(RegistryError::Domain { code, detail: Some(actual), .. })
+            if code == "root_not_bound" && actual == detail));
+    let rebound = result(f.store.rebind_root(&f.root, "entorhinal").unwrap());
+    assert_eq!(rebound["oldIdentity"], "unverifiable");
+    assert_eq!(rebound["identity"], "bound");
+    assert_ne!(git["registrationEpoch"], rebound["registrationEpoch"]);
+    assert_eq!(rebound["approval"]["state"], "unapproved");
+    f.store.approve_root(&f.root, "operator").unwrap();
+    assert_eq!(f.record()["approval"]["state"], "approved");
+}
+
+#[test]
+fn plain_project_folder_inside_git_does_not_bind_independently() {
+    let f = Fixture::new();
+    f.init();
+    let nested = Path::new(&f.root).join("nested");
+    fs::create_dir(&nested).unwrap();
+    let root = RegistryStore::canonical_mutation_root(nested.to_str().unwrap()).unwrap();
+    f.store
+        .register(RegisterRequest {
+            project_id: Some("pj-nested".into()),
+            name: "Nested".into(),
+            roots: vec![root.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(f.store.rebind_root(&root, "entorhinal"),
+        Err(RegistryError::Domain { code, detail: Some(detail), .. })
+            if code == "root_identity_unverifiable" && detail == json!({"reason":"not_repository_root","root":root})));
+    assert!(!Path::new(&f.root).join(".git").join(TOKEN).exists());
+}
+
+#[test]
 fn rebind_unverifiable_checkout_refuses_without_binding() {
     let f = Fixture::new();
     f.register();
+    fs::remove_dir(&f.root).unwrap();
     let head = f.store.generation().unwrap();
     assert_eq!(f.record()["identity"], "unverifiable");
     let error = f.store.rebind_root(&f.root, "entorhinal").unwrap_err();
-    assert!(matches!(error, RegistryError::Domain { code, message, .. }
-        if code == "root_identity_unverifiable" && message.contains(".git")));
+    assert!(
+        matches!(error, RegistryError::Domain { code, message, detail: Some(detail) }
+        if code == "root_identity_unverifiable" && message.contains("the project folder does not exist")
+            && detail == json!({"reason":"folder_missing", "root":f.root}))
+    );
     assert!(f.record()["registrationEpoch"].is_null());
     assert_eq!(f.store.generation().unwrap(), head);
+    fs::create_dir(&f.root).unwrap();
     f.init();
     fs::write(Path::new(&f.root).join(".git").join(TOKEN), "malformed\n").unwrap();
     assert!(matches!(f.store.rebind_root(&f.root, "entorhinal"),
-        Err(RegistryError::Domain { code, message, .. })
-        if code == "root_identity_unverifiable" && message.contains("malformed")));
+        Err(RegistryError::Domain { code, message, detail: Some(detail) })
+        if code == "root_identity_unverifiable" && message.contains("malformed")
+            && detail == json!({"reason":"git_identity_unavailable", "root":f.root})));
     assert!(f.record()["registrationEpoch"].is_null());
     assert_eq!(f.store.generation().unwrap(), head);
     assert!(f.store.verify().unwrap().ok);

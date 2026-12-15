@@ -308,7 +308,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 60] = [
+const MIGRATIONS: [Migration; 61] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -548,6 +548,10 @@ const MIGRATIONS: [Migration; 60] = [
     Migration {
         version: 60,
         statements: memory::V60_DROP_WORKSPACE_DOCUMENT,
+    },
+    Migration {
+        version: 61,
+        statements: binding::V61_PROJECT_FOLDER_IDENTITY,
     },
 ];
 
@@ -1071,7 +1075,7 @@ impl RegistryStore {
                 "SELECT seq, op, payload_json, actor, request_key, created_at, principal
                  FROM registry_journal
                   WHERE seq > ?1 AND op NOT IN ({}, '{}', '{}', '{}', 'user.set', 'store.adopt',
-                     'log.migrated', 'hub.snapshot', 'hub.local_write', 'member.set_box', 'member.key', 'member.removed', 'member.admitted', '{}', '{}', '{}')
+                     'log.migrated', 'hub.snapshot', 'hub.local_write', 'member.set_box', 'member.key', 'member.removed', 'member.admitted', '{}', '{}', '{}', '{}')
                  ORDER BY seq
                  LIMIT ?2",
                 agent::change_ops_sql(),
@@ -1081,7 +1085,8 @@ impl RegistryStore {
                  project_pack::SET_OP,
                 workspace_approval::APPROVE,
                 workspace_approval::UNAPPROVE,
-                workspace_approval::UPDATE_IDENTITY,
+                 workspace_approval::UPDATE_IDENTITY,
+                 binding::UPDATE_IDENTITY,
             ))?;
             let entries = statement
                 .query_map(params![after_seq, limit], |row| {
@@ -1089,6 +1094,8 @@ impl RegistryStore {
                     let payload: String = row.get(2)?;
                     let payload_json = if op == hub_join::LOCAL_ROOTS {
                         hub_join::public_roots_payload(payload)
+                    } else if matches!(op.as_str(), "bind_root" | "attach_root") {
+                        binding::public_binding_payload(&op, payload)
                     } else {
                         user_profile::public_journal_payload(payload)
                     };

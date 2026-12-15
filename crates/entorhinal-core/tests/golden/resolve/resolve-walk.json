@@ -2,7 +2,7 @@
   "result": {
     "bindingStatus": null,
     "canonicalRoot": "/fixture/openai-auth/src/lib",
-    "generation": 8,
+    "generation": 9,
     "gone": false,
     "matchedRoot": "/fixture/openai-auth",
     "projectId": "pj-openai-auth",
@@ -31,7 +31,7 @@
       },
       {
         "approval": {
-          "journalSeq": 7,
+          "journalSeq": 8,
           "state": "approved"
         },
         "identity": "bound",

@@ -2,7 +2,7 @@
   "result": {
     "bindingStatus": null,
     "canonicalRoot": "/fixture/worktrees/task-1",
-    "generation": 8,
+    "generation": 9,
     "gone": false,
     "matchedRoot": "/fixture/worktrees/task-1",
     "projectId": "pj-openai-auth",
@@ -10,7 +10,7 @@
     "rootRecords": [
       {
         "approval": {
-          "journalSeq": 7,
+          "journalSeq": 8,
           "state": "approved"
         },
         "identity": "bound",

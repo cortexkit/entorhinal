@@ -15,14 +15,15 @@ The admission rules are in [module-surface.md](module-surface.md).
 - **Root.** A registered folder of a project. A project can have several.
   Root paths are local to each machine. A rootless project has no folders
   on any machine, and cannot acquire one later.
-- **Binding.** Which checkout a root currently is. On binding, entorhinal
-  writes a random token to `cortexkit-root-incarnation` in the checkout's git
-  common directory and records it with a fresh registration epoch. A root's
-  identity is one of `bound` (the token on disk matches), `unbound` (never
-  bound), `replaced` (a different checkout is there now) or `unverifiable`
-  (the token or git metadata cannot be read).
+- **Binding.** Which checkout or plain folder a root currently is. A Git
+  checkout uses a random token in `cortexkit-root-incarnation` in the Git
+  common directory. A plain folder uses its canonical path, file ID, and
+  volume UUID when available. Both have a registration epoch. A root's
+  identity is one of `bound` (the identity on disk matches), `unbound` (never
+  bound), `replaced` (the identity changed), or `unverifiable` (the identity
+  cannot be read).
 - **Approval.** Permission for autonomous work in a root. It belongs to one
-  registration epoch, so it never carries over to a replaced checkout or to a
+  registration epoch, so it never carries over to a replaced folder or to a
   root removed and added again. States: `approved`, `unapproved`.
 - **Worker container.** A folder of worktrees derived from a root, attached to
   that root's current approved binding with `attach_derived_parent`. There is
@@ -33,8 +34,8 @@ The admission rules are in [module-surface.md](module-surface.md).
 Exit codes for every `ck projects` and `ck workspaces` command: 0 success, 2
 transport failure, 3 refused by the registry (the message starts with the
 refusal code), 64 usage error. Directories may be relative; they are made
-canonical before they are sent, and writes refuse a directory that does not
-exist.
+canonical before they are sent. `rebind` sends a missing registered path to
+the registry so it can report why the folder cannot be bound.
 
 Trusted Alfonso Desktop skips the confirmation prompt when registering a
 project, attaching or adding a root, approving project folders (including in a
@@ -60,11 +61,12 @@ ck projects register my-app ~/src/my-app
 
 When you register from `ck`, the registry validates the registration before the
 daemon shows a presence prompt naming the project and folder. On confirmation
-the project gets its id, and the registry binds and approves the checkout for
-agents on this computer in the same transaction. A folder that cannot be bound
-(for example, it is not a Git checkout) is still registered; the reply reports
-`left unapproved` and why.
-An agent's registration tool also approves a bindable checkout when the person
+the project gets its id, and the registry binds and approves the folder for
+agents on this computer in the same transaction. A Git checkout binds to its
+Git token; a plain folder outside a Git repository binds to its canonical path
+and filesystem identity. If registration can proceed but binding cannot, the
+reply reports `left unapproved` and why.
+An agent's registration tool also approves a bindable folder when the person
 answers this call's consent card. A standing grant does not approve the folder.
 
 Callers of the module's `register` operation can supply a hand-chosen
@@ -190,7 +192,7 @@ The command lists the folders awaiting approval and any projects that are
 already approved before showing one presence prompt. Each named project is
 counted once, up to 100 projects. There is no prompt if every project is already
 approved. If a folder cannot be approved, the command reports why and no folders
-are approved; for an unbound checkout, run `ck projects rebind <dir>` first.
+are approved; for an unbound folder, run `ck projects rebind <dir>` first.
 Use `--json` for the reply as JSON.
 
 For confirmation-required writes, `operator_declined` means the operator
@@ -221,10 +223,12 @@ the same transaction if it can be bound. Reverse:
 binding and any worker containers attached to it. Removing a project's last
 root is refused (`last_root`); remove the project instead.
 
-## Repair a replaced checkout
+## Repair a replaced folder
 
-When a checkout at a registered path is deleted and cloned again, or replaced
-by a different repository, the root reads `replaced` and its approval is gone.
+When a checkout at a registered path is replaced, a different plain folder
+appears at that path, or a plain folder becomes a Git checkout, the root reads
+`replaced` and is no longer approved. A copy does not carry a plain folder's
+approval with it.
 
 ```sh
 ck projects trust ~/src/my-app       # identity: replaced
@@ -232,10 +236,16 @@ ck projects rebind ~/src/my-app
 ck projects approve ~/src/my-app
 ```
 
-`rebind` binds the checkout that is there now, keeping the project id. It never
+`rebind` binds the folder that is there now, keeping the project id. It never
 approves; it prints the `ck projects approve` command to run. On an intact
-binding it changes nothing. On an `unverifiable` root it refuses
-`root_identity_unverifiable` with the reason; fix the checkout first.
+binding it changes nothing. If the folder or its Git identity cannot be read,
+it refuses `root_identity_unverifiable` with the reason. To link a folder
+inside a Git checkout, register the checkout's top-level folder instead.
+
+A Git-bound root whose Git metadata was removed is `unverifiable` and no
+longer approved. Restore the metadata if it was removed by mistake. If you
+intentionally turned the root into a plain folder, run `rebind` to give it a
+new plain-folder binding and then approve it separately.
 
 Verify: `ck projects trust` shows `bound` and `approved`.
 
@@ -336,8 +346,10 @@ match. The registry records the new device number at startup. Existing
 approvals learn a volume UUID at startup only if their full file ID still
 matches; otherwise they need a new approval. Where no UUID is available,
 approval still requires an exact file ID match. The `fileId` in replies is
-always the current filesystem ID, not the UUID. Project approvals still use
-the registered Git checkout binding, not file IDs.
+always the current filesystem ID, not the UUID. Plain project folders use the
+same identity and startup refresh rules; Git projects and worktrees still use
+the checkout token instead. Startup binds registered roots that have no
+binding yet, but does not approve them or rebind replaced roots.
 
 Reverse: assign the project back, or run
 `ck workspaces clear-root <workspace-id>`.

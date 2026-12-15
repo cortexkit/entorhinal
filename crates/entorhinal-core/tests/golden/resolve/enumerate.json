@@ -1,6 +1,6 @@
 {
   "result": {
-    "generation": 11,
+    "generation": 12,
     "projects": [
       {
         "implicit": false,
@@ -18,7 +18,7 @@
               "kind": "token",
               "value": "0000000000000000000000000000000000000000000000000000000000000003"
             },
-            "registrationEpoch": "00000000000000000000000000000007",
+            "registrationEpoch": "00000000000000000000000000000009",
             "remotes": [],
             "root": "/fixture/lone"
           }
@@ -53,7 +53,7 @@
           },
           {
             "approval": {
-              "journalSeq": 7,
+              "journalSeq": 8,
               "state": "approved"
             },
             "identity": "bound",
@@ -89,9 +89,12 @@
               "journalSeq": null,
               "state": "unapproved"
             },
-            "identity": "unverifiable",
-            "incarnation": null,
-            "registrationEpoch": null,
+            "identity": "bound",
+            "incarnation": {
+              "kind": "token",
+              "value": "0000000000000000000000000000000000000000000000000000000000000007"
+            },
+            "registrationEpoch": "00000000000000000000000000000008",
             "remotes": [],
             "root": "/fixture/plain-folder"
           }
