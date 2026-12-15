@@ -134,7 +134,11 @@ An empty folder starts with Git initialized and no commits. Cloning uses this
 computer's Git without its user configuration, hooks, prompts, or credential
 helpers. Submodules and LFS objects are not downloaded; a finished job tells
 the app if the checkout uses either. Turn on GitHub repository access before
-cloning from a connected GitHub installation. The Credential Vault mints a
+cloning from a connected GitHub installation. Entorhinal declares the vault
+grant for these tokens in its manifest (`provider_declarations.claustrum`),
+so no hand-made grant is needed; after placement `ck auth grants --declared`
+shows `exact opaque:cortexkit-github installation_token` for entorhinal.
+The Credential Vault mints a
 short-lived token for the selected repository. Git uses it only for that clone
 and does not save it with the checkout. Empty folders and public URLs work
 without the vault.

@@ -363,7 +363,13 @@ job includes `retry_after_ms` as a number of milliseconds; otherwise the member
 is omitted. Use a new request key when retrying. A registering job
 with `hub_write_unsettled` keeps its checkout until registration is settled;
 its status can still change after restart, even if it reads `interrupted`.
-See
+Cloning from a connected GitHub installation needs no hand-made vault grant:
+entorhinal declares `{"exact": "opaque:cortexkit-github", "operation":
+"installation_token"}` in its `provider_declarations.claustrum` entry, and the
+daemon attests it when entorhinal binds to the vault. After placement,
+`ck auth grants --declared` shows `exact opaque:cortexkit-github
+installation_token` for entorhinal. Without the declared grant (or an
+equivalent hand-made one), GitHub clones fail `installation_not_bound`. See
 [projects and roots](projects-and-roots.md) for refusals and cleanup behavior.
 
 To register a rootless project, send `{name, roots: [], workspaceId?}` without

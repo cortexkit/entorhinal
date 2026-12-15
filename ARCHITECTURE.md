@@ -25,7 +25,7 @@ All traffic goes through daemon routes; entorhinal opens no network ports. The o
 - **The daemon** shows operator presence prompts (`operator.confirm`), and its `supervisor.list` and `catalog.list` tell entorhinal which modules take part in moves and consume packages.
 - **agent-data participants** (any module declaring `agent-data/v1`) hold per-agent data and take part in moves. entorhinal is one of them, for package files and session bindings.
 - **Catalog consumers** (modules declaring `ck-catalog-consumer-<kind>/v1`) check and prefetch packages before an install.
-- **The claustrum vault** signs package publications; entorhinal never holds a signing key.
+- **The claustrum vault** signs package publications; entorhinal never holds a signing key. Entorhinal declares the `opaque:cortexkit-github` `installation_token` grant in its manifest, so GitHub clones mint short-lived tokens without a hand-made grant.
 
 ## Terms
 
