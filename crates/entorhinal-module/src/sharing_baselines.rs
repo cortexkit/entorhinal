@@ -61,6 +61,7 @@ const DERIVED: &[&str] = &[
     "root_approval",
 ];
 const RETIRED_SHARED_TABLES: &[&str] = &["catalog_pin", "catalog_pin_set", "workspace_document"];
+const ROOT_BINDING_EVIDENCE_COLUMNS: [&str; 2] = ["file_id", "volume_uuid"];
 
 pub(crate) fn artifacts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sharing-baselines")
@@ -243,6 +244,15 @@ fn rebuild_prefixes(source: &Path) -> String {
                             Some(json!(0)),
                             "prefix {before}: historical project marked rootless"
                         );
+                    }
+                }
+                if *table == "root_binding" {
+                    // Recorded bindings predate filesystem evidence. Verify it
+                    // remains absent before comparing the historical row bytes.
+                    for row in &mut data {
+                        for column in ROOT_BINDING_EVIDENCE_COLUMNS.into_iter().rev() {
+                            assert_eq!(row.pop(), Some(Value::Null), "prefix {before}: {column}");
+                        }
                     }
                 }
                 data.sort_by_cached_key(|row| serde_json::to_string(row).unwrap());
@@ -734,6 +744,14 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             let trailing = &fields[declarations.len()..];
             item[3] = json!(format!("{declarations}, rootless INTEGER NOT NULL DEFAULT 0 CHECK(rootless IN (0,1)){trailing})"));
         }
+        if item[0] == "table" && item[1] == "root_binding" {
+            // SQLite leaves the original newline before the appended columns.
+            let fields = item[3].as_str().unwrap().strip_suffix(')').unwrap();
+            let added = ROOT_BINDING_EVIDENCE_COLUMNS
+                .map(|column| format!("{column} TEXT NULL"))
+                .join(", ");
+            item[3] = json!(format!("{fields}, {added})"));
+        }
     }
     let mut before = BTreeMap::new();
     for item in &expected_schema {
@@ -1185,6 +1203,35 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 )
                 .is_empty(),
                 "{name}: migration must not classify historical projects as rootless"
+            );
+        }
+        if table == "root_binding" {
+            let expected = ROOT_BINDING_EVIDENCE_COLUMNS
+                .into_iter()
+                .enumerate()
+                .map(|(index, column)| {
+                    vec![
+                        json!(columns.len() + index),
+                        json!(column),
+                        json!("TEXT"),
+                        json!(0),
+                        Value::Null,
+                        json!(0),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actual_columns.split_off(columns.len()),
+                expected,
+                "{name}: root binding evidence columns"
+            );
+            assert!(
+                rows(
+                    &conn,
+                    "SELECT 1 FROM root_binding WHERE file_id IS NOT NULL OR volume_uuid IS NOT NULL"
+                )
+                .is_empty(),
+                "{name}: migration must not assign filesystem identities to historical bindings"
             );
         }
         if table == "catalog_registry_key" {

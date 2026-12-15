@@ -3499,7 +3499,10 @@ mod tests {
         let handler =
             handler.with_operator_confirmer(std::sync::Arc::new(crate::agent_ops::tests::Yes));
         let path = dir.join("label-checkout");
-        std::fs::create_dir_all(&path).unwrap();
+        let git = path.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("config"), "[core]\n").unwrap();
+        std::fs::write(git.join("cortexkit-root-incarnation"), "malformed\n").unwrap();
         let root = crate::tests::canonical_test_path(&path)
             .to_string_lossy()
             .into_owned();
