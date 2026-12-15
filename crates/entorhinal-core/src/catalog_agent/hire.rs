@@ -137,6 +137,32 @@ pub struct CatalogHireInstall {
     approval: Option<HireApproval>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogHireRequester {
+    pub agent_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogHireReviewInstall {
+    pub review_id: String,
+    pub review_digest: String,
+    pub selections: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    pub requested_by: Option<CatalogHireRequester>,
+}
+
+impl CatalogHireReviewInstall {
+    /// Version 2 has no legacy approval marker. The handler also checks that
+    /// the review id names a stored v2 review before staging the hire.
+    pub fn matches_shape(install: &Value) -> bool {
+        install.get("persona").is_none()
+            && (install.get("requested_by").is_some()
+                || install.get("ask_id").is_none() && install.get("approval").is_none())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum HireApproval {

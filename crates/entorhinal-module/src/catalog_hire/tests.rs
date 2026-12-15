@@ -5,7 +5,7 @@ use entorhinal_core::catalog_install_target::InstalledBy;
 #[path = "wire_refusals.rs"]
 mod wire_refusals;
 
-const PERSONA: &str = "@cortexkit/hire-persona";
+pub(super) const PERSONA: &str = "@cortexkit/hire-persona";
 const OUTSIDE: &str = "@example/hire-persona";
 const AGENT: &str = "agent_5f00000000000001";
 const OTHER: &str = "agent_5f00000000000002";
@@ -76,7 +76,7 @@ fn serve_persona_version(f: &Fixture, name: &str, version: &str, certified: bool
     );
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     let mut f = Fixture::new().await;
     configure_first_party(&mut f);
     serve_persona(&f, PERSONA, true);

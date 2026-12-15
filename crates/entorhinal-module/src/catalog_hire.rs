@@ -7,8 +7,8 @@ use entorhinal_core::{
     },
     catalog_agent::{
         hire_args_digest, mint_connect_ref, review_expired, CatalogHireInstall, CatalogHireOffer,
-        CatalogHirePlacement, CatalogHireSpec, CatalogReview, CatalogSpec, HireAlready,
-        HirePersona, HIRE_INSTALL,
+        CatalogHirePlacement, CatalogHireRequester, CatalogHireReviewInstall, CatalogHireSpec,
+        CatalogReview, CatalogSpec, HireAlready, HirePersona, HIRE_INSTALL,
     },
     catalog_install_target::{InstallApprovalSource, InstallApprovalWrite, InstalledBy},
 };
@@ -36,11 +36,11 @@ struct Prepare {
     workspace_id: Option<String>,
     request_key: String,
     agent_id: Option<String>,
-    /// `"v2"` asks for the v2 review shape, bound to `requested_by`.
+    /// `"v2"` asks for the v2 review shape, optionally bound to a requester.
     #[serde(default)]
     review: Option<String>,
     #[serde(default)]
-    requested_by: Option<review_v2::RequestedBy>,
+    requested_by: Option<CatalogHireRequester>,
 }
 
 mod review_v2;
@@ -354,14 +354,26 @@ impl ProjectsHandler {
         let db = Arc::downgrade(&self.store);
         let lookup = request_key.clone();
         let expected = digest.clone();
-        let saved = catalog_sql::until(deadline, "checked hire", move || {
-            Ok(consent::open_store(&db)?.catalog_hire_install_request(&lookup, &expected)?)
+        let has_requester = fields.get("requested_by").is_some();
+        // Both review versions use the same id format. If the install has no
+        // approval marker, look up the v2 review before falling back to v1.
+        let review_id = if !has_requester && CatalogHireReviewInstall::matches_shape(fields) {
+            fields["review_id"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
+        let (saved, v2_review) = catalog_sql::until(deadline, "checked hire", move || {
+            let store = consent::open_store(&db)?;
+            let saved = store.catalog_hire_install_request(&lookup, &expected)?;
+            let review = match review_id {
+                Some(id) => store.catalog_review_v2(&id)?,
+                None => None,
+            };
+            Ok((saved, review))
         })
         .await?;
-        if self.legacy_review_retired
-            && fields.get("requested_by").is_none()
-            && fields.get("persona").is_none()
-        {
+        let uses_v2 = has_requester || v2_review.is_some();
+        if self.legacy_review_retired && !uses_v2 && fields.get("persona").is_none() {
             let completed = if let Some(row) = saved
                 .as_ref()
                 .filter(|row| row.state == RequestState::Applied)
@@ -425,12 +437,12 @@ impl ProjectsHandler {
                     .await?;
                 (row, received, None)
             }
-            None if fields.get("requested_by").is_some() => {
+            None if uses_v2 => {
                 Box::pin(self.check_hire_v2(
                     &request.params,
                     &request_key,
                     digest,
-                    fields,
+                    v2_review,
                     key,
                     received,
                 ))
@@ -599,18 +611,15 @@ impl ProjectsHandler {
         let proof = install.approval();
         proof.check_selections(&detail)?;
         let ask = install.ask_id()?;
-        let (write_start, guard) = if offer.review.presence && ask.is_none() {
-            let guard = Box::pin(self.confirm_catalog_install(
+        let (write_start, guard, source) = self
+            .hire_approval_source(
                 key,
                 received,
                 &proposal.summary,
-                APPROVE_REVIEW_WITH_PICKS,
-            ))
+                ask.is_some(),
+                offer.review.presence,
+            )
             .await?;
-            (Instant::now(), Some(guard))
-        } else {
-            (received, None)
-        };
         let root = proposal
             .selection
             .pins
@@ -635,13 +644,6 @@ impl ProjectsHandler {
             clock(),
         );
         row.elicitation_id = Some(offer.review.id);
-        let source = if ask.is_some() {
-            InstallApprovalSource::HireAsk
-        } else if guard.is_some() {
-            InstallApprovalSource::ComputerPrompt
-        } else {
-            InstallApprovalSource::DesktopSkipped
-        };
         let approval = InstallApprovalWrite {
             source,
             packages: proposal.third_party.clone(),
@@ -664,6 +666,34 @@ impl ProjectsHandler {
         .await
         .map_err(|_| catalog_sql::expired("checked hire"))??;
         Ok((receipt, write_start, guard))
+    }
+
+    async fn hire_approval_source(
+        &self,
+        key: RouteKey,
+        received: Instant,
+        summary: &str,
+        from_ask: bool,
+        presence: bool,
+    ) -> Result<(Instant, Option<ConfirmationGuard>, InstallApprovalSource), HandlerError> {
+        if from_ask {
+            return Ok((received, None, InstallApprovalSource::HireAsk));
+        }
+        if !presence {
+            return Ok((received, None, InstallApprovalSource::DesktopSkipped));
+        }
+        let guard = Box::pin(self.confirm_catalog_install(
+            key,
+            received,
+            summary,
+            APPROVE_REVIEW_WITH_PICKS,
+        ))
+        .await?;
+        Ok((
+            Instant::now(),
+            Some(guard),
+            InstallApprovalSource::ComputerPrompt,
+        ))
     }
 }
 

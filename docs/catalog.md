@@ -973,10 +973,11 @@ The v2 reader ignores top-level `needs` in these replies; that list is for
 compatibility with old readers. Old-shape plugin replies still use top-level
 `needs`.
 
-A hire's review comes from `catalog.hire_prepare {…, review: "v2",
-requested_by: {agent_id}}`, and an agent's `catalog_install` card can carry
-one (see below); both have `requested_by` and are approved on their card, not
-with `catalog.review_apply`. When the server is configured to retire legacy reviews, the old install-target
+A hire's review comes from `catalog.hire_prepare {…, review: "v2"}` and is
+approved through `agent.create`, not `catalog.review_apply`. A hire proposed
+by an agent names that agent in `requested_by`, as does a v2 review on
+an agent's `catalog_install` card (see below). When the server is configured
+to retire legacy reviews, the old install-target
 review and approval, old hire reviews and unfinished old-card approvals refuse
 `review_required`.
 
@@ -1013,6 +1014,16 @@ approval, so there is no device prompt.
 The persona root records `installed_by: "hire"` with the v2 `review_id` as
 its `card_id`. A server configured to retire legacy reviews refuses the old
 `approval` and `ask_id` forms with `review_required`.
+
+When a person hires from their app without a proposing Alfonso, Prefrontal
+relays the request. Send `catalog.hire_prepare {…, review: "v2"}` without
+`requested_by`; the reply omits it too. Approve with the usual `agent.create`
+fields and `install: {review_id, review_digest, selections?}`, without
+`requested_by` or an `approval` marker. Including or omitting `requested_by`
+against the review's binding refuses `invalid_request`. As for legacy app
+approval, this computer must confirm a review with picks or packages that are
+not root-certified. An approval records `installed_by: "person"` on the
+persona root and uses the v2 `review_id` as its `card_id`.
 
 Only `reserved:prefrontal` can call `agent.create` with an install. In either
 review version, send the reviewed `project_id` for a project hire, or send

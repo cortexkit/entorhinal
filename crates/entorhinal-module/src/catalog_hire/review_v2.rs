@@ -1,7 +1,7 @@
 //! Hires through an install review v2: `catalog.hire_prepare {review: "v2",
-//! requested_by}` stores a v2 review bound to the proposing Alfonso, the new
-//! Alfonso's id and its placement, and `agent.create` with
-//! `install: {review_id, review_digest, selections, requested_by}` approves it.
+//! requested_by?}` binds a review to the new agent's id and placement.
+//! Prefrontal calls `agent.create` with the review id and digest to approve it
+//! on a hire ask (with `requested_by`) or for the person (without it).
 use super::{
     check_hire_placement, hire_write_plan, lease_identity, mismatch, CheckedHire, Prepare,
     HIRE_INSTALL, METHOD,
@@ -14,33 +14,15 @@ use crate::catalog_install_target::review_v2::{
 use crate::{consent, encode_result, HandlerError, ProjectsHandler, RouteKey};
 use entorhinal_core::agent::consent::{ConsentRequest, RequestIdentity};
 use entorhinal_core::catalog_agent::{
-    mint_connect_ref, CatalogHirePlacement, CatalogHireSpec, CatalogReviewApproval, CatalogSpec,
-    HirePersona,
+    mint_connect_ref, CatalogHirePlacement, CatalogHireReviewInstall, CatalogHireSpec,
+    CatalogReviewApproval, CatalogSpec, HirePersona,
 };
-use entorhinal_core::catalog_install_target::{
-    InstallAdd, InstallApprovalSource, InstallApprovalWrite, InstalledBy,
-};
-use entorhinal_core::catalog_review_v2::ReviewFence;
+use entorhinal_core::catalog_install_target::{InstallAdd, InstallApprovalWrite, InstalledBy};
+use entorhinal_core::catalog_review_v2::{ReviewFence, StoredReview};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::time::Instant;
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RequestedBy {
-    agent_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Install {
-    review_id: String,
-    review_digest: String,
-    #[serde(default)]
-    selections: Option<Value>,
-    requested_by: RequestedBy,
-}
 
 #[derive(Deserialize, Serialize)]
 struct HireBinding {
@@ -63,14 +45,11 @@ impl ProjectsHandler {
                 "requested_by needs review: \"v2\", the only review version",
             ));
         }
-        let requested = input
-            .requested_by
-            .clone()
-            .ok_or_else(|| {
-                HandlerError::new("invalid_request", "a v2 hire review needs requested_by")
-            })?
-            .agent_id;
-        if !entorhinal_core::agent::valid_agent_id(&requested) {
+        let requested_by = input.requested_by.map(|requester| requester.agent_id);
+        if requested_by
+            .as_deref()
+            .is_some_and(|id| !entorhinal_core::agent::valid_agent_id(id))
+        {
             return Err(HandlerError::new(
                 "invalid_request",
                 "requested_by.agent_id is not an agent id",
@@ -117,7 +96,7 @@ impl ProjectsHandler {
                 Ok((agent, None))
             })
             .await?;
-        let reply = |review: &entorhinal_core::catalog_review_v2::StoredReview| {
+        let reply = |review: &StoredReview| {
             let mut reply = review.reply();
             reply["agent_id"] = json!(agent);
             crate::catalog_install_target::review_v2::check_review_size(&reply)?;
@@ -127,7 +106,7 @@ impl ProjectsHandler {
             return reply(&saved);
         }
         let binding = Binding {
-            requested_by: Some(requested),
+            requested_by,
             hire: Some(json!(HireBinding {
                 agent_id: agent.clone(),
                 placement,
@@ -161,23 +140,30 @@ impl ProjectsHandler {
         Ok(reply)
     }
 
-    /// Checks a v2 hire approval and stages the hire exactly like an approved
-    /// hire ask: the review must name the same requester, Alfonso and placement,
-    /// be current, and still prepare to the same digest.
+    /// Stages a v2 hire only if the review is current and its digest, requester,
+    /// new agent id and project or workspace still match the create request.
     pub(super) async fn check_hire_v2(
         &self,
         create: &Value,
         request_key: &str,
         args_digest: String,
-        fields: &Value,
-        _key: RouteKey,
+        review: Option<StoredReview>,
+        key: RouteKey,
         received: Instant,
     ) -> Result<(ConsentRequest, Instant, Option<ConfirmationGuard>), HandlerError> {
-        let install: Install = serde_json::from_value(fields.clone())
-            .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
+        let install: CatalogHireReviewInstall =
+            serde_json::from_value(create["install"].clone())
+                .map_err(|error| HandlerError::new("invalid_request", error.to_string()))?;
         let deadline = received + Duration::from_secs(60);
-        let review = self.stored_review(&install.review_id, received).await?;
-        if review.requested_by.as_deref() != Some(install.requested_by.agent_id.as_str()) {
+        let review = match review {
+            Some(review) => review,
+            None => self.stored_review(&install.review_id, received).await?,
+        };
+        let requested_by = install
+            .requested_by
+            .as_ref()
+            .map(|requester| requester.agent_id.as_str());
+        if review.requested_by.as_deref() != requested_by {
             return Err(mismatch("requested_by"));
         }
         let hire = review
@@ -218,7 +204,8 @@ impl ProjectsHandler {
             .review_detail
             .clone()
             .ok_or_else(|| HandlerError::new("consent_lost", "hire review has no checks"))?;
-        if let Some((_, picks)) = detail.picks() {
+        let picks = detail.picks();
+        if let Some((_, picks)) = &picks {
             picks.verify_selections(install.selections.as_ref())?;
         }
         let (Some(hire_key), Some(prepare_digest)) =
@@ -234,6 +221,19 @@ impl ProjectsHandler {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        let from_ask = requested_by.is_some();
+        // As with the original hire review, picks and uncertified packages
+        // require computer presence when the person approves without a hire ask.
+        let (write_start, guard, source) = self
+            .hire_approval_source(
+                key,
+                received,
+                &proposal.summary,
+                from_ask,
+                picks.is_some() || !proposal.third_party.is_empty(),
+            )
+            .await?;
+        let deadline = write_start + Duration::from_secs(60);
         // Record the approval proof the hire write reads, in the same tables
         // an approved hire ask uses.
         let spec = CatalogHireSpec {
@@ -264,7 +264,11 @@ impl ProjectsHandler {
             .iter_mut()
             .find(|pin| pin.name == spec.package.package)
             .ok_or_else(|| mismatch("the persona"))?;
-        root.installed_by = InstalledBy::AgentRequest;
+        root.installed_by = if from_ask {
+            InstalledBy::AgentRequest
+        } else {
+            InstalledBy::Person
+        };
         root.card_id = Some(fence.id.clone());
         let persona = HirePersona {
             name: root.name.clone(),
@@ -308,7 +312,7 @@ impl ProjectsHandler {
                 );
                 row.elicitation_id = Some(legacy.id.clone());
                 let approval = InstallApprovalWrite {
-                    source: InstallApprovalSource::HireAsk,
+                    source,
                     packages: proposal.third_party.clone(),
                     review: Some((
                         row.clone(),
@@ -328,6 +332,6 @@ impl ProjectsHandler {
                 Ok(store.catalog_stage_fleet_hire(&row, &hire_write_plan(&checked))?)
             })
             .await?;
-        Ok((receipt, received, None))
+        Ok((receipt, write_start, guard))
     }
 }

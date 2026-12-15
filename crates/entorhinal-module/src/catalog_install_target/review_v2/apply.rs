@@ -397,6 +397,13 @@ impl ProjectsHandler {
             )
             .into());
         }
+        if review.hire_key.is_some() {
+            return Err(HandlerError::new(
+                "review_bound_to_proposal",
+                "this review belongs to a hire; approve it with agent.create",
+            )
+            .into());
+        }
         let now = (self.clock)();
         review.check_current(now)?;
         if review.digest != input.review_digest {

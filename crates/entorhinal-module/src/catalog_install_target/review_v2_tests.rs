@@ -1694,6 +1694,162 @@ async fn catalog_review_v2_hire_is_bound_to_its_proposal_vectors() {
 }
 
 #[tokio::test]
+async fn catalog_review_v2_hire_for_the_person_vectors() {
+    use super::hire::{fixture, PERSONA};
+    use crate::catalog_app_install::APPROVE_REVIEW_WITH_PICKS;
+    use entorhinal_core::catalog_agent::hire_args_digest;
+    use entorhinal_core::catalog_install_target::InstalledBy;
+
+    let prefrontal = crate::tests::reserved("prefrontal");
+    let method = crate::catalog_hire::METHOD;
+    let mut records = Vec::new();
+    for (case, with_picks, source) in [
+        ("person", false, "desktop_skipped"),
+        ("person-with-picks", true, "computer_prompt"),
+    ] {
+        let mut f = fixture().await;
+        f.tools.handler.legacy_review_retired = true;
+        let confirm = Arc::new(AppConfirmation::default());
+        f.tools.handler.operator_confirmer = confirm.clone();
+        if with_picks {
+            *f.consumers.consumer.check_reply.lock().unwrap() =
+                card_picks_case("check_answer_with_picks")["reply"].clone();
+        }
+        let mut prepare = hire_request(&format!("prepare-{case}"));
+        prepare["package"] = json!(PERSONA);
+        let requester = prepare
+            .as_object_mut()
+            .unwrap()
+            .remove("requested_by")
+            .unwrap();
+        let review = record(
+            &format!("prepare-{case}"),
+            method,
+            &prepare,
+            f.op(prefrontal.clone(), method, prepare.clone()).await,
+            &mut records,
+        );
+        assert_eq!(review["result"]["state"], "review", "{review}");
+        let review = &review["result"];
+        assert!(review.get("requested_by").is_none());
+        assert_eq!(review.get("picks").is_some(), with_picks);
+        assert!(confirm.calls.lock().unwrap().is_empty());
+
+        let mut create = hire_create(review, &format!("create-{case}"));
+        create["install"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requested_by");
+        if with_picks {
+            create["install"]["selections"] =
+                card_picks_case("approve_answer")["request"]["selections"].clone();
+            *confirm.refusal.lock().unwrap() = Some(OperatorConfirmError::Declined);
+            let declined = record(
+                "decline-person-with-picks",
+                "agent.create",
+                &create,
+                f.op(prefrontal.clone(), "agent.create", create.clone())
+                    .await,
+                &mut records,
+            );
+            assert_eq!(declined["code"], "operator_declined");
+            assert!(installed(&f).is_empty());
+            assert!(f
+                .store()
+                .agent_row(review["agent_id"].as_str().unwrap())
+                .unwrap()
+                .is_none());
+            *confirm.refusal.lock().unwrap() = None;
+        } else {
+            let mut proposed = prepare.clone();
+            proposed["request_key"] = json!("prepare-proposed");
+            proposed["requested_by"] = requester.clone();
+            let proposed_review = record(
+                "prepare-proposed",
+                method,
+                &proposed,
+                f.op(prefrontal.clone(), method, proposed.clone()).await,
+                &mut records,
+            );
+            assert_eq!(proposed_review["result"]["requested_by"], requester);
+            let mut omit_requester = hire_create(&proposed_review["result"], "omit-requester");
+            omit_requester["install"]
+                .as_object_mut()
+                .unwrap()
+                .remove("requested_by");
+            let add_requester = hire_create(review, "add-requester");
+            for (name, input) in [
+                ("omit-requester", omit_requester),
+                ("add-requester", add_requester),
+            ] {
+                let refused = record(
+                    name,
+                    "agent.create",
+                    &input,
+                    f.op(prefrontal.clone(), "agent.create", input.clone())
+                        .await,
+                    &mut records,
+                );
+                assert_eq!(refused["code"], "invalid_request");
+                assert_eq!(
+                    refused["message"],
+                    "requested_by does not match the hire review"
+                );
+            }
+            let refused = refusal(app(&f, APPLY, apply(review, "standalone-person-hire")).await);
+            assert_eq!(refused["code"], "review_bound_to_proposal");
+            assert_eq!(
+                error_code(app(&f, "agent.create", create.clone()).await),
+                "caller_forbidden"
+            );
+            assert!(installed(&f).is_empty());
+        }
+
+        let created = record(
+            &format!("create-{case}"),
+            "agent.create",
+            &create,
+            f.op(prefrontal.clone(), "agent.create", create.clone())
+                .await,
+            &mut records,
+        );
+        assert_eq!(
+            created["result"]["install"]["state"], "installed",
+            "{created}"
+        );
+        assert_eq!(created["result"]["agent"]["agent_id"], review["agent_id"]);
+        let calls = confirm.calls.lock().unwrap();
+        assert_eq!(calls.len(), if with_picks { 2 } else { 0 });
+        for (operation, summary, _) in calls.iter() {
+            assert_eq!(operation.as_deref(), Some(APPROVE_REVIEW_WITH_PICKS));
+            assert!(summary.contains(PERSONA));
+        }
+        let store = f.store();
+        let selection = store.catalog_install_selection().unwrap();
+        let root = selection
+            .pins
+            .iter()
+            .find(|pin| pin.name == PERSONA)
+            .unwrap();
+        assert_eq!(root.installed_by, InstalledBy::Person);
+        assert_eq!(root.card_id.as_deref(), review["review_id"].as_str());
+        let receipt = store
+            .catalog_hire_install_request(
+                create["request_key"].as_str().unwrap(),
+                &hire_args_digest(&create).unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        let plan = store
+            .consent_write_plan(&receipt.identity)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.target["approval"]["source"], source);
+    }
+    publish("hire-person.json", records);
+}
+
+#[tokio::test]
 async fn catalog_review_v2_old_hire_form_requires_a_review_after_cutover() {
     let V2 { mut f, .. } = v2_fixture().await;
     let prefrontal = crate::tests::reserved("prefrontal");

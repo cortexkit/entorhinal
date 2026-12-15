@@ -244,8 +244,9 @@ mod hire;
 pub(crate) use hire::checked_hire_create_id;
 pub(crate) use hire::V44_CATALOG_HIRE;
 pub use hire::{
-    hire_args_digest, CatalogHireInstall, CatalogHireOffer, CatalogHirePlacement, CatalogHireSpec,
-    HireAlready, HirePersona, HIRE_INSTALL, HIRE_PREPARE,
+    hire_args_digest, CatalogHireInstall, CatalogHireOffer, CatalogHirePlacement,
+    CatalogHireRequester, CatalogHireReviewInstall, CatalogHireSpec, HireAlready, HirePersona,
+    HIRE_INSTALL, HIRE_PREPARE,
 };
 mod removal;
 pub use removal::{removal_summary, CatalogRemovePreview, CatalogRemoveRequest, RemovedPackage};

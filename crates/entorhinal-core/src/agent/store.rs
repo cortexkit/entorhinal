@@ -332,26 +332,8 @@ fn take_hire_create(
     let install = fields.remove("install").unwrap();
     if install.get("persona").is_some() {
         let _: crate::catalog_agent::HireAlready = decode(install)?;
-    } else if install.get("requested_by").is_some() {
-        // An install review v2 approval; the module checks it against the
-        // stored review before this write.
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct RequestedBy {
-            agent_id: String,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[allow(dead_code)]
-        struct ReviewInstall {
-            review_id: String,
-            review_digest: String,
-            #[serde(default)]
-            selections: Option<Value>,
-            requested_by: RequestedBy,
-        }
-        let _: ReviewInstall = decode(install)?;
+    } else if crate::catalog_agent::CatalogHireReviewInstall::matches_shape(&install) {
+        let _: crate::catalog_agent::CatalogHireReviewInstall = decode(install)?;
     } else {
         let install: crate::catalog_agent::CatalogHireInstall = decode(install)?;
         install.ask_id()?;

@@ -1,9 +1,10 @@
 # Install review v2
 
-These files are exchanges with the real `catalog.review_*` handler, recorded
+These files are exchanges with the real catalog review and hire handlers, recorded
 by `crates/entorhinal-module/src/catalog_install_target/review_v2_tests.rs`
 through `ProjectsHandler` on the local operator route (`Direct`), a paired
-desktop (`app`) and a paired phone (`phone`). Each row has the case name,
+desktop (`app`), a paired phone (`phone`), and `reserved:prefrontal` for hires.
+Each row has the case name,
 the exact request bytes, `response` or `error`, and the exact reply bytes.
 Random review ids, review-local source handles and connection handles are
 replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
@@ -56,6 +57,13 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   it, `agent.create` with the wrong requester refused, and the hire created
   through `install: {review_id, review_digest, requested_by}`. Includes a
   second prepare and create using `workspace_id` for a workspace head.
+- `hire-person.json`: Prefrontal relays the person's own hire with legacy
+  reviews retired. Prepare and create omit `requested_by`, and create sends
+  no approval marker. Adding a requester to a person hire, or omitting the
+  requester from a proposed hire, refuses `invalid_request`. A root-certified
+  persona without picks installs without another prompt. For a review with
+  picks, declining the computer confirmation writes nothing; approving the
+  same create installs the persona and creates the Alfonso.
 - `old-client.json`: with legacy reviews retired on the server, `agent.create`'s old
   `install.ask_id` form refuses `review_required`.
 - `phone.json`: on the paired phone, prepare and get the CTO review with
