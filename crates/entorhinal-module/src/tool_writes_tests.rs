@@ -1440,8 +1440,12 @@ fn malformed_terminal_outcomes_are_consent_lost() {
 async fn memory_register_domain_is_visible_and_bound_to_tool_consent() {
     let (f, fake) = fixture(0);
     fake.script("consent.await", Effect::Answer("approve_once"));
-    std::fs::create_dir_all(f.root.join("domain-project")).unwrap();
-    let args = json!({"workspace_id":"W","name":"Domain project","dir":f.root.join("domain-project"),"domain":"@example/software","request_key":"domain-register"});
+    let path = f.root.join("domain-project");
+    let git = path.join(".git");
+    std::fs::create_dir_all(&git).unwrap();
+    std::fs::write(git.join("config"), "[core]\n").unwrap();
+    std::fs::write(git.join("cortexkit-root-incarnation"), "malformed\n").unwrap();
+    let args = json!({"workspace_id":"W","name":"Domain project","dir":path,"domain":"@example/software","request_key":"domain-register"});
     let reply = tool_result(f.call("projects_register", args.clone()).await);
     let card = fake
         .calls()
@@ -1459,7 +1463,7 @@ async fn memory_register_domain_is_visible_and_bound_to_tool_consent() {
         .unwrap()
         .contains("approved for agents"));
     let context = store(&f)
-        .context_project(f.root.join("domain-project").to_str().unwrap(), "fixed")
+        .context_project(path.to_str().unwrap(), "fixed")
         .unwrap();
     assert_eq!(context["project_id"], reply["projectId"]);
     assert_eq!(context["domain"], "@example/software");
@@ -1479,14 +1483,18 @@ async fn memory_register_domain_is_visible_and_bound_to_tool_consent() {
 async fn folder_presence_tool_register_approves_fresh_cards_but_not_standing_grants() {
     let (f, fake) = fixture(0);
     let store = store(&f);
-    for (name, answer, expected) in [
-        ("one", Some("approve_once"), "approved"),
-        ("always", Some("approve_always_workspace"), "approved"),
-        ("standing", None, "unapproved"),
+    for (name, git, answer, expected) in [
+        ("one", false, Some("approve_once"), "approved"),
+        ("always", true, Some("approve_always_workspace"), "approved"),
+        ("standing", true, None, "unapproved"),
     ] {
         let path = f.root.join(name);
-        std::fs::create_dir_all(path.join(".git")).unwrap();
-        std::fs::write(path.join(".git/config"), "[core]\n").unwrap();
+        if git {
+            std::fs::create_dir_all(path.join(".git")).unwrap();
+            std::fs::write(path.join(".git/config"), "[core]\n").unwrap();
+        } else {
+            std::fs::create_dir(&path).unwrap();
+        }
         if let Some(answer) = answer {
             fake.script("consent.await", Effect::Answer(answer));
         }
