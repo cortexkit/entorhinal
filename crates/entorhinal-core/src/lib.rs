@@ -1081,12 +1081,12 @@ impl RegistryStore {
                 agent::change_ops_sql(),
                 agent::IDENTITY_MARKER_OP,
                 // An agent's catalog pins are agent state, not project history.
-                 catalog_agent::PIN_OP,
-                 project_pack::SET_OP,
+                catalog_agent::PIN_OP,
+                project_pack::SET_OP,
                 workspace_approval::APPROVE,
                 workspace_approval::UNAPPROVE,
-                 workspace_approval::UPDATE_IDENTITY,
-                 binding::UPDATE_IDENTITY,
+                workspace_approval::UPDATE_IDENTITY,
+                binding::UPDATE_IDENTITY,
             ))?;
             let entries = statement
                 .query_map(params![after_seq, limit], |row| {

@@ -421,8 +421,8 @@ mod tests {
                                 "seq,op,payload_json,actor,request_key,created_at,response_json"
                             }
                             "project" => "project_id,name,implicit,seed_identity,created_at,updated_at",
-                             "project_root" => "canonical_root,project_id,added_at",
-                             "root_binding" => "canonical_root,project_id,incarnation,registration_epoch,bound_seq",
+                            "project_root" => "canonical_root,project_id,added_at",
+                            "root_binding" => "canonical_root,project_id,incarnation,registration_epoch,bound_seq",
                             "workspace" => "workspace_id,name,created_at,updated_at",
                             _ => "*",
                         };
@@ -522,16 +522,16 @@ mod tests {
                         0
                     );
                 }
-                 assert_eq!(
-                     conn.query_row(
-                         "SELECT COUNT(*) FROM root_binding WHERE file_id IS NOT NULL OR volume_uuid IS NOT NULL",
-                         [],
-                         |r| r.get::<_, i64>(0),
-                     )?,
-                     0,
-                 );
-                 assert_eq!(
-                     conn.query_row(
+                assert_eq!(
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM root_binding WHERE file_id IS NOT NULL OR volume_uuid IS NOT NULL",
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )?,
+                    0,
+                );
+                assert_eq!(
+                    conn.query_row(
                         "SELECT COUNT(*) FROM registry_journal WHERE principal IS NOT NULL",
                         [],
                         |r| r.get::<_, i64>(0)
