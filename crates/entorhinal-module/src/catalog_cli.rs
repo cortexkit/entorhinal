@@ -240,15 +240,83 @@ fn write_computer_review(
         writeln!(output, "Uses affected: {total}")?;
     }
     for section in review["sections"].as_array().into_iter().flatten() {
-        let content = section
-            .get("value")
-            .or_else(|| section.get("text"))
-            .or_else(|| section.get("facts"))
-            .unwrap_or(&Value::Null);
-        writeln!(output, "{}:\n{}", text(&section["label"]), text(content))?;
+        writeln!(output, "{}:", text(&section["label"]))?;
+        if let Some(content) = section.get("value").or_else(|| section.get("text")) {
+            writeln!(output, "{}", text(content))?;
+        }
+        // Structured review sections (review v2) carry typed facts per package;
+        // print them as lines rather than the raw JSON.
+        for fact in section["facts"].as_array().into_iter().flatten() {
+            write_review_fact(output, fact, &text)?;
+        }
     }
     for need in review["needs"].as_array().into_iter().flatten() {
         writeln!(output, "Connection needed: {}", text(&need["provider"]))?;
+    }
+    Ok(())
+}
+
+fn write_review_fact(
+    output: &mut impl std::io::Write,
+    fact: &Value,
+    text: &impl Fn(&Value) -> String,
+) -> std::io::Result<()> {
+    let list = |value: &Value| {
+        let items: Vec<_> = value.as_array().into_iter().flatten().map(text).collect();
+        if items.is_empty() {
+            "nothing".to_owned()
+        } else {
+            items.join(", ")
+        }
+    };
+    let mut package = format!("{} {}", text(&fact["package"]), text(&fact["version"]));
+    if let Some(status) = fact.get("status") {
+        package.push_str(&format!(", {}", text(status)));
+    }
+    if let Some(flow) = fact.get("flow").filter(|flow| flow.is_object()) {
+        writeln!(output, "  {} ({package})", text(&flow["title"]))?;
+        for (label, key) in [
+            ("Purpose", "purpose"),
+            ("Runs", "runs"),
+            ("How", "explanation"),
+        ] {
+            if let Some(value) = flow.get(key).filter(|value| value.is_string()) {
+                writeln!(output, "    {label}: {}", text(value))?;
+            }
+        }
+        writeln!(output, "    Can read: {}", list(&flow["can_read"]))?;
+        writeln!(output, "    Can change: {}", list(&flow["can_change"]))?;
+        for row in flow["extra"].as_array().into_iter().flatten() {
+            if row.is_object() {
+                writeln!(
+                    output,
+                    "    {}: {}",
+                    text(&row["label"]),
+                    text(&row["value"])
+                )?;
+            } else {
+                writeln!(output, "    {}", text(row))?;
+            }
+        }
+    } else if let Some(connector) = fact.get("connector").filter(|c| c.is_object()) {
+        writeln!(
+            output,
+            "  {} ({package}): {}, {} read and {} write tools",
+            text(&connector["name"]),
+            text(&connector["url"]),
+            text(&connector["reads"]),
+            text(&connector["writes"]),
+        )?;
+    } else {
+        writeln!(output, "  {package}")?;
+    }
+    let warnings = fact["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(fact["flow"]["warnings"].as_array().into_iter().flatten());
+    for warning in warnings {
+        writeln!(output, "    Warning: {}", text(warning))?;
     }
     Ok(())
 }
@@ -459,6 +527,43 @@ mod tests {
     use super::*;
     use crate::cli::{face_from_argv0, parse, Face, Invocation};
     use std::{io::Write, sync::Mutex};
+
+    #[test]
+    fn review_prints_structured_facts_as_lines() {
+        let review = json!({
+            "subject": {"name": "@example/persona-cto", "version": "1.0.1", "kind": "persona"},
+            "packages": [],
+            "sections": [
+                {"label": "Flows (Automations)", "facts": [{
+                    "package": "@example/flow-board-tidy", "version": "5.0.0", "status": "present",
+                    "flow": {"title": "Tidy this agent's board", "purpose": "Keep the board tidy.",
+                        "runs": "Every weekday at 9 a.m.", "explanation": "Reads the board.",
+                        "can_read": ["This Alfonso's board"], "can_change": [], "extra": [],
+                        "warnings": [], "source": {"bytes": 20033, "language": "javascript"}}}]},
+                {"label": "Plugins (Service Connections)", "facts": [{
+                    "package": "@example/plugin-linear", "version": "1.0.0",
+                    "connector": {"name": "Linear", "url": "https://mcp.linear.app/mcp", "reads": 2, "writes": 0},
+                    "warnings": ["Sends data to Linear"]}]},
+                {"label": "Personas (Agent Coordination)", "text": "Adds @example/persona-cto."}
+            ]
+        });
+        let mut out = Vec::new();
+        write_computer_review(&mut out, &review, false).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for expected in [
+            "Flows (Automations):\n  Tidy this agent's board (@example/flow-board-tidy 5.0.0, present)",
+            "    Runs: Every weekday at 9 a.m.",
+            "    Can read: This Alfonso's board",
+            "    Can change: nothing",
+            "  Linear (@example/plugin-linear 1.0.0): https://mcp.linear.app/mcp, 2 read and 0 write tools",
+            "    Warning: Sends data to Linear",
+            "Personas (Agent Coordination):\nAdds @example/persona-cto.",
+        ] {
+            assert!(out.contains(expected), "missing {expected:?} in {out}");
+        }
+        assert!(!out.contains("can_read"), "raw JSON printed: {out}");
+    }
+
     fn command(args: &[&str]) -> Result<(String, Value), String> {
         match parse(
             Face::Catalog,
