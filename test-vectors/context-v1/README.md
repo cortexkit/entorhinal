@@ -1,8 +1,6 @@
 # Fleet memory context
 
-`served-no-document.json` captures the real `context.project` and
-`context.session` handlers. It replaces `served.json` without the retired
-`result.document` member on `context.project`. Session replies are unchanged.
+`served.json` captures the real `context.project` and `context.session` handlers.
 The project fixture named `xurl` uses certified `@cortexkit/memory-swe` 1.2.0
 and its `memory-base` dependency. The test compares active and legacy replies
 byte for byte at the same registry journal generation.
@@ -17,21 +15,18 @@ The scratch checkout path is replaced with `<root>`.
 
 Historical captures stay unchanged:
 
-- `memory-context-v1/context-project.json`: `project-no-document.json` shows
+- `memory-context-v1/context-project.json`: `project.json` shows
   current replies for a registered project, an agentless unplaced project, an
-  unregistered folder, and a Git worktree. The older `document` object contained
-  `revision`, `sha256`, `charter_bytes`, and `document_bytes`.
-- `memory-context-v1/context-project-pack-*.json`: `project-pack-unset-no-document.json`,
-  `project-pack-certified-no-document.json`, and
-  `project-pack-third-party-no-document.json` capture the same pack cases without
-  `result.document`.
+  unregistered folder, and a Git worktree. The retired document data is gone,
+  but `result.document` still reads `null` so the reply round-trips through the
+  shared identity decoder.
 - `memory-context-v1/context-session.json`: `ignored-agent-pins.json` replaces
   the two assistant cases that showed the legacy pin before and after revocation.
   The no-pin session is unchanged.
 - `memory-pack-v1/agent-part-via-persona.json` and
   `memory-pack-v1/project-pack-set-blocked.json`: the two replies in
   `legacy-project-with-agent-pins.json` keep the project pack but ignore legacy
-  agent pins. The fleet persona cases are in `served-no-document.json`.
+  agent pins. The fleet persona cases are in `served.json`.
 - `memory-pack-v1/project-pack-v1.4-third-party.json`:
   `third-party-legacy-pack.json` replaces the reply that showed the legacy agent
   pin alongside a third-party project pack.

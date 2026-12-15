@@ -830,48 +830,52 @@ fn test_vector_sha256sums_match_samples() {
 fn agent_identity_vector(directory: &str, name: &str) -> bool {
     matches!(
         (directory, name),
-        (
-            "memory-context-v1",
-            "context-project.json"
-                | "context-project-pack-unset.json"
-                | "context-project-pack-set-certified.json"
-                | "context-project-pack-set-third-party.json"
-                | "context-session.json"
-                | "context-session-populated.json"
-        ) | (
-            "memory-pack-v1",
-            "agent-part-via-persona.json"
-                | "no-project.json"
-                | "project-pack-set-blocked.json"
-                | "project-pack-set-local.json"
-                | "project-pack-set-missing.json"
-                | "project-pack-unset.json"
-                | "project-pack-v1.4-certified.json"
-                | "project-pack-v1.4-third-party.json"
-                | "project-pack-v1.4-unresolved.json"
-        ) | (
-            "agent-sessions-v1",
-            "where.json"
-                | "where-hub.json"
-                | "where-many-hub.json"
-                | "where-many-hub-mixed.json"
-                | "where-many-hub-startup.json"
-                | "where-held-here-hub.json"
-                | "where-moving-hub-source.json"
-                | "where-moving-hub-receiver.json"
-                | "where-moving-hold-message.json"
-                | "where-sharing-off.json"
-                | "session-for-ref.json"
-                | "session-for-runner.json"
-                | "session-for-harness.json"
-                | "session-lookup-cases.json"
-        ) | (
-            "agent-identity-reads-v1",
-            "agent-resolve.json"
-                | "agent-resolve-merged.json"
-                | "fleet-identity.json"
-                | "agent-list-include-gone.json"
-        )
+        ("context-v1", "project.json")
+            | (
+                "memory-context-v1",
+                "context-project.json"
+                    | "context-project-pack-unset.json"
+                    | "context-project-pack-set-certified.json"
+                    | "context-project-pack-set-third-party.json"
+                    | "context-session.json"
+                    | "context-session-populated.json"
+            )
+            | (
+                "memory-pack-v1",
+                "agent-part-via-persona.json"
+                    | "no-project.json"
+                    | "project-pack-set-blocked.json"
+                    | "project-pack-set-local.json"
+                    | "project-pack-set-missing.json"
+                    | "project-pack-unset.json"
+                    | "project-pack-v1.4-certified.json"
+                    | "project-pack-v1.4-third-party.json"
+                    | "project-pack-v1.4-unresolved.json"
+            )
+            | (
+                "agent-sessions-v1",
+                "where.json"
+                    | "where-hub.json"
+                    | "where-many-hub.json"
+                    | "where-many-hub-mixed.json"
+                    | "where-many-hub-startup.json"
+                    | "where-held-here-hub.json"
+                    | "where-moving-hub-source.json"
+                    | "where-moving-hub-receiver.json"
+                    | "where-moving-hold-message.json"
+                    | "where-sharing-off.json"
+                    | "session-for-ref.json"
+                    | "session-for-runner.json"
+                    | "session-for-harness.json"
+                    | "session-lookup-cases.json"
+            )
+            | (
+                "agent-identity-reads-v1",
+                "agent-resolve.json"
+                    | "agent-resolve-merged.json"
+                    | "fleet-identity.json"
+                    | "agent-list-include-gone.json"
+            )
     )
 }
 
@@ -1101,25 +1105,6 @@ fn assert_agent_identity_records(label: &str, records: &[Value]) {
     }
     assert!(!records.is_empty(), "{label}: no records");
     assert!(errors.is_empty(), "{}", errors.join("\n"));
-}
-
-#[test]
-fn agent_identity_decodes_context_project_without_document() {
-    let records: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../test-vectors/memory-context-v1/context-project.json"
-    ))
-    .unwrap();
-    for mut record in records {
-        let reply = &mut record["reply"];
-        assert!(reply["result"]
-            .as_object_mut()
-            .unwrap()
-            .remove("document")
-            .is_some());
-        let decoded: aid::Outcome<aid::ContextProjectReply> =
-            serde_json::from_value(reply.clone()).unwrap();
-        assert!(matches!(decoded, aid::Outcome::Success(_)));
-    }
 }
 
 #[test]
@@ -6658,10 +6643,7 @@ async fn memory_context_v1_records_match_published_files() {
         let (record, reply) = fixture
             .record("context.project", json!({"folder":folder}))
             .await;
-        assert!(reply["result"].get("document").is_none());
-        let decoded: aid::Outcome<aid::ContextProjectReply> =
-            serde_json::from_value(reply.clone()).unwrap();
-        assert!(matches!(decoded, aid::Outcome::Success(_)));
+        assert_eq!(reply["result"].get("document"), Some(&Value::Null));
         if folder == &root || folder == &worktree {
             assert_eq!(reply["result"]["project_id"], "served-project");
             assert_eq!(reply["result"]["domain"], "@example/software");
@@ -6690,7 +6672,7 @@ async fn memory_context_v1_records_match_published_files() {
             record
         })
         .collect();
-    published_file("context-v1", "project-no-document.json", records);
+    published_file("context-v1", "project.json", records);
 
     // Keep the session captures at their published journal generation.
     for (key, domain) in [
@@ -6907,7 +6889,6 @@ fn memory_pack_v1_checksums_match_published_files() {
     let sums: String = [
         "agent-part-via-persona.json",
         "clear-pack-reply.json",
-        "cutover-no-document.json",
         "cutover.json",
         "no-project.json",
         "pack-change-preview-absent.json",

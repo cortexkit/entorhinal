@@ -166,6 +166,6 @@ async fn catalog_install_target_cutover_preserves_project_pack_reads() {
     let b_after = capture(&b, &mut records, "after", &b_folder).await;
     assert_same_wire_shape(a_before, a_after, &pack, true);
     assert_same_wire_shape(b_before, b_after, &pack, false);
-    published_file("memory-pack-v1", "cutover-no-document.json", records);
+    published_file("memory-pack-v1", "cutover.json", records);
     ArchiveMachine::close_all([a, b]).await;
 }

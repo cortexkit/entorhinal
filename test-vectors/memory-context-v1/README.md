@@ -56,5 +56,6 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- mem
 
 `SHA256SUMS` records the checksums of the JSON files and this README;
 recompute it after regeneration so consumers can verify their copies.
-The project captures in this directory are historical. See
-[`context-v1`](../context-v1/README.md) for the corresponding current replies.
+`context-project.json` is historical. See
+[`context-v1/project.json`](../context-v1/project.json) for the corresponding
+current replies. The project-pack captures still match the served replies.

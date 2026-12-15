@@ -60,6 +60,8 @@ while assembling a response and never contact engram, the shared-log service.
 root-record mode and worktree discovery. Its reply contains:
 
 - `project_id` (null if unregistered), `via`, `workspace_id`, `domain`;
+- `document`: always `null`, retained until the shared identity decoder omits
+  the member when it re-serializes the reply;
 - `members_digest`: SHA-256 of workspace member project ids sorted in binary
   order and joined by LF, with no trailing LF (hash of empty bytes for no members);
   this uses shared `project_workspace`, not machine-local `workspace_member`;

@@ -142,7 +142,9 @@ impl RegistryStore {
             let ids = conn.prepare("SELECT project_id FROM project_workspace WHERE workspace_id=?1 ORDER BY project_id COLLATE BINARY")?.query_map([w],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok::<_,rusqlite::Error>(sha256_hex(ids.join("\n")))
         }).transpose()?;
-        let mut reply = json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?});
+        // Keep `document: null` so this reply round-trips through the shared
+        // identity decoder until that decoder stops serializing the member.
+        let mut reply = json!({"project_id":project_id,"workspace_id":workspace,"domain":domain.flatten(),"via":resolved.via,"document":null,"members_digest":members_digest,"stamp":stamp(self,conn,incarnation)?});
         let active = ActiveInstall::read(conn)?;
         let pack = add_project_pack(
             conn,

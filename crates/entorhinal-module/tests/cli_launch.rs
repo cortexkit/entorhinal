@@ -178,36 +178,22 @@ fn cli_unknown_verbs_and_flags_point_to_face_help() {
 #[test]
 fn cli_unsupported_json_is_refused_by_command_name() {
     let scratch = ScratchDir::new("entorhinal-cli-json");
-    for (face, args, command) in [
-        (
-            "workspaces",
-            &["document", "set", "W", "--json"][..],
-            "document set",
-        ),
-        (
-            "packages",
-            &[
-                "publish",
-                ".",
-                "--registry",
-                "https://example.test",
-                "--scope",
-                "@example",
-                "--json",
-            ],
+    let output = child(&scratch, "packages")
+        .args([
             "publish",
-        ),
-    ] {
-        let output = child(&scratch, face).args(args).output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(64),
-            "{face} {args:?}: {output:?}"
-        );
-        assert!(output.stdout.is_empty(), "{face} {args:?}");
-        assert_eq!(
-            String::from_utf8(output.stderr).unwrap().trim_end(),
-            format!("--json isn't supported for {command}")
-        );
-    }
+            ".",
+            "--registry",
+            "https://example.test",
+            "--scope",
+            "@example",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(64), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim_end(),
+        "--json isn't supported for publish"
+    );
 }

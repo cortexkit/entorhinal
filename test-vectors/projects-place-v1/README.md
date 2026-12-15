@@ -11,15 +11,12 @@ records with a `case` label, the full `request`, the bound `principal`, and the
 
 ## List fields
 
-`list-no-document.json` has one record per method from the same store. Studio has an
+`list.json` has one record per method from the same store. Studio has an
 approved workspace folder and a workspace head. Atlas is in Studio and has
 an approved project folder, a project head and one hiree, a domain, and a
 memory-pack pin. Field Notes has no workspace, an unapproved project folder,
-and neither a domain nor a pack. Its reads in
-[`field-notes-no-document.json`](field-notes-no-document.json)
+and neither a domain nor a pack. Its reads in [field-notes.json](field-notes.json)
 return `result.domain: null` and `result.state: "unset"`, respectively.
-The historical `list.json` and `field-notes.json` also included
-`result.document` in their `context.project` replies.
 
 | Screen field | Method | JSON path / interpretation |
 | --- | --- | --- |
