@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 mod admission;
 mod advertisement;
+mod participant_refused;
 mod progress;
 
 const MOVE: &str = "agent.move";
@@ -196,6 +197,7 @@ async fn served_agent_move_v1_records_match_published_files() {
     let admission = Box::pin(admission::run()).await;
     let progress = Box::pin(progress::run()).await;
     let outcomes = Box::pin(progress::outcomes()).await;
+    let participant_refused = Box::pin(participant_refused::run()).await;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-v1");
     let refresh = std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1");
     let check = |file, bytes: Vec<u8>| {
@@ -216,6 +218,7 @@ async fn served_agent_move_v1_records_match_published_files() {
     for (file, records) in [
         ("admission.json", admission),
         ("outcomes.json", outcomes),
+        ("participant-refused.json", participant_refused),
         ("progress.json", progress),
     ] {
         let (sum, bytes) = records.publish(file);

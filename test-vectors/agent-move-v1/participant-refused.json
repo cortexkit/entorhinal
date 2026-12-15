@@ -1,0 +1,82 @@
+[
+  {
+    "case": "move-for-participant-refusal",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-participant-refusal\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "status-lease-acquiring",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":2,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":null,\"hold\":{\"code\":\"unavailable\",\"message\":\"lease_acquiring\",\"module_id\":\"optional\",\"move_error\":false,\"op\":\"agent_data.prepare\"},\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-for-participant-refusal\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":2280700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "status-participant-refused",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"not_exportable\",\"contract_violation\":false,\"detail\":null,\"message\":\"Agent agent_0000000000000042 can't move: no_runner_head_binding.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.prepare\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"participant_refused\",\"record_version\":0,\"request_key\":\"move-for-participant-refusal\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2400700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "moves-participant-refused",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"not_exportable\",\"contract_violation\":false,\"detail\":null,\"message\":\"Agent agent_0000000000000042 can't move: no_runner_head_binding.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.prepare\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"participant_refused\",\"record_version\":0,\"request_key\":\"move-for-participant-refusal\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2400700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  },
+  {
+    "case": "move-for-operator-abort",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000002\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-for-operator-abort\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "operator-abort",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":{\"detail\":null,\"reason\":\"operator\"},\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":null,\"record_version\":0,\"request_key\":\"move-for-operator-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"preparing\",\"updated_at_ms\":700}}",
+    "request_bytes": "{\"method\":\"agent.move_abort\",\"params\":{\"cut_id\":\"00000000000000000000000000000002\",\"request_key\":\"operator-abort\"}}"
+  },
+  {
+    "case": "status-operator-aborted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-operator-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2460700}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000002\"}}"
+  },
+  {
+    "case": "moves-operator-aborted",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"moves\":[{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000002\",\"detail\":null,\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"operator\",\"record_version\":0,\"request_key\":\"move-for-operator-abort\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2460700},{\"abort_requested\":null,\"activated_at_ms\":null,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":700,\"cut_accept\":null,\"cut_id\":\"00000000000000000000000000000001\",\"detail\":{\"code\":\"not_exportable\",\"contract_violation\":false,\"detail\":null,\"message\":\"Agent agent_0000000000000042 can't move: no_runner_head_binding.\",\"module_id\":\"prefrontal\",\"op\":\"agent_data.prepare\"},\"hold\":null,\"peer\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"peer_name\":\"Computer B\",\"reason\":\"participant_refused\",\"record_version\":0,\"request_key\":\"move-for-participant-refusal\",\"seal_sent\":false,\"side\":\"source\",\"step\":\"aborted\",\"updated_at_ms\":2400700}]}}",
+    "request_bytes": "{\"method\":\"agent.moves\",\"params\":{}}"
+  }
+]

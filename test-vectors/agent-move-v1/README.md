@@ -58,6 +58,14 @@ separate `agent.where` and `agent.move_status` replies.
   records `abort-before-contract-violation`, `status-contract-violation`, and
   `moves-contract-violation`. The `held_as_fork`, `abort_stuck`, and
   `contract_violation` statuses are holds, not terminal move steps.
+- `participant-refused.json`: `status-lease-acquiring` shows a prepare retry
+  hold; `status-participant-refused` and `moves-participant-refused` show the
+  terminal source abort and full detail after a definite prepare refusal. The
+  live participant reported `lease_acquiring`, while the driver logged
+  `unavailable`; the stand-in supplies `unavailable` with message
+  `lease_acquiring` rather than the original participant error. `operator-abort`,
+  `status-operator-aborted`, and `moves-operator-aborted` record an operator
+  abort before sealing, without a participant refusal.
 
 `agent.move` never answers `operator_approval_stale`. If a post-confirmation
 check finds a change, it returns that check's refusal (for example `not_holder`,
