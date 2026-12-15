@@ -1,0 +1,72 @@
+{
+  "request": {
+    "method": "catalog_consumer.check",
+    "params": {
+      "connect_ref": "99999999999999999999999999999999",
+      "packages": [
+        {
+          "archive_sha256": "5b0ab0ee3db3498130ba696be53a85d2e9f443ebbbd93566ce0d5f30fa4f5801",
+          "capabilities": [],
+          "has_scripts": false,
+          "kind": "flow",
+          "manifest_sha256": "40705da5a9f3cc32e596a4329fb9e333ffe313c3b05b23125a933d376e35d115",
+          "name": "@example/flow-watch",
+          "publisher_fingerprint": "0303030303030303030303030303030303030303030303030303030303030303",
+          "range": "=1.0.0",
+          "root": true,
+          "root_certified": false,
+          "trust": "trusted",
+          "version": "1.0.0"
+        }
+      ],
+      "plan_id": "plan:catalog-consumer-fixture"
+    }
+  },
+  "response": {
+    "result": {
+      "card_facts": {
+        "@example/flow-watch": {
+          "basal_id": "example--flow-watch",
+          "code_hash": "39c3a41b865fb2161af855a85efe2391998784dceb551e238299634181b0ccc9",
+          "version": 1
+        }
+      },
+      "card_section": "New flow\nInstall “Catalog fixture”?\nPackage: example--flow-watch\nVersion: 1\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: Nothing\nCan change: Nothing\nReaches the web: api.openai.com (GET)\nUses secrets: openai provider for api.openai.com\nNotifies: Nothing\nSource (JavaScript)\n```javascript\nreturn 1;\n```",
+      "flows": [
+        {
+          "flow": {
+            "can_change": [
+              "Nothing"
+            ],
+            "can_read": [
+              "api.openai.com (GET)"
+            ],
+            "explanation": "An automation for checking the install target. It does not run when installed.",
+            "extra": [
+              {
+                "label": "Uses secrets",
+                "value": "openai provider for api.openai.com"
+              }
+            ],
+            "purpose": "Review or install a catalog flow",
+            "runs": "Every minute",
+            "source": {
+              "language": "javascript",
+              "text": "return 1;"
+            },
+            "title": "Catalog fixture",
+            "warnings": []
+          },
+          "name": "@example/flow-watch",
+          "version": "1.0.0"
+        }
+      ],
+      "needs": [
+        {
+          "provider": "openai"
+        }
+      ],
+      "ok": true
+    }
+  }
+}

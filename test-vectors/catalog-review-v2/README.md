@@ -87,14 +87,23 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   on this computer. Then prepare and compare an update to board-tidy that
    adds a README without changing the script.
 - `phone-key-provider.json`: paired-phone `catalog.review_prepare` with
-  `review: "v2"` and `catalog.review_get` for the same review. Adding
-  `@cortexkit/plugin-api-key@1.0.0` returns a `needs` row with `provider: "exa"`,
-  `consumer: "plexus"`, `connect_ref`, `package`, and `version`. The `resource`
-  member is absent, not `null`. Service Connections replays the following
-  [recorded replies](../../crates/entorhinal-module/tests/fixtures/catalog-phone-key-provider/)
-  for plain and `compact/v2` checks, respectively (SHA-256):
-  - `plugin-check-api-key.json`: `771badd05fba9e44cc389f87a3ccbf6eb63513f26650de8bdda8477b8068fc24`
-  - `plugin-review-v2-api-key.json`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
+  `review: "v2"` and `catalog.review_get` for the same review in each case.
+  Each served `needs` row has `provider`, `consumer`, `connect_ref`, `package`,
+  and `version`. The `resource` member is absent, not `null`.
+  - Adding `@cortexkit/plugin-api-key@1.0.0` returns `provider: "exa"` and
+    `consumer: "plexus"` from `facts[0].needs` in the Service Connections
+    compact reply. The stand-in also has the plain reply for checks that omit
+    `review`.
+  - Adding `@example/flow-watch@1.0.0` returns `provider: "openai"` and
+    `consumer: "basal"` from the Automations compact reply's top-level `needs`.
+    The plain recording supplies the script for the signed test archive.
+
+  [Source recordings](../../crates/entorhinal-module/tests/fixtures/catalog-phone-key-provider/)
+  and their SHA-256s:
+  - Service Connections plain, `plugin-check-api-key.json`: `771badd05fba9e44cc389f87a3ccbf6eb63513f26650de8bdda8477b8068fc24`
+  - Service Connections compact, `plugin-review-v2-api-key.json`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
+  - Automations compact, `compact-v2-check.json`: `6039a2a88bc7b6081acb11841e61def4b5ac83435746b2a0339de517b40ce08d`
+  - Automations plain, `plain-check.json`: `342a6a92182c1b36f52cdb29d6cd245d0deb15b615d358fefadf5e6932d93686`
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.

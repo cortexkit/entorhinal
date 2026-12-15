@@ -1,0 +1,46 @@
+{
+  "card_facts": {
+    "@example/flow-watch": {
+      "basal_id": "example--flow-watch",
+      "code_hash": "b49fd9d14f6a23abe5d676ccb21604fe30287faa5ac2debe5fa14b551ce3f3e1",
+      "version": 1
+    }
+  },
+  "card_section": "New flow\nInstall “Catalog fixture”?\nPackage: example--flow-watch\nVersion: 1\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: Nothing\nCan change: Nothing\nReaches the web: api.openai.com (GET)\nUses secrets: openai provider for api.openai.com\nNotifies: Nothing",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [
+          "api.openai.com (GET)"
+        ],
+        "explanation": "An automation for checking the install target. It does not run when installed.",
+        "extra": [
+          {
+            "label": "Uses secrets",
+            "value": "openai provider for api.openai.com"
+          }
+        ],
+        "purpose": "Review or install a catalog flow",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 9,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "f58b7c3af621b52a2bb7dc67d4491f9ab6c6d16e3cfa1e46e670ff4f9a301fdc"
+        },
+        "title": "Catalog fixture",
+        "warnings": []
+      },
+      "name": "@example/flow-watch",
+      "status": "added",
+      "version": "1.0.0"
+    }
+  ],
+  "needs": [
+    {
+      "provider": "openai"
+    }
+  ],
+  "ok": true
+}

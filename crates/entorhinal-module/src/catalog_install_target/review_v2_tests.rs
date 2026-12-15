@@ -231,6 +231,17 @@ fn serve_flow_with_readme(
     script: &[u8],
     readme: Option<&[u8]>,
 ) {
+    serve_flow_release(registry, name, version, "flow.js", script, readme);
+}
+
+fn serve_flow_release(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    script_member: &str,
+    script: &[u8],
+    readme: Option<&[u8]>,
+) {
     use base64::Engine as _;
     let records = vectors("record");
     let flow = &records["packages"]["flow"];
@@ -246,10 +257,12 @@ fn serve_flow_with_readme(
         serde_json::from_str(flow["manifest_text"].as_str().unwrap()).unwrap();
     manifest["name"] = json!(name);
     manifest["version"] = json!(version);
+    manifest["body"]["script"] = json!(script_member);
     for file in manifest["files"].as_array_mut().unwrap() {
         let bytes: &[u8] = if file["path"] == "flow.json" {
             &flow_bytes
         } else {
+            file["path"] = json!(script_member);
             script
         };
         file["sha256"] = json!(sha256_hex(bytes));
@@ -264,7 +277,7 @@ fn serve_flow_with_readme(
     let mut members = vec![
         archive::Member::regular("ck.json", manifest.as_bytes()),
         archive::Member::regular("flow.json", &flow_bytes),
-        archive::Member::regular("flow.js", script),
+        archive::Member::regular(script_member, script),
     ];
     if let Some(readme) = readme {
         members.push(archive::Member::regular("README.md", readme));

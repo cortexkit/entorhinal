@@ -7,6 +7,12 @@ const PLEXUS_PLAIN: &str =
 const PLEXUS_V2: &str = include_str!(
     "../../../tests/fixtures/catalog-phone-key-provider/plugin-review-v2-api-key.json"
 );
+const FLOW: &str = "@example/flow-watch";
+const FLOW_VERSION: &str = "1.0.0";
+const BASAL_PLAIN: &str =
+    include_str!("../../../tests/fixtures/catalog-phone-key-provider/plain-check.json");
+const BASAL_V2: &str =
+    include_str!("../../../tests/fixtures/catalog-phone-key-provider/compact-v2-check.json");
 
 fn serve_api_key_plugin(f: &mut Fixture, modules: &Modules) {
     configure_first_party(f);
@@ -44,10 +50,59 @@ fn serve_api_key_plugin(f: &mut Fixture, modules: &Modules) {
     });
 }
 
+fn serve_keyed_flow(f: &Fixture, modules: &Modules) {
+    // The compact reply names the executable by digest; the plain reply has
+    // the script bytes needed to serve a matching signed package.
+    let plain: Value = serde_json::from_str(BASAL_PLAIN).unwrap();
+    let script = plain["response"]["result"]["flows"][0]["flow"]["source"]["text"]
+        .as_str()
+        .unwrap();
+    serve_flow_release(
+        &f.registry,
+        FLOW,
+        FLOW_VERSION,
+        "src/main.js",
+        script.as_bytes(),
+        None,
+    );
+    modules.answer("basal", |params| {
+        assert_eq!(params["packages"][0]["name"], FLOW);
+        assert_eq!(params["packages"][0]["version"], FLOW_VERSION);
+        assert_eq!(params["review"], "compact/v2");
+        serde_json::from_str(BASAL_V2).unwrap()
+    });
+}
+
+fn assert_provider_need(
+    review: &Value,
+    provider: &str,
+    consumer: &str,
+    package: &str,
+    version: &str,
+) {
+    let connect_ref = review["needs"][0]["connect_ref"].as_str().unwrap();
+    assert!(entorhinal_catalog::is_hex(connect_ref, 32));
+    assert_eq!(
+        review["needs"],
+        json!([{
+            "provider":provider,"consumer":consumer,"connect_ref":connect_ref,
+            "package":package,"version":version,
+        }])
+    );
+}
+
+async fn record_readback(recorder: &mut SectionRecorder<'_>, case: &str, review: &Value) {
+    let read = recorder
+        .call(case, GET, json!({"review_id":review["review_id"]}))
+        .await;
+    assert_eq!(&read, review);
+}
+
 #[tokio::test]
 async fn catalog_review_v2_phone_key_provider_vectors() {
     let V2 { mut f, modules, .. } = v2_fixture().await;
     serve_api_key_plugin(&mut f, &modules);
+    serve_keyed_flow(&f, &modules);
     let mut records = Vec::new();
     let mut recorder = SectionRecorder {
         f: &f,
@@ -62,29 +117,23 @@ async fn catalog_review_v2_phone_key_provider_vectors() {
             section_change("add", PLUGIN, PLUGIN_VERSION),
         )
         .await;
-    let connect_ref = review["needs"][0]["connect_ref"].as_str().unwrap();
-    assert!(entorhinal_catalog::is_hex(connect_ref, 32));
-    assert_eq!(
-        review["needs"],
-        json!([{
-            "provider":"exa","consumer":"plexus","connect_ref":connect_ref,
-            "package":PLUGIN,"version":PLUGIN_VERSION,
-        }])
-    );
+    assert_provider_need(&review, "exa", "plexus", PLUGIN, PLUGIN_VERSION);
     assert_eq!(
         review["sections"],
         json!([{
             "module_id":"plexus","label":"Plugins (Service Connections)","facts":recorded_reply(PLEXUS_V2)["facts"],
         }])
     );
-    let read = recorder
-        .call(
-            "get-plugin-api-key",
-            GET,
-            json!({"review_id":review["review_id"]}),
+    record_readback(&mut recorder, "get-plugin-api-key", &review).await;
+
+    let review = recorder
+        .prepare(
+            "prepare-flow-watch",
+            section_change("add", FLOW, FLOW_VERSION),
         )
         .await;
-    assert_eq!(read, review);
+    assert_provider_need(&review, "openai", "basal", FLOW, FLOW_VERSION);
+    record_readback(&mut recorder, "get-flow-watch", &review).await;
 
     publish("phone-key-provider.json", records);
 }
