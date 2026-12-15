@@ -11,6 +11,39 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Public key of the offline CortexKit root that certifies publishing keys
+/// (Ed25519, key_id d4c16842f73cac77). Every trusted `@cortexkit` release
+/// must trace back to this key; replacing it is a release decision.
+pub const CORTEXKIT_ROOT: Option<&str> =
+    Some("8af2a8e892d79d2aa52981342f0b451ff5fb54c4e3da42389c12691fcb0a9e25");
+
+pub fn uses_cortexkit_root(scope: &str, root: Option<&str>) -> bool {
+    scope == "@cortexkit" && root.is_some()
+}
+
+pub(crate) fn selected_requires_root(pin: &CatalogPin) -> bool {
+    let scope = pin.name.split_once('/').map_or("", |(scope, _)| scope);
+    uses_cortexkit_root(scope, CORTEXKIT_ROOT)
+}
+
+fn has_local_approval(conn: &Connection, pin: &CatalogPin) -> rusqlite::Result<bool> {
+    let Some(d) = pin.source.catalog() else {
+        return Ok(false);
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM catalog_install_approval WHERE name=?1 AND version=?2 AND manifest_sha256=?3 AND archive_sha256=?4)",
+        params![pin.name, pin.version, d.manifest_sha256, d.archive_sha256], |r| r.get(0),
+    )
+}
+
+pub(crate) fn local_approval_needed(
+    conn: &Connection,
+    pin: &CatalogPin,
+    root_certified: bool,
+) -> rusqlite::Result<bool> {
+    Ok(pin.source.catalog().is_some() && !root_certified && !has_local_approval(conn, pin)?)
+}
+
 /// Only a presence check on the computer that stores the approval can grant
 /// trust for the package identities disclosed in that check.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -293,10 +326,15 @@ impl RegistryStore {
         &self,
         pin: &CatalogPin,
     ) -> Result<bool, RegistryError> {
-        self.read(|conn| conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM catalog_install_approval WHERE name=?1 AND version=?2 AND manifest_sha256=?3 AND archive_sha256=?4)",
-            params![pin.name, pin.version, pin.source.catalog().map(|d| &d.manifest_sha256), pin.source.catalog().map(|d| &d.archive_sha256)], |r| r.get(0),
-        ))
+        self.read(|conn| has_local_approval(conn, pin))
+    }
+
+    pub fn catalog_install_local_approval_needed(
+        &self,
+        pin: &CatalogPin,
+        root_certified: bool,
+    ) -> Result<bool, RegistryError> {
+        self.read(|conn| local_approval_needed(conn, pin, root_certified))
     }
 
     pub fn catalog_pending_install_card(&self) -> Result<Option<String>, RegistryError> {
@@ -329,6 +367,48 @@ impl RegistryStore {
             write.apply(tx, digest, outcome, now)?;
             fence.finish(tx, &outcome["result"], now)?;
             Ok(())
+        })
+    }
+
+    pub fn catalog_record_review_install_approval(
+        &self,
+        packages: Vec<CatalogPin>,
+        fence: &crate::catalog_review_v2::ReviewFence,
+        digests: (&str, &str),
+        clock: fn() -> i64,
+    ) -> Result<Value, RegistryError> {
+        self.review_transaction(|tx| {
+            let now = clock();
+            fence.check(tx, now)?;
+            let selection = read(tx)?;
+            if selection.digest()? != digests.0 || selection.incarnation_digest() != digests.1 {
+                return Err(crate::mutations::domain(
+                    "review_changed",
+                    "the computer install selection changed before recording approval",
+                ));
+            }
+            for pin in &packages {
+                if has_local_approval(tx, pin)? {
+                    return Err(crate::mutations::domain(
+                        "review_changed",
+                        "local package approval changed before the write",
+                    ));
+                }
+            }
+            let generation: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM registry_journal",
+                [],
+                |row| row.get(0),
+            )?;
+            let reply = serde_json::json!({"state":"applied","generation":generation,"pin_digest":digests.0});
+            InstallApprovalWrite {
+                source: InstallApprovalSource::ComputerPrompt,
+                packages,
+                review: None,
+                tool_request: None,
+            }.apply(tx, digests.0, &Value::Null, now)?;
+            fence.finish(tx, &reply, now)?;
+            Ok(reply)
         })
     }
 }

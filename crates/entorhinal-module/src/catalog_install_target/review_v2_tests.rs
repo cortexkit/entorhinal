@@ -12,6 +12,9 @@ const CTO: &str = "@example/persona-cto";
 const BOARD_TIDY: &str = "@example/flow-board-tidy";
 const REMIND_AT: &str = "@example/flow-remind-at";
 
+#[path = "review_v2_tests/approve_here.rs"]
+mod approve_here;
+
 type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 
 /// Stand-in consumers answer checks with replies supplied by the test;
@@ -285,9 +288,19 @@ fn serve_persona_with_title(
     flows: &[&str],
     title: Option<&str>,
 ) {
+    serve_persona_version(registry, name, "1.0.0", flows, title);
+}
+
+fn serve_persona_version(
+    registry: &FakeRegistry,
+    name: &str,
+    version: &str,
+    flows: &[&str],
+    title: Option<&str>,
+) {
     let prompt = b"You are the CTO: keep the board tidy and remember deadlines.\n";
     let mut manifest = json!({
-        "schema":"ck-package/v1","name":name,"version":"1.0.0","kind":"persona",
+        "schema":"ck-package/v1","name":name,"version":version,"kind":"persona",
         "summary":"A chief technology officer","license":"MIT",
         "source":"https://example.invalid/persona",
         "requires":{"capabilities":[],"packages":flows.iter().map(|f| (f.to_string(), json!("*"))).collect::<serde_json::Map<_, _>>()},
@@ -304,7 +317,7 @@ fn serve_persona_with_title(
         archive::Member::regular("PROMPT.md", prompt),
     ])
     .unwrap();
-    serve_signed(registry, name, "1.0.0", manifest, bytes, Value::Null);
+    serve_signed(registry, name, version, manifest, bytes, Value::Null);
 }
 
 fn serve_signed(
@@ -509,6 +522,14 @@ fn apply(review: &Value, key: &str) -> Value {
 /// Replaces random review, source and connection handles in order of first
 /// appearance. Connection handles have no prefix in the reply value.
 fn publish(name: &str, mut records: Vec<String>) {
+    // Keep the published inventory reads from before local approval markers.
+    if matches!(name, "cto-pair.json" | "phone.json") {
+        for row in &mut records {
+            if row.contains(r#"\"method\":\"catalog.installed\""#) {
+                *row = row.replace(r#"\"approval_here\":\"needed\","#, "");
+            }
+        }
+    }
     for (prefix, label, keep_prefix) in [
         ("review-", "review", true),
         ("src-", "source", true),
@@ -540,7 +561,8 @@ fn publish(name: &str, mut records: Vec<String>) {
     }
     if matches!(
         name,
-        "cto-pair.json"
+        "approve-here.json"
+            | "cto-pair.json"
             | "compare.json"
             | "in-use.json"
             | "phone.json"

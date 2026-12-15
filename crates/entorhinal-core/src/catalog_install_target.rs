@@ -63,11 +63,13 @@ pub(crate) fn apply_status_effects(tx: &Transaction<'_>) -> rusqlite::Result<()>
     Ok(())
 }
 
-mod approval;
+pub(crate) mod approval;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) use approval::migrate_legacy_approvals;
-pub use approval::{InstallApprovalSource, InstallApprovalWrite};
+pub use approval::{
+    uses_cortexkit_root, InstallApprovalSource, InstallApprovalWrite, CORTEXKIT_ROOT,
+};
 
 pub(crate) const V48_CATALOG_INSTALL_SET: &str = r#"
 ALTER TABLE catalog_install_lock ADD COLUMN incarnation TEXT NOT NULL DEFAULT 'legacy' CHECK(length(incarnation)>0);

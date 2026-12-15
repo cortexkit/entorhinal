@@ -864,7 +864,8 @@ computer answers `review_unknown`. See the
 
 `catalog.review_prepare {change, review: "v2", replaces?}` takes one change:
 `{add: {name, version?}}`, `{update: {name, version}}` (or a GitHub skill's
-`{name, commit, content_sha256}`) or `{remove: {name}}`. It resolves,
+`{name, commit, content_sha256}`), `{remove: {name}}`, or
+`{approve_here: {name, version}}`. It resolves,
 verifies and checks the change with the same machinery as
 `catalog.install_target_set`, for every package kind, and never prompts or
 writes the selection, a pin, a grant, a generation, or trust and status state.
@@ -966,6 +967,32 @@ pending|applied|refused|unknown, generation?, code?}` for that attempt only;
 attempts are kept for 30 days. `catalog.installed` and
 `catalog.installed_watch` are also open to a paired desktop, so an app can
 follow readiness on each computer.
+
+### Approving a selected release on this computer
+
+When a selected release or one of its dependencies shows `approval_here:
+"needed"`, use `catalog.review_prepare` with `change: {approve_here: {name,
+version}}` to review approval on this computer. The subject is the named
+release. Its package rows and those of its dependencies are `present`; only
+the rows that need approval get `approval_here: "needed"`. The review shows
+consumer sections as for other present packages, with no `update`, `picks`,
+or `needs`. If that version is not selected or none of those packages needs
+approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
+
+Both prepare and apply require this computer's own Alfonso Desktop or local
+`ck` route. Paired phones and desktops on other computers get `caller_forbidden`
+with `detail.reason: "approve_here_local_only"`. The digest binds this
+computer and the exact package identities to approve. Apply requires the
+computer's confirmation even from trusted local Alfonso Desktop, and refuses
+`review_changed` if the selection changes. If the selection changed or the
+release no longer needs approval, the refusal does not include a replacement
+review.
+
+Success has the ordinary `{state: "applied", generation, pin_digest}` shape.
+Apply records approval only for the marked packages, in one local transaction
+without changing the fleet selection or writing to the journal. This computer
+then retries preparing its install generation. Approval of a shared dependency
+applies to the exact release, regardless of which root's review listed it.
 
 Consumers get the v2 check as `catalog_consumer.check` with `review:
 "compact/v2"`. The result's top-level `flows` or `facts` identifies a v2 reply;
@@ -1404,6 +1431,14 @@ skill). If the lock and active generation have different archives for the same
 name, version and kind, the row shows the locked archive. `used_by` describes
 use of the package name regardless of version; it does not establish readiness.
 
+`selected: true` identifies a root the fleet chose explicitly, even if another
+root requires it. `required_by` lists the package's direct parents in the
+selected dependency graph, sorted by package name. Parents are reported only
+from a local generation matching the current selection exactly; if no matching
+graph is held, `required_by` is absent. A pinned row with neither field is a
+dependency whose graph is not known here yet. Rows that are no longer pinned,
+including old active versions, carry neither field.
+
 A catalog row of any kind includes `title` only if this computer holds the
 verified manifest for that exact row and the manifest declares a title. The
 local app and paired phone both use that local copy, not a registry listing or
@@ -1429,9 +1464,16 @@ source failed local verification, is `unknown` unless that exact archive is
 already active. A package recorded as skipped for this computer is `skipped`;
 a persona and its bundled flow can therefore report different readiness.
 
+`approval_here: "needed"` flags a selected catalog release that is not
+root-certified and whose exact name, version, manifest and archive have not
+been approved on this computer. It is absent otherwise and does not change
+`here`. An approval of an older version does not cover a selected update.
+
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
-notice; the stream carries invalidations, not rows. For modules using the bus,
+notice, including when a release stops needing approval here or the selection
+graph becomes known. The stream
+carries invalidations, not rows. For modules using the bus,
 the `catalog.install` counter in `entorhinal.changes` also advances when a
 consumer acknowledges a ready generation without being the last to do so.
 See the [served inventory samples](../test-vectors/catalog-installed-v1/).

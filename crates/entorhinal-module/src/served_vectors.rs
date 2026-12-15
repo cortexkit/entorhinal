@@ -726,7 +726,19 @@ pub(crate) fn make_install_generation_legacy(store: &RegistryStore, id: &str) {
     assert_eq!(updated, 1);
 }
 
-pub(crate) fn published_file(directory: &str, name: &str, records: Vec<String>) {
+pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<String>) {
+    if matches!(
+        directory,
+        "catalog-installed-v1"
+            | "catalog-default-install-v1"
+            | "catalog-review-v2"
+            | "catalog-github-skills-v1"
+    ) && name != "structure.json"
+    {
+        for record in &mut records {
+            catalog_installed::preserve_before_structure(record);
+        }
+    }
     if agent_identity_vector(directory, name) {
         let records: Vec<Value> = records
             .iter()

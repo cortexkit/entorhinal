@@ -1,0 +1,193 @@
+use super::{reached_packages, Binding, Built, ReviewChange, Rows, Work};
+use crate::{catalog_consumer::InstalledCatalog, HandlerError};
+use entorhinal_catalog::Kind;
+use entorhinal_core::{catalog_agent::CatalogPin, catalog_review_v2::StoredReview, RegistryError};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use subc_protocol::scope::FederatedPeerClass;
+use tokio::time::Instant;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApproveHere {
+    pub(super) name: String,
+    pub(super) version: String,
+}
+
+impl ApproveHere {
+    fn not_needed(&self) -> HandlerError {
+        HandlerError {
+            code: "approval_not_needed".into(),
+            message: "the selected release and its dependencies do not need approval here".into(),
+            detail: Some(json!({"name":self.name,"version":self.version})),
+        }
+    }
+
+    fn selection_changed(&self) -> HandlerError {
+        HandlerError {
+            code: "review_changed".into(),
+            message: "the local install approval no longer matches the selection or approval state"
+                .into(),
+            detail: Some(json!({"name":self.name,"version":self.version})),
+        }
+    }
+}
+
+pub(super) fn admit_local(peer: Option<FederatedPeerClass>) -> Result<(), HandlerError> {
+    if peer.is_none() {
+        return Ok(());
+    }
+    Err(HandlerError {
+        code: "caller_forbidden".into(),
+        message: "approving a release here requires this computer's own Alfonso Desktop or ck"
+            .into(),
+        detail: Some(json!({"reason":"approve_here_local_only"})),
+    })
+}
+
+pub(super) struct LocalApproval {
+    pub(super) pin_digest: String,
+    pub(super) incarnation_digest: String,
+    pub(super) packages: Vec<CatalogPin>,
+}
+
+impl Work {
+    pub(super) async fn build_approval_review(
+        &self,
+        change: &ReviewChange,
+        binding: &Binding,
+        connect_ref: &str,
+        deadline: Instant,
+        rechecking: Option<&StoredReview>,
+    ) -> Result<Built<LocalApproval>, HandlerError> {
+        let ReviewChange::ApproveHere(approval) = change else {
+            unreachable!("building a local approval review")
+        };
+        let selection = self
+            .db(|store| Ok(store.catalog_install_selection()?))
+            .await?;
+        let pin_digest = selection.digest().map_err(RegistryError::from)?;
+        let incarnation_digest = selection.incarnation_digest();
+        // A shared selection change invalidates the approval even if this
+        // computer cannot fetch and verify the newly selected releases.
+        if rechecking.is_some_and(|review| {
+            review.internal["pin_digest"] != pin_digest
+                || review.internal["incarnation_digest"] != incarnation_digest
+        }) {
+            return Err(approval.selection_changed());
+        }
+        let subject_pin = selection
+            .closure
+            .iter()
+            .find(|pin| pin.name == approval.name && pin.version == approval.version)
+            .ok_or_else(|| approval.not_needed())?;
+        let (candidates, requires) = self.verify_locked_selection(&selection).await?;
+        let reached = reached_packages(&approval.name, &requires);
+        let prepared: Vec<_> = super::super::prepared_packages(&selection, &candidates)
+            .into_iter()
+            .filter(|pkg| reached.contains(&pkg.pin.name))
+            .collect();
+        let packages_to_approve = self
+            .db({
+                let prepared = prepared.clone();
+                move |store| {
+                    let mut needed = Vec::new();
+                    for pkg in prepared {
+                        if store
+                            .catalog_install_local_approval_needed(&pkg.pin, pkg.root_certified)?
+                        {
+                            needed.push(pkg.pin);
+                        }
+                    }
+                    Ok(needed)
+                }
+            })
+            .await?;
+        if packages_to_approve.is_empty() {
+            return Err(approval.not_needed());
+        }
+        let machine = self.machine_id.as_deref().ok_or_else(|| {
+            HandlerError::new(
+                "machine_identity_unavailable",
+                "cannot bind the approval to this computer",
+            )
+        })?;
+
+        let rows = Rows {
+            candidates: &candidates,
+            requires: &requires,
+        };
+        let manifest = rows.manifest(subject_pin);
+        let mut subject = json!({"name":subject_pin.name,"version":subject_pin.version,
+            "kind":subject_pin.kind,"summary":manifest.map_or("", |m| m.summary.as_str())});
+        if let Some(title) = manifest.and_then(|m| m.title.as_ref()) {
+            subject["title"] = json!(title);
+        }
+        let packages: Vec<_> = prepared
+            .iter()
+            .map(|pkg| {
+                let pin = &pkg.pin;
+                let summary = rows.manifest(pin).map_or("", |m| m.summary.as_str());
+                let mut row = rows.row(pin, "present", None, summary);
+                if packages_to_approve.contains(pin) {
+                    row["approval_here"] = json!("needed");
+                }
+                row
+            })
+            .collect();
+
+        let catalog = match InstalledCatalog::read(self.daemon.as_ref()).await {
+            Ok(catalog) => Some(catalog),
+            Err(error) if error.code == "consumer_unavailable" => None,
+            Err(error) => return Err(error),
+        };
+        let mut complete = catalog.is_some();
+        let mut checked = Vec::new();
+        if let Some(catalog) = catalog {
+            let skipped = super::super::skipped_packages(&selection, &requires, &catalog);
+            let flow_consumer = catalog.kinds().contains(&Kind::Flow);
+            for pkg in prepared {
+                let applicable = !skipped.contains_key(&pkg.pin.name);
+                complete &= applicable;
+                if applicable && flow_consumer && pkg.pin.kind == Kind::Flow {
+                    checked.push(pkg);
+                }
+            }
+        }
+        let requests: Vec<_> = checked
+            .iter()
+            .map(|package| super::ReviewPackage {
+                package,
+                present: true,
+                updating: false,
+            })
+            .collect();
+        let sections = self
+            .review_sections(&checked, &requests, &pin_digest, None, deadline)
+            .await?;
+        complete &= sections.is_some();
+        let (sections, sources, _, _, _) =
+            super::assemble(sections.unwrap_or_default(), &candidates, connect_ref)?;
+        let body = json!({
+            "complete":complete,"change":change,"subject":subject,"packages":packages,
+            "sections":sections,"sources":sources.iter().map(|s| json!({"source_ref":s["source_ref"],
+                "package":s["package"],"version":s["version"],"language":s["language"],
+                "bytes":s["bytes"],"sha256":s["sha256"]})).collect::<Vec<_>>(),
+        });
+        let authority = json!({"machine_id":machine,"pin_digest":pin_digest,
+            "incarnations":incarnation_digest,"approve_here":packages_to_approve});
+        let digest = super::digest(&body, binding, &authority)?;
+        Ok(Built {
+            body,
+            internal: json!({"connect_ref":connect_ref,"sources":sources,"pin_digest":pin_digest,
+                "incarnation_digest":incarnation_digest}),
+            digest,
+            proposal: LocalApproval {
+                pin_digest,
+                incarnation_digest,
+                packages: packages_to_approve,
+            },
+            authority,
+        })
+    }
+}

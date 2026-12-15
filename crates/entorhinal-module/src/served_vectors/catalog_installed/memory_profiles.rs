@@ -136,6 +136,10 @@ pub(super) async fn record_memory_profiles() {
             "  {{\"op\":{METHOD:?},\"request\":{{}},\"audience\":{audience:?},\"principal\":{principal},\"reply\":{reply}}}"
         ));
     }
+    records = records
+        .iter()
+        .map(|record| before_approval(record))
+        .collect();
     published_file(DIRECTORY, "memory-profiles.json", records);
 
     pins[3] = profile_pin(MISSING, "2.0.0", "project", &later);

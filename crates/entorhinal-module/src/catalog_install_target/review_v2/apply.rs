@@ -125,6 +125,10 @@ pub(super) fn recover_attempt(
     };
     let change: ReviewChange = serde_json::from_value(review.body["change"].clone())
         .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
+    if matches!(change, ReviewChange::ApproveHere(_)) {
+        // The local approval and the attempt outcome commit together.
+        return Ok(attempt);
+    }
     let fleet_key = fleet_key(&attempt);
     let digest = change.change(&fleet_key)?.digest()?;
     let bytes = match store.hub_local_reply(&fleet_key, &digest)? {
@@ -218,6 +222,13 @@ impl ProjectsHandler {
         };
         let attempt = work
             .db_until(deadline, "bind review attempt", move |store| {
+                if peer.is_some()
+                    && store
+                        .catalog_review_v2(&attempt.review_id)?
+                        .is_some_and(|review| review.body["change"].get("approve_here").is_some())
+                {
+                    super::approve_here::admit_local(peer)?;
+                }
                 let bound = store.catalog_review_v2_bind(&attempt, now)?;
                 recover_attempt(&store, bound, now, true)
             })
@@ -331,20 +342,40 @@ impl ProjectsHandler {
         if built.matches(review, binding)? {
             return Ok(built);
         }
+        Err(self
+            .replace_changed(review, change, binding, &built, deadline, attempt_key)
+            .await?)
+    }
+
+    async fn replace_changed<T>(
+        &self,
+        review: &StoredReview,
+        change: &ReviewChange,
+        binding: &Binding,
+        built: &Built<T>,
+        deadline: Instant,
+        attempt_key: Option<&str>,
+    ) -> Result<HandlerError, HandlerError> {
         let hire_key = review
             .hire_key
             .as_deref()
             .zip(review.args_digest.as_deref());
-        let next = built.store(change, binding, hire_key, now)?;
+        let next = built.store(change, binding, hire_key, (self.clock)())?;
         let saved = next.clone();
         let old = review.id.clone();
         let attempt_key = attempt_key.map(str::to_owned);
         let clock = self.clock;
-        work.db_until(deadline, "replace changed install review", move |store| {
-            Ok(store.catalog_review_v2_save(&saved, Some(&old), attempt_key.as_deref(), clock)?)
-        })
-        .await?;
-        Err(review_changed(&next))
+        self.install_work()
+            .db_until(deadline, "replace changed install review", move |store| {
+                Ok(store.catalog_review_v2_save(
+                    &saved,
+                    Some(&old),
+                    attempt_key.as_deref(),
+                    clock,
+                )?)
+            })
+            .await?;
+        Ok(review_changed(&next))
     }
 
     async fn confirm_review(
@@ -414,6 +445,11 @@ impl ProjectsHandler {
             .map_err(|_| HandlerError::new("consent_lost", "stored review has no change"))?;
         let binding = Binding::default();
         debug_assert_eq!(review.change_digest, change_digest(&change, &binding));
+        if matches!(change, ReviewChange::ApproveHere(_)) {
+            super::approve_here::admit_local(peer)?;
+            return Box::pin(self.apply_local_approval(input, &review, &change, key, received))
+                .await;
+        }
         // A change found before the prompt needs no confirmation at all.
         let before = self
             .recheck(
@@ -484,6 +520,102 @@ impl ProjectsHandler {
             .await
             .map_err(write_failure)?;
         applied_reply(&bytes)
+    }
+
+    async fn apply_local_approval(
+        &self,
+        input: &Apply,
+        review: &StoredReview,
+        change: &ReviewChange,
+        key: RouteKey,
+        received: Instant,
+    ) -> Result<Value, Failure> {
+        let binding = Binding::default();
+        let connect_ref = review.internal["connect_ref"].as_str().unwrap_or_default();
+        let work = self.install_work().without_trust_writes();
+        let recheck = |deadline| {
+            let work = &work;
+            let binding = &binding;
+            async move {
+                let current = timeout_at(
+                    deadline,
+                    work.build_approval_review(
+                        change,
+                        binding,
+                        connect_ref,
+                        deadline,
+                        Some(review),
+                    ),
+                )
+                .await
+                .map_err(|_| crate::catalog_sql::expired("recheck local install approval"))?;
+                let built = match current {
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "approval_not_needed" | "install_lock_mismatch"
+                        ) =>
+                    {
+                        return Err(HandlerError {
+                        code: "review_changed".into(),
+                        message: "the local install approval no longer matches the selection or approval state".into(),
+                        detail: error.detail,
+                    });
+                    }
+                    other => other?,
+                };
+                if !built.matches(review, binding)? {
+                    return Err(self
+                        .replace_changed(
+                            review,
+                            change,
+                            binding,
+                            &built,
+                            deadline,
+                            Some(&input.request_key),
+                        )
+                        .await?);
+                }
+                Ok(built.proposal)
+            }
+        };
+        let before = recheck(received + super::super::BUDGET).await?;
+        let summary = format!(
+            "Approve {} selected third-party package(s) on this computer for {}. Review SHA-256 {}",
+            before.packages.len(),
+            review.body["subject"]["name"].as_str().unwrap_or_default(),
+            review.digest
+        );
+        let mut guard = self.confirm_review(key, &summary, None).await?;
+        let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
+        let after = tokio::select! {
+            biased;
+            _ = guard.cancelled.wait_for(|closed| *closed) => return Err(HandlerError::from(OperatorConfirmError::Declined).into()),
+            checked = recheck(deadline) => checked?,
+        };
+        let fence = ReviewFence {
+            id: review.id.clone(),
+            digest: review.digest.clone(),
+            attempt_key: Some(input.request_key.clone()),
+        };
+        let clock = self.clock;
+        let cancelled = guard.cancelled.clone();
+        let reply = work
+            .db_until(deadline, "record local install approval", move |store| {
+                if *cancelled.borrow() {
+                    return Err(OperatorConfirmError::Declined.into());
+                }
+                Ok(store.catalog_record_review_install_approval(
+                    after.packages,
+                    &fence,
+                    (&after.pin_digest, &after.incarnation_digest),
+                    clock,
+                )?)
+            })
+            .await
+            .map_err(write_failure)?;
+        self.commits.notify_waiters();
+        Ok(reply)
     }
 
     async fn resume_review_write(

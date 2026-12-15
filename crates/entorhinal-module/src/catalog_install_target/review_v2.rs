@@ -4,7 +4,7 @@
 //! and `catalog.review_status`). Preparing resolves, verifies and checks the
 //! change exactly like `catalog.install_target_set`, but never prompts and
 //! never writes the selection; the review is stored in a machine-local table.
-use super::{Candidates, Change, InstallAdd, InstallUpdate, ProposeFacts, ReviewUse, Work};
+use super::{Candidates, Change, InstallAdd, InstallUpdate, ReviewUse, Work};
 use crate::catalog_consumer::{
     self,
     review_v2::{self as consumer_v2, Content, ReviewPackage},
@@ -22,6 +22,7 @@ use subc_protocol::scope::FederatedPeerClass;
 use tokio::time::{timeout_at, Instant};
 
 mod apply;
+mod approve_here;
 use apply::check_complete;
 pub(crate) use apply::{check_selections, review_changed};
 
@@ -94,6 +95,7 @@ pub(crate) enum ReviewChange {
     Add(InstallAdd),
     Update(InstallUpdate),
     Remove(RemoveName),
+    ApproveHere(approve_here::ApproveHere),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -109,6 +111,12 @@ impl ReviewChange {
             Self::Add(add) => json!({"request_key":request_key,"add":[add]}),
             Self::Update(update) => json!({"request_key":request_key,"update":update}),
             Self::Remove(remove) => json!({"request_key":request_key,"remove":[remove.name]}),
+            Self::ApproveHere(_) => {
+                return Err(HandlerError::new(
+                    "invalid_request",
+                    "local approval does not edit the install selection",
+                ))
+            }
         })
     }
 
@@ -117,6 +125,7 @@ impl ReviewChange {
             Self::Add(add) => &add.name,
             Self::Update(update) => &update.name,
             Self::Remove(remove) => &remove.name,
+            Self::ApproveHere(approval) => &approval.name,
         }
     }
 }
@@ -141,11 +150,11 @@ pub(crate) struct Binding {
 }
 
 /// A freshly built review and the proposal it was built from.
-pub(crate) struct Built {
+pub(crate) struct Built<T = super::Proposal> {
     pub body: Value,
     pub internal: Value,
     pub digest: String,
-    pub proposal: super::Proposal,
+    pub proposal: T,
     authority: Value,
 }
 
@@ -193,7 +202,7 @@ pub(crate) fn change_digest(change: &ReviewChange, binding: &Binding) -> String 
     )
 }
 
-impl Built {
+impl<T> Built<T> {
     fn matches(&self, review: &StoredReview, binding: &Binding) -> Result<bool, HandlerError> {
         if self.digest == review.digest {
             return Ok(true);
@@ -321,20 +330,19 @@ fn publisher(pin: &CatalogPin, certified: Option<bool>) -> Option<Value> {
 }
 
 struct Rows<'a> {
-    facts: &'a ProposeFacts,
+    candidates: &'a Candidates,
+    requires: &'a super::Requirements,
 }
 
 impl Rows<'_> {
     fn manifest(&self, pin: &CatalogPin) -> Option<&entorhinal_catalog::record::Manifest> {
-        self.facts
-            .candidates
+        self.candidates
             .get(&(pin.name.clone(), pin.version.clone()))
             .map(|(verified, _)| &verified.manifest)
     }
 
     fn parents(&self, name: &str) -> Vec<&str> {
         let mut parents: Vec<_> = self
-            .facts
             .requires
             .iter()
             .filter(|(_, children)| children.iter().any(|child| child == name))
@@ -352,7 +360,6 @@ impl Rows<'_> {
         summary: &str,
     ) -> Value {
         let certified = self
-            .facts
             .candidates
             .get(&(pin.name.clone(), pin.version.clone()))
             .map(|(_, certified)| *certified);
@@ -386,7 +393,51 @@ fn archive_ref(pin: &CatalogPin) -> Value {
     }
 }
 
+fn reached_packages(subject: &str, requires: &super::Requirements) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut queue = VecDeque::from([subject]);
+    while let Some(name) = queue.pop_front() {
+        if reached.insert(name.to_owned()) {
+            queue.extend(requires.get(name).into_iter().flatten().map(String::as_str));
+        }
+    }
+    reached
+}
+
 impl Work {
+    async fn review_sections(
+        &self,
+        prepared: &[PreparedPackage],
+        packages: &[ReviewPackage<'_>],
+        pin_digest: &str,
+        connect_ref: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Option<Vec<consumer_v2::Section>>, HandlerError> {
+        if packages.is_empty() {
+            return Ok(Some(vec![]));
+        }
+        let plan = format!("install-review-v2:{pin_digest}");
+        let result = timeout_at(deadline, async {
+            let consumers = catalog_consumer::discover(self.daemon.as_ref(), prepared).await?;
+            consumer_v2::check(&consumers, &plan, packages, connect_ref).await
+        })
+        .await
+        .map_err(|_| crate::catalog_sql::expired("check install review"))?;
+        match result {
+            Ok(sections) => Ok(Some(sections)),
+            Err(error)
+                if error.code == "consumer_unavailable"
+                    && error
+                        .detail
+                        .as_ref()
+                        .is_none_or(|d| d["reason"] != "review_v2_unsupported") =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Builds a review of `change` from a fresh resolution and fresh consumer
     /// checks. Nothing is written.
     pub(crate) async fn build_review(
@@ -415,26 +466,13 @@ impl Work {
             .await?;
         let next = &proposal.selection.closure;
         let old = &facts.old;
-        let rows = Rows { facts: &facts };
+        let rows = Rows {
+            candidates: &facts.candidates,
+            requires: &facts.requires,
+        };
         // The packages this change brings, changes or keeps: the edited root
         // and its dependencies in the new closure.
-        let mut reached = BTreeSet::new();
-        let mut queue: VecDeque<&str> = VecDeque::new();
-        if !removing || next.iter().any(|pin| pin.name == change.subject()) {
-            queue.push_back(change.subject());
-        }
-        while let Some(name) = queue.pop_front() {
-            if reached.insert(name.to_owned()) {
-                queue.extend(
-                    facts
-                        .requires
-                        .get(name)
-                        .into_iter()
-                        .flatten()
-                        .map(String::as_str),
-                );
-            }
-        }
+        let reached = reached_packages(change.subject(), &facts.requires);
         let mut packages = Vec::new();
         let mut subject_title = None;
         let mut complete = !facts.discovery_unavailable;
@@ -517,39 +555,21 @@ impl Work {
                 updating: *updating,
             })
             .collect();
-        let sections = if review_packages.is_empty() {
-            vec![]
-        } else {
-            let plan = format!(
-                "install-review-v2:{}",
-                proposal
+        let sections = self
+            .review_sections(
+                &prepared,
+                &review_packages,
+                &proposal
                     .selection
                     .digest()
-                    .map_err(entorhinal_core::RegistryError::from)?
-            );
-            let result = timeout_at(deadline, async {
-                let consumers = catalog_consumer::discover(self.daemon.as_ref(), &prepared).await?;
-                consumer_v2::check(&consumers, &plan, &review_packages, Some(connect_ref)).await
-            })
-            .await
-            .map_err(|_| crate::catalog_sql::expired("check install review"))?;
-            match result {
-                Ok(sections) => sections,
-                Err(error)
-                    if error.code == "consumer_unavailable"
-                        && error
-                            .detail
-                            .as_ref()
-                            .is_none_or(|detail| detail["reason"] != "review_v2_unsupported") =>
-                {
-                    complete = false;
-                    vec![]
-                }
-                Err(error) => return Err(error),
-            }
-        };
+                    .map_err(entorhinal_core::RegistryError::from)?,
+                Some(connect_ref),
+                deadline,
+            )
+            .await?;
+        complete &= sections.is_some();
         let (sections, sources, picks, needs, checks) =
-            assemble(sections, &facts.candidates, connect_ref)?;
+            assemble(sections.unwrap_or_default(), &facts.candidates, connect_ref)?;
         let mut proof = json!(checks);
         for check in proof.as_array_mut().expect("proof checks") {
             check.as_object_mut().expect("proof check").remove("needs");
@@ -805,7 +825,7 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let peer = admit(&self.admission_for(key))?;
         match method {
-            PREPARE => Box::pin(self.review_prepare(params, received)).await,
+            PREPARE => Box::pin(self.review_prepare(params, peer, received)).await,
             GET => {
                 let ById { review_id } = serde_json::from_value(params).map_err(invalid_params)?;
                 let review = self.stored_review(&review_id, received).await?;
@@ -838,6 +858,7 @@ impl ProjectsHandler {
     async fn review_prepare(
         &self,
         params: Value,
+        peer: Option<FederatedPeerClass>,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let Prepare {
@@ -847,6 +868,9 @@ impl ProjectsHandler {
         } = serde_json::from_value(params).map_err(invalid_params)?;
         if review != "v2" {
             return Err(HandlerError::new("invalid_params", "review must be \"v2\""));
+        }
+        if matches!(change, ReviewChange::ApproveHere(_)) {
+            approve_here::admit_local(peer)?;
         }
         let deadline = received + super::BUDGET;
         let binding = Binding::default();
@@ -876,13 +900,20 @@ impl ProjectsHandler {
             }
             None => mint_connect_ref()?,
         };
-        let built = timeout_at(
-            deadline,
-            work.build_review(&change, &binding, &connect_ref, now, deadline),
-        )
+        let stored = timeout_at(deadline, async {
+            match &change {
+                ReviewChange::ApproveHere(_) => work
+                    .build_approval_review(&change, &binding, &connect_ref, deadline, None)
+                    .await?
+                    .store(&change, &binding, None, now),
+                _ => work
+                    .build_review(&change, &binding, &connect_ref, now, deadline)
+                    .await?
+                    .store(&change, &binding, None, now),
+            }
+        })
         .await
         .map_err(|_| crate::catalog_sql::expired(PREPARE))??;
-        let stored = built.store(&change, &binding, None, now)?;
         let saved = stored.clone();
         let clock = self.clock;
         work.db_until(deadline, "save install review", move |store| {

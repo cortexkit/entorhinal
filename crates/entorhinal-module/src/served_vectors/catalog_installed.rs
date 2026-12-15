@@ -13,6 +13,8 @@ use entorhinal_core::{
 mod memory_profiles;
 #[path = "catalog_installed/readiness.rs"]
 mod readiness;
+#[path = "catalog_installed/structure.rs"]
+mod structure;
 #[path = "catalog_installed/titles.rs"]
 mod titles;
 
@@ -59,7 +61,14 @@ fn root(pin: &CatalogPin) -> InstallPin {
 fn without_readiness(mut reply: Value) -> Value {
     for row in reply["result"]["packages"].as_array_mut().unwrap() {
         let fields = row.as_object_mut().unwrap();
-        for field in ["here", "pinned", "waiting_for"] {
+        for field in [
+            "approval_here",
+            "here",
+            "pinned",
+            "waiting_for",
+            "selected",
+            "required_by",
+        ] {
             fields.remove(field);
         }
     }
@@ -72,6 +81,59 @@ fn before_readiness(record: String, reply: Value) -> String {
     format!("{prefix}{}}}", without_readiness(reply))
 }
 
+// Old fixtures describe inventory before local approval was reported.
+fn before_approval(record: &str) -> String {
+    record.replace(r#""approval_here":"needed","#, "")
+}
+
+// Preserve the bytes of inventory samples published before selection structure
+// was exposed. Replace only the reply value, leaving the record wrapper intact.
+pub(super) fn preserve_before_structure(record: &mut String) {
+    if !record.contains(METHOD) {
+        return;
+    }
+    fn remove_fields(reply: &mut Value) {
+        if let Some(rows) = reply
+            .get_mut("result")
+            .and_then(|result| result.get_mut("packages"))
+            .and_then(Value::as_array_mut)
+        {
+            for row in rows {
+                let fields = row.as_object_mut().unwrap();
+                fields.remove("selected");
+                fields.remove("required_by");
+            }
+        }
+    }
+    let mut exchange: Value = serde_json::from_str(record).unwrap();
+    let (key, before, after) = if exchange["op"] == METHOD {
+        let reply = &mut exchange["reply"];
+        let before = reply.to_string();
+        remove_fields(reply);
+        ("reply", before, reply.to_string())
+    } else {
+        let request = exchange["request_bytes"]
+            .as_str()
+            .and_then(|bytes| serde_json::from_str::<Value>(bytes).ok());
+        if request.is_none_or(|request| request["method"] != METHOD) {
+            return;
+        }
+        let bytes = exchange["reply_bytes"].as_str().unwrap();
+        let mut reply: Value = serde_json::from_str(bytes).unwrap();
+        remove_fields(&mut reply);
+        (
+            "reply_bytes",
+            json!(bytes).to_string(),
+            json!(reply.to_string()).to_string(),
+        )
+    };
+    if before != after {
+        let needle = format!("\"{key}\":{before}");
+        assert!(record.contains(&needle));
+        *record = record.replacen(&needle, &format!("\"{key}\":{after}"), 1);
+    }
+}
+
 fn write_sums() {
     if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() != Ok("1") {
         return;
@@ -80,12 +142,15 @@ fn write_sums() {
         .join("../../test-vectors")
         .join(DIRECTORY);
     let sums = [
+        "README.md",
+        "approval-here.json",
         "empty.json",
         "memory-profiles.json",
         "mixed.json",
         "r4.json",
         "prefrontal.json",
         "readiness.json",
+        "structure.json",
         "titles.json",
         "watch.json",
     ]
@@ -228,6 +293,7 @@ async fn catalog_installed_records_match_published_files() {
     readiness::record_readiness().await;
     readiness::record_prefrontal().await;
     readiness::record_watch().await;
+    structure::record_structure().await;
     write_sums();
 }
 

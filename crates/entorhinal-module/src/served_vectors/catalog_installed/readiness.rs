@@ -98,7 +98,7 @@ async fn record(f: &Fixture, records: &mut Vec<String>, expected: Value) -> Valu
     for row in packages.as_array().unwrap() {
         assert_eq!(row.get("waiting_for").is_some(), row["here"] == "waiting");
     }
-    records.push(record);
+    records.push(before_approval(&record));
     packages.clone()
 }
 
@@ -376,9 +376,9 @@ async fn catalog_installed_partial_ack_advances_install_marker() {
     );
 }
 
-struct WatchSink {
-    notices: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-    cancel: tokio::sync::Notify,
+pub(super) struct WatchSink {
+    pub(super) notices: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    pub(super) cancel: tokio::sync::Notify,
 }
 
 #[async_trait::async_trait]
