@@ -3121,15 +3121,25 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("user.set", &["phone"]),
 ];
 
-fn phone_declarations() -> subc_protocol::provider_declarations::ProviderDeclarations {
+/// The provider-owned entries entorhinal requests in its manifest.
+///
+/// `callosum` names the paired operations Connected Devices grants. `claustrum`
+/// is the Credential Vault grant entorhinal declares for GitHub clones: the
+/// vault reads that entry verbatim (`v` must be 1, `grants` holds at most 32
+/// entries), and only `reserved:entorhinal` may declare `installation_token`,
+/// only with the `opaque:cortexkit-github` selector. The daemon attests this
+/// approved entry when entorhinal binds to the vault, so cloning a repository
+/// from a connected GitHub installation works without a hand-made grant.
+fn provider_declarations() -> subc_protocol::provider_declarations::ProviderDeclarations {
     let operations: Vec<_> = PHONE_OPERATIONS
         .iter()
         .map(|(name, audience)| serde_json::json!({"surface": "management", "name": name, "audience": audience}))
         .collect();
     serde_json::from_value(serde_json::json!({
-        "callosum": {"version": 1, "phone_operations": operations}
+        "callosum": {"version": 1, "phone_operations": operations},
+        "claustrum": {"v": 1, "grants": [{"exact": "opaque:cortexkit-github", "operation": "installation_token"}]}
     }))
-    .expect("the phone declaration is a JSON object keyed by module id")
+    .expect("the provider declarations are a JSON object keyed by module id")
 }
 
 fn manifest() -> ModuleManifest {
@@ -3150,7 +3160,7 @@ fn manifest() -> ModuleManifest {
     .hosts_third_party_code(false)
     // The operations the phone and a remotely paired desktop call. Connected
     // Devices grants exactly these, with no hand-made access list.
-    .provider_declarations(Some(phone_declarations()))
+    .provider_declarations(Some(provider_declarations()))
     .provides(vec![ProviderRole::ManagementSurface {
             operations: vec![
                 management_operation("project.set_domain", ManagementOperationKind::Mutate, "Set or clear a project's opaque memory domain; Direct and paired phones require operator confirmation, executive may relay."),
@@ -6246,6 +6256,13 @@ mod tests {
         assert_eq!(value["hosts_third_party_code"], json!(false));
         let declared = &value["provider_declarations"]["callosum"];
         assert_eq!(declared["version"], json!(1));
+        // The vault reads the claustrum entry verbatim as entorhinal's declared
+        // grant; any drift here fails closed as `installation_not_bound` on clone.
+        assert_eq!(
+            value["provider_declarations"]["claustrum"],
+            json!({"v": 1, "grants": [{"exact": "opaque:cortexkit-github", "operation": "installation_token"}]}),
+            "the declared vault grant must match the vault's published sample exactly"
+        );
         let served: std::collections::BTreeSet<_> = value["provides"][0]["operations"]
             .as_array()
             .unwrap()
