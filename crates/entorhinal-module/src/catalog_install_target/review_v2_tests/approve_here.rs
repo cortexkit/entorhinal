@@ -399,6 +399,7 @@ async fn catalog_review_v2_approval_here_vectors() {
         assert_eq!(refused["detail"], json!({"name":name,"version":version}));
     }
     record_selection_race(&mut records).await;
+    record_dependency_approval(&mut records).await;
     publish("approve-here.json", records);
 }
 
@@ -443,4 +444,57 @@ async fn record_selection_race(records: &mut Vec<String>) {
     assert!(!store
         .catalog_install_has_local_approval(&selection.closure[0])
         .unwrap());
+}
+
+async fn record_dependency_approval(records: &mut Vec<String>) {
+    let V2 { f, .. } = approval_fixture().await;
+    serve_persona_with_flows(&f.registry, CTO, &[BOARD_TIDY]);
+    serve_persona_with_flows(&f.registry, SECOND_ROOT, &[BOARD_TIDY]);
+    let phone = select_on_phone(&f, CTO).await;
+    change_on_phone(&f, phone, add(SECOND_ROOT), SECOND_ROOT).await;
+    seed_approved(&f, &[CTO, SECOND_ROOT]);
+
+    let store = f.store();
+    let selection = store.catalog_install_selection().unwrap();
+    assert!(!selection.pins.iter().any(|pin| pin.name == BOARD_TIDY));
+    let prepared = local(
+        &f,
+        records,
+        "prepare-dependency-only",
+        PREPARE,
+        approve_here(BOARD_TIDY, "1.0.0"),
+    )
+    .await;
+    let review = &prepared["result"];
+    assert_eq!(review["complete"], true, "{prepared}");
+    assert_eq!(review["subject"]["name"], BOARD_TIDY);
+    assert_eq!(review["packages"].as_array().unwrap().len(), 1);
+    let dependency = row(&review["packages"], BOARD_TIDY);
+    assert_eq!(dependency["parents"], json!([CTO, SECOND_ROOT]));
+    assert_eq!(dependency["approval_here"], "needed");
+
+    let applied = local(
+        &f,
+        records,
+        "apply-dependency-only",
+        APPLY,
+        apply(review, "dependency-only-approval"),
+    )
+    .await;
+    assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    assert_eq!(store.catalog_install_selection().unwrap(), selection);
+
+    let after = local(
+        &f,
+        records,
+        "inventory-after-dependency-only-approval",
+        INSTALLED,
+        json!({}),
+    )
+    .await;
+    for package in [CTO, SECOND_ROOT, BOARD_TIDY] {
+        assert!(row(&after["result"]["packages"], package)
+            .get("approval_here")
+            .is_none());
+    }
 }

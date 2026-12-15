@@ -32,6 +32,9 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   root-certified release, an already approved closure, and an unselected
   version; both prepare and apply refusals on paired phone and remote desktop;
   and `review_changed` when the selection is removed during confirmation.
+  The final case names board-tidy directly as a dependency-only release:
+  prepare lists both roots as its parents, apply approves it without selecting
+  it as a root, and `catalog.installed` lists all three without approval markers.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown
