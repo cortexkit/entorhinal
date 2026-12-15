@@ -540,7 +540,12 @@ fn publish(name: &str, mut records: Vec<String>) {
     }
     if matches!(
         name,
-        "cto-pair.json" | "compare.json" | "phone.json" | "removal.json" | "sections.json"
+        "cto-pair.json"
+            | "compare.json"
+            | "in-use.json"
+            | "phone.json"
+            | "removal.json"
+            | "sections.json"
     ) {
         mask_review_digests(&mut records);
     }
@@ -938,6 +943,105 @@ fn offer_board_tidy_update(f: &Fixture, modules: &Modules) -> Value {
         }),
     );
     json!({"review":"v2","change":{"update":{"name":BOARD_TIDY,"version":"2.0.0"}}})
+}
+
+async fn report_board_tidy_uses(
+    f: &Fixture,
+    agents: std::ops::RangeInclusive<usize>,
+) -> Vec<Value> {
+    let store = f.store();
+    let lock = store.catalog_install_selection().unwrap();
+    let incarnation = lock.incarnation(BOARD_TIDY);
+    let key = format!("board-tidy-uses-{}", agents.start());
+    let users: Vec<_> = agents
+        .map(|n| {
+            let id = format!("agent_{n:016x}");
+            store
+                .with_principal("reserved:prefrontal")
+                .agent_mutation_with_id(
+                    "agent.create",
+                    json!({"role":"assistant","tag":"test","name":format!("Fixture Alfonso {n}"),
+                        "request_key":format!("board-tidy-user-{n}")}),
+                    clock(),
+                    Some(&id),
+                )
+                .unwrap();
+            json!({"kind":"agent","id":id})
+        })
+        .collect();
+    let uses: Vec<_> = users
+        .iter()
+        .map(|user| json!({"package":BOARD_TIDY,"incarnation":incarnation,"user":user}))
+        .collect();
+    let reported = result(
+        f.op(
+            crate::tests::reserved("basal"),
+            crate::catalog_use::SYNC,
+            json!({"request_key":key,"owner":"basal","users":users,"uses":uses,
+                "seen":[{"package":BOARD_TIDY,"incarnation":incarnation}]}),
+        )
+        .await,
+    );
+    assert_eq!(reported["noop"], false, "{reported}");
+    users
+}
+
+#[tokio::test]
+async fn catalog_review_v2_in_use_vectors() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    install_active_board_tidy(&f).await;
+    let update = offer_board_tidy_update(&f, &modules);
+    let routes = [
+        ("app", bind(&f, 73, crate::tests::app_stamp()).await),
+        ("phone", bind(&f, 74, crate::tests::phone_stamp(None)).await),
+    ];
+    let mut records = Vec::new();
+    let mut users = Vec::new();
+    // Each sync can report up to 256 uses. Report disjoint sets of Alfonsos
+    // so the second sync adds to the first and crosses the review's list cap.
+    for (case, agents, listed, total) in [
+        ("two-users", 1..=2, 2, 2),
+        ("clipped-users", 3..=257, 256, 257),
+    ] {
+        users.extend(report_board_tidy_uses(&f, agents).await);
+        let expected = json!(users[..listed]
+            .iter()
+            .map(|user| json!({"package":BOARD_TIDY,"user":user,"owner":"basal","detach":"auto"}))
+            .collect::<Vec<_>>());
+        for (prefix, route) in routes {
+            let prepared = routed(
+                &f,
+                route,
+                &mut records,
+                &format!("{prefix}-prepare-{case}"),
+                PREPARE,
+                update.clone(),
+            )
+            .await;
+            let review = &prepared["result"];
+            assert_eq!(review["complete"], true, "{prepared}");
+            let summary = &review["update"];
+            assert_eq!(summary["package"], BOARD_TIDY);
+            assert_eq!(summary["used_by"], expected);
+            assert_eq!(summary["used_by_total"], total);
+            assert_eq!(summary["truncated"], listed < total);
+            if listed < total {
+                let compared = routed(
+                    &f,
+                    route,
+                    &mut records,
+                    &format!("{prefix}-compare-clipped-users"),
+                    COMPARE,
+                    json!({"review_id":review["review_id"],"package":BOARD_TIDY}),
+                )
+                .await;
+                assert_eq!(compared["result"]["used_by"], expected);
+                assert_eq!(compared["result"]["used_by_total"], total);
+                assert_eq!(compared["result"]["truncated"], true);
+            }
+        }
+    }
+    publish("in-use.json", records);
 }
 
 #[tokio::test]

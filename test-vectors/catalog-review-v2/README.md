@@ -10,8 +10,8 @@ replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
 appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
-`cto-pair.json`, `compare.json`, `phone.json`, `removal.json`, `sections.json`,
-and `states.json`.
+`cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`sections.json`, and `states.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -45,6 +45,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   and `replace_mismatch`, `source_mismatch` on read, and `review_expired`.
 - `compare.json`: an update review with `from`/`to` `{version,
   archive_sha256}` rows and `catalog.review_compare` over those archives.
+- `in-use.json`: paired desktop and phone update reviews of the same
+  board-tidy flow as `phone.json`, with use reported by Automations through
+  `catalog.use_sync`. First both Alfonsos are listed (`used_by_total: 2`).
+  Then 257 Alfonsos use the flow: prepare and `catalog.review_compare` show
+  the first 256, the real list cap, with `used_by_total: 257` and
+  `truncated: true`.
 - `hire.json`: `catalog.hire_prepare {review: "v2", requested_by}` from
   prefrontal, the app refused with `review_bound_to_proposal` and able to read
   it, `agent.create` with the wrong requester refused, and the hire created
