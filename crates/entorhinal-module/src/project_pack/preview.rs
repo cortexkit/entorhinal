@@ -7,6 +7,7 @@ use crate::{
 use entorhinal_catalog::semver::Range;
 use entorhinal_core::{
     catalog_blob::read_verified,
+    project_kind::validate_domain,
     project_pack::{validate_target, ClearPreview},
 };
 use futures_util::future::BoxFuture;
@@ -28,6 +29,15 @@ struct Request {
     project_id: String,
     name: Option<String>,
     version: Option<String>,
+    #[serde(default, deserialize_with = "present_domain")]
+    domain: Option<Option<String>>,
+}
+
+fn present_domain<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    // Omission uses the stored kind; an explicit null previews no kind.
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize)]
@@ -79,7 +89,17 @@ impl ProjectsHandler {
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         self.admit(PREVIEW, key)?;
+        let has_pack_target = params.get("name").is_some() || params.get("version").is_some();
         let req: Request = serde_json::from_value(params).map_err(invalid_params)?;
+        if req.domain.is_some() && has_pack_target {
+            return Err(HandlerError::new(
+                "invalid_params",
+                "domain cannot be combined with name or version",
+            ));
+        }
+        if let Some(Some(domain)) = &req.domain {
+            validate_domain(domain)?;
+        }
         match req.name.as_deref() {
             Some(name) => validate_target(name, req.version.as_deref())?,
             None if req.version.is_some() => {
@@ -116,7 +136,7 @@ impl ProjectsHandler {
             .pack_change_count(
                 &req.project_id,
                 target_pack.as_ref(),
-                domain.as_deref(),
+                req.domain.as_ref().unwrap_or(&domain).as_deref(),
                 cutoff + BOUND,
             )
             .await?;

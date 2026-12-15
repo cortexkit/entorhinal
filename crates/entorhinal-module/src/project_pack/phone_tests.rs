@@ -1,5 +1,8 @@
 use super::{
-    served_preview_tests::{attach, ReplyKind, BUNDLED_DEFAULT},
+    served_preview_tests::{
+        attach, clear_call, ReplyKind, BUNDLED_DEFAULT, CONFLICTING_DEFAULTS, DOMAIN_DEFAULT,
+        UNRESOLVED_DEFAULT,
+    },
     *,
 };
 use crate::agent_ops::{OperatorConfirmError, OperatorConfirmer};
@@ -276,6 +279,140 @@ async fn phone_project_settings_pack_picker_previews() {
     assert!(summary.contains("Nightly upkeep skips 3 memories"));
 
     published_file("project-pack-v1", "phone-preview.json", records);
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_project_settings_kind_preview() {
+    let _clock = hold_paused_clock();
+    let confirm = Arc::new(Approve {
+        summaries: Mutex::default(),
+    });
+    let mut f = Fixture::with_confirmer("project-kind-preview", confirm.clone()).await;
+    f.success(CORE, DOMAIN, domain("stored-kind", Some(KIND)))
+        .await;
+    let phone = bind(&f, 47, None, false).await;
+    let (registry, pack) = registry().await;
+    connect(&mut f.handler, &registry);
+    install_fixture_pack(
+        &f.handler.with_store(|store| Ok(store.clone())).unwrap(),
+        &pack,
+    );
+
+    let mut records = Vec::new();
+    for (route_name, route, current_pack) in
+        [("phone", phone, Value::Null), ("direct", DIRECT, pack)]
+    {
+        if route == DIRECT {
+            attach(&mut f, false, ReplyKind::Affected, None);
+            let reply = f.success(DIRECT, SET, set("explicit-pack", None)).await;
+            assert_eq!(reply["pack"], current_pack);
+        }
+        for (case, proposed_domain, response, count, fallback) in [
+            (
+                "kind-with-default",
+                Some("@example/domain-clear"),
+                DOMAIN_DEFAULT,
+                3,
+                json!({"state":"chosen","name":"@example/memory-clear",
+                    "version":"1.0.0","selected_by":"domain_default"}),
+            ),
+            (
+                "kind-without-default",
+                Some("@example/domain-clear-unknown"),
+                UNRESOLVED_DEFAULT,
+                4,
+                json!({"state":"unresolved"}),
+            ),
+            (
+                "kind-with-conflicting-defaults",
+                Some("@example/domain-clear-conflict"),
+                CONFLICTING_DEFAULTS,
+                4,
+                json!({"state":"conflict","candidates":["@example/memory-clear-a","@example/memory-clear-z"]}),
+            ),
+            (
+                "no-kind",
+                None,
+                BUNDLED_DEFAULT,
+                1,
+                json!({"state":"chosen","name":"@cortexkit/memory-swe",
+                    "version":"1.1.0","selected_by":"bundled_default"}),
+            ),
+        ] {
+            let mc = attach(&mut f, true, ReplyKind::Clear(response), None);
+            let reply = capture(
+                &f,
+                route,
+                &format!("{route_name}-{case}"),
+                PREVIEW,
+                json!({"project_id":PROJECT,"domain":proposed_domain}),
+                &mut records,
+            )
+            .await;
+            assert_eq!(
+                reply["result"],
+                json!({"project_id":PROJECT,"current_pack":current_pack,"target_pack":null,
+                    "affected":count,"default":fallback}),
+                "{reply}"
+            );
+            assert_eq!(*mc.calls.lock().unwrap(), [clear_call(proposed_domain)]);
+        }
+
+        let absent = attach(&mut f, false, ReplyKind::Clear(DOMAIN_DEFAULT), None);
+        let reply = capture(
+            &f,
+            route,
+            &format!("{route_name}-kind-count-unavailable"),
+            PREVIEW,
+            json!({"project_id":PROJECT,"domain":"@example/domain-clear"}),
+            &mut records,
+        )
+        .await;
+        assert_eq!(
+            reply["result"],
+            json!({"project_id":PROJECT,"current_pack":current_pack,"target_pack":null,
+                "count_unavailable":{"reason":"capability_absent"}})
+        );
+        assert!(absent.calls.lock().unwrap().is_empty());
+
+        let mc = attach(&mut f, true, ReplyKind::Affected, None);
+        let reply = capture(
+            &f,
+            route,
+            &format!("{route_name}-kind-with-pack-name"),
+            PREVIEW,
+            json!({"project_id":PROJECT,"domain":KIND,"name":PACK}),
+            &mut records,
+        )
+        .await;
+        assert_eq!(reply["code"], "invalid_params", "{reply}");
+        for (params, code) in [
+            (json!({"domain":"@Example/software"}), "invalid_domain"),
+            (json!({"domain":true}), "invalid_params"),
+            (json!({"domain":KIND,"version":"1.0.0"}), "invalid_params"),
+            (json!({"domain":null,"name":PACK}), "invalid_params"),
+            (json!({"domain":KIND,"name":null}), "invalid_params"),
+            (json!({"domain":KIND,"version":null}), "invalid_params"),
+        ] {
+            let mut request = params;
+            request["project_id"] = json!(PROJECT);
+            assert_eq!(
+                refusal(f.outcome(route, PREVIEW, request).await)["code"],
+                code
+            );
+        }
+        assert!(mc.calls.lock().unwrap().is_empty());
+
+        f.success(route, PREVIEW, json!({"project_id":PROJECT}))
+            .await;
+        assert_eq!(*mc.calls.lock().unwrap(), [clear_call(Some(KIND))]);
+    }
+    assert_eq!(
+        confirm.summaries.lock().unwrap().len(),
+        1,
+        "only the pack set should prompt"
+    );
+    published_file("project-pack-v1", "kind-preview.json", records);
 }
 
 #[tokio::test]

@@ -537,6 +537,19 @@ project profile cannot be an agent root or a persona's agent part, and a base
 profile can only be a dependency. A memory-profile pin records its verified role
 when known, without including it in `pin_digest`.
 
+`project.pack_change_preview {project_id, domain?}` asks Magic Context which
+default memory pack would take over without an explicit pack, and how many
+memories nightly upkeep would skip. Omit `domain` to preview the current kind.
+Before calling `project.set_domain`, pass a proposed canonical `@scope/name`
+or `domain: null` for no kind. The preview does not change the project.
+Do not pass `name` or `version` in the same request as `domain`; that returns
+`invalid_params`.
+
+A fallback preview has `target_pack: null` and retains `current_pack`. If an
+explicit pack is set, it still takes precedence after a kind change. The reply
+can include `default` with `affected`, `affected` alone, or `count_unavailable`
+when Magic Context cannot supply a count.
+
 `catalog_plan`, `catalog_generation` and `catalog_transition` are machine-local,
 not journal projections. `catalog_generation.publisher_facts` records the package
 scope and the install-time first-party certificate result beside each generation;

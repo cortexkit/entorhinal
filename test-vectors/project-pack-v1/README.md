@@ -30,3 +30,20 @@ regenerate with
 `cargo test --workspace --all-targets --locked -- phone_project_settings`, setting
 `ENTO_WRITE_SERVED_VECTORS=1` only to regenerate. Then run
 `shasum -a 256 *.json > SHA256SUMS` inside this directory.
+
+`kind-preview.json` compares the paired phone (`phone-` cases) and Direct
+(`direct-` cases) routes for previewing a proposed kind without writing it.
+The Direct cases have an explicit `current_pack`; that pack still takes
+precedence over the previewed default. The Magic Context stand-in covers all
+three clear-preview `default` states: `chosen` (a kind default or the bundled
+fallback for `domain: null`), `unresolved` (no matching pack), and `conflict`
+(multiple matching packs). It also covers `count_unavailable` when Magic Context
+is absent. Both routes refuse requests that supply `domain` and `name` together.
+On older builds, an otherwise valid proposed-kind request returns
+`invalid_params` because `domain` is unknown. Clients can use that refusal to
+detect that proposed-kind preview is unavailable.
+
+Compare or regenerate with
+`cargo test --workspace --all-targets --locked -- phone_project_settings_kind_preview`,
+setting `ENTO_WRITE_SERVED_VECTORS=1` only to regenerate. Update `SHA256SUMS` as
+above after regenerating.

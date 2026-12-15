@@ -12,8 +12,12 @@ const BASE: &str = "@cortexkit/memory-base";
 const DOMAIN: &str = "@example/domain-clear";
 pub(super) const BUNDLED_DEFAULT: &str =
     include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-bundled-default.json");
-const DOMAIN_DEFAULT: &str =
+pub(super) const DOMAIN_DEFAULT: &str =
     include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-domain-default.json");
+pub(super) const UNRESOLVED_DEFAULT: &str =
+    include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-unresolved.json");
+pub(super) const CONFLICTING_DEFAULTS: &str =
+    include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-conflict.json");
 
 struct Provider(ProviderResolution);
 
@@ -35,7 +39,7 @@ pub(super) enum ReplyKind {
 }
 
 pub(super) struct Mc {
-    calls: Mutex<Vec<Value>>,
+    pub(super) calls: Mutex<Vec<Value>>,
     reply: ReplyKind,
     probe: Option<Box<dyn Fn() + Send + Sync>>,
 }
@@ -104,7 +108,7 @@ async fn set_domain(f: &Fixture, domain: &str) {
     .await;
 }
 
-fn clear_call(domain: Option<&str>) -> Value {
+pub(super) fn clear_call(domain: Option<&str>) -> Value {
     json!({"method":"memory.pack_change_preview","params":{
         "schema":1,"project_id":"pj-vector-served-project","clear":{"domain":domain},
     }})
@@ -274,10 +278,6 @@ async fn project_pack_preview_served_samples() {
 
 #[tokio::test(start_paused = true)]
 async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
-    let unresolved =
-        include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-unresolved.json");
-    let conflict =
-        include_str!("../../tests/fixtures/mc-memory-pack-preview-v1/clear-conflict.json");
     for (domain, provider, response, impact) in [
         (
             Some(DOMAIN),
@@ -294,13 +294,13 @@ async fn project_pack_preview_clear_confirmation_uses_the_fallback() {
         (
             Some("@example/domain-clear-unknown"),
             true,
-            ReplyKind::Clear(unresolved),
+            ReplyKind::Clear(UNRESOLVED_DEFAULT),
             "No pack takes over; nightly upkeep skips all 4 memories.",
         ),
         (
             Some("@example/domain-clear-conflict"),
             true,
-            ReplyKind::Clear(conflict),
+            ReplyKind::Clear(CONFLICTING_DEFAULTS),
             "No pack takes over; nightly upkeep skips all 4 memories.",
         ),
         (
