@@ -8,11 +8,15 @@ const PLEXUS_V2: &str = include_str!(
     "../../../tests/fixtures/catalog-phone-key-provider/plugin-review-v2-api-key.json"
 );
 const FLOW: &str = "@example/flow-watch";
+const NOTE_FLOW: &str = "@example/flow-note";
 const FLOW_VERSION: &str = "1.0.0";
+const KEYED_PERSONA: &str = "@example/persona-keyed-flows";
 const BASAL_PLAIN: &str =
     include_str!("../../../tests/fixtures/catalog-phone-key-provider/plain-check.json");
 const BASAL_V2: &str =
     include_str!("../../../tests/fixtures/catalog-phone-key-provider/compact-v2-check.json");
+const BASAL_TWO_FLOWS: &str =
+    include_str!("../../../tests/fixtures/catalog-phone-key-provider/added-two-keyed-flows.json");
 
 fn serve_api_key_plugin(f: &mut Fixture, modules: &Modules) {
     configure_first_party(f);
@@ -50,7 +54,7 @@ fn serve_api_key_plugin(f: &mut Fixture, modules: &Modules) {
     });
 }
 
-fn serve_keyed_flow(f: &Fixture, modules: &Modules) {
+fn serve_keyed_flow(f: &Fixture) {
     // The compact reply names the executable by digest; the plain reply has
     // the script bytes needed to serve a matching signed package.
     let plain: Value = serde_json::from_str(BASAL_PLAIN).unwrap();
@@ -65,6 +69,40 @@ fn serve_keyed_flow(f: &Fixture, modules: &Modules) {
         script.as_bytes(),
         None,
     );
+}
+
+fn serve_keyed_persona(f: &Fixture, modules: &Modules, reply: Value) {
+    // The recorded compact reply identifies this script by digest and length.
+    serve_flow_release(
+        &f.registry,
+        NOTE_FLOW,
+        FLOW_VERSION,
+        "src/main.js",
+        b"return 2;",
+        None,
+    );
+    serve_persona_with_flows(&f.registry, KEYED_PERSONA, &[FLOW, NOTE_FLOW]);
+
+    modules.answer("basal", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        let mut names: Vec<_> = params["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|package| {
+                assert_eq!(package["kind"], "flow");
+                assert_eq!(package["version"], FLOW_VERSION);
+                assert!(package.get("status").is_none());
+                package["name"].as_str().unwrap()
+            })
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, [NOTE_FLOW, FLOW]);
+        reply.clone()
+    });
+}
+
+fn answer_single_keyed_flow(modules: &Modules) {
     modules.answer("basal", |params| {
         assert_eq!(params["packages"][0]["name"], FLOW);
         assert_eq!(params["packages"][0]["version"], FLOW_VERSION);
@@ -102,7 +140,8 @@ async fn record_readback(recorder: &mut SectionRecorder<'_>, case: &str, review:
 async fn catalog_review_v2_phone_key_provider_vectors() {
     let V2 { mut f, modules, .. } = v2_fixture().await;
     serve_api_key_plugin(&mut f, &modules);
-    serve_keyed_flow(&f, &modules);
+    serve_keyed_flow(&f);
+    answer_single_keyed_flow(&modules);
     let mut records = Vec::new();
     let mut recorder = SectionRecorder {
         f: &f,
@@ -135,5 +174,43 @@ async fn catalog_review_v2_phone_key_provider_vectors() {
     assert_provider_need(&review, "openai", "basal", FLOW, FLOW_VERSION);
     record_readback(&mut recorder, "get-flow-watch", &review).await;
 
+    serve_keyed_persona(&f, &modules, serde_json::from_str(BASAL_TWO_FLOWS).unwrap());
+    let review = recorder
+        .prepare("prepare-persona-keyed-flows", add(KEYED_PERSONA))
+        .await;
+    let checks = modules.checks("basal");
+    assert_eq!(checks.len(), 2);
+    let connect_ref = checks[1]["connect_ref"].as_str().unwrap();
+    assert!(entorhinal_catalog::is_hex(connect_ref, 32));
+    assert_eq!(
+        review["needs"],
+        json!([
+            {"provider":"github","consumer":"basal","connect_ref":connect_ref,
+                "package":NOTE_FLOW,"version":FLOW_VERSION},
+            {"provider":"openai","consumer":"basal","connect_ref":connect_ref,
+                "package":NOTE_FLOW,"version":FLOW_VERSION},
+            {"provider":"openai","consumer":"basal","connect_ref":connect_ref,
+                "package":FLOW,"version":FLOW_VERSION},
+        ])
+    );
+    record_readback(&mut recorder, "get-persona-keyed-flows", &review).await;
+
     publish("phone-key-provider.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_phone_key_provider_refuses_unbound_need_for_two_flows() {
+    let V2 { f, modules, .. } = v2_fixture().await;
+    serve_keyed_flow(&f);
+    let mut reply: Value = serde_json::from_str(BASAL_TWO_FLOWS).unwrap();
+    reply["needs"][0] = json!({"provider":"github"});
+    serve_keyed_persona(&f, &modules, reply);
+
+    let route = bind(&f, 74, crate::tests::phone_stamp(None)).await;
+    let error = refusal(on_route(&f, route, PREPARE, &add(KEYED_PERSONA)).await);
+    assert_eq!(error["code"], "consumer_contract_violation");
+    assert_eq!(
+        error["detail"],
+        json!({"module_id":"basal","field":"needs"})
+    );
 }

@@ -1,0 +1,96 @@
+{
+  "card_facts": {
+    "@example/flow-note": {
+      "basal_id": "example--flow-note",
+      "code_hash": "3d1d2eba905ffd56a2b3572171bcc04d4157203b6286ad49da4251938827240d",
+      "version": 1
+    },
+    "@example/flow-watch": {
+      "basal_id": "example--flow-watch",
+      "code_hash": "b49fd9d14f6a23abe5d676ccb21604fe30287faa5ac2debe5fa14b551ce3f3e1",
+      "version": 1
+    }
+  },
+  "card_section": "New flow\nInstall “Catalog fixture”?\nPackage: example--flow-watch\nVersion: 1\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: Nothing\nCan change: Nothing\nReaches the web: api.openai.com (GET)\nUses secrets: openai provider for api.openai.com\nNotifies: Nothing\n\nNew flow\nInstall “Catalog fixture”?\nPackage: example--flow-note\nVersion: 1\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: Nothing\nCan change: Nothing\nReaches the web: api.github.com (GET)\napi.openai.com (GET)\nUses secrets: github provider for api.github.com\nopenai provider for api.openai.com\nNotifies: Nothing",
+  "flows": [
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [
+          "api.openai.com (GET)"
+        ],
+        "explanation": "An automation for checking the install target. It does not run when installed.",
+        "extra": [
+          {
+            "label": "Uses secrets",
+            "value": "openai provider for api.openai.com"
+          }
+        ],
+        "purpose": "Review or install a catalog flow",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 9,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "f58b7c3af621b52a2bb7dc67d4491f9ab6c6d16e3cfa1e46e670ff4f9a301fdc"
+        },
+        "title": "Catalog fixture",
+        "warnings": []
+      },
+      "name": "@example/flow-watch",
+      "status": "added",
+      "version": "1.0.0"
+    },
+    {
+      "flow": {
+        "can_change": [],
+        "can_read": [
+          "api.github.com (GET)",
+          "api.openai.com (GET)"
+        ],
+        "explanation": "An automation for checking the install target. It does not run when installed.",
+        "extra": [
+          {
+            "label": "Uses secrets",
+            "value": "github provider for api.github.com"
+          },
+          {
+            "label": "Uses secrets",
+            "value": "openai provider for api.openai.com"
+          }
+        ],
+        "purpose": "Review or install a catalog flow",
+        "runs": "Every minute",
+        "source": {
+          "bytes": 9,
+          "language": "javascript",
+          "member": "src/main.js",
+          "sha256": "4903bb33de010addf26d0644f5308f0c205649abd73fa1abfd4989d987b8ece2"
+        },
+        "title": "Catalog fixture",
+        "warnings": []
+      },
+      "name": "@example/flow-note",
+      "status": "added",
+      "version": "1.0.0"
+    }
+  ],
+  "needs": [
+    {
+      "package": "@example/flow-note",
+      "provider": "github",
+      "version": "1.0.0"
+    },
+    {
+      "package": "@example/flow-note",
+      "provider": "openai",
+      "version": "1.0.0"
+    },
+    {
+      "package": "@example/flow-watch",
+      "provider": "openai",
+      "version": "1.0.0"
+    }
+  ],
+  "ok": true
+}

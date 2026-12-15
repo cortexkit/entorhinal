@@ -100,6 +100,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   - Adding `@example/flow-watch@1.0.0` returns `provider: "openai"` and
     `consumer: "basal"` from the Automations compact reply's top-level `needs`.
     The plain recording supplies the script for the signed test archive.
+  - Adding `@example/persona-keyed-flows@1.0.0` adds its two required flows,
+    `@example/flow-note@1.0.0` and `@example/flow-watch@1.0.0`, in one
+    Automations check. The compact reply binds each top-level need to its flow:
+    `github` and `openai` belong to flow-note, and `openai` belongs to
+    flow-watch. The three served rows have `consumer: "basal"` and share the
+    review's `connect_ref`.
 
   [Source recordings](../../crates/entorhinal-module/tests/fixtures/catalog-phone-key-provider/)
   and their SHA-256s:
@@ -107,6 +113,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   - Service Connections compact, `plugin-review-v2-api-key.json`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
   - Automations compact, `compact-v2-check.json`: `6039a2a88bc7b6081acb11841e61def4b5ac83435746b2a0339de517b40ce08d`
   - Automations plain, `plain-check.json`: `342a6a92182c1b36f52cdb29d6cd245d0deb15b615d358fefadf5e6932d93686`
+  - Automations compact, `added-two-keyed-flows.json`, from the Automations
+    `catalog-flow-view-v2.2` fixture directory: `681626b283489cf54170f02ccd57cefe01ec774dcf88351fe4be39c6477bf1c3`
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.
