@@ -3143,6 +3143,9 @@ fn manifest() -> ModuleManifest {
     // The project's own name, shown under the display name in Settings.
     .module_name(Some("Entorhinal".into()))
     .expect("the module name is short plain text")
+    // The Lucide icon the apps draw beside the module in Settings.
+    .icon("folder-kanban")
+    .expect("the icon is a Lucide name")
     .protocol_ver(PROTOCOL_VERSION)
     // The SDK registers over the private channel the daemon hands a launched
     // module, and entorhinal names no consumer identity on its own calls, so
@@ -6235,6 +6238,7 @@ mod tests {
             Some("Agents and Projects")
         );
         assert_eq!(manifest.module_name.as_deref(), Some("Entorhinal"));
+        assert_eq!(manifest.icon.as_deref(), Some("folder-kanban"));
     }
 
     #[test]
