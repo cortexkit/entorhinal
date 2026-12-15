@@ -104,8 +104,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo"
-          Set-MpPreference -DisableRealtimeMonitoring $true
+          # This only speeds the build up. Some hosted runners have no running
+          # Defender service (0x800106ba), so a failure here must not fail the job.
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:TEMP, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo" -ErrorAction Stop
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+          } catch {
+            Write-Output "::warning::Defender exclusions not applied: $($_.Exception.Message)"
+          }
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
