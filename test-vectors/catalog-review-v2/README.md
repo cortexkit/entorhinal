@@ -64,6 +64,10 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   persona without picks installs without another prompt. For a review with
   picks, declining the computer confirmation writes nothing; approving the
   same create installs the persona and creates the Alfonso.
+- `hire-person-workspace.json`: the same person hire for a workspace head.
+  Prepare sends `workspace_id` without `requested_by` for a persona that is not
+  installed yet; `agent.create` with role `workspace_head` and the review's id
+  and digest creates it.
 - `old-client.json`: with legacy reviews retired on the server, `agent.create`'s old
   `install.ask_id` form refuses `review_required`.
 - `phone.json`: on the paired phone, prepare and get the CTO review with
