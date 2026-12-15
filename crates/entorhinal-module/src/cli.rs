@@ -2099,12 +2099,16 @@ fn call(
                 &mut std::io::stderr(),
             )
             .await
-        } else if method == super::catalog_install_target::SET {
+        } else if matches!(
+            method,
+            super::catalog_install_target::SET | super::catalog_install_target::review_v2::PREPARE
+        ) {
             catalog::execute_computer_edit(
                 &ConsumerCaller {
                     consumer: &consumer,
                 },
                 command,
+                method,
                 params,
                 &mut std::io::stderr(),
             )
@@ -2246,7 +2250,12 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
         };
     }
     if super::catalog_ops::WRITES.contains(&method)
-        || method == super::catalog_install_target::SET
+        || matches!(
+            method,
+            super::catalog_install_target::SET
+                | super::catalog_install_target::review_v2::PREPARE
+                | super::catalog_install_target::review_v2::APPLY
+        )
         || catalog::is_remove(method)
     {
         subc_client_rs::CallOptions {

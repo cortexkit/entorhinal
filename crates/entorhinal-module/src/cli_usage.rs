@@ -190,13 +190,14 @@ pub(super) fn face_rows(verbs: &[Verb]) -> String {
 }
 
 pub(super) fn catalog_usage(include_publish: bool) -> String {
-    let [registry, seed, install, remove, status, publish, publish_release] = CATALOG;
+    let [registry, seed, install, update, remove, status, publish, publish_release] = CATALOG;
     let mut out = "ck packages — package registries and computer installs\n\nusage: ck packages registry <verb> [--subc <connection file>] [--json]\n\n".to_owned();
     out.push_str(&face_rows(registry.children));
     out.push_str("\nRegistry writes require operator confirmation. Repin retains earlier keys; remove clears mappings and held state.\n\n");
     seed.face_rows(&mut out, "");
     out.push('\n');
     install.face_rows(&mut out, "ck packages ");
+    update.face_rows(&mut out, "ck packages ");
     remove.face_rows(&mut out, "ck packages ");
     status.face_rows(&mut out, "ck packages ");
     out.push('\n');
@@ -340,7 +341,7 @@ pub(super) const ROLES: &[Verb] = &[
     ),
 ];
 
-pub(super) const CATALOG: &[Verb; 7] = &[
+pub(super) const CATALOG: &[Verb; 8] = &[
     group("registry", "manage the machine's package registries", &[
         verb("add", "<url> (--scope <@scope>... | --default) [--root <root-id>:<64 hex>]...", "", "add a registry and pin its roots; omit roots only for the built-in registry"),
         verb("repin", "<url> --root <root-id>:<64 hex> [--root <root-id>:<64 hex>]...", "", "replace the registry's active root set after operator confirmation"),
@@ -349,6 +350,7 @@ pub(super) const CATALOG: &[Verb; 7] = &[
     ]),
     verb("seed", "<bundle file>", "\n\n", "Seed verifies offline starter content and initial statuses only: no pins, grants or confirmation."),
     verb("install", "--computer <name>[@<version>]", "", "install a computer-wide package after operator confirmation; use the Alfonso app if the package needs choices"),
+    verb("update", "--computer <name>@<version>", "", "update an installed package to an exact version after operator confirmation; use the Alfonso app if the package needs choices"),
     verb("remove", "(--computer <name> | --all <name>)", "", "remove a package after operator confirmation; --all lists and detaches its fleet uses"),
     verb("status", "--computer", "", "show local install generations and skipped packages"),
     verb("publish", "<package dir> --registry <url> --scope <name>", "", "publish a package to a registry after operator confirmation").without_json(),

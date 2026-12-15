@@ -586,8 +586,11 @@ installed/approved/ready/active/degraded states.
 
 `ck packages install --computer @scope/plugin-name[@version]` and
 `ck packages remove --computer @scope/plugin-name` change the computer install
-target. The same commands work for roles and abilities. The operation,
-`catalog.install_target_set`, requires an operator-opened `Direct` route.
+target. To change the version of an already-installed package, use
+`ck packages update --computer @scope/plugin-name@1.2.3 [--json]` with an exact
+version. The same commands work for roles and abilities. Install uses
+`catalog.install_target_set`, which requires an operator-opened `Direct` route.
+Update uses [install review v2](#install-review-v2) to prepare and apply the change.
 Entorhinal verifies the proposal before asking
 for operator presence, releases the store and writer lock while waiting, and
 checks the selection and trust facts again before committing. A new approval
@@ -595,10 +598,12 @@ is required if those facts change. The prompt approves the exact closure once;
 it does not confer a standing publisher grant. There is no agent write or
 trusted-desktop bypass.
 
-The terminal shows any install review on stderr (as JSON with `--json`) before
-the computer's confirmation prompt; a review with choices must be approved in
-the Alfonso app. If the review changes, the command shows the replacement and
-exits without approving it; rerun the command to continue.
+The terminal shows any install or update review on stderr (as JSON with `--json`)
+before the computer's confirmation prompt. An update review lists what changes or
+stays installed, including dependencies, and how many uses the update affects.
+A review with choices must be approved in the Alfonso app. If the review changes,
+the command shows the replacement and exits without approving it; rerun the
+command to continue. The apply result goes to stdout.
 
 Abilities can only be installed on the computer target, not for an Alfonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or

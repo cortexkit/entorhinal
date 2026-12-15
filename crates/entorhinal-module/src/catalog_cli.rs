@@ -3,6 +3,7 @@ use super::{
     EXIT_TRANSPORT,
 };
 use crate::catalog_install_target::remove::{PREVIEW as PREVIEW_ALL, REMOVE as REMOVE_ALL};
+use crate::catalog_install_target::review_v2::{APPLY, PREPARE};
 use crate::catalog_install_target::SET;
 use crate::catalog_publish::{PREVIEW_RELEASE, PUBLISH, PUBLISH_RELEASE};
 use serde_json::json;
@@ -119,16 +120,24 @@ pub(super) fn is_remove(method: &str) -> bool {
 pub(crate) async fn execute_computer_edit(
     caller: &impl CliCaller,
     command: &Command,
-    mut params: Value,
+    method: &str,
+    params: Value,
     output: &mut impl std::io::Write,
 ) -> Result<Value, (u8, String)> {
     let _ = writeln!(output, "{AGENT_WRITE_NOTICE}");
-    let options = || super::placement_call_options(SET);
+    let update = method == PREPARE;
     let review = caller
-        .call(SET, params.clone(), options())
+        .call(
+            method,
+            params.clone(),
+            super::placement_call_options(method),
+        )
         .await
         .map_err(CallFailure::display)?;
     if review["state"] != "review" {
+        if update {
+            return Err((EXIT_TRANSPORT, "invalid package review response".into()));
+        }
         return Ok(review);
     }
 
@@ -146,11 +155,30 @@ pub(crate) async fn execute_computer_edit(
         .filter(|value| entorhinal_catalog::is_hex(value, 64))
         .ok_or_else(|| (EXIT_TRANSPORT, "invalid package review digest".into()))?;
 
+    let (method, params) = if update {
+        let id = review["review_id"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| (EXIT_TRANSPORT, "invalid package review id".into()))?;
+        let key = super::project_request_key()
+            .map_err(|error| (EXIT_TRANSPORT, format!("generate request key: {error}")))?;
+        (
+            APPLY,
+            json!({"request_key":key,"review_id":id,"review_digest":digest}),
+        )
+    } else {
+        let mut params = params;
+        params["approve"] = json!({"review_digest":digest});
+        (SET, params)
+    };
+
     writeln!(output, "Confirm the package change on this computer.").map_err(print_error)?;
     output.flush().map_err(print_error)?;
     // The digest identifies the review; the daemon still asks the operator to confirm.
-    params["approve"] = json!({"review_digest":digest});
-    match caller.call(SET, params, options()).await {
+    match caller
+        .call(method, params, super::placement_call_options(method))
+        .await
+    {
         Err(CallFailure::ReviewChanged { message, review }) => {
             write_computer_review(output, &review, command.json).map_err(print_error)?;
             output.flush().map_err(print_error)?;
@@ -177,7 +205,14 @@ fn write_computer_review(
         text
     };
     let subject = &review["subject"];
-    let publisher = &review["publisher"];
+    let packages = review["packages"].as_array().map_or(&[][..], Vec::as_slice);
+    let publisher = review.get("publisher").or_else(|| {
+        packages
+            .iter()
+            .find(|row| row["name"] == subject["name"])
+            .and_then(|row| row.get("publisher"))
+    });
+    let publisher = publisher.unwrap_or(&Value::Null);
     writeln!(
         output,
         "Package review: {}@{} ({})\nPublisher: {} ({})",
@@ -187,13 +222,30 @@ fn write_computer_review(
         text(&publisher["scope"]),
         text(&publisher["fingerprint"]),
     )?;
-    for section in review["sections"].as_array().into_iter().flatten() {
+    for row in packages {
+        let version = text(&row["version"]);
+        let versions = if let Some(from) = row.get("from_version") {
+            format!("{} → {version}", text(from))
+        } else {
+            version
+        };
         writeln!(
             output,
-            "{}:\n{}",
-            text(&section["label"]),
-            text(&section["value"])
+            "  {} {}: {versions}",
+            text(&row["status"]),
+            text(&row["name"])
         )?;
+    }
+    if let Some(total) = review["update"]["used_by_total"].as_u64() {
+        writeln!(output, "Uses affected: {total}")?;
+    }
+    for section in review["sections"].as_array().into_iter().flatten() {
+        let content = section
+            .get("value")
+            .or_else(|| section.get("text"))
+            .or_else(|| section.get("facts"))
+            .unwrap_or(&Value::Null);
+        writeln!(output, "{}:\n{}", text(&section["label"]), text(content))?;
     }
     for need in review["needs"].as_array().into_iter().flatten() {
         writeln!(output, "Connection needed: {}", text(&need["provider"]))?;
@@ -271,7 +323,7 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             _ => Err(fail()),
         };
     }
-    if matches!(command.verb.as_str(), "install" | "remove") {
+    if matches!(command.verb.as_str(), "install" | "update" | "remove") {
         let [flag, subject] = command.args.as_slice() else {
             return Err(fail());
         };
@@ -304,6 +356,15 @@ pub(super) fn build(command: &Command) -> Result<(String, Value), String> {
             })
         {
             return Err(fail());
+        }
+        if command.verb == "update" {
+            let version = version.ok_or_else(|| {
+                "update needs --computer <name>@<version> with an exact version".to_owned()
+            })?;
+            return Ok((
+                PREPARE.into(),
+                json!({"review":"v2","change":{"update":{"name":name,"version":version}}}),
+            ));
         }
         let (add, remove) = if command.verb == "install" {
             let mut add = json!({"name":name});
