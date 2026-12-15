@@ -1110,6 +1110,12 @@ pub struct InstallGenerationFacts {
     // both the applied closure and the list of roots.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_pins: Vec<CatalogPin>,
+    // The marker distinguishes a recorded empty set from an older generation.
+    // The IDs themselves live in catalog_install_ack.
+    #[serde(default)]
+    consumers_recorded: bool,
+    #[serde(skip)]
+    pub consumers: Option<BTreeSet<String>>,
     #[serde(skip)]
     pub incarnation_digest: Option<String>,
 }
@@ -1155,6 +1161,15 @@ fn read_install_generations(
             let mut facts: InstallGenerationFacts =
                 serde_json::from_str(&facts).map_err(crate::shared_entry::decode_error)?;
             facts.incarnation_digest = incarnation_digest;
+            if facts.consumers_recorded {
+                facts.consumers = Some(
+                    conn.prepare_cached(
+                        "SELECT module_id FROM catalog_install_ack WHERE generation_id=?1",
+                    )?
+                    .query_map([&id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<_>>()?,
+                );
+            }
             Ok((read_generation(conn, &id)?, facts))
         })
         .collect()
@@ -1239,7 +1254,7 @@ impl RegistryStore {
             // The local closure contains only applied packages, but both digests
             // attest the full shared selection, including inapplicable packages.
             let skipped_pins = selection.closure.into_iter().filter(|pin| graph.skipped.contains_key(&pin.name)).collect();
-            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, skipped_pins, incarnation_digest: None };
+            let install_facts = InstallGenerationFacts { pins: selection.pins, dependency_of: graph.dependency_of, requires: graph.requires, incarnations: selection.incarnations, connect_refs: selection.connect_refs, skipped: graph.skipped, skipped_pins, incarnation_digest: None, consumers_recorded: true, consumers: None };
             tx.execute("INSERT INTO catalog_generation(generation_id,target,state,closure,pin_digest,created_at_ms,publisher_facts,install_pins,installed_by,card_id,incarnation_digest) VALUES(?1,'install','approved',?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![generation,json!(closure).to_string(),expected_digest,now,json!(facts).to_string(),json!(install_facts).to_string(),installed_by,card_id,incarnation_digest]).map_err(store_error)?;
             // A consumer of a removed kind must also render and acknowledge the

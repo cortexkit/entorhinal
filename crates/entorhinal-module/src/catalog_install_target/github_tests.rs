@@ -208,6 +208,7 @@ async fn github_skills_served_install_review_and_hash_gate() {
     );
     skill.report(HASH);
     assert!(prep("verified-github").await.unwrap());
+    crate::served_vectors::make_install_generation_legacy(&f.store(), "verified-github");
     let ready = result(call(&f, &mut records, "ready", consumer(), GENERATION, json!({})).await);
     let pin = &ready["ready"][0]["closure"][0];
     assert_eq!(pin["content_sha256"], HASH);

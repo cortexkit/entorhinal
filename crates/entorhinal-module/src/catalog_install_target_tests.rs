@@ -547,6 +547,7 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
         )
         .unwrap();
     let mut records = Vec::new();
+    crate::served_vectors::make_install_generation_legacy(&store, g);
     for (case, expected, consumer) in [
         ("plugin-consumer", &plugin.name, plugin_consumer),
         ("role-consumer", &role.name, role_consumer),
@@ -632,6 +633,7 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
         .reconcile(|| Ok(removal.into()), 110)
         .await
         .unwrap());
+    crate::served_vectors::make_install_generation_legacy(&store, removal);
     let reply = result(
         call(
             &f,
@@ -680,4 +682,135 @@ async fn catalog_install_target_served_vectors_filter_ack_remove_and_prompt() {
         .expect("the historical skill refusal stays in the sample");
     records.insert(index, line.trim_end_matches(',').to_owned());
     crate::served_vectors::published_file("catalog-install-target-v1", "served.json", records);
+}
+
+#[tokio::test]
+async fn catalog_install_generation_consumers_served_vectors() {
+    let f = Fixture::new().await;
+    let store = f.store();
+    let plugin_consumer = crate::WRITER_MODULE;
+    let role_consumer = "zeta";
+    *f.consumers.capability.lock().unwrap() = catalog_consumer::PLUGIN.into();
+    *f.consumers.extra.lock().unwrap() = Some(f.consumers.consumer.clone());
+    *f.consumers.extra_capability.lock().unwrap() = catalog_consumer::ROLE.into();
+
+    let prepare = |id: &str, root: InstallPin, consumer: &str| {
+        replace(
+            &store,
+            InstallSelection {
+                closure: vec![root.exact_pin()],
+                pins: vec![root],
+                ..InstallSelection::default()
+            },
+            id,
+        );
+        let selection = store.catalog_install_selection().unwrap();
+        let prepared = PreparedPlan {
+            packages: vec![PreparedPackage {
+                pin: selection.closure[0].clone(),
+                trust: "trusted".into(),
+                capabilities: vec![],
+                has_scripts: false,
+                root_certified: false,
+            }],
+            moves: Value::Null,
+            connect_ref: None,
+            persona_review: None,
+            checks: vec![],
+        };
+        store
+            .catalog_ready_install_generation(
+                id,
+                (
+                    &selection.digest().unwrap(),
+                    &selection.incarnation_digest(),
+                    None,
+                ),
+                InstallGenerationGraph::default(),
+                &prepared,
+                BTreeSet::from([consumer.into()]),
+                100,
+            )
+            .unwrap();
+        selection
+    };
+    let ack = |consumer: &str, id: &str| {
+        f.op(
+            crate::tests::reserved(consumer),
+            ACK_ACTIVATION,
+            json!({"target":"install","generation":id}),
+        )
+    };
+    let legacy = "generation:install:legacy";
+    let role = pin(Kind::Role, "@example/role-default");
+    let old = prepare(legacy, role.clone(), role_consumer);
+    assert_eq!(
+        result(ack(role_consumer, legacy).await)["generation"]["state"],
+        "active"
+    );
+    crate::served_vectors::make_install_generation_legacy(&store, legacy);
+
+    let mut records = Vec::new();
+    let reply = result(
+        call(
+            &f,
+            &mut records,
+            "legacy",
+            crate::tests::reserved(role_consumer),
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(reply["active"]["generation_id"], legacy);
+    assert!(reply["active"].get("consumers").is_none());
+
+    // The replacement still needs the old consumer to remove its role.
+    let replacement = "generation:install:replacement";
+    let plugin = pin(Kind::Plugin, "@example/plugin-test");
+    let new = prepare(replacement, plugin.clone(), plugin_consumer);
+    assert_eq!(
+        result(ack(plugin_consumer, replacement).await)["generation"]["state"],
+        "ready"
+    );
+    let reply = result(
+        call(
+            &f,
+            &mut records,
+            "ready",
+            crate::tests::reserved(plugin_consumer),
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(reply["ready"][0]["generation_id"], replacement);
+    let expected = json!(["prefrontal", "zeta"]);
+    assert_eq!(reply["ready"][0]["consumers"], expected);
+
+    assert_eq!(
+        result(ack(role_consumer, replacement).await)["generation"]["state"],
+        "active"
+    );
+    let reply = result(
+        call(
+            &f,
+            &mut records,
+            "active",
+            crate::tests::reserved(plugin_consumer),
+            GENERATION,
+            json!({}),
+        )
+        .await,
+    );
+    assert_eq!(reply["active"]["generation_id"], replacement);
+    assert_eq!(reply["active"]["consumers"], expected);
+    assert_eq!(reply["ready"], json!([]));
+
+    for record in &mut records {
+        *record = record
+            .replace(old.incarnation(&role.name), &"41".repeat(16))
+            .replace(new.incarnation(&plugin.name), &"42".repeat(16));
+    }
+    crate::served_vectors::published_file("catalog-install-target-v1", "consumers.json", records);
 }

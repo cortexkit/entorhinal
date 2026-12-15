@@ -317,6 +317,10 @@ fn catalog_install_target_status_protects_active_and_locked_packages_without_age
             100,
         )
         .unwrap();
+    assert_eq!(
+        store.catalog_install_generations().unwrap()[0].1.consumers,
+        Some(BTreeSet::new())
+    );
     let mut next = selection(vec![pin("@new/plugin")]);
     let mut new_flow = flow.clone();
     new_flow.version = "2.0.0".into();

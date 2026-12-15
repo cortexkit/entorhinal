@@ -1346,6 +1346,13 @@ entries carry `installed_by` and, when there is a card, `card_id`; dependency
 entries carry `dependency_of`. An approved computer review adds its `review_id`
 as the generation's `card_id`.
 
+Each `active` or `ready` generation can include `consumers`, the sorted list of
+module IDs that had to acknowledge it. The list includes modules that already
+acknowledged and modules that only needed to remove old packages. It is not
+filtered to the caller's kinds. `[]` means no acknowledgements were required;
+if the field is absent, the generation was built by an older version and the
+required consumer set is unknown.
+
 A package entry has a `connect_ref` only when the approved install review offered
 a connection for the package's consumer. The value is the same 32-character
 lowercase hexadecimal reference shown on the app's Connect row. The reference

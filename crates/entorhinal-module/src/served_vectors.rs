@@ -713,6 +713,19 @@ fn normalize_fixture_ids(served: String) -> String {
     served.replace("pj-vector-", "")
 }
 
+pub(crate) fn make_install_generation_legacy(store: &RegistryStore, id: &str) {
+    // Keep the ack rows and serve the historical reply from facts without the marker.
+    let updated = rusqlite::Connection::open(store.store_folder().join("store.db"))
+        .unwrap()
+        .execute(
+            "UPDATE catalog_generation SET install_pins=json_remove(install_pins, '$.consumers_recorded')
+             WHERE target='install' AND generation_id=?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(updated, 1);
+}
+
 pub(crate) fn published_file(directory: &str, name: &str, records: Vec<String>) {
     if agent_identity_vector(directory, name) {
         let records: Vec<Value> = records
@@ -6099,6 +6112,7 @@ async fn catalog_install_generation_status_and_blob_samples() {
                 300,
             )
             .unwrap();
+        make_install_generation_legacy(&store, id);
     };
     let status = |state: &str, seq: u64| {
         let canonical = json!({"name":pin.name,"version":pin.version,"state":state,"reason":"publisher security notice","archive_sha256":pin.source.catalog().unwrap().archive_sha256,"published_at":"2026-01-01T00:00:00Z","compromise_from":if state == "revoked" {json!("2026-01-01T00:00:00Z")} else {Value::Null}}).to_string();

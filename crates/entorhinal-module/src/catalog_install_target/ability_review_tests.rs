@@ -286,6 +286,7 @@ async fn catalog_install_target_ability_review_served_vectors() {
         .reconcile(|| Ok("ability-ready".into()), 110)
         .await
         .unwrap());
+    crate::served_vectors::make_install_generation_legacy(&f.store(), "ability-ready");
     let generation = result(
         call(
             &f,

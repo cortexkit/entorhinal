@@ -329,6 +329,7 @@ async fn catalog_install_target_connect_ref_round_trip() {
             .reconcile(|| Ok(id.into()), 700)
             .await
             .unwrap());
+        crate::served_vectors::make_install_generation_legacy(&store, id);
         let reply = wire_reply(machine.call(CORE, GENERATION, json!({})).await);
         let closure = reply["result"]["ready"][0]["closure"].as_array().unwrap();
         assert_eq!(closure.len(), 2);

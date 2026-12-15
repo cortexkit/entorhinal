@@ -16,6 +16,15 @@ Run the `catalog_install_target_served_vectors` test to compare the capture with
 the handler. Set `ENTO_WRITE_SERVED_VECTORS=1` for the same test to regenerate
 the capture, then update `SHA256SUMS`.
 
+`consumers.json` captures three `catalog.install_generation` replies: an older
+active generation that omits `consumers`, a ready replacement that requires two
+consumers, and the same replacement after activation. In the ready reply one
+consumer has already acknowledged; the other must acknowledge the removal of its
+old role. Both remain in the sorted list after activation. Run the
+`catalog_install_generation_consumers_served_vectors` test to compare the
+capture with the handler. Set `ENTO_WRITE_SERVED_VECTORS=1` for that test to
+regenerate this file, then update `SHA256SUMS`.
+
 `detach-from-lock.json` captures `catalog.install_generation` after a package
 is removed. The remaining selection cannot activate (`publisher_trust_required`),
 but the removed package is already absent from `locked`, so its owner can detach.

@@ -1777,7 +1777,7 @@ fn install_reply(
     generation: &CatalogGeneration,
     facts: &InstallGenerationFacts,
     kinds: &[Kind],
-    include_connect_ref: bool,
+    generation_read: bool,
 ) -> Value {
     let mut reply = crate::catalog_agent::generation_reply(generation);
     let object = reply.as_object_mut().expect("generation is an object");
@@ -1786,6 +1786,9 @@ fn install_reply(
     object.insert("target".into(), json!("install"));
     if let Some(card_id) = &generation.card_id {
         object.insert("card_id".into(), json!(card_id));
+    }
+    if let Some(consumers) = facts.consumers.as_ref().filter(|_| generation_read) {
+        object.insert("consumers".into(), json!(consumers));
     }
     let visible: BTreeSet<_> = generation
         .closure
@@ -1810,7 +1813,7 @@ fn install_reply(
             .map_or(LEGACY_INCARNATION, String::as_str);
         let roots = facts.dependency_of.get(name);
         let own = facts.pins.iter().find(|pin| pin.name == name);
-        let connect_ref = facts.connect_refs.get(name).filter(|_| include_connect_ref);
+        let connect_ref = facts.connect_refs.get(name).filter(|_| generation_read);
         let proofs: Vec<_> = own.map_or_else(
             || {
                 facts
