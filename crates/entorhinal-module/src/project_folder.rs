@@ -306,11 +306,14 @@ pub(super) struct Folders {
     active: Mutex<HashMap<String, Arc<Control>>>,
     stop: CancellationToken,
     pending_hub: tokio::sync::Notify,
+    recovery_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     settlement_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     git: git::Git,
     tokens: Arc<dyn InstallationTokens>,
     #[cfg(test)]
     registration_gate: OnceCell<tests::RegistrationGate>,
+    #[cfg(test)]
+    recovery_sql_gate: Mutex<Option<tests::RecoverySqlGate>>,
 }
 
 impl Default for Folders {
@@ -323,6 +326,7 @@ impl Default for Folders {
             active: Mutex::default(),
             stop: CancellationToken::new(),
             pending_hub: tokio::sync::Notify::new(),
+            recovery_task: Mutex::default(),
             settlement_task: Mutex::default(),
             git: git::Git::default(),
             tokens: Arc::new(Vault {
@@ -331,6 +335,8 @@ impl Default for Folders {
             }),
             #[cfg(test)]
             registration_gate: OnceCell::new(),
+            #[cfg(test)]
+            recovery_sql_gate: Mutex::default(),
         }
     }
 }
@@ -458,6 +464,12 @@ impl Folders {
         for job in active {
             job.settled.cancelled().await;
         }
+        // Recovery can submit more SQL and start the settlement worker. Join it
+        // before taking that worker's handle or waiting for the SQL queue to empty.
+        let recovery = self.recovery_task.lock().unwrap().take();
+        if let Some(task) = recovery {
+            let _ = task.await;
+        }
         let settlement = self.settlement_task.lock().unwrap().take();
         if let Some(task) = settlement {
             let _ = task.await;
@@ -549,8 +561,14 @@ impl Work {
         self.folders
             .ready
             .get_or_try_init(|| async {
+                #[cfg(test)]
+                let gate = self.folders.recovery_sql_gate.lock().unwrap().take();
                 let jobs = self
-                    .sql(Instant::now() + SQL_BUDGET, |store| {
+                    .sql(Instant::now() + SQL_BUDGET, move |store| {
+                        #[cfg(test)]
+                        if let Some(gate) = gate {
+                            gate.pause();
+                        }
                         Ok(store.unfinished_project_folders()?)
                     })
                     .await?;
@@ -1061,11 +1079,16 @@ fn start_recovery(work: Work, health: &crate::HealthGauges) {
     if health.origin.is_foreign() || !health.store_ready.load(Ordering::Acquire) {
         return;
     }
-    tokio::spawn(async move {
+    let folders = work.folders.clone();
+    let mut recovery = folders.recovery_task.lock().unwrap();
+    if folders.stop.is_cancelled() || recovery.as_ref().is_some_and(|task| !task.is_finished()) {
+        return;
+    }
+    *recovery = Some(tokio::spawn(async move {
         if let Err(error) = work.recover().await {
             tracing::warn!(target: "store", code = %error.code, "could not recover interrupted project folder jobs");
         }
-    });
+    }));
 }
 
 struct CheckoutPaths {

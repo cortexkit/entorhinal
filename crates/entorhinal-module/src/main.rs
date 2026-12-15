@@ -4215,6 +4215,7 @@ mod tests {
     }
 
     pub(super) async fn stop_store_tasks(handler: &ProjectsHandler) {
+        handler.project_folders.stop().await;
         handler.stop_liveness_bus().await;
         handler.stop_grant_revokes().await;
         stop_catch_up(handler).await;

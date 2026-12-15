@@ -16,6 +16,56 @@ const INCARNATION: &str = "folder-fixture-incarnation";
 const TOKEN: &str = "folder-fixture-token-not-a-credential";
 const DIR: &str = "project-folder-v1";
 
+pub(super) struct RecoverySqlGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl RecoverySqlGate {
+    pub(super) fn pause(self) {
+        let _ = self.entered.send(());
+        let _ = self.release.recv();
+    }
+}
+
+#[tokio::test]
+async fn project_folder_startup_recovery_releases_store_before_shutdown_returns() {
+    let (root, descriptor) = scratch_descriptor("folder-startup-shutdown");
+    let handler = ProjectsHandler::with_runtime(INCARNATION.into(), crate::unix_millis);
+    let folders = handler.project_folders.clone();
+    let (entered, running) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    *folders.recovery_sql_gate.lock().unwrap() = Some(RecoverySqlGate {
+        entered,
+        release: gate,
+    });
+    handler.on_hello_ack(&hello_ack(&descriptor)).await;
+    tokio::time::timeout(Duration::from_secs(30), running)
+        .await
+        .expect("startup recovery did not reach SQL")
+        .unwrap();
+
+    let mut restart = std::pin::pin!(async {
+        crate::tests::stop_store_tasks(&handler).await;
+        drop(handler);
+        RegistryStore::open(&descriptor)
+    });
+    // Keep recovery's writer lease held until shutdown reaches the folder worker.
+    // If shutdown skips the folder stop, reopen while recovery still holds the store.
+    let early_reopen = tokio::select! {
+        biased;
+        result = &mut restart => Some(result),
+        () = folders.stop.cancelled() => None,
+    };
+    drop(release);
+    let reopened = match early_reopen {
+        Some(result) => result,
+        None => restart.await,
+    };
+    drop(reopened.expect("restart found startup folder recovery still holding the store"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[derive(Clone)]
 pub(super) struct GitFixture {
     fixture: PathBuf,
@@ -1255,7 +1305,6 @@ async fn project_folder_restart_and_watch_vectors() {
         )],
     );
     crate::tests::stop_store_tasks(&restarted).await;
-    restarted.project_folders.stop().await;
 }
 
 struct Watch {
@@ -1406,7 +1455,6 @@ async fn project_folder_preserves_an_unsettled_checkout_until_hub_refusal() {
     .await
     .expect("hub refusal did not settle the folder job");
     crate::tests::stop_store_tasks(&restarted).await;
-    restarted.project_folders.stop().await;
 }
 
 #[tokio::test]
