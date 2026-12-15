@@ -234,7 +234,7 @@ pub(super) const PROJECTS: &[Verb] = &[
     verb("attach", "<path> [--project ID] [--label L] [--yes]", "\n                           ", "preview the matched project/key; --yes requests confirmation"),
     verb("remove-root", "<project> <dir>", "\n                          ", "remove one root from a project"),
     verb("move-root", "<dir> --to-new-project <name>", "\n                          ", "move a checkout and its key into a new project"),
-    verb("rebind", "<dir>", "            ", "rebind a replaced checkout (approval still needed)"),
+    verb("rebind", "<dir>", "            ", "rebind a replaced folder (approval still needed)"),
     verb("owned-remotes", "<root> <name>...", "\n                          ", "own exactly these remote names").alternatives(&[
         form("<root> --none", "\n                          ", "own no remote"),
         form("<root> --default", "\n                          ", "reset ownership to origin"),

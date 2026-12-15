@@ -94,6 +94,10 @@ pub struct Checkout {
     git_dir: Option<(String, String)>,
     token: Option<String>,
     reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<crate::workspace_approval::FolderIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason_code: Option<binding::IdentityReason>,
 }
 
 impl Checkout {
@@ -105,11 +109,18 @@ impl Checkout {
             git_dir: None,
             token: None,
             reason: None,
+            folder: None,
+            reason_code: None,
         };
-        let common = match binding::git_common_dir(path) {
-            Ok(common) => common,
-            Err(reason) => {
-                checkout.reason = Some(reason);
+        let common = match binding::root_location(root) {
+            Ok(binding::RootLocation::Git(common)) => common,
+            Ok(binding::RootLocation::Folder(folder)) => {
+                checkout.folder = Some(folder);
+                return checkout;
+            }
+            Err(failure) => {
+                checkout.reason = Some(failure.message);
+                checkout.reason_code = Some(failure.reason);
                 return checkout;
             }
         };
@@ -118,10 +129,15 @@ impl Checkout {
         match binding::read_token(&common) {
             DiskIdentity::Token(token) => checkout.token = Some(token),
             DiskIdentity::NoToken => {}
-            DiskIdentity::Unverifiable(reason) => checkout.reason = Some(reason),
+            DiskIdentity::Unverifiable(failure) => {
+                checkout.reason = Some(failure.message);
+                checkout.reason_code = Some(failure.reason);
+            }
+            DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
         }
         if checkout.root_file.is_none() || checkout.git_dir.is_none() {
             checkout.reason = Some("checkout file identity is unavailable".into());
+            checkout.reason_code = Some(binding::IdentityReason::GitIdentityUnavailable);
         }
         checkout
     }
@@ -137,7 +153,18 @@ impl Checkout {
         self.root_file == current.root_file
             && self.git_dir == current.git_dir
             && self.reason == current.reason
+            && self.folder == current.folder
             && (self.token.is_none() || self.token == current.token)
+    }
+
+    fn matches_binding(&self, bound: &BindingRow) -> bool {
+        match (&self.folder, &bound.folder) {
+            (None, None) => self.token.as_ref() == Some(&bound.incarnation),
+            (Some(current), Some(stored)) => {
+                current.matches(&stored.file_id, stored.volume_uuid.as_deref())
+            }
+            _ => false,
+        }
     }
 }
 
@@ -181,12 +208,32 @@ impl RootSnapshot {
             && self.checkout.matches(&current.checkout)
     }
 
+    fn identity_failure(&self) -> Option<binding::IdentityFailure> {
+        if self.checkout.folder.is_some()
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|bound| bound.folder.is_none())
+        {
+            Some(binding::IdentityFailure::git_became_plain())
+        } else {
+            self.checkout
+                .reason_code
+                .clone()
+                .zip(self.checkout.reason.clone())
+                .map(|(reason, message)| binding::IdentityFailure { reason, message })
+        }
+    }
+
     fn bound(&self, op: &str) -> Result<&BindingRow, RegistryError> {
         let replaced = self.binding.is_some() && self.checkout.can_approve();
         self.binding
             .as_ref()
-            .filter(|bound| self.checkout.token.as_ref() == Some(&bound.incarnation))
+            .filter(|bound| self.checkout.matches_binding(bound))
             .ok_or_else(|| {
+                if let Some(failure) = self.identity_failure() {
+                    return failure.approval_refusal(&self.root);
+                }
                 domain(
                     if replaced && op == "approve_root" {
                         "root_replaced"
@@ -647,7 +694,9 @@ impl FolderWrite {
         tx.rollback()?;
         let project_before = project_state(&copy, &target.project)?;
         let placement = placement.into_inner();
-        let approval = roots.iter().any(|root| root.checkout.can_approve());
+        let approval = roots
+            .iter()
+            .any(|root| root.checkout.can_approve() && root.identity_failure().is_none());
         let action = match (&request, approval) {
             (Self::Register(_), true) => "Register and approve",
             (Self::Register(_), false) => "Register",
@@ -888,12 +937,17 @@ impl ApproveProjectsRequest {
     fn check_expected(&self, projects: &[ProjectSnapshot]) -> Result<(), RegistryError> {
         let mut pending = BTreeSet::new();
         let mut refused = Vec::new();
+        let mut detail = None;
         for project in projects {
             for root in &project.roots {
-                if let Some(reason) = &root.checkout.reason {
+                if let Some(failure) = root.identity_failure() {
+                    detail.get_or_insert_with(
+                        || json!({"reason": failure.reason, "root": root.root}),
+                    );
                     refused.push(format!(
-                        "{} is unverifiable: {reason}",
-                        quote_folder(&root.root)
+                        "{} is unverifiable: {}",
+                        quote_folder(&root.root),
+                        failure.message,
                     ));
                 } else if root.bound(APPROVE_PROJECTS).is_err() {
                     let reason = if root.binding.is_some() {
@@ -911,10 +965,11 @@ impl ApproveProjectsRequest {
             }
         }
         if !refused.is_empty() {
-            return Err(domain(
-                "root_not_bound",
-                format!("nothing is approved: {}", refused.join("; ")),
-            ));
+            return Err(RegistryError::Domain {
+                code: "root_not_bound".into(),
+                message: format!("nothing is approved: {}", refused.join("; ")),
+                detail,
+            });
         }
         if pending != self.expected {
             return Err(domain(
@@ -979,17 +1034,23 @@ pub(crate) fn approve_registered<'a>(
         }
         let before = binding::active_binding(tx, root)?;
         let approved_before = approval_sequence(tx, before.as_ref())?;
-        let prepared = match &approved.reason {
-            Some(reason) => Err(reason.clone()),
-            None => match writer.prepare_hub_binding(root) {
-                Ok(prepared) => Ok(prepared),
-                Err(RegistryError::Domain { code, message, .. })
-                    if code == "root_identity_unverifiable" =>
-                {
-                    Err(message)
-                }
-                Err(error) => return Err(error),
-            },
+        let prepared = if approved.folder.is_some()
+            && before.as_ref().is_some_and(|bound| bound.folder.is_none())
+        {
+            Err(binding::IdentityFailure::git_became_plain().message)
+        } else {
+            match &approved.reason {
+                Some(reason) => Err(reason.clone()),
+                None => match writer.prepare_hub_binding(root) {
+                    Ok(prepared) => Ok(prepared),
+                    Err(RegistryError::Domain { code, message, .. })
+                        if code == "root_identity_unverifiable" =>
+                    {
+                        Err(message)
+                    }
+                    Err(error) => return Err(error),
+                },
+            }
         };
         let prepared = match prepared {
             Ok(binding) => {

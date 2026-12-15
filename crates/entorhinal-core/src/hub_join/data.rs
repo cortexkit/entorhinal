@@ -963,6 +963,13 @@ pub(crate) fn replay_roots(tx: &Transaction<'_>, payload: Value, seq: i64) -> ru
                 row.entry("volume_uuid".into()).or_insert(Value::Null);
             }
         }
+        if *table == "root_binding" {
+            for row in &mut rows {
+                // Earlier local snapshots contained only Git token bindings.
+                row.entry("file_id".into()).or_insert(Value::Null);
+                row.entry("volume_uuid".into()).or_insert(Value::Null);
+            }
+        }
         crate::shared_entry::restore_join_roots(tx, table, &rows)?;
     }
     Ok(())
@@ -978,6 +985,12 @@ pub(crate) fn public_roots_payload(payload: String) -> String {
         .and_then(Value::as_array_mut)
     {
         for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            changed |= row.remove("volume_uuid").is_some();
+        }
+    }
+    if let Some(rows) = value.get_mut("root_binding").and_then(Value::as_array_mut) {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            changed |= row.remove("file_id").is_some();
             changed |= row.remove("volume_uuid").is_some();
         }
     }

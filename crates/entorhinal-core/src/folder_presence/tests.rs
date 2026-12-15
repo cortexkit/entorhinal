@@ -34,7 +34,9 @@ fn folder_presence_migration_leaves_existing_folders_for_reconciliation() {
     };
     let old = RegistryStore::open_with_migrations(&descriptor, &MIGRATIONS[..MIGRATIONS.len() - 1])
         .unwrap();
-    old.check_store_origin(Some(A), 1).unwrap();
+    old.db
+        .with_conn_fenced(|tx| tx.execute("INSERT INTO store_origin VALUES (?1, 1)", [A]))
+        .unwrap();
     register(&old, vec![f.dir("first"), f.dir("second")]);
     let generation = old.generation().unwrap();
     drop(old);

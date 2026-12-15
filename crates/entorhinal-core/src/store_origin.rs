@@ -81,7 +81,7 @@ impl RegistryStore {
         self.foreign.load(Ordering::Acquire)
     }
 
-    /// Compare provenance before startup work. Workspace approvals may learn
+    /// Compare provenance before startup work. Folder identities may learn
     /// from this machine's filesystem only after the daemon confirms the origin.
     /// An absent daemon id never invents or changes an origin. Returns the store id.
     pub fn check_store_origin(
@@ -103,6 +103,7 @@ impl RegistryStore {
                 }
                 if daemon.is_some() && daemon == origin.as_deref() {
                     crate::workspace_approval::maintain_identities(tx, now)?;
+                    crate::binding::maintain_identities(tx, now)?;
                 }
                 Ok(origin)
             })
@@ -143,6 +144,7 @@ impl RegistryStore {
             tx.execute("INSERT INTO store_origin VALUES(?1,?2)", params![daemon,now])?;
             if same_machine {
                 crate::workspace_approval::maintain_identities(tx, now)?;
+                crate::binding::maintain_identities(tx, now)?;
             }
             Ok(true)
         }).map_err(RegistryError::Store)?;

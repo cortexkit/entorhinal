@@ -2,7 +2,7 @@
   "result": {
     "bindingStatus": "retired",
     "canonicalRoot": "/fixture/lone",
-    "generation": 11,
+    "generation": 12,
     "gone": false,
     "matchedRoot": "/fixture/lone",
     "projectId": "pj-lone",
@@ -18,7 +18,7 @@
           "kind": "token",
           "value": "0000000000000000000000000000000000000000000000000000000000000003"
         },
-        "registrationEpoch": "00000000000000000000000000000007",
+        "registrationEpoch": "00000000000000000000000000000009",
         "remotes": [],
         "root": "/fixture/lone"
       }

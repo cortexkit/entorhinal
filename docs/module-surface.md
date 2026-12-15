@@ -225,12 +225,23 @@ trusted Alfonso Desktop. With `ck`, the daemon still shows a prompt naming the
 change. Validation comes first; if the checked target changes before committing
 (including checkout replacement at the same path), the request refuses
 `operator_approval_stale`.
-The registration and root additions approve bound checkouts in the same local
-transaction. Neither folder approval nor checkout identity is sent to other
-machines. The replies
+Registration and root additions approve bound folders in the same local
+transaction. Git checkouts use their Git token; plain folders outside a Git
+repository use the canonical path and filesystem identity. Neither binding
+evidence nor folder approval is sent to other machines. The replies
 include `folderApprovals` with `{root, state}` for each root and a `reason` for
 each folder left unapproved because it could not be bound. Unapproving and
 clearing a workspace root do not prompt.
+
+Bound roots keep the same response shape, including `incarnation.kind: "token"`
+and an opaque `incarnation.value`. A plain folder that becomes a Git checkout
+reads `replaced`. A Git-bound root whose Git metadata disappears still reads
+`unverifiable`. Neither retains its approval, and either can be explicitly
+rebound to the new identity and then approved. An approval refusal for an
+unverifiable folder keeps `root_not_bound` and provides `detail: {reason, root}`
+(for the first unverifiable folder in a batch). Reasons include `folder_missing`,
+`folder_unreadable`, `folder_path_changed`, `not_repository_root`,
+`not_a_git_repository`, and `git_identity_unavailable`.
 
 `approve_projects` takes `{canonicalRoots, expected: [{projectId, root}], requestKey?, actor?}`
 and resolves those paths to distinct projects. `expected` is the exact set of
@@ -246,8 +257,9 @@ project or folder changes before the confirmed write commits, the entire batch r
 `requestKey` returns the original reply without prompting again.
 
 Setting or approving a workspace root requests one confirmation, naming the
-workspace and folder. Unlike a project checkout, a workspace root is approved
-for its current `fileId`; a replacement at the same path reads as unapproved.
+workspace and folder. A workspace root, like a plain project folder, is
+approved for its filesystem identity; a replacement at the same path reads as
+unapproved.
 A change between validation and commit refuses `operator_approval_stale`.
 When setting a root whose file identity cannot be read, the write records the
 path without approving it, and the reply includes
@@ -321,7 +333,7 @@ prints “nothing to seed” and does not prompt.
 | `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, with operator confirmation. |
 | `refresh_root_key` | mutate | Fill a registered root's missing repository key from its current owned remotes, preserving its binding and approval. |
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |
-| `rebind_root` | mutate | Rebind a replaced or unbound checkout, keeping its project id; approval is still required. |
+| `rebind_root` | mutate | Rebind a replaced or unbound folder, keeping its project id; approval is still required. `root_identity_unverifiable` includes `detail: {reason, root}` when the folder or Git identity could not be verified. |
 | `remove_root` | mutate | Remove one root, retiring its binding and worker containers. A paired desktop must confirm on the asking computer. |
 | `move_root_to_new_project` | mutate | Operator only, without a presence prompt: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |

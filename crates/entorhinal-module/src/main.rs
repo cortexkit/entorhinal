@@ -1476,13 +1476,20 @@ impl ProjectsHandler {
         // The slot protects installation only. SQLite's writer connection lock
         // still serializes whole mutation transactions; reads have a separate
         // connection and must not queue behind a writer holding that lock.
-        operation(&store).map_err(|error| HandlerError {
-            code: match &error {
-                RegistryError::Domain { code, .. } => code.clone(),
-                _ => "storage_error".to_string(),
+        operation(&store).map_err(|error| match &error {
+            RegistryError::Domain {
+                code,
+                detail: Some(_),
+                ..
+            } if code == "root_identity_unverifiable" => error.into(),
+            _ => HandlerError {
+                code: match &error {
+                    RegistryError::Domain { code, .. } => code.clone(),
+                    _ => "storage_error".to_string(),
+                },
+                message: error.to_string(),
+                detail: None,
             },
-            message: error.to_string(),
-            detail: None,
         })
     }
 

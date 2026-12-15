@@ -322,20 +322,28 @@ pub(crate) fn apply_hub_local(
             "entorhinal",
         )?;
         let mut reply = continuation.reply.clone();
-        let mut replaced = Vec::new();
+        let mut unbound = Vec::new();
         if let Some(roots) = &continuation.roots {
             if let Some(approvals) = &continuation.folder_approvals {
                 approvals.apply(tx, &roots.project, continuation.now, &mut seq)?;
             }
             for binding in &continuation.bindings {
                 if present.contains(&binding.root) {
-                    if let Some((bound_seq, _)) =
-                        binding.write(tx, &roots.project, "log", "entorhinal")?
-                    {
-                        seq = bound_seq;
+                    match binding.write(tx, &roots.project, "log", "entorhinal") {
+                        Ok(Some((bound_seq, _))) => seq = bound_seq,
+                        Ok(None) => {}
+                        // The shared registration can land without a local binding.
+                        // In particular, it cannot turn an old Git binding into
+                        // a plain folder binding implicitly.
+                        Err(RegistryError::Domain { code, .. })
+                            if code == "root_identity_unverifiable" =>
+                        {
+                            unbound.push(&binding.root);
+                        }
+                        Err(error) => return Err(error),
                     }
                 } else {
-                    replaced.push(&binding.root);
+                    unbound.push(&binding.root);
                 }
             }
         }
@@ -343,8 +351,8 @@ pub(crate) fn apply_hub_local(
             if let Some(generation) = result.get_mut("generation") {
                 *generation = seq.into();
             }
-            if !replaced.is_empty() {
-                result.insert("unboundRoots".into(), json!(replaced));
+            if !unbound.is_empty() {
+                result.insert("unboundRoots".into(), json!(unbound));
             }
         }
         if continuation.catalog_generation.is_some() {

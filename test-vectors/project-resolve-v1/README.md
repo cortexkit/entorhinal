@@ -30,7 +30,7 @@ Each JSON file is an array of records with these fields:
 
 For every successful `resolve`, the result includes `projectId`, `via`, `gone`, `generation`, and the handler-added `incarnation`. `workspaceId`, `workspaceRoot`, and `projectName` are `null` when the path has no corresponding workspace or project metadata. `canonicalRoot` is the canonical queried path. Root-record mode adds `matchedRoot`, `sourceRoot`, `rootRecords`, and `bindingStatus`; fields that do not apply are `null`, and `rootRecords` is an empty array when there are no matching records. A `via: worktree` result omits those root-record fields and includes `worktreeOf`; `worktreeOf` is otherwise absent.
 
-A root record includes `root`, `remotes`, `identity`, `incarnation`, `registrationEpoch`, and `approval`. `incarnation` and `registrationEpoch` are `null` unless the identity is `bound`. Optional `remotesError`, `rootKey`, and `rootKeyMismatch` are omitted when unavailable. `approval.journalSeq` is `null` until approval has a journal entry.
+A root record includes `root`, `remotes`, `identity`, `incarnation`, `registrationEpoch`, and `approval`. `incarnation` and `registrationEpoch` are `null` unless the identity is `bound`. When bound, the incarnation is an opaque `token` for both Git checkouts and plain folders. Optional `remotesError`, `rootKey`, and `rootKeyMismatch` are omitted when unavailable. `approval.journalSeq` is `null` until approval has a journal entry.
 
 `rootKey` is a machine-neutral `{kind, rootKey}` object identifying a root within a project. The root-key fixture enables the identity log, which records project identities and root-key assignments for replay across computers, through the store's `prepare_enable`, `begin_enable`, and `finish_enable` paths. It then registers one project with two roots and the operator label `operator-assets`. An owned GitHub remote takes precedence over the label: `/fixture/remote-checkout` gets `{"kind":"remote","rootKey":"example-org/widgets"}`, while `/fixture/label-checkout`, which has no remotes, gets `{"kind":"label","rootKey":"operator-assets"}`. These roots are unbound and unapproved; having a key does not assert a checkout binding or permission to run work. Callers can match the project id together with this key across computers rather than comparing local paths.
 
@@ -58,7 +58,7 @@ The implicit path id `pj-implicit1-30f9d5fcd6aa4ef2` demonstrates the derivation
 - **`resolve-project-id.json`**: a current project id, an implicit id retained as an alias after promotion, and an unknown id (`via: gone`, `gone: true`).
 - **`resolve-remote.json`**: eight records, in order: found `example-org/widgets`; none for `example-org/missing`; ambiguous `example-org/shared` after a registered checkout's config changes; case-insensitive found `EXAMPLE-ORG/WiDgEtS`; found `example-org/hidden`; none for hidden after its config becomes unreadable; found widgets despite the unreadable root; and malformed params `{}` refused for missing `owner`. A separate fixture preserves every existing file's bytes and generations.
 - **`enumerate.json`**: an unfiltered `{}` request returning two projects in one workspace, with names for mapping project ids to dashboard labels.
-- **`enumerate-file-ids.json`**: an unfiltered `{}` request with a workspace root at `/fixture/workspace` and one project whose two roots are a bound, approved git checkout and a plain folder (`unverifiable`). The workspace and both root records carry `fileId`.
+- **`enumerate-file-ids.json`**: an unfiltered `{}` request with a workspace root at `/fixture/workspace` and one project with two bound, approved roots: a Git checkout and a plain folder. The workspace and both root records carry `fileId`.
 - **`enumerate-root-keys.json`**: an unfiltered `{}` request with one project, `pj-root-keys`, containing the remote-keyed and label-keyed roots before the ownership change. Both root records carry `rootKey`, `rootKeyMismatch: false`, and normalized `fileId` values.
 - **`enumerate-workspace-approval.json`**: an unfiltered `{}` request with three plain workspace folders: one approved after a prompt; one approved, then replaced at the same path, now unapproved; and one never approved. The fixture checks the replacement really has a different `fileId` and normalizes all three served ids.
 - **`SHA256SUMS`**: SHA-256 hashes of the nine JSON files, with names relative to this directory.
@@ -67,7 +67,7 @@ The implicit path id `pj-implicit1-30f9d5fcd6aa4ef2` demonstrates the derivation
 
 | File | SHA-256 |
 | --- | --- |
-| `enumerate-file-ids.json` | `663ea65d888ca26921449ff5bdd09a8f263ab30c3fd23e7c52517f2fde83e84b` |
+| `enumerate-file-ids.json` | `5a2a22e64a01632485f5307640eb0f6462fbd4fccd3e3b0bf6833040c115d0d9` |
 | `enumerate-root-keys.json` | `6e294e5f434cd8a4710ed7c1a5568c512ae072c3ff4e121aa12532f0ec2362fa` |
 | `enumerate-workspace-approval.json` | `fc190ee10b5fe9cc63105c7e5e83598c93393a4e987ae94228b614a1f0f4071a` |
 | `enumerate.json` | `89afedb88fa4ddec219f4932df22f26ca8395022c5c1dd399e3e50c9d50b94dd` |

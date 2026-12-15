@@ -211,19 +211,17 @@ impl Place {
         for (actual, stable) in &self.file_ids {
             record = record.replace(&json!(actual).to_string(), &json!(stable).to_string());
         }
-        // An unapproved folder's `reason` carries the operating system's own
-        // error text. Record the Unix wording so the published bytes are the
-        // same on every system; the README says this text varies by system.
-        record = record.replace(
-            r"\\.git: The system cannot find the file specified. (os error 2)",
-            "/.git: No such file or directory (os error 2)",
-        );
         let roots = reply["result"]["projects"]
             .as_array()
             .into_iter()
             .flatten()
             .flat_map(|project| project["rootRecords"].as_array().into_iter().flatten());
-        for (index, entry) in std::iter::once(&reply["result"]).chain(roots).enumerate() {
+        let approved_roots = reply["result"]["roots"].as_array().into_iter().flatten();
+        for (index, entry) in std::iter::once(&reply["result"])
+            .chain(roots)
+            .chain(approved_roots)
+            .enumerate()
+        {
             if let Some(epoch) = entry["registrationEpoch"].as_str() {
                 assert_eq!(epoch.len(), 32);
                 assert!(epoch.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -591,6 +589,7 @@ async fn project_writes_match_published_file() {
     let loose = f.folder("notes", true);
     let pending = f.folder("pending", true);
     let plain = f.folder("plain", false);
+    let unbound = f.folder("unbound", false);
     let fresh = f.folder("fresh", true);
     let stale = f.folder("stale", true);
     let workspace_root = f.folder("studio", false);
@@ -627,7 +626,7 @@ async fn project_writes_match_published_file() {
         .await;
     assert_eq!(
         registered["result"]["folderApprovals"][0]["state"],
-        "unapproved"
+        "approved"
     );
 
     let wrong_owner = register("pj-other", "Other", &root, Some(WORKSPACE));
@@ -739,11 +738,20 @@ async fn project_writes_match_published_file() {
         Some("write_not_permitted"),
     )
     .await;
+    // The served fixture's seed route auto-binds; keep this root unbound.
+    f.store()
+        .register(entorhinal_core::RegisterRequest {
+            project_id: Some("pj-unbound".into()),
+            name: "Unbound".into(),
+            roots: vec![unbound.clone()],
+            ..Default::default()
+        })
+        .unwrap();
     f.record(
         "approve-not-bound",
         DIRECT,
         "approve_root",
-        json!({"root":plain}),
+        json!({"root":unbound}),
         Some("root_not_bound"),
     )
     .await;
@@ -999,6 +1007,111 @@ async fn project_writes_match_published_file() {
         outcome,
     );
     f.publish("project-writes.json");
+}
+
+#[tokio::test]
+async fn plain_project_folder_approval_matches_published_file() {
+    let mut f = Place::new("plain-project-folder").await;
+    let single = f.folder("plain-single", false);
+    let project = f.folder("plain-project", false);
+    let batch = f.folder("plain-batch", false);
+    let former_git = f.folder("former-git", true);
+    for (id, name, root) in [
+        ("pj-single", "Single", &single),
+        ("pj-project", "Project", &project),
+        ("pj-batch", "Batch", &batch),
+        ("pj-former-git", "Former Git", &former_git),
+    ] {
+        f.store()
+            .register(entorhinal_core::RegisterRequest {
+                project_id: Some(id.into()),
+                name: name.into(),
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let report = f.store().bind_unbound_roots("entorhinal").unwrap();
+    assert_eq!(report.len(), 4);
+    assert!(report.iter().all(|entry| entry.outcome == "bound"));
+    let prompts = f.prompt.count.load(Ordering::Relaxed);
+    f.record(
+        "approve-plain-root",
+        DIRECT,
+        "approve_root",
+        json!({"root":single}),
+        None,
+    )
+    .await;
+    f.record(
+        "approve-plain-project",
+        DIRECT,
+        "approve_project",
+        json!({"canonicalRoot":project}),
+        None,
+    )
+    .await;
+    f.record(
+        "approve-plain-batch",
+        DIRECT,
+        "approve_projects",
+        json!({
+            "canonicalRoots":[batch], "expected":[{"projectId":"pj-batch","root":batch}]
+        }),
+        None,
+    )
+    .await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts + 3);
+
+    std::fs::remove_dir(&single).unwrap();
+    let reply = f
+        .record(
+            "rebind-missing-folder",
+            DIRECT,
+            "rebind_root",
+            json!({"root":single}),
+            Some("root_identity_unverifiable"),
+        )
+        .await;
+    assert_eq!(
+        reply["detail"],
+        json!({"reason":"folder_missing", "root":single})
+    );
+    f.record(
+        "approve-missing-folder",
+        DIRECT,
+        "approve_root",
+        json!({"root":single}),
+        Some("root_not_bound"),
+    )
+    .await;
+    std::fs::remove_dir_all(Path::new(&former_git).join(".git")).unwrap();
+    let reply = f
+        .record(
+            "approve-former-git-folder",
+            DIRECT,
+            "approve_root",
+            json!({"root":former_git}),
+            Some("root_not_bound"),
+        )
+        .await;
+    assert_eq!(
+        reply["detail"],
+        json!({"reason":"not_a_git_repository", "root":former_git})
+    );
+    let reply = f
+        .record(
+            "rebind-former-git-folder",
+            DIRECT,
+            "rebind_root",
+            json!({"root":former_git}),
+            None,
+        )
+        .await;
+    assert_eq!(reply["result"]["oldIdentity"], "unverifiable");
+    assert_eq!(reply["result"]["approval"]["state"], "unapproved");
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts + 3);
+    f.publish("plain-folder-approval.json");
 }
 
 #[tokio::test]

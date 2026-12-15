@@ -1,0 +1,31 @@
+{
+  "result": {
+    "bindingStatus": null,
+    "canonicalRoot": "/fixture/plain-folder",
+    "generation": 9,
+    "gone": false,
+    "matchedRoot": "/fixture/plain-folder",
+    "projectId": "pj-plain",
+    "projectName": "pj-plain",
+    "rootRecords": [
+      {
+        "approval": {
+          "journalSeq": null,
+          "state": "unapproved"
+        },
+        "identity": "bound",
+        "incarnation": {
+          "kind": "token",
+          "value": "0000000000000000000000000000000000000000000000000000000000000007"
+        },
+        "registrationEpoch": "00000000000000000000000000000008",
+        "remotes": [],
+        "root": "/fixture/plain-folder"
+      }
+    ],
+    "sourceRoot": null,
+    "via": "root",
+    "workspaceId": null,
+    "workspaceRoot": null
+  }
+}

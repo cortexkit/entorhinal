@@ -2,7 +2,7 @@
   "result": {
     "bindingStatus": null,
     "canonicalRoot": "/fixture/common-auth",
-    "generation": 11,
+    "generation": 12,
     "gone": false,
     "matchedRoot": "/fixture/common-auth",
     "projectId": "pj-openai-auth",
@@ -28,7 +28,7 @@
       },
       {
         "approval": {
-          "journalSeq": 7,
+          "journalSeq": 8,
           "state": "approved"
         },
         "identity": "bound",

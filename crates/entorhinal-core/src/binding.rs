@@ -37,7 +37,9 @@ use serde_json::{json, Value};
 use super::{
     canonical_query_path, implicit_project_id,
     mutations::{domain, root_conflict, Action},
-    path_prefix_or_equal, RegistryError, RegistryStore, ResolveReply,
+    path_prefix_or_equal,
+    workspace_approval::FolderIdentity,
+    RegistryError, RegistryStore, ResolveReply,
 };
 
 /// Migration 3. `derived_root_parent` gains the binding a worker container was
@@ -65,6 +67,13 @@ CREATE TABLE root_approval (
 ALTER TABLE derived_root_parent ADD COLUMN source_root TEXT NULL;
 ALTER TABLE derived_root_parent ADD COLUMN registration_epoch TEXT NULL;
 "#;
+
+pub(crate) const V61_PROJECT_FOLDER_IDENTITY: &str = "
+ALTER TABLE root_binding ADD COLUMN file_id TEXT NULL;
+ALTER TABLE root_binding ADD COLUMN volume_uuid TEXT NULL;
+";
+
+pub(crate) const UPDATE_IDENTITY: &str = "update_project_root_binding_identity";
 
 /// The token file's name inside the git common directory.
 pub const INCARNATION_FILE: &str = "cortexkit-root-incarnation";
@@ -113,9 +122,8 @@ pub struct RootRecord {
     pub registration_epoch: Option<String>,
     /// `bound`: the checkout on disk is the one bound.
     /// `unbound`: registered, never bound (no binding yet).
-    /// `unverifiable`: the checkout's identity cannot be read (no git metadata,
-    /// a missing worktree admin directory, a malformed token).
-    /// `replaced`: the token on disk is not the bound one.
+    /// `unverifiable`: the folder or checkout identity cannot be read.
+    /// `replaced`: the identity on disk is not the bound one.
     /// `retired`: a worktree whose container was attached under a binding that
     /// has since been retired.
     pub identity: &'static str,
@@ -187,7 +195,147 @@ pub struct ExecutionBinding {
 pub(crate) enum DiskIdentity {
     Token(String),
     NoToken,
-    Unverifiable(String),
+    Folder(FolderIdentity),
+    Unverifiable(IdentityFailure),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IdentityReason {
+    FolderMissing,
+    FolderUnreadable,
+    FolderPathChanged,
+    NotRepositoryRoot,
+    NotAGitRepository,
+    GitIdentityUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IdentityFailure {
+    pub(crate) reason: IdentityReason,
+    pub(crate) message: String,
+}
+
+impl IdentityFailure {
+    fn new(reason: IdentityReason, message: impl Into<String>) -> Self {
+        Self {
+            reason,
+            message: message.into(),
+        }
+    }
+
+    fn git(message: impl Into<String>) -> Self {
+        Self::new(
+            IdentityReason::GitIdentityUnavailable,
+            format!(
+                "the Git checkout's identity cannot be read: {}",
+                message.into()
+            ),
+        )
+    }
+
+    pub(crate) fn git_became_plain() -> Self {
+        Self::new(
+            IdentityReason::NotAGitRepository,
+            "this folder is no longer a Git checkout; restore its Git metadata or rebind the folder before approving it",
+        )
+    }
+
+    pub(crate) fn refusal(self, root: &str) -> RegistryError {
+        RegistryError::Domain {
+            code: "root_identity_unverifiable".into(),
+            message: format!("{root}: {}", self.message),
+            detail: Some(json!({"reason": self.reason, "root": root})),
+        }
+    }
+
+    pub(crate) fn approval_refusal(self, root: &str) -> RegistryError {
+        RegistryError::Domain {
+            code: "root_not_bound".into(),
+            message: format!("{root}: {}; nothing is approved", self.message),
+            detail: Some(json!({"reason": self.reason, "root": root})),
+        }
+    }
+}
+
+pub(crate) enum RootLocation {
+    Git(PathBuf),
+    Folder(FolderIdentity),
+}
+
+pub(crate) fn root_location(root: &str) -> Result<RootLocation, IdentityFailure> {
+    let path = Path::new(root);
+    let metadata = path.metadata().map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            IdentityFailure::new(
+                IdentityReason::FolderMissing,
+                "the project folder does not exist",
+            )
+        } else {
+            IdentityFailure::new(
+                IdentityReason::FolderUnreadable,
+                "the project folder cannot be read",
+            )
+        }
+    })?;
+    if !metadata.is_dir() {
+        return Err(IdentityFailure::new(
+            IdentityReason::FolderUnreadable,
+            "the project path is not a folder",
+        ));
+    }
+    for ancestor in path.ancestors() {
+        // Do not mistake broken git metadata or an unreadable ancestor for a
+        // plain folder. Subfolders of a checkout do not get their own binding.
+        match ancestor.join(".git").symlink_metadata() {
+            Ok(_) if ancestor == path => {
+                return git_common_dir(path)
+                    .map(RootLocation::Git)
+                    .map_err(IdentityFailure::git);
+            }
+            Ok(_) => {
+                return Err(IdentityFailure::new(
+                    IdentityReason::NotRepositoryRoot,
+                    "link the Git checkout's top-level folder instead",
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(IdentityFailure::git(error.to_string())),
+        }
+        // Bare repositories have the administrative files in the root itself.
+        if ancestor.join("HEAD").is_file()
+            && ancestor.join("objects").is_dir()
+            && ancestor.join("refs").is_dir()
+        {
+            return Err(IdentityFailure::new(
+                IdentityReason::NotRepositoryRoot,
+                "a bare Git repository has no checkout to link",
+            ));
+        }
+    }
+    match RegistryStore::canonical_mutation_root(root) {
+        Ok(canonical) if canonical == root => {}
+        Ok(_) => {
+            return Err(IdentityFailure::new(
+                IdentityReason::FolderPathChanged,
+                "the project folder now resolves to a different path",
+            ))
+        }
+        Err(_) => {
+            return Err(IdentityFailure::new(
+                IdentityReason::FolderUnreadable,
+                "the project folder cannot be read",
+            ))
+        }
+    }
+    FolderIdentity::read(root)
+        .map(RootLocation::Folder)
+        .ok_or_else(|| {
+            IdentityFailure::new(
+                IdentityReason::FolderUnreadable,
+                "the project folder's file identity cannot be read",
+            )
+        })
 }
 
 /// The git common directory for a checkout, read from the filesystem only.
@@ -253,19 +401,20 @@ pub(crate) fn read_token(common: &Path) -> DiskIdentity {
             .or_else(|| text.strip_suffix('\n'))
         {
             Some(token) if is_token(token) => DiskIdentity::Token(token.to_string()),
-            _ => DiskIdentity::Unverifiable(format!(
+            _ => DiskIdentity::Unverifiable(IdentityFailure::git(format!(
                 "{} is malformed",
                 common.join(INCARNATION_FILE).display()
-            )),
+            ))),
         },
         Err(error) if error.kind() == ErrorKind::NotFound => DiskIdentity::NoToken,
-        Err(error) => DiskIdentity::Unverifiable(error.to_string()),
+        Err(error) => DiskIdentity::Unverifiable(IdentityFailure::git(error.to_string())),
     }
 }
 
-fn disk_identity(root: &Path) -> DiskIdentity {
-    match git_common_dir(root) {
-        Ok(common) => read_token(&common),
+fn disk_identity(root: &str) -> DiskIdentity {
+    match root_location(root) {
+        Ok(RootLocation::Git(common)) => read_token(&common),
+        Ok(RootLocation::Folder(folder)) => DiskIdentity::Folder(folder),
         Err(reason) => DiskIdentity::Unverifiable(reason),
     }
 }
@@ -279,6 +428,7 @@ fn disk_identity(root: &Path) -> DiskIdentity {
 pub(crate) struct Checkouts {
     read: std::collections::BTreeMap<String, Checkout>,
     missing: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    exact_folder_ids: bool,
 }
 
 struct Checkout {
@@ -319,12 +469,13 @@ impl Checkouts {
     pub(crate) fn probe(&mut self, root: &str) {
         let path = Path::new(root);
         self.read.entry(root.to_string()).or_insert_with(|| {
-            let (identity, common) = match git_common_dir(path) {
-                Ok(path) => {
+            let (identity, common) = match root_location(root) {
+                Ok(RootLocation::Git(path)) => {
                     let identity = read_token(&path);
                     let file_id = super::file_id(&path);
                     (identity, Some(CommonDirectory { path, file_id }))
                 }
+                Ok(RootLocation::Folder(folder)) => (DiskIdentity::Folder(folder), None),
                 Err(reason) => (DiskIdentity::Unverifiable(reason), None),
             };
             Checkout {
@@ -340,7 +491,10 @@ impl Checkouts {
             Some(checkout) => checkout.identity.clone(),
             None => {
                 self.missing.borrow_mut().insert(root.to_string());
-                DiskIdentity::Unverifiable(NOT_READ.to_string())
+                DiskIdentity::Unverifiable(IdentityFailure::new(
+                    IdentityReason::FolderUnreadable,
+                    NOT_READ,
+                ))
             }
         }
     }
@@ -398,6 +552,7 @@ impl RegistryStore {
         checkouts: &mut Checkouts,
         query: impl Fn(&Connection, &Checkouts) -> Result<T, RegistryError>,
     ) -> Result<T, RegistryError> {
+        checkouts.exact_folder_ids = self.is_foreign();
         let mut passes = 0;
         loop {
             let reply = self.read(|conn| Ok(query(conn, checkouts)))??;
@@ -437,7 +592,8 @@ fn create_token(common: &Path, token: &str) -> Result<String, String> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => match read_token(common) {
             DiskIdentity::Token(existing) => Ok(existing),
             DiskIdentity::NoToken => Err(format!("{} vanished while binding", path.display())),
-            DiskIdentity::Unverifiable(reason) => Err(reason),
+            DiskIdentity::Unverifiable(reason) => Err(reason.message),
+            DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
         },
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
@@ -503,6 +659,25 @@ pub(crate) struct BindingRow {
     pub(crate) project_id: String,
     pub(crate) incarnation: String,
     pub(crate) epoch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) folder: Option<FolderIdentity>,
+}
+
+impl BindingRow {
+    fn matches_disk(&self, disk: &DiskIdentity, exact_folder_ids: bool) -> bool {
+        match (disk, &self.folder) {
+            (DiskIdentity::Token(token), None) => *token == self.incarnation,
+            (DiskIdentity::Folder(current), Some(stored)) => {
+                let volume = if exact_folder_ids {
+                    None
+                } else {
+                    stored.volume_uuid.as_deref()
+                };
+                current.matches(&stored.file_id, volume)
+            }
+            _ => false,
+        }
+    }
 }
 
 pub(crate) fn active_binding(
@@ -510,13 +685,16 @@ pub(crate) fn active_binding(
     root: &str,
 ) -> rusqlite::Result<Option<BindingRow>> {
     conn.query_row(
-        "SELECT project_id, incarnation, registration_epoch FROM root_binding WHERE canonical_root = ?1",
+        "SELECT project_id, incarnation, registration_epoch, file_id, volume_uuid FROM root_binding WHERE canonical_root = ?1",
         [root],
         |row| {
+            let file_id: Option<String> = row.get(3)?;
+            let volume_uuid = row.get(4)?;
             Ok(BindingRow {
                 project_id: row.get(0)?,
                 incarnation: row.get(1)?,
                 epoch: row.get(2)?,
+                folder: file_id.map(|file_id| FolderIdentity { file_id, volume_uuid }),
             })
         },
     )
@@ -576,7 +754,8 @@ fn root_record(
         (None, DiskIdentity::Unverifiable(_)) => ("unverifiable", None),
         (None, _) => ("unbound", None),
         (Some(_), DiskIdentity::Unverifiable(_)) => ("unverifiable", None),
-        (Some(bound), DiskIdentity::Token(token)) if *token == bound.incarnation => {
+        (Some(bound), DiskIdentity::Folder(_)) if bound.folder.is_none() => ("unverifiable", None),
+        (Some(bound), disk) if bound.matches_disk(disk, checkouts.exact_folder_ids) => {
             ("bound", Some(bound))
         }
         (Some(_), _) => ("replaced", None),
@@ -660,7 +839,7 @@ fn worktree_record(
         return Ok(none("retired"));
     }
     match checkouts.identity(worktree) {
-        DiskIdentity::Token(token) if token == bound.incarnation => {}
+        DiskIdentity::Token(token) if bound.folder.is_none() && token == bound.incarnation => {}
         DiskIdentity::Unverifiable(_) => return Ok(none("unverifiable")),
         _ => return Ok(none("replaced")),
     }
@@ -690,8 +869,9 @@ fn binding_status(
     if let Some(bound) = active_binding(conn, &binding.root)? {
         if bound.epoch == binding.registration_epoch && bound.incarnation == binding.incarnation {
             return Ok(match checkouts.identity(&binding.root) {
-                DiskIdentity::Token(token) if token == binding.incarnation => "active",
+                disk if bound.matches_disk(&disk, checkouts.exact_folder_ids) => "active",
                 DiskIdentity::Unverifiable(_) => "unknown",
+                DiskIdentity::Folder(_) if bound.folder.is_none() => "unknown",
                 _ => "replaced",
             });
         }
@@ -758,6 +938,28 @@ struct BindPayload {
     /// The epoch this binding replaced, when the checkout on disk changed.
     #[serde(default)]
     replaced_epoch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<FolderIdentity>,
+}
+
+pub(crate) fn public_binding_payload(op: &str, payload: String) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(&payload) else {
+        return payload;
+    };
+    let binding = if op == "attach_root" {
+        value.get_mut("binding")
+    } else {
+        Some(&mut value)
+    };
+    if binding
+        .and_then(Value::as_object_mut)
+        .and_then(|binding| binding.remove("folder"))
+        .is_some()
+    {
+        value.to_string()
+    } else {
+        payload
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -765,11 +967,30 @@ pub struct PreparedBinding {
     pub(crate) root: String,
     incarnation: String,
     epoch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<FolderIdentity>,
 }
 
 impl PreparedBinding {
     pub(crate) fn still_present(&self) -> bool {
-        matches!(disk_identity(Path::new(&self.root)), DiskIdentity::Token(token) if token == self.incarnation)
+        match (&self.folder, disk_identity(&self.root)) {
+            (None, DiskIdentity::Token(token)) => token == self.incarnation,
+            // Before writing a prepared binding, require the same on-disk
+            // identity as when it was prepared, like a workspace approval prompt.
+            (Some(expected), DiskIdentity::Folder(current)) => *expected == current,
+            _ => false,
+        }
+    }
+
+    fn payload(&self, project_id: &str, replaced_epoch: Option<String>) -> BindPayload {
+        BindPayload {
+            canonical_root: self.root.clone(),
+            project_id: project_id.into(),
+            incarnation: self.incarnation.clone(),
+            registration_epoch: self.epoch.clone(),
+            replaced_epoch,
+            folder: self.folder.clone(),
+        }
     }
 
     pub(crate) fn write(
@@ -790,19 +1011,36 @@ impl PreparedBinding {
         principal: &str,
         now: i64,
     ) -> Result<Option<(i64, Value)>, RegistryError> {
+        self.write_binding(tx, project_id, actor, principal, now, false)
+    }
+
+    fn write_binding(
+        &self,
+        tx: &Transaction<'_>,
+        project_id: &str,
+        actor: &str,
+        principal: &str,
+        now: i64,
+        explicit_rebind: bool,
+    ) -> Result<Option<(i64, Value)>, RegistryError> {
         let current = active_binding(tx, &self.root)?;
-        if current.as_ref().is_some_and(|bound| {
-            bound.incarnation == self.incarnation && bound.project_id == project_id
-        }) {
+        if !explicit_rebind
+            && self.folder.is_some()
+            && current.as_ref().is_some_and(|bound| bound.folder.is_none())
+        {
+            return Err(IdentityFailure::git_became_plain().refusal(&self.root));
+        }
+        let disk = match &self.folder {
+            Some(folder) => DiskIdentity::Folder(folder.clone()),
+            None => DiskIdentity::Token(self.incarnation.clone()),
+        };
+        if current
+            .as_ref()
+            .is_some_and(|bound| bound.project_id == project_id && bound.matches_disk(&disk, false))
+        {
             return Ok(None);
         }
-        let payload = BindPayload {
-            canonical_root: self.root.clone(),
-            project_id: project_id.into(),
-            incarnation: self.incarnation.clone(),
-            registration_epoch: self.epoch.clone(),
-            replaced_epoch: current.map(|bound| bound.epoch),
-        };
+        let payload = self.payload(project_id, current.map(|bound| bound.epoch));
         let value = serde_json::to_value(&payload)
             .map_err(|error| domain("encode_failed", error.to_string()))?;
         let seq = super::mutations::append(tx, "bind_root", &value, actor, None, now, principal)?;
@@ -856,16 +1094,96 @@ fn apply_bind(tx: &Transaction<'_>, payload: &BindPayload, seq: i64) -> rusqlite
         )?;
     }
     tx.execute(
-        "INSERT INTO root_binding (canonical_root, project_id, incarnation, registration_epoch, bound_seq)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO root_binding (canonical_root, project_id, incarnation, registration_epoch, bound_seq, file_id, volume_uuid)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             payload.canonical_root,
             payload.project_id,
             payload.incarnation,
             payload.registration_epoch,
-            seq
+            seq,
+            payload.folder.as_ref().map(|folder| folder.file_id.as_str()),
+            payload.folder.as_ref().and_then(|folder| folder.volume_uuid.as_deref()),
         ],
     )?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityUpdate {
+    root: String,
+    epoch: String,
+    file_id: String,
+    volume_uuid: String,
+}
+
+impl IdentityUpdate {
+    fn apply(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        tx.execute(
+            "UPDATE root_binding SET file_id=?1, volume_uuid=?2
+             WHERE canonical_root=?3 AND registration_epoch=?4 AND file_id IS NOT NULL",
+            params![self.file_id, self.volume_uuid, self.root, self.epoch],
+        )?;
+        Ok(())
+    }
+}
+
+pub(crate) fn maintain_identities(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<()> {
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        maintain_identities_with(tx, now, |root| match root_location(root) {
+            Ok(RootLocation::Folder(folder)) => Some(folder),
+            _ => None,
+        })?;
+    }
+    Ok(())
+}
+
+fn maintain_identities_with(
+    tx: &Transaction<'_>,
+    now: i64,
+    observe: impl Fn(&str) -> Option<FolderIdentity>,
+) -> rusqlite::Result<()> {
+    let mut statement = tx.prepare(
+        "SELECT canonical_root, registration_epoch, file_id, volume_uuid FROM root_binding
+         WHERE file_id IS NOT NULL ORDER BY canonical_root",
+    )?;
+    let bindings = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                FolderIdentity {
+                    file_id: row.get(2)?,
+                    volume_uuid: row.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (root, epoch, stored) in bindings {
+        let Some(current) = observe(&root) else {
+            continue;
+        };
+        let Some(volume_uuid) = current.refreshed_volume(&stored).map(str::to_owned) else {
+            continue;
+        };
+        let update = IdentityUpdate {
+            root,
+            epoch,
+            file_id: current.file_id,
+            volume_uuid,
+        };
+        super::mutations::append(
+            tx,
+            UPDATE_IDENTITY,
+            &json!(update),
+            "entorhinal",
+            None,
+            now,
+            "entorhinal",
+        )?;
+        update.apply(tx)?;
+    }
     Ok(())
 }
 
@@ -883,6 +1201,10 @@ pub(crate) fn replay_binding_op(
         "bind_root" => {
             let payload: BindPayload = serde_json::from_value(value.clone()).map_err(decode)?;
             apply_bind(tx, &payload, seq)?;
+        }
+        UPDATE_IDENTITY => {
+            let update: IdentityUpdate = serde_json::from_value(value.clone()).map_err(decode)?;
+            update.apply(tx)?;
         }
         "approve_root" => {
             let payload: ApprovalPayload = serde_json::from_value(value.clone()).map_err(decode)?;
@@ -914,23 +1236,32 @@ pub struct BindReport {
     pub outcome: String,
 }
 
+fn prepare_binding(root: &str, ids: &IdSource) -> Result<PreparedBinding, RegistryError> {
+    let location = root_location(root).map_err(|failure| failure.refusal(root))?;
+    let (incarnation, folder) = match location {
+        RootLocation::Git(common) => {
+            let token = match read_token(&common) {
+                DiskIdentity::Token(token) => token,
+                DiskIdentity::NoToken => create_token(&common, &ids.hex(32)?)
+                    .map_err(|reason| IdentityFailure::git(reason).refusal(root))?,
+                DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(root)),
+                DiskIdentity::Folder(_) => unreachable!("read_token only reads Git tokens"),
+            };
+            (token, None)
+        }
+        RootLocation::Folder(folder) => (ids.hex(32)?, Some(folder)),
+    };
+    Ok(PreparedBinding {
+        root: root.into(),
+        incarnation,
+        epoch: ids.hex(16)?,
+        folder,
+    })
+}
+
 impl RegistryStore {
     pub fn prepare_hub_binding(&self, root: &str) -> Result<PreparedBinding, RegistryError> {
-        let common = git_common_dir(Path::new(root))
-            .map_err(|reason| domain("root_identity_unverifiable", format!("{root}: {reason}")))?;
-        let incarnation = match read_token(&common) {
-            DiskIdentity::Token(token) => token,
-            DiskIdentity::NoToken => create_token(&common, &self.ids.hex(32)?)
-                .map_err(|reason| domain("root_identity_unverifiable", reason))?,
-            DiskIdentity::Unverifiable(reason) => {
-                return Err(domain("root_identity_unverifiable", reason))
-            }
-        };
-        Ok(PreparedBinding {
-            root: root.into(),
-            incarnation,
-            epoch: self.ids.hex(16)?,
-        })
+        prepare_binding(root, &self.ids)
     }
     /// Turn root records on or off for this store's replies.
     pub fn set_root_records(&mut self, enabled: bool) {
@@ -983,7 +1314,7 @@ impl super::JournalWriter<'_> {
     /// Only a replaced or never-bound checkout needs repair. An intact binding
     /// keeps its epoch and approval, and unreadable identity must not be guessed.
     pub fn rebind_root(&self, root: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
-        let root = RegistryStore::canonical_mutation_root(root)?;
+        let root = canonical_query_path(Path::new(root))?.0;
         let mut checkouts = Checkouts::of(&root);
         let registered = self.read_with_checkouts(&mut checkouts, |conn, checkouts| {
             let project_id = conn
@@ -1014,18 +1345,22 @@ impl super::JournalWriter<'_> {
             }));
         }
         if !matches!(record.identity, "replaced" | "unbound") {
-            let detail = match disk_identity(Path::new(&root)) {
-                DiskIdentity::Unverifiable(reason) => reason,
-                _ => format!("identity is {}", record.identity),
-            };
-            return Err(domain(
-                "root_identity_unverifiable",
-                format!("{root}: {detail}"),
-            ));
+            match disk_identity(&root) {
+                // A missing Git marker does not look like a different checkout to reads.
+                // Explicit repair may bind the plain folder with a new, unapproved epoch.
+                DiskIdentity::Folder(_) => {}
+                DiskIdentity::Unverifiable(failure) => return Err(failure.refusal(&root)),
+                _ => {
+                    return Err(domain(
+                        "root_identity_unverifiable",
+                        format!("{root}: identity is {}; retry", record.identity),
+                    ))
+                }
+            }
         }
         // Reuse the binding journal operation so retirement and replay follow
         // exactly the same path as binding immediately after registration.
-        let reply = self.bind_root(&root, actor)?;
+        let reply = self.bind_root_inner(&root, actor, true)?;
         let mut reply: serde_json::Value = serde_json::from_slice(&reply)
             .map_err(|error| domain("encode_failed", error.to_string()))?;
         let checkouts = Checkouts::of(&root);
@@ -1042,6 +1377,15 @@ impl super::JournalWriter<'_> {
     /// replaced gets a new binding; the old epoch is retired as `replaced` and
     /// its approval goes with it.
     pub fn bind_root(&self, canonical_root: &str, actor: &str) -> Result<Vec<u8>, RegistryError> {
+        self.bind_root_inner(canonical_root, actor, false)
+    }
+
+    fn bind_root_inner(
+        &self,
+        canonical_root: &str,
+        actor: &str,
+        explicit_rebind: bool,
+    ) -> Result<Vec<u8>, RegistryError> {
         let binding = self.prepare_hub_binding(canonical_root)?;
         let actor = actor.to_string();
         self.mutation("bind_root", None, move |tx| {
@@ -1058,7 +1402,21 @@ impl super::JournalWriter<'_> {
                         format!("{} is not a registered root", binding.root),
                     )
                 })?;
-            let written = binding.write(tx, &project_id, &actor, self.principal)?;
+            if binding.folder.is_some() && !binding.still_present() {
+                return Err(IdentityFailure::new(
+                    IdentityReason::FolderPathChanged,
+                    "the project folder changed while linking it; retry",
+                )
+                .refusal(&binding.root));
+            }
+            let written = binding.write_binding(
+                tx,
+                &project_id,
+                &actor,
+                self.principal,
+                super::now_unix_millis(),
+                explicit_rebind,
+            )?;
             let current =
                 active_binding(tx, &binding.root)?.expect("binding was applied or already present");
             let value = json!({"canonicalRoot": binding.root, "registrationEpoch": current.epoch});
@@ -1135,8 +1493,22 @@ impl super::JournalWriter<'_> {
         let root_key = canonical_query_path(Path::new(canonical_root))?.0;
         let actor = actor.to_string();
         self.mutation(op, None, move |tx| {
-            let record = root_record(tx, &root_key, &Checkouts::of(&root_key))?;
+            let checkouts = Checkouts::of(&root_key);
+            let record = root_record(tx, &root_key, &checkouts)?;
             let Some(epoch) = record.registration_epoch.clone() else {
+                if approve && record.identity == "unverifiable" {
+                    match checkouts.identity(&root_key) {
+                        DiskIdentity::Unverifiable(failure) => {
+                            return Err(failure.approval_refusal(&root_key))
+                        }
+                        DiskIdentity::Folder(_) => {
+                            return Err(
+                                IdentityFailure::git_became_plain().approval_refusal(&root_key)
+                            )
+                        }
+                        _ => {}
+                    }
+                }
                 return Err(domain(
                     if record.identity == "replaced" {
                         "root_replaced"
@@ -1443,35 +1815,25 @@ pub(crate) fn check_root_location(conn: &Connection, root: &str) -> Result<(), R
     Ok(())
 }
 
-/// A checkout gets a fresh registration epoch, never an inherited approval.
-/// Non-git label roots remain unbound, just like non-git roots added explicitly.
+/// A root gets a fresh registration epoch, never an inherited approval.
 pub(crate) fn fresh_binding(
     root: &str,
     project: &str,
     ids: &IdSource,
 ) -> Result<Option<Value>, RegistryError> {
-    if !Path::new(root).join(".git").exists() {
-        return Ok(None);
-    }
-    let common = git_common_dir(Path::new(root))
-        .map_err(|reason| domain("root_identity_unverifiable", reason))?;
-    let incarnation = match read_token(&common) {
-        DiskIdentity::Token(token) => token,
-        DiskIdentity::NoToken => create_token(&common, &ids.hex(32)?)
-            .map_err(|reason| domain("root_identity_unverifiable", reason))?,
-        DiskIdentity::Unverifiable(reason) => {
-            return Err(domain("root_identity_unverifiable", reason))
-        }
+    let binding = match prepare_binding(root, ids) {
+        Ok(binding) => binding,
+        // Label attachments inside a checkout may still register, but they
+        // cannot bind independently of the checkout's top-level folder.
+        Err(RegistryError::Domain {
+            detail: Some(detail),
+            ..
+        }) if detail["reason"] == "not_repository_root" => return Ok(None),
+        Err(error) => return Err(error),
     };
     Ok(Some(
-        serde_json::to_value(BindPayload {
-            canonical_root: root.into(),
-            project_id: project.into(),
-            incarnation,
-            registration_epoch: ids.hex(16)?,
-            replaced_epoch: None,
-        })
-        .map_err(|error| domain("encode_failed", error.to_string()))?,
+        serde_json::to_value(binding.payload(project, None))
+            .map_err(|error| domain("encode_failed", error.to_string()))?,
     ))
 }
 
@@ -1980,6 +2342,23 @@ impl super::JournalWriter<'_> {
         }
         if approve {
             if let Some(record) = fields.root_records.iter().find(|r| r.identity != "bound") {
+                if record.identity == "unverifiable" {
+                    match disk_identity(&record.root) {
+                        DiskIdentity::Unverifiable(failure) => {
+                            return Err(failure.approval_refusal(&record.root))
+                        }
+                        DiskIdentity::Folder(_)
+                            if self
+                                .read(|conn| active_binding(conn, &record.root))?
+                                .is_some_and(|bound| bound.folder.is_none()) =>
+                        {
+                            return Err(
+                                IdentityFailure::git_became_plain().approval_refusal(&record.root)
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 return Err(domain(
                     "root_not_bound",
                     format!(
@@ -2109,6 +2488,106 @@ mod tests {
             git_common_dir(Path::new(&root)).unwrap(),
             PathBuf::from(common)
         );
+    }
+
+    #[test]
+    fn plain_project_folder_refresh_preserves_approval_and_replays() {
+        let f = store("plain-refresh");
+        let root = f.dir("plain");
+        register(&f, "pj-plain", root.clone());
+        let stored = FolderIdentity {
+            file_id: "unix:1:42".into(),
+            volume_uuid: Some("volume".into()),
+        };
+        let current = FolderIdentity {
+            file_id: "unix:2:42".into(),
+            volume_uuid: stored.volume_uuid.clone(),
+        };
+        let prepared = PreparedBinding {
+            root: root.clone(),
+            incarnation: "opaque-incarnation".into(),
+            epoch: "epoch".into(),
+            folder: Some(stored),
+        };
+        let approval = f
+            .store
+            .db
+            .with_conn_fenced(|tx| {
+                let payload = prepared.payload("pj-plain", None);
+                let seq = crate::mutations::append(
+                    tx,
+                    "bind_root",
+                    &json!(payload),
+                    "test",
+                    None,
+                    1,
+                    "direct",
+                )?;
+                apply_bind(tx, &payload, seq)?;
+                let approve = json!(ApprovalPayload {
+                    canonical_root: root.clone(),
+                    registration_epoch: prepared.epoch.clone()
+                });
+                let seq = crate::mutations::append(
+                    tx,
+                    "approve_root",
+                    &approve,
+                    "test",
+                    None,
+                    2,
+                    "direct",
+                )?;
+                replay_binding_op(tx, seq, "approve_root", &approve)?;
+                let bound = active_binding(tx, &root)?.unwrap();
+                let disk = DiskIdentity::Folder(current.clone());
+                assert!(bound.matches_disk(&disk, false));
+                assert!(
+                    !bound.matches_disk(&disk, true),
+                    "foreign reads require the exact file ID"
+                );
+                Ok(seq)
+            })
+            .unwrap();
+        let refresh = |observe: &FolderIdentity| {
+            f.store
+                .db
+                .with_conn_fenced(|tx| {
+                    maintain_identities_with(tx, 3, |path| {
+                        assert_eq!(path, root);
+                        Some(observe.clone())
+                    })
+                })
+                .unwrap()
+        };
+        refresh(&FolderIdentity {
+            file_id: "unix:2:43".into(),
+            ..current.clone()
+        });
+        assert_eq!(f.store.generation().unwrap(), approval);
+        refresh(&current);
+        refresh(&current);
+        assert_eq!(f.store.generation().unwrap(), approval + 1);
+        assert!(f
+            .store
+            .journal_tail(approval, 10)
+            .unwrap()
+            .entries
+            .is_empty());
+        assert!(f.store.rebuild().unwrap().replay.ok);
+        f.store
+            .read(|conn| {
+                let bound = active_binding(conn, &root)?.unwrap();
+                assert_eq!(bound.folder, Some(current));
+                assert_eq!(bound.incarnation, prepared.incarnation);
+                assert_eq!(bound.epoch, prepared.epoch);
+                assert_eq!(
+                    approval_for(conn, &bound.epoch)?.journal_seq,
+                    Some(approval)
+                );
+                Ok(())
+            })
+            .unwrap();
+        assert!(f.store.verify().unwrap().ok);
     }
 
     fn fields(reply: &ResolveReply) -> &RootFields {
@@ -2285,10 +2764,7 @@ mod tests {
             format!("{}\n", "f".repeat(64)),
         )
         .unwrap();
-        assert!(matches!(
-            disk_identity(Path::new(&other)),
-            DiskIdentity::Token(_)
-        ));
+        assert!(matches!(disk_identity(&other), DiskIdentity::Token(_)));
         assert_ne!(token_of(&root), "f".repeat(64));
         let worker = f.dir("worker");
         worktree(&other, &worker, "task");
@@ -3014,10 +3490,18 @@ mod tests {
             &mut mismatches,
         );
         check(
+            "resolve-plain-folder.json",
+            &normalizer.apply(&f.store.resolve(&plain).unwrap()),
+            &mut mismatches,
+        );
+        let parked = child_path(&real, &["parked-plain-folder"]);
+        fs::rename(&plain, &parked).unwrap();
+        check(
             "resolve-unverifiable.json",
             &normalizer.apply(&f.store.resolve(&plain).unwrap()),
             &mut mismatches,
         );
+        fs::rename(&parked, &plain).unwrap();
         check(
             "resolve-project-id-alias.json",
             &normalizer.apply(
@@ -3251,8 +3735,8 @@ mod root_membership_tests {
         let second = f.dir("no-git-yet");
         register(&f, "pj-home", home.clone());
         f.store.bind_unbound_roots("test").unwrap();
-        // A root with no git metadata cannot be identified, so the project is
-        // not approved at all, not even its identifiable root.
+        // Adding a root without binding it first blocks approval for the
+        // whole project, including the root that already has a binding.
         f.store
             .add_root(AddRootRequest {
                 project_id: "pj-home".into(),

@@ -917,7 +917,7 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
         ),
         (Face::Projects, "rebind") => (
             "rebind_root".to_string(),
-            json!({"root": mutation(&need(0, "a directory")?)?}),
+            json!({"root": query(&need(0, "a directory")?)?}),
         ),
         (Face::Projects, "remove-root") => (
             "remove_root".to_string(),
@@ -1540,7 +1540,7 @@ async fn execute_approve_projects(
             .map_err(|error| (EXIT_TRANSPORT, format!("decode approval preview: {error}")))?;
         if !matches!(preview.via.as_str(), "root" | "walk") || preview.root_records.is_empty() {
             refused.push(format!(
-                "refused {}: not inside a registered root; register or name a registered checkout",
+                "refused {}: not inside a registered root; register or name a registered folder",
                 text(path)
             ));
             continue;
@@ -1572,10 +1572,10 @@ async fn execute_approve_projects(
                 let fix = if matches!(folder.identity.as_str(), "unbound" | "replaced") {
                     format!("run ck projects rebind {shown}")
                 } else {
-                    "restore the checkout and its Git metadata, then try again".to_owned()
+                    "restore the folder and its Git metadata, if it had any, or rebind it if it is now a plain folder".to_owned()
                 };
                 refused.push(format!(
-                    "refused {shown} (project {name}): checkout is {}; {fix}",
+                    "refused {shown} (project {name}): folder is {}; {fix}",
                     folder.identity
                 ));
             } else if folder.approval.state != "approved" {
@@ -4454,7 +4454,7 @@ mod agent_tests {
         assert_eq!(error.0, EXIT_REFUSED);
         assert_eq!(script.calls().len(), 2);
         let preview = String::from_utf8(preview).unwrap();
-        assert!(preview.contains("refused \"/b\" (project \"Project B\"): checkout is unbound; run ck projects rebind \"/b\""));
+        assert!(preview.contains("refused \"/b\" (project \"Project B\"): folder is unbound; run ck projects rebind \"/b\""));
         assert!(!preview.contains(AGENT_WRITE_NOTICE));
     }
 
