@@ -86,6 +86,15 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   confirmation does not approve the new third-party packages for activation
   on this computer. Then prepare and compare an update to board-tidy that
    adds a README without changing the script.
+- `phone-key-provider.json`: paired-phone `catalog.review_prepare` with
+  `review: "v2"` and `catalog.review_get` for the same review. Adding
+  `@cortexkit/plugin-api-key@1.0.0` returns a `needs` row with `provider: "exa"`,
+  `consumer: "plexus"`, `connect_ref`, `package`, and `version`. The `resource`
+  member is absent, not `null`. Service Connections replays the following
+  [recorded replies](../../crates/entorhinal-module/tests/fixtures/catalog-phone-key-provider/)
+  for plain and `compact/v2` checks, respectively (SHA-256):
+  - `plugin-check-api-key.json`: `771badd05fba9e44cc389f87a3ccbf6eb63513f26650de8bdda8477b8068fc24`
+  - `plugin-review-v2-api-key.json`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.
