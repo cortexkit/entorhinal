@@ -1298,8 +1298,9 @@ async fn hub_move_operator_abort_bypasses_source_export_backoff() {
     source.tick().await.unwrap();
     assert_eq!(abort_calls(), 1, "abort must not wait for the export retry");
 
-    // A restarted source still waits for the failed cleanup's retry deadline.
-    advance_controlled(299_999);
+    // The failed cleanup starts its own one-second backoff, and a restarted
+    // source still waits for that deadline.
+    advance_controlled(999);
     f.source_tick().await;
     assert_eq!(abort_calls(), 1);
     advance_controlled(1);
