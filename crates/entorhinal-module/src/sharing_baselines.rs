@@ -45,7 +45,6 @@ const DERIVED: &[&str] = &[
     "member_box",
     "agent_name_claim",
     "agent",
-    "workspace_document",
     "workspace_member",
     "project_workspace",
     "project_alias",
@@ -61,7 +60,7 @@ const DERIVED: &[&str] = &[
     "retired_binding",
     "root_approval",
 ];
-const RETIRED_PIN_TABLES: &[&str] = &["catalog_pin", "catalog_pin_set"];
+const RETIRED_SHARED_TABLES: &[&str] = &["catalog_pin", "catalog_pin_set", "workspace_document"];
 
 pub(crate) fn artifacts() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sharing-baselines")
@@ -1098,7 +1097,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
-            .is_some_and(|table| RETIRED_PIN_TABLES.contains(&table))
+            .is_some_and(|table| RETIRED_SHARED_TABLES.contains(&table))
     });
     expected_schema.sort_unstable_by(|a, b| {
         (a[0].as_str(), a[1].as_str()).cmp(&(b[0].as_str(), b[1].as_str()))
@@ -1145,7 +1144,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     assert_eq!(after_schema, expected_schema, "{name}: migrated schema");
     for (table, (columns, mut data)) in before {
         let mut actual_columns = table_info(&conn, &table);
-        if RETIRED_PIN_TABLES.contains(&table.as_str()) {
+        if RETIRED_SHARED_TABLES.contains(&table.as_str()) {
             assert!(actual_columns.is_empty(), "{name}: retired {table} table");
             continue;
         }
@@ -1450,7 +1449,7 @@ async fn sharing_baseline_history_replies_and_prefixes() {
                 let mut prefixes: Vec<Value> = serde_json::from_str(&expected).unwrap();
                 for prefix in &mut prefixes {
                     let tables = prefix["tables"].as_object_mut().unwrap();
-                    for table in RETIRED_PIN_TABLES {
+                    for table in RETIRED_SHARED_TABLES {
                         tables.remove(*table);
                     }
                 }

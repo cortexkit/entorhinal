@@ -21,7 +21,6 @@ use subc_client_rs::{ModuleHandle, OperatorConfirmError as SdkConfirmError};
 
 pub(super) const CONFIRMABLE_METHODS: &[&str] = &[
     "project.set_domain",
-    "workspace.set_document",
     "assign_workspace",
     "upgrade_implicit",
     "seed_import",
@@ -1704,7 +1703,6 @@ pub(crate) mod tests {
                         || *method == crate::store_origin::ADOPT
                         || *method == "placement.backfill"
                         || *method == "move_root_to_new_project"
-                        || *method == "workspace.set_document"
                         || crate::hub_move::WRITES.contains(method)
                         || crate::hub_join::WRITES.contains(method)
                         || *method == crate::project_pack::SEED
@@ -1728,9 +1726,7 @@ pub(crate) mod tests {
                             CALLER,
                             method,
                             Value::Null,
-                            if *method == "workspace.set_document" {
-                                "direct_caller_required"
-                            } else if folder_job_write {
+                            if folder_job_write {
                                 "caller_forbidden"
                             } else {
                                 "write_not_permitted"
@@ -1762,6 +1758,8 @@ pub(crate) mod tests {
                     f.bind(principal.clone(), flow);
                     for method in [
                         "create_project",
+                        "workspace.document",
+                        "workspace.set_document",
                         "create_head",
                         "create_hire",
                         "dispose_agent",

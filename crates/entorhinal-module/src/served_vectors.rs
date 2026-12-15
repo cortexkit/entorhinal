@@ -1104,6 +1104,25 @@ fn assert_agent_identity_records(label: &str, records: &[Value]) {
 }
 
 #[test]
+fn agent_identity_decodes_context_project_without_document() {
+    let records: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../test-vectors/memory-context-v1/context-project.json"
+    ))
+    .unwrap();
+    for mut record in records {
+        let reply = &mut record["reply"];
+        assert!(reply["result"]
+            .as_object_mut()
+            .unwrap()
+            .remove("document")
+            .is_some());
+        let decoded: aid::Outcome<aid::ContextProjectReply> =
+            serde_json::from_value(reply.clone()).unwrap();
+        assert!(matches!(decoded, aid::Outcome::Success(_)));
+    }
+}
+
+#[test]
 fn agent_identity_published_records_roundtrip_exactly() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors");
     let mut records = Vec::new();
@@ -6635,29 +6654,24 @@ async fn memory_context_v1_records_match_published_files() {
     let missing = crate::tests::canonical_test_path(&fixture.dir).join("unregistered");
     std::fs::create_dir_all(&missing).unwrap();
     let mut records = Vec::new();
-    let (record, no_doc) = fixture
-        .record("context.project", json!({"folder":root}))
-        .await;
-    assert_eq!(no_doc["result"]["document"], Value::Null);
-    assert_eq!(no_doc["result"]["domain"], "@example/software");
-    records.push(before_project_pack(record, &no_doc));
-    for (revision, document) in [(0, "Initial policy\n"), (1, "Accepted policy\n")] {
-        fixture.success(DIRECT,"workspace.set_document",json!({"workspace_id":"served-workspace","expected_revision":revision,"charter":"Build carefully.\n","document":document,"request_key":format!("context-doc-{revision}")})).await;
-    }
     for folder in [&root, &bare, &missing, &worktree] {
         let (record, reply) = fixture
             .record("context.project", json!({"folder":folder}))
             .await;
+        assert!(reply["result"].get("document").is_none());
+        let decoded: aid::Outcome<aid::ContextProjectReply> =
+            serde_json::from_value(reply.clone()).unwrap();
+        assert!(matches!(decoded, aid::Outcome::Success(_)));
         if folder == &root || folder == &worktree {
-            assert_eq!(reply["result"]["document"]["revision"], 2);
             assert_eq!(reply["result"]["project_id"], "served-project");
+            assert_eq!(reply["result"]["domain"], "@example/software");
         }
         if folder == &missing {
             assert_eq!(reply["result"]["project_id"], Value::Null);
             assert_eq!(reply["result"]["via"], "implicit");
             assert!(reply["result"].get("project_pack").is_none());
         }
-        records.push(before_project_pack(record, &reply));
+        records.push(record);
     }
     // Map each folder to a fixed path, as the project-resolve samples do, so the
     // published bytes don't depend on this OS's path separator.
@@ -6676,7 +6690,21 @@ async fn memory_context_v1_records_match_published_files() {
             record
         })
         .collect();
-    published_file("memory-context-v1", "context-project.json", records);
+    published_file("context-v1", "project-no-document.json", records);
+
+    // Keep the session captures at their published journal generation.
+    for (key, domain) in [
+        ("clear-domain", json!(null)),
+        ("restore-domain", json!("@example/software")),
+    ] {
+        fixture
+            .success(
+                DIRECT,
+                "project.set_domain",
+                json!({"project_id":"served-project","domain":domain,"request_key":key}),
+            )
+            .await;
+    }
     let source = fixture.snapshot();
     seed_agent(&source, ASSISTANT, "Lin", None, false, false);
     seed_agent(&source, NO_AVATAR, "Sam", None, false, false);
@@ -6734,30 +6762,6 @@ async fn memory_context_v1_records_match_published_files() {
         "ignored-agent-pins.json",
         vec![legacy.0, record],
     );
-    let mut records = Vec::new();
-    for revision in [None, Some(1), Some(99)] {
-        let (record, reply) = fixture
-            .record(
-                "workspace.document",
-                json!({"workspace_id":"served-workspace","revision":revision}),
-            )
-            .await;
-        if revision == Some(99) {
-            assert_eq!(reply["code"], "revision_unknown");
-        } else {
-            assert_eq!(reply["result"]["revision"], revision.unwrap_or(2));
-        }
-        records.push(record);
-    }
-    published_file("memory-context-v1", "workspace-document.json", records);
-}
-
-// Keep checking the exact legacy fields without rewriting the published sample.
-fn before_project_pack(record: String, reply: &Value) -> String {
-    match reply["result"].get("project_pack") {
-        Some(pack) => record.replacen(&format!("\"project_pack\":{pack},"), "", 1),
-        None => record,
-    }
 }
 
 #[tokio::test]
@@ -6903,6 +6907,7 @@ fn memory_pack_v1_checksums_match_published_files() {
     let sums: String = [
         "agent-part-via-persona.json",
         "clear-pack-reply.json",
+        "cutover-no-document.json",
         "cutover.json",
         "no-project.json",
         "pack-change-preview-absent.json",

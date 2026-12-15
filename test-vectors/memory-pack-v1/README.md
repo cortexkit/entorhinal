@@ -16,7 +16,7 @@ give their scope and omit `first_party`. `project-pack-v1.4-unresolved` records
 an older project-pack record with local archive bytes but no recorded closure,
 before the first background fetch pass resolves it on this computer.
 
-`cutover.json` records `context.project`, `context.session`, and
+`cutover-no-document.json` records `context.project`, `context.session`, and
 `project.get_pack` on two computers advertising their real node records,
 before and after the background worker converts a versioned project pack
 to a name-only assignment backed by the shared install lock. All three
@@ -30,6 +30,9 @@ resolution for the pack in this fixture. The changes are:
   unblocked. It also fetches the archive, so all three replies report
   `local: true` before activation. The peer receives the lock but not the
   writer's verified status or archive.
+
+Compared with the historical `cutover.json`, `context.project` no longer
+includes `result.document`.
 
 The v1.4 publisher object also changes the existing `project-pack-set-missing`,
 `project-pack-set-local`, `project-pack-set-blocked`, and `agent-part-via-persona`

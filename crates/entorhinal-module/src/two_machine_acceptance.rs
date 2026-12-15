@@ -11,7 +11,6 @@ const SHARED: &[&str] = &[
     "placement_state",
     "project",
     "workspace",
-    "workspace_document",
     "project_workspace",
     "project_alias",
     "agent",

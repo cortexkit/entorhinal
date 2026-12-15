@@ -420,7 +420,7 @@ async fn list_matches_published_file() {
         )
         .await;
     assert_eq!(memory["result"]["pack"], pack);
-    f.publish("list.json");
+    f.publish("list-no-document.json");
 
     let unplaced_context = f
         .record(
@@ -443,7 +443,7 @@ async fn list_matches_published_file() {
         )
         .await;
     assert_eq!(unplaced_pack["result"]["state"], "unset");
-    f.publish("field-notes.json");
+    f.publish("field-notes-no-document.json");
 }
 
 fn register(id: &str, name: &str, root: &str, workspace: Option<&str>) -> Value {

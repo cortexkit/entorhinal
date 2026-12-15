@@ -71,7 +71,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
         reply["result"]["project_pack"],
         json!({"project_id":PROJECT,"state":"unset"})
     );
-    publish_project_pack("context-project-pack-unset.json", record, &root);
+    publish_project_pack("project-pack-unset-no-document.json", record, &root);
 
     let (_fake, store, pack, base) = serve_certified(&mut f).await;
     assert_eq!(set_legacy_pack(&f, PROJECT, SWE).await, pack);
@@ -89,7 +89,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
             "dependencies":[base],"status":{"state":"available","blocked":false},
         })
     );
-    publish_project_pack("context-project-pack-set-certified.json", record, &root);
+    publish_project_pack("project-pack-certified-no-document.json", record, &root);
 
     let (fake, pack) = example::registry().await;
     example::connect(&mut f.handler, &fake);
@@ -104,7 +104,7 @@ async fn memory_context_v1_project_pack_for_agentless_project() {
             "dependencies":[],"status":{"state":"available","blocked":false},
         })
     );
-    publish_project_pack("context-project-pack-set-third-party.json", record, &root);
+    publish_project_pack("project-pack-third-party-no-document.json", record, &root);
 
     std::fs::remove_file(
         store
@@ -138,7 +138,7 @@ fn publish_project_pack(name: &str, record: String, root: &Path) {
         &json_string_contents(&root.to_string_lossy()),
         "/fixture/project",
     );
-    published_file("memory-context-v1", name, vec![stable]);
+    published_file("context-v1", name, vec![stable]);
 }
 
 #[tokio::test]

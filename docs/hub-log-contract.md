@@ -16,7 +16,7 @@ local application, snapshot install and durable attempts.
 
 ## What is shared
 
-- Workspace identity and documents: `workspace`, `workspace_document`.
+- Workspace identity: `workspace`.
 - Projects and placement: `project`, `project_workspace`, `project_alias`,
   `project_root_key`, `placement_state`, `placement_fact`. Aliases of implicit
   (path-derived) project ids do not travel.
@@ -25,6 +25,11 @@ local application, snapshot install and durable attempts.
 - Package pins and user profile: `catalog_pin_set`, `catalog_pin`,
   `user_profile`, `user_expertise`. Profile changes are excluded from the
   agent and project history feeds.
+
+New snapshots omit the retired workspace document table. Upgrade receivers
+before installing a new snapshot; receivers that still expect that table can
+refuse it. Upgraded receivers ignore the table in historical entries and
+snapshots without changing their recorded bytes.
 
 Root paths, bindings, approvals, owned-remote overrides, workspace root paths,
 session bindings, move checkpoints and consent grants stay on their machine.
@@ -71,7 +76,7 @@ The ordinary shared-write dispatcher considers these operations
 (`shared_candidate` in `shared_write.rs`):
 
 - Projects and workspaces: `project.set_domain`, `placement.backfill`,
-  `workspace.set_document`, `register`, `assign_workspace`, `upgrade_implicit`,
+  `register`, `assign_workspace`, `upgrade_implicit`,
   `remove`, `seed_import`, `add_root`, `refresh_root_key`, `attach_root`,
   `move_root_to_new_project`.
 - Profile and machine name: `user.set`, `member.set_name`.

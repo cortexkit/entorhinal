@@ -2129,8 +2129,8 @@ fn replay(
         return Ok(());
     }
     if op == "workspace.set_document" {
-        let doc = serde_json::from_value(v).map_err(super::shared_entry::decode_error)?;
-        return crate::memory::restore_document(tx, &doc);
+        // The journal retains the write, but its projection was retired.
+        return Ok(());
     }
     if op == "project.set_domain" {
         let req: crate::SetProjectDomainRequest =

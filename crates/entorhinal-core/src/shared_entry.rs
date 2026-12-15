@@ -18,7 +18,6 @@ pub type SharedRow = BTreeMap<String, Value>;
 pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "workspace",
     "project",
-    "workspace_document",
     "project_workspace",
     "project_alias",
     "project_root_key",
@@ -50,8 +49,13 @@ pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
     ) || INSTALL_SET_TABLES.contains(&table)
 }
 
+const RETIRED_WORKSPACE_DOCUMENT: &str = "workspace_document";
+
 pub(crate) fn retired_snapshot_table(table: &str) -> bool {
-    matches!(table, "catalog_pin" | "catalog_pin_set")
+    matches!(
+        table,
+        "catalog_pin" | "catalog_pin_set" | RETIRED_WORKSPACE_DOCUMENT
+    )
 }
 pub const AGENT_SHARED_TABLES: &[&str] = &["agent", "agent_name_claim"];
 pub const MEMBER_SHARED_TABLES: &[&str] = &["member_name", "member_box"];
@@ -352,15 +356,11 @@ impl SharedState {
             tables: PROJECT_SHARED_TABLES
                 .iter()
                 // Omit optional empty tables to preserve snapshots for fleets
-                // that have not written workspace documents or a user profile.
+                // that have not written a user profile or placement history.
                 .filter(|table| {
                     !(matches!(
                         **table,
-                        "workspace_document"
-                            | "user_profile"
-                            | "user_expertise"
-                            | "placement_state"
-                            | "placement_fact"
+                        "user_profile" | "user_expertise" | "placement_state" | "placement_fact"
                     ) || optional_install_snapshot_table(table))
                         || !self.0[**table].is_empty()
                 })
@@ -537,20 +537,6 @@ fn validate_row(row: &SharedRow, expected: &[String], table: &str) -> rusqlite::
     if table == "project" && row.get("rootless").is_some_and(|v| v.as_i64() != Some(1)) {
         return Err(invalid("shared project rootless marker must be 1"));
     }
-    if table == "workspace_document" && row.contains_key("charter") {
-        let doc: crate::WorkspaceDocument =
-            serde_json::from_value(serde_json::json!(row)).map_err(decode_error)?;
-        crate::memory::validate_text("charter", &doc.charter, crate::memory::CHARTER_LIMIT)
-            .map_err(|e| invalid(e.to_string()))?;
-        crate::memory::validate_text("document", &doc.document, crate::memory::DOCUMENT_LIMIT)
-            .map_err(|e| invalid(e.to_string()))?;
-        if doc.revision < 1
-            || doc.sha256 != crate::memory::document_sha256(&doc.charter, &doc.document)
-            || doc.accepted_via != "direct"
-        {
-            return Err(invalid("invalid accepted workspace document"));
-        }
-    }
     if table == "project_alias"
         && row
             .get("old_id")
@@ -654,6 +640,11 @@ impl ProjectEntry {
             self.validate_unplace(conn)?;
         }
         for (table, changes) in &self.tables {
+            // Old shared changes and snapshots can still carry this retired
+            // table. Restore iterates only live tables, leaving log bytes intact.
+            if table == RETIRED_WORKSPACE_DOCUMENT {
+                continue;
+            }
             if self.op == "project.shared" && table.starts_with("user_") {
                 if table != "user_expertise" || !changes.upsert.is_empty() {
                     return Err(invalid("profile changes require user.set"));
@@ -1146,7 +1137,7 @@ mod tests {
                 assert!(!image
                     .snapshot(vec![])
                     .tables
-                    .contains_key("workspace_document"));
+                    .contains_key(RETIRED_WORKSPACE_DOCUMENT));
                 let captured = before.project_delta(&image, conn)?;
                 assert_eq!(canonical_bytes(&captured), old_bytes);
                 assert_eq!(captured.tables["project"].upsert, image.0["project"]);

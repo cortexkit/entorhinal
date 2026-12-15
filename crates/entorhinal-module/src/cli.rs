@@ -35,8 +35,6 @@ pub(super) use catalog::execute_computer_edit;
 mod cli_usage;
 #[path = "retry_quote.rs"]
 mod retry_quote;
-#[path = "workspace_document_cli.rs"]
-mod workspace_document;
 
 #[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -343,18 +341,6 @@ pub fn parse(face: Face, arguments: &[String]) -> Invocation {
             "--clear" if face == Face::Projects && verb.as_deref() == Some("domain") => {
                 args.push(argument.clone())
             }
-            "--yes" if face == Face::Workspaces && verb.as_deref() == Some("document") => {
-                args.push(argument.clone())
-            }
-            "--charter-file" | "--document-file" | "--revision"
-                if face == Face::Workspaces && verb.as_deref() == Some("document") =>
-            {
-                let Some(value) = rest.next() else {
-                    return Invocation::Refuse(format!("{argument} needs a value"));
-                };
-                args.push(argument.clone());
-                args.push(value.clone());
-            }
             other if other.starts_with('-') => {
                 return Invocation::Refuse(with_help_hint(
                     face,
@@ -456,9 +442,6 @@ fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
             let takes_value = arg == "--subc"
                 || match face {
                     Face::Projects => matches!(arg, "--project" | "--label" | "--to-new-project"),
-                    Face::Workspaces => {
-                        matches!(arg, "--charter-file" | "--document-file" | "--revision")
-                    }
                     Face::Agents => matches!(
                         arg,
                         "--role"
@@ -472,7 +455,7 @@ fn verb_usage(face: Face, arguments: &[String]) -> Option<String> {
                     ),
                     Face::Roles => arg == "--reason",
                     Face::Catalog => matches!(arg, "--scope" | "--root" | "--registry"),
-                    Face::Entorhinal => false,
+                    Face::Entorhinal | Face::Workspaces => false,
                 };
             if takes_value {
                 args.next_if(|value| !value.starts_with('-'));
@@ -686,9 +669,6 @@ fn build_failure_exit(message: &str) -> u8 {
 }
 
 fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
-    if command.face == Face::Workspaces && command.verb == "document" {
-        return workspace_document::build(command, cwd);
-    }
     if command.face == Face::Projects && command.verb == "domain" {
         let [project, value] = command.args.as_slice() else {
             return Err("domain needs <project-id> <@scope/name> or <project-id> --clear".into());
@@ -2045,15 +2025,7 @@ fn call(
         )
         .await
         .map_err(|error| (EXIT_TRANSPORT, connect_failure(connection, error)))?;
-        if method == "workspace.document.set" {
-            workspace_document::execute(
-                &ConsumerCaller {
-                    consumer: &consumer,
-                },
-                params,
-            )
-            .await
-        } else if command.face == Face::Roles {
+        if command.face == Face::Roles {
             execute_roles(
                 &ConsumerCaller {
                     consumer: &consumer,
@@ -2148,7 +2120,6 @@ fn call(
                     | "project.set_domain"
                     | "project.set_pack"
                     | "project.clear_pack"
-                    | "workspace.set_document"
                     | "placement.backfill"
             ) || super::requires_folder_confirmation(method, &params)
                 || super::catalog_ops::WRITES.contains(&method)
@@ -2229,7 +2200,6 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             | "project.set_domain"
             | "project.set_pack"
             | "project.clear_pack"
-            | "workspace.set_document"
             | "move_root_to_new_project"
             | "set_workspace_root"
     ) || matches!(
@@ -2316,14 +2286,6 @@ fn format_workspace_root(value: &Value) -> String {
 }
 
 fn render(command: &Command, value: &Value) {
-    if command.face == Face::Workspaces && command.verb == "document" && !command.json {
-        if value["preview"] == true {
-            println!("Preview only; pass --yes to accept after operator confirmation.");
-        } else {
-            println!("{}", serde_json::to_string_pretty(value).unwrap());
-        }
-        return;
-    }
     if command.json {
         println!(
             "{}",

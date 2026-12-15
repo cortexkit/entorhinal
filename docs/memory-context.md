@@ -1,21 +1,20 @@
 # Memory context v1
 
-Entorhinal stores opaque project domains and operator-accepted workspace text.
-It does not interpret domains or parse documents; agents produce drafts outside
-entorhinal. `resolve` and `enumerate` are unchanged. Use the dedicated reads
-below rather than extending the strict project-identity replies.
+Entorhinal stores opaque project domains. `resolve` and `enumerate` are
+unchanged. Use the dedicated reads below rather than extending the strict
+project-identity replies. Magic Context reads workspace policy from
+`.cortexkit/WORKSPACE.md` under the approved workspace root.
 
 ## Fleet upgrade ordering
 
-Upgrade **every machine before setting a project domain or accepting a workspace
-document**. Database migration 13 adds `project.domain` and `workspace_document`.
+Upgrade **every machine before setting a project domain**. Database migration
+13 added `project.domain`.
 Pre-13 project after-images omit `domain`; upgraded readers treat only that
 missing column as null. Upgraded writers also omit a null domain, preserving the
 pre-13 project after-image bytes. Thus machines on the previous build can keep
 applying ordinary unset-domain project changes during rollout. A non-null
-domain or a workspace document requires the new build on all machines. Every other
-missing or unknown shared column is still refused. Old shared history continues
-to apply, join, replay, rebuild and verify without rewriting log bytes.
+domain requires readers that understand the column. Other missing or unknown
+shared columns are still refused.
 
 ## Project domains
 
@@ -50,57 +49,6 @@ the catalog registry. `kind seed` previews projects without a domain and asks
 once before writing. Run it with `@cortexkit/domain-software` to set the existing
 unset projects to Software without replacing any kind already assigned.
 
-## Accepted workspace documents
-
-`workspace.set_document {workspace_id, expected_revision, charter, document,
-request_key}` is **Direct only, after operator confirmation**, including when core or an
-agent tries to call it. The text is operator-authored policy for every member
-project, not an agent-writable draft. The first write expects revision 0; each accepted write
-inserts an immutable new revision. A stale expectation refuses
-`revision_conflict` with `detail.current_revision`. Request-key retries return
-the committed reply without another prompt. The prompt identifies workspace,
-new revision, UTF-8 sizes and a 12-hex digest prefix. `accepted_via` is `direct`;
-`accepted_at_ms` is the accepted write's fixed Unix-millisecond timestamp.
-
-Charter is at most 4096 UTF-8 bytes; document at most 65536 UTF-8 bytes. Oversize
-refuses `document_too_large` with `detail.field` and `detail.limit`. Both fields
-refuse Unicode control characters other than tab, LF and CR as
-`document_invalid_text`, naming `field` and the UTF-8 `byte_offset`. No newline
-or Unicode normalization is performed. The encoded shared entry is independently
-checked against the 262144-byte log cap before prompting and before commit;
-`document_too_large` names `encoded_entry` if even its metadata exceeds that cap.
-Tab, LF, CR, quotes and backslashes can double in JSON; a maximally escaped
-within-limit document is replicated between two independent test stores to
-check that the actual submitted entry fits the log cap.
-
-The `sha256` identifies both accepted text fields, independent of revision and
-acceptance metadata. Its input is exactly the concatenation:
-
-1. ASCII `ck-workspace-document-v1` followed by a NUL byte;
-2. unsigned 64-bit big-endian byte length of charter, then its UTF-8 bytes;
-3. unsigned 64-bit big-endian byte length of document, then its UTF-8 bytes.
-
-For charter `ab` and document `c`, SHA-256 is
-`0b38e4d533a7177179b91823642e24568bcc8148dfb704e0760812c0edbc9864`.
-Length framing distinguishes (`ab`, `c`) from (`a`, `bc`).
-
-```
-ck workspaces document set W --charter-file charter.txt --document-file policy.md
-ck workspaces document set W --document-file revised.md --yes
-ck workspaces document show W
-ck workspaces document show W --revision 1
-```
-
-Without `--yes`, set prints a unified diff and changes nothing. With `--yes`,
-it shows the diff, asks the operator to approve acceptance through the daemon's
-presence prompt, and submits against the revision it just read.
-Either file may be omitted to keep its accepted part (empty on the first write).
-Concurrent acceptance refuses rather than overwriting another revision.
-`workspace.document {workspace_id, revision?}` returns the full accepted record,
-latest when omitted. Missing history refuses `revision_unknown`. Revisions are
-shared and replayed, unlike machine-local workspace root directories. Removing
-a workspace removes its document history with it.
-
 ## Coherent reads
 
 These reads are open to every caller, including flows and unverified routes.
@@ -112,7 +60,6 @@ while assembling a response and never contact engram, the shared-log service.
 root-record mode and worktree discovery. Its reply contains:
 
 - `project_id` (null if unregistered), `via`, `workspace_id`, `domain`;
-- `document`: `{revision, sha256, charter_bytes, document_bytes}`, or null;
 - `members_digest`: SHA-256 of workspace member project ids sorted in binary
   order and joined by LF, with no trailing LF (hash of empty bytes for no members);
   this uses shared `project_workspace`, not machine-local `workspace_member`;
@@ -121,8 +68,8 @@ root-record mode and worktree discovery. Its reply contains:
 - `stamp`: `{incarnation, generation, logPosition}`. Generation is this machine's
   journal sequence, logPosition its applied shared-log position (0 when disabled).
 
-Without a workspace, document and members_digest are null, including an
-agentless unplaced project. An unregistered folder has no invented project id.
+Without a workspace, `members_digest` is null, including for an agentless
+unplaced project. An unregistered folder has no invented project id.
 
 `context.session {agent_id}` returns `agent` with exactly the fields from
 `agent.resolve` (`agent_id`, `status`, `merged_into`, `gone`, `generation`),

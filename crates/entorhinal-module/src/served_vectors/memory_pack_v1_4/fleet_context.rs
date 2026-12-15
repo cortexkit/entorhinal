@@ -450,6 +450,6 @@ async fn fleet_context_and_name_only_pack_wire() {
         .unwrap(),
         0
     );
-    published_file("context-v1", "served.json", context);
+    published_file("context-v1", "served-no-document.json", context);
     published_file("project-pack-v1", "served.json", packs);
 }
