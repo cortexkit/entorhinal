@@ -59,6 +59,8 @@ struct Progress {
     /// A forward retry must not delay a newly requested abort.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     retry_is_cleanup: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retry_streak: Option<RetryStreak>,
     #[serde(default)]
     seal_state: Option<SealState>,
     #[serde(default)]
@@ -95,6 +97,34 @@ struct Progress {
     archive_writer_ep: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed_step: Option<String>,
+}
+
+impl Progress {
+    fn participant_succeeded(&mut self, op: &str, module_id: &str) {
+        // Preparing and exporting replay earlier calls. Only success of the
+        // outstanding call clears its failures; earlier replies are replays.
+        if self
+            .retry_streak
+            .as_ref()
+            .is_some_and(|streak| streak.matches(op, Some(module_id)))
+        {
+            self.retry_streak = None;
+            self.retry_at_ms = 0;
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct RetryStreak {
+    op: String,
+    module_id: Option<String>,
+    failures: i64,
+}
+
+impl RetryStreak {
+    fn matches(&self, op: &str, module_id: Option<&str>) -> bool {
+        self.op == op && self.module_id.as_deref() == module_id
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -483,6 +513,7 @@ impl Source {
         row.hold = None;
         plan.source.retry_at_ms = 0;
         plan.source.retry_is_cleanup = false;
+        plan.source.retry_streak = None;
     }
 
     pub(crate) async fn tick(&mut self) -> Result<Option<Duration>, HandlerError> {
@@ -697,7 +728,7 @@ impl Source {
         if retry {
             // A forward call can pick up an operator request while saving its
             // result. Backoff belongs to the path that ran.
-            let delay = self.retry(row, plan, aborting);
+            let delay = self.retry(row, plan, aborting, Some(&error));
             row.hold = Some(error.hold_with_message(
                 json!({"code":error.code,"module_id":error.module,"op":error.op,
                 "move_error":row.step == Step::Releasing && !error.retryable()}),
@@ -764,7 +795,7 @@ impl Source {
             if error.op == "cut.status" {
                 row.hold = Some(json!({"code":error.code,"op":error.op}));
             }
-            self.retry(row, plan, aborting)
+            self.retry(row, plan, aborting, Some(&error))
         } else {
             if error.op == "cut.seal" && error.refused() && row.step == Step::Exported {
                 plan.source.seal_refused = Some(error.code.clone());
@@ -791,15 +822,46 @@ impl Source {
         Ok(Some(delay.min(POLL)))
     }
 
-    fn retry(&self, row: &mut AgentMove, plan: &mut Plan, cleanup: bool) -> Duration {
+    fn retry(
+        &self,
+        row: &mut AgentMove,
+        plan: &mut Plan,
+        cleanup: bool,
+        failure: Option<&Failure>,
+    ) -> Duration {
+        // Keep the served retry tally and the bounded prepare-busy budget
+        // separate from the backoff for one call.
         row.attempts = row.attempts.saturating_add(1);
-        let delay = backoff(row.attempts);
+        plan.source.retry_streak = failure.map(|failure| RetryStreak {
+            op: failure.op.clone(),
+            module_id: failure.module.clone(),
+            failures: plan
+                .source
+                .retry_streak
+                .as_ref()
+                .filter(|streak| {
+                    cleanup == plan.source.retry_is_cleanup
+                        && streak.matches(&failure.op, failure.module.as_deref())
+                })
+                .map_or(1, |streak| streak.failures.saturating_add(1)),
+        });
+        // Waiting for an archive write to finish is polling, not a failure.
+        let delay = backoff(
+            plan.source
+                .retry_streak
+                .as_ref()
+                .map_or(row.attempts, |streak| streak.failures),
+        );
         plan.source.retry_at_ms = (self.worker.clock)().saturating_add(delay.as_millis() as i64);
         plan.source.retry_is_cleanup = cleanup;
         delay
     }
 
-    async fn client(&mut self, module: &str) -> Result<ParticipantClient, Failure> {
+    async fn client(
+        &mut self,
+        progress: &mut Progress,
+        module: &str,
+    ) -> Result<ParticipantClient, Failure> {
         if let Some(client) = self.clients.get(module) {
             return Ok(client.clone());
         }
@@ -814,6 +876,7 @@ impl Source {
                 failure.detail = json!({"error":format!("{e:?}")});
                 failure
             })?;
+        progress.participant_succeeded("route.open", module);
         let client = ParticipantClient::new(&Participant {
             module_id: module.into(),
             transport,
@@ -898,7 +961,9 @@ impl Source {
         let prepared_participants = plan.source.prepared.then(|| participants.clone());
         let mut items = Vec::new();
         for participant in &mut participants {
-            let client = self.client(&participant.module_id).await?;
+            let client = self
+                .client(&mut plan.source, &participant.module_id)
+                .await?;
             let request = self.request(participant)?;
             plan.source.pending = Some(PendingCall {
                 module_id: participant.module_id.clone(),
@@ -965,6 +1030,8 @@ impl Source {
                 end_offset: item.end_offset,
                 digest: item.digest,
             }));
+            plan.source
+                .participant_succeeded("agent_data.prepare", &participant.module_id);
             plan.source.pending = None;
             self.save(row, plan, false).await?;
             if row.abort_requested.is_some() {
@@ -999,7 +1066,9 @@ impl Source {
                 })?;
         }
         for participant in plan.participants.clone() {
-            let client = self.client(&participant.module_id).await?;
+            let client = self
+                .client(&mut plan.source, &participant.module_id)
+                .await?;
             plan.source.pending = Some(PendingCall {
                 module_id: participant.module_id.clone(),
                 op: "agent_data.export".into(),
@@ -1008,6 +1077,8 @@ impl Source {
             let result = client.export(&self.request(&participant)?).await;
             match result {
                 Ok(export) => {
+                    plan.source
+                        .participant_succeeded("agent_data.export", &participant.module_id);
                     if !export.items.is_empty()
                         && !plan
                             .source
@@ -1068,6 +1139,7 @@ impl Source {
                     row.attempts = 0;
                     plan.source.retry_at_ms = 0;
                 }
+                plan.source.retry_streak = None;
                 plan.source.seal_state = Some(status.state);
                 match status.state {
                     SealState::Sealed => {
@@ -1195,7 +1267,7 @@ impl Source {
                 match (progress.state, status.state) {
                     (ArchiveWriteState::Writing, SealState::Pending) => {
                         row.hold = None;
-                        let delay = self.retry(row, plan, false);
+                        let delay = self.retry(row, plan, false, None);
                         self.save(row, plan, false).await?;
                         return Ok(delay.min(POLL));
                     }
@@ -1489,23 +1561,30 @@ impl Source {
             plan.source.pending = None;
             return self.save(row, plan, false).await;
         }
-        let client = self.client(&pending.module_id).await?;
+        let client = self.client(&mut plan.source, &pending.module_id).await?;
         let request = self.request(&participant)?;
         client
             .status(&request)
             .await
             .map_err(|e| Failure::participant("agent_data.status", &pending.module_id, e))?;
+        plan.source
+            .participant_succeeded("agent_data.status", &pending.module_id);
         let result = if pending.op == "agent_data.prepare" {
             client.prepare(&request).await.map(|_| ())
         } else {
             client.export(&request).await.map(|_| ())
         };
-        if let Err(error) = result {
-            let failure = Failure::participant(&pending.op, &pending.module_id, error);
-            if failure.pending_outcome(row.kind)
-                || (row.kind.is_none() && failure.contract_violation)
-            {
-                return Err(failure);
+        match result {
+            Ok(()) => plan
+                .source
+                .participant_succeeded(&pending.op, &pending.module_id),
+            Err(error) => {
+                let failure = Failure::participant(&pending.op, &pending.module_id, error);
+                if failure.pending_outcome(row.kind)
+                    || (row.kind.is_none() && failure.contract_violation)
+                {
+                    return Err(failure);
+                }
             }
         }
         plan.source.pending = None;
@@ -1729,11 +1808,13 @@ impl Source {
             if plan.source.aborted.contains(&participant.module_id) {
                 continue;
             }
-            self.client(&participant.module_id)
+            self.client(&mut plan.source, &participant.module_id)
                 .await?
                 .abort(&self.request(&participant)?)
                 .await
                 .map_err(|e| Failure::participant("agent_data.abort", &participant.module_id, e))?;
+            plan.source
+                .participant_succeeded("agent_data.abort", &participant.module_id);
             plan.source.aborted.push(participant.module_id.clone());
             self.save(row, plan, false).await?;
         }
@@ -1773,6 +1854,7 @@ impl Source {
             }
             row.attempts = 0;
             plan.source.retry_at_ms = 0;
+            plan.source.retry_streak = None;
             plan.source.handoff_state = Some(handoff.state);
             self.save(row, plan, false).await?;
         }
@@ -1875,13 +1957,15 @@ impl Source {
                 }
             };
             let reply = self
-                .client(&participant.module_id)
+                .client(&mut plan.source, &participant.module_id)
                 .await?
                 .release(&release)
                 .await
                 .map_err(|e| {
                     Failure::participant("agent_data.release", &participant.module_id, e)
                 })?;
+            plan.source
+                .participant_succeeded("agent_data.release", &participant.module_id);
             plan.source
                 .enforced
                 .entry(participant.module_id)
@@ -2153,6 +2237,118 @@ mod tests {
             writer_ep: 1,
         };
         (f, a, b, seen)
+    }
+
+    fn prepare_retry_fixture(refusals: [usize; 3]) -> (Fixture, [Arc<FakeParticipant>; 3]) {
+        thread_local! {
+            static START: std::cell::Cell<tokio::time::Instant> =
+                std::cell::Cell::new(tokio::time::Instant::now());
+        }
+        START.set(tokio::time::Instant::now());
+        let mut f = Fixture::new();
+        f.worker.clock = || 1_000 + START.get().elapsed().as_millis() as i64;
+        let mut row = f.row();
+        let peers = refusals.map(|count| {
+            let peer = Arc::new(FakeParticipant::new(
+                &["agent"],
+                vec![AgentRef::new("agent", &row.agent_id)],
+            ));
+            for _ in 0..count {
+                peer.script(
+                    "agent_data.prepare",
+                    ParticipantEffect::Refuse(Refusal {
+                        code: "unavailable".into(),
+                        detail: None,
+                        message: Some("lease_acquiring".into()),
+                    }),
+                );
+            }
+            peer
+        });
+        let modules = ["a", "b", "c"];
+        f.worker.discovery = Arc::new(Discovery {
+            peers: modules
+                .map(str::to_owned)
+                .into_iter()
+                .zip(peers.clone())
+                .collect(),
+        });
+        row.plan["participants"] = json!(modules.map(|module_id| json!({
+            "module_id":module_id,"refs":[{"ref_kind":"agent","ref":row.agent_id}],"external":[]
+        })));
+        assert!(f
+            .slot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .update_agent_move(&row)
+            .unwrap());
+        (f, peers)
+    }
+
+    fn prepare_counts(peers: &[Arc<FakeParticipant>; 3]) -> [usize; 3] {
+        std::array::from_fn(|i| {
+            peers[i]
+                .wire_calls()
+                .iter()
+                .filter(|(op, _)| op == "agent_data.prepare")
+                .count()
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_prepare_retry_starts_at_one_second_for_each_new_participant() {
+        let (f, peers) = prepare_retry_fixture([1, 1, 1]);
+        let mut source = f.source();
+        // The fixture tests the local source driver; no hub poll is due here.
+        source.last_poll = Some(tokio::time::Instant::now());
+        for (i, (module, calls)) in [("a", [1, 0, 0]), ("b", [2, 1, 0]), ("c", [3, 2, 1])]
+            .into_iter()
+            .enumerate()
+        {
+            let delay = source.tick().await.unwrap();
+            assert_eq!(prepare_counts(&peers), calls, "{module}");
+            let row = f.row();
+            assert_eq!(row.step, Step::Preparing);
+            assert_eq!(row.attempts, i as i64 + 1);
+            let hold = row.hold.unwrap();
+            assert_eq!(hold["module_id"], module);
+            assert_eq!(hold["code"], "unavailable");
+            assert_eq!(delay, Some(Duration::from_secs(1)), "{module}");
+
+            tokio::time::advance(Duration::from_millis(999)).await;
+            assert_eq!(source.tick().await.unwrap(), Some(Duration::from_millis(1)));
+            assert_eq!(prepare_counts(&peers), calls, "{module} retried early");
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+        assert_eq!(source.tick().await.unwrap(), Some(Duration::ZERO));
+        assert_eq!(prepare_counts(&peers), [4, 3, 2]);
+        assert_eq!(f.row().step, Step::Exported);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_prepare_retry_backs_off_for_the_same_participant_across_restarts() {
+        let delays = [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300];
+        let (f, peers) = prepare_retry_fixture([0, delays.len(), 0]);
+        for (i, secs) in delays.into_iter().enumerate() {
+            let mut source = f.source();
+            source.last_poll = Some(tokio::time::Instant::now());
+            let delay = Duration::from_secs(secs);
+            assert_eq!(source.tick().await.unwrap(), Some(delay.min(POLL)));
+            assert_eq!(prepare_counts(&peers), [i + 1, i + 1, 0]);
+            assert_eq!(
+                f.row().plan["_source"]["retry_at_ms"],
+                (f.worker.clock)() + secs as i64 * 1_000,
+            );
+            tokio::time::advance(delay).await;
+        }
+        let mut source = f.source();
+        source.last_poll = Some(tokio::time::Instant::now());
+        assert_eq!(source.tick().await.unwrap(), Some(Duration::ZERO));
+        let complete = delays.len() + 1;
+        assert_eq!(prepare_counts(&peers), [complete, complete, 1]);
+        assert_eq!(f.row().step, Step::Exported);
     }
 
     #[tokio::test]
