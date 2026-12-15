@@ -492,3 +492,128 @@ pub(super) async fn record_watch() {
         "  {{\"op\":{watch:?},\"request\":{{}},\"principal\":{{\"kind\":\"reserved\",\"moduleId\":{READER_MODULE:?}}},\"frames\":[{frames}]}}"
     )]);
 }
+async fn record_on_prefrontal(f: &Fixture, records: &mut Vec<String>, expected: Value) -> Value {
+    let outcome = f.outcome(CORE, METHOD, json!({})).await;
+    let reply_text = match outcome {
+        HandlerOutcome::Response(bytes) => String::from_utf8(bytes).unwrap(),
+        outcome => panic!(
+            "prefrontal inventory refused fixture setup: {}",
+            refusal(outcome)
+        ),
+    };
+    let decoded: Value = serde_json::from_str(&reply_text).unwrap();
+    let packages = &decoded["result"]["packages"];
+    let readiness: Vec<_> = packages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            json!([
+                row["name"],
+                row["version"],
+                row["here"],
+                row["pinned"],
+                row["waiting_for"]
+            ])
+        })
+        .collect();
+    assert_eq!(json!(readiness), expected);
+    for row in packages.as_array().unwrap() {
+        assert_eq!(row.get("waiting_for").is_some(), row["here"] == "waiting");
+    }
+    // The phone route serves the same plain query; the prefrontal sample
+    // only differs in the recording principal.
+    let phone = f.success(READER, METHOD, json!({})).await;
+    assert_eq!(phone["packages"], *packages);
+    records.push(format!(
+        "  {{\"op\":{},\"request\":{},\"principal\":{},\"reply\":{reply_text}}}",
+        json!(METHOD),
+        json!({}),
+        json!({"kind":"reserved","moduleId":"prefrontal"}),
+    ));
+    packages.clone()
+}
+
+pub(super) async fn record_prefrontal() {
+    let f = Fixture::new("catalog-installed-prefrontal").await;
+    let store = store(&f);
+    let flow = pin(FLOW, Kind::Flow, None, true);
+    let persona = pin(PERSONA, Kind::Persona, None, true);
+    select(
+        &store,
+        "prefrontal-base",
+        vec![flow.clone(), persona.clone()],
+    );
+    assert_eq!(
+        stage(
+            &store,
+            "prefrontal-base-ready",
+            &["automations", "basal"],
+            false
+        ),
+        "ready"
+    );
+    for (consumer, at) in [("automations", 701), ("basal", 702)] {
+        store
+            .catalog_ack_install_generation("prefrontal-base-ready", consumer, at)
+            .unwrap();
+    }
+    let active = f.success(CORE, METHOD, json!({})).await;
+    assert_eq!(
+        json!(active["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| json!([row["name"], row["version"], row["here"]]))
+            .collect::<Vec<_>>()),
+        json!([[FLOW, "1.0.0", "active"], [PERSONA, "1.0.0", "active"],])
+    );
+
+    let mut new_flow = flow.clone();
+    new_flow.version = "2.0.0".into();
+    new_flow.range = Some("=2.0.0".into());
+    let PinSource::Catalog(digests) = &mut new_flow.source else {
+        unreachable!()
+    };
+    digests.archive_sha256 = "d".repeat(64);
+    select(
+        &store,
+        "prefrontal-update",
+        vec![new_flow.clone(), persona.clone()],
+    );
+    assert_eq!(
+        stage(
+            &store,
+            "prefrontal-update-ready",
+            &["automations", "basal"],
+            false
+        ),
+        "ready"
+    );
+    let mut records = vec![];
+    record_on_prefrontal(
+        &f,
+        &mut records,
+        json!([
+            [FLOW, "1.0.0", "active", false, null],
+            [FLOW, "2.0.0", "waiting", true, ["automations", "basal"]],
+            [PERSONA, "1.0.0", "active", true, null],
+        ]),
+    )
+    .await;
+    for (consumer, at) in [("automations", 703), ("basal", 704)] {
+        store
+            .catalog_ack_install_generation("prefrontal-update-ready", consumer, at)
+            .unwrap();
+    }
+    record_on_prefrontal(
+        &f,
+        &mut records,
+        json!([
+            [FLOW, "2.0.0", "active", true, null],
+            [PERSONA, "1.0.0", "active", true, null],
+        ]),
+    )
+    .await;
+    published_file(DIRECTORY, "prefrontal.json", records);
+}

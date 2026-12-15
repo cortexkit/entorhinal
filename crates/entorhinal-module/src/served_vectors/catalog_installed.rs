@@ -84,6 +84,7 @@ fn write_sums() {
         "memory-profiles.json",
         "mixed.json",
         "r4.json",
+        "prefrontal.json",
         "readiness.json",
         "titles.json",
         "watch.json",
@@ -225,6 +226,7 @@ async fn catalog_installed_records_match_published_files() {
     );
     published_file(DIRECTORY, "r4.json", vec![before_readiness(record, reply)]);
     readiness::record_readiness().await;
+    readiness::record_prefrontal().await;
     readiness::record_watch().await;
     write_sums();
 }

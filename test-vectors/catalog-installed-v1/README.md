@@ -30,6 +30,13 @@ verified local manifest include `memory_profile`, with the manifest's role,
 whose installed version's manifest has no title, and one whose manifest isn't available on this computer
 even though a later version's titled manifest is held.
 
+`prefrontal.json` records the same inventory on the `reserved:prefrontal` route that
+Prefrontal reads on its configuration page. The install lock holds an active flow
+and an active persona on this computer, plus a flow update still waiting on its
+consumers (with `waiting_for`); the second record shows the same read after the
+waiting update activates. Prefrontal counts only rows with `here: "active"`. It
+reuses the readiness fixture setup.
+
 The fixture uses fixed identities and writes the local lock, generation, use
 index and local manifest blobs. No registry requests or downloaded packages are
 needed.
