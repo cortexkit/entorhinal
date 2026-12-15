@@ -1850,6 +1850,87 @@ async fn catalog_review_v2_hire_for_the_person_vectors() {
 }
 
 #[tokio::test]
+async fn catalog_review_v2_hire_for_the_person_workspace_vectors() {
+    use super::hire::{fixture, PERSONA};
+    use entorhinal_core::catalog_agent::hire_args_digest;
+    use entorhinal_core::catalog_install_target::InstalledBy;
+
+    let prefrontal = crate::tests::reserved("prefrontal");
+    let method = crate::catalog_hire::METHOD;
+    let mut records = Vec::new();
+    let mut f = fixture().await;
+    f.tools.handler.legacy_review_retired = true;
+    let confirm = Arc::new(AppConfirmation::default());
+    f.tools.handler.operator_confirmer = confirm.clone();
+
+    // A person hire placed on a workspace: no requested_by, workspace placement.
+    let mut prepare = hire_request("prepare-person-workspace");
+    prepare["package"] = json!(PERSONA);
+    prepare.as_object_mut().unwrap().remove("requested_by");
+    prepare.as_object_mut().unwrap().remove("project_id");
+    prepare["workspace_id"] = json!("W");
+    let review = record(
+        "prepare-person-workspace",
+        method,
+        &prepare,
+        f.op(prefrontal.clone(), method, prepare.clone()).await,
+        &mut records,
+    );
+    assert_eq!(review["result"]["state"], "review", "{review}");
+    let review = &review["result"];
+    assert!(review.get("requested_by").is_none());
+    assert_eq!(review["agent_id"], "agent_5f00000000000001");
+
+    let mut create = hire_create(review, "create-person-workspace");
+    create["install"]
+        .as_object_mut()
+        .unwrap()
+        .remove("requested_by");
+    create.as_object_mut().unwrap().remove("project_id");
+    create["role"] = json!("workspace_head");
+    create["workspace_id"] = json!("W");
+    let created = record(
+        "create-person-workspace",
+        "agent.create",
+        &create,
+        f.op(prefrontal.clone(), "agent.create", create.clone())
+            .await,
+        &mut records,
+    );
+    assert_eq!(
+        created["result"]["install"]["state"], "installed",
+        "{created}"
+    );
+    assert_eq!(created["result"]["agent"]["workspace_id"], "W");
+    assert_eq!(created["result"]["agent"]["role"], "workspace_head");
+    assert_eq!(created["result"]["agent"]["agent_id"], review["agent_id"]);
+    assert!(confirm.calls.lock().unwrap().is_empty());
+    assert!(installed(&f).iter().any(|(name, _)| name == PERSONA));
+    let store = f.store();
+    let selection = store.catalog_install_selection().unwrap();
+    let root = selection
+        .pins
+        .iter()
+        .find(|pin| pin.name == PERSONA)
+        .unwrap();
+    assert_eq!(root.installed_by, InstalledBy::Person);
+    assert_eq!(root.card_id.as_deref(), review["review_id"].as_str());
+    let receipt = store
+        .catalog_hire_install_request(
+            create["request_key"].as_str().unwrap(),
+            &hire_args_digest(&create).unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    let plan = store
+        .consent_write_plan(&receipt.identity)
+        .unwrap()
+        .unwrap();
+    assert_eq!(plan.target["approval"]["source"], "desktop_skipped");
+    publish("hire-person-workspace.json", records);
+}
+
+#[tokio::test]
 async fn catalog_review_v2_old_hire_form_requires_a_review_after_cutover() {
     let V2 { mut f, .. } = v2_fixture().await;
     let prefrontal = crate::tests::reserved("prefrontal");
