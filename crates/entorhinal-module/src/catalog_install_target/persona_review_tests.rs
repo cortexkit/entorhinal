@@ -217,6 +217,147 @@ fn require_persona_review(consumer: &FakeConsumer) {
 }
 
 #[tokio::test]
+async fn catalog_install_persona_present_dependency_vectors() {
+    use crate::catalog_install_target::review_v2::PREPARE;
+
+    let (f, registry, personas) = persona_fixture().await;
+    serve_persona(&registry, PARENT, "A base persona", None, &[], &[]);
+    serve_persona(
+        &registry,
+        UNRELATED,
+        "An installed sibling persona",
+        Some(PARENT),
+        &[],
+        &[],
+    );
+    let sibling = result(
+        f.op(
+            Principal::Direct,
+            SET,
+            request(UNRELATED, "install-sibling"),
+        )
+        .await,
+    );
+    assert_eq!(sibling["noop"], false);
+    let previous_calls = std::mem::take(&mut *personas.calls.lock().unwrap());
+    let installed_base = previous_calls
+        .iter()
+        .filter(|(method, _)| method == "catalog_consumer.check")
+        .flat_map(|(_, params)| params["packages"].as_array().unwrap())
+        .find(|pkg| pkg["name"] == PARENT)
+        .unwrap();
+    assert_eq!(installed_base["root"], false);
+    let mut present_base = installed_base.clone();
+    present_base["status"] = json!("present");
+
+    serve_persona(&registry, CHILD, "A code persona", Some(PARENT), &[], &[]);
+    require_persona_review(&personas);
+    let mut records = Vec::new();
+    let prepare = |name| json!({"change":{"add":{"name":name,"version":"1.0.0"}},"review":"v2"});
+    let review = result(
+        call(
+            &f,
+            &mut records,
+            "prepare-child",
+            Principal::Direct,
+            PREPARE,
+            prepare(CHILD),
+        )
+        .await,
+    );
+    let (method, mut check) = personas.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(method, "catalog_consumer.check");
+    let packages = check["packages"].as_array().unwrap();
+    assert_eq!(
+        packages.len(),
+        2,
+        "expected the added child and present base: {check}"
+    );
+    assert!(packages.contains(&present_base));
+    let added = packages.iter().find(|pkg| pkg["name"] == CHILD).unwrap();
+    assert!(added.get("status").is_none());
+    assert_eq!(review["complete"], true);
+    assert_eq!(review["packages"][0]["status"], "added");
+    assert_eq!(review["packages"][1]["status"], "present");
+    assert_eq!(review["sections"][0]["text"], "Persona prompt");
+    assert_eq!(
+        review["sections"][0]["packages"],
+        json!([{"package":CHILD,"version":"1.0.0"}])
+    );
+    assert!(review.get("picks").is_none());
+    assert!(review.get("needs").is_none());
+
+    let connect_ref = check["connect_ref"].as_str().unwrap();
+    assert!(entorhinal_catalog::is_hex(connect_ref, 32));
+    check["connect_ref"] = json!("00000000000000000000000000000001");
+    records.insert(
+        0,
+        json!({"case":"check-child","request":json!({"method":method,"params":check}).to_string()})
+            .to_string(),
+    );
+    // V2 digests bind the randomly allocated identities of installed pins.
+    let review_digest = review["review_digest"].as_str().unwrap();
+    assert!(entorhinal_catalog::is_hex(review_digest, 64));
+    for record in &mut records {
+        *record = record.replace(review_digest, "<review-digest-1>");
+    }
+    publish(
+        "persona-present-base.json",
+        "catalog-install-review-v1",
+        records,
+        &[&review["review_id"]],
+    );
+}
+
+#[tokio::test]
+async fn catalog_install_persona_present_dependency_transitive() {
+    use crate::catalog_install_target::review_v2::PREPARE;
+
+    let (f, registry, personas) = persona_fixture().await;
+    for (name, parent) in [
+        (GRANDPARENT, None),
+        (MIDDLE, Some(GRANDPARENT)),
+        (THREE, Some(MIDDLE)),
+    ] {
+        serve_persona(&registry, name, "A layered persona", parent, &[], &[]);
+    }
+    let installed = result(
+        f.op(Principal::Direct, SET, request(MIDDLE, "install-middle"))
+            .await,
+    );
+    assert_eq!(installed["noop"], false);
+
+    require_persona_review(&personas);
+    for (method, input) in [
+        (SET, request(THREE, "install-three")),
+        (
+            PREPARE,
+            json!({"change":{"add":{"name":THREE,"version":"1.0.0"}},"review":"v2"}),
+        ),
+    ] {
+        personas.calls.lock().unwrap().clear();
+        let review = result(f.op(Principal::Direct, method, input).await);
+        assert_eq!(review["state"], "review");
+        let (_, check) = personas.calls.lock().unwrap().pop().unwrap();
+        let statuses: BTreeMap<_, _> = check["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pkg| (pkg["name"].as_str().unwrap(), pkg["status"].as_str()))
+            .collect();
+        assert_eq!(
+            statuses,
+            BTreeMap::from([
+                (GRANDPARENT, Some("present")),
+                (MIDDLE, Some("present")),
+                (THREE, None),
+            ]),
+            "unexpected dependencies in {method}'s review check"
+        );
+    }
+}
+
+#[tokio::test]
 async fn catalog_install_target_persona_review_registry_requests() {
     let (f, registry, personas) = persona_fixture().await;
     let (status_key, status_key_id) = cortexkit_status_key();

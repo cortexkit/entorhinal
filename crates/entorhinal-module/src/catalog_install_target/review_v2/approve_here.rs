@@ -163,7 +163,7 @@ impl Work {
             })
             .collect();
         let sections = self
-            .review_sections(&checked, &requests, &pin_digest, None, deadline)
+            .review_sections(&checked, &requests, &requires, &pin_digest, None, deadline)
             .await?;
         complete &= sections.is_some();
         let (sections, sources, _, _, _) =

@@ -1223,16 +1223,20 @@ original route refusal code and detail.
   with exact pin identities, publisher fingerprint/trust and verified capabilities.
   Review checks carry `connect_ref`, but no `install_id`. Checks outside review
   preparation (such as reconciling another computer's selection) omit it.
-  For persona reviews only, the flow consumer's review check includes flows
-  from the review closure that are already installed, even when there are no
-  added flows. A present flow carries the usual package payload plus
-  `status: "present"`; absent `status` still means added. Present entries are
-  informational and don't add any packages to the install edit or change its
-  resolution or confirmation inputs. The consumer verifies present entries
-  against the installed versions and refuses a mismatch. It can return their
-  structured `flows` entries but does not include them in `card_section` or
-  `card_facts` or record anything for them. A present-only check may omit
-  `card_section` or return an empty string.
+  A review check also carries already-installed direct or transitive
+  dependencies of the added packages sent to that consumer, limited to kinds
+  it declares. For example, an added persona layer can resolve `body.extends`
+  against its installed base. Each present entry carries the usual payload
+  identifying the exact installed bytes, plus `status: "present"`; absent
+  `status` still means added. The exact pins are covered by `review_digest`.
+  Present entries don't add packages to the edit or contribute consent text,
+  card facts, picks or connection needs. The consumer verifies them against
+  the installed versions and refuses a mismatch.
+  Flow reviews keep their existing behavior: v2 includes present flows in the
+  review closure, and compact persona reviews can include inherited present
+  flows. Automations can return their structured `flows` entries even when
+  there are no added flows; a present-only flow check may omit `card_section`
+  or return an empty string.
    The reply is `{ok:true, card_section:"human text", card_facts?, card_picks?, needs?: [{provider, resource?}], flows?: [{name, version, flow}]}` or
    `{ok:false, refusals:[{package, version, code, message}]}`. Except for the
    present-only case above, a non-string or blank

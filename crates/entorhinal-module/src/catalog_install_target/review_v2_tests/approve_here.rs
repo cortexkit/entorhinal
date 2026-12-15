@@ -108,10 +108,22 @@ async fn catalog_review_v2_approval_here_prepares_selected_release() {
 
 #[tokio::test]
 async fn catalog_review_v2_approval_here_refuses_a_moved_dependency_before_fetching_it() {
-    let V2 { f, confirm, .. } = approval_fixture().await;
+    let V2 {
+        f,
+        confirm,
+        modules,
+    } = approval_fixture().await;
     serve_persona_with_flows(&f.registry, CTO, &[BOARD_TIDY]);
     select_on_phone(&f, CTO).await;
+    modules.calls.lock().unwrap().clear();
     let offered = result(app(&f, PREPARE, approve_here(CTO, "1.0.0")).await);
+    let checks = modules.checks("basal");
+    assert_eq!(checks.len(), 1);
+    let packages = checks[0]["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 1);
+    assert_eq!(packages[0]["name"], BOARD_TIDY);
+    assert_eq!(packages[0]["status"], "present");
+    assert!(modules.checks("prefrontal").is_empty());
     let store = f.store();
     let mut selection = store.catalog_install_selection().unwrap();
     let dependency = selection

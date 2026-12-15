@@ -4,7 +4,7 @@
 //! and `catalog.review_status`). Preparing resolves, verifies and checks the
 //! change exactly like `catalog.install_target_set`, but never prompts and
 //! never writes the selection; the review is stored in a machine-local table.
-use super::{Candidates, Change, InstallAdd, InstallUpdate, ReviewUse, Work};
+use super::{Candidates, Change, InstallAdd, InstallUpdate, Requirements, ReviewUse, Work};
 use crate::catalog_consumer::{
     self,
     review_v2::{self as consumer_v2, Content, ReviewPackage},
@@ -409,17 +409,18 @@ impl Work {
         &self,
         prepared: &[PreparedPackage],
         packages: &[ReviewPackage<'_>],
+        requires: &Requirements,
         pin_digest: &str,
         connect_ref: Option<&str>,
         deadline: Instant,
     ) -> Result<Option<Vec<consumer_v2::Section>>, HandlerError> {
-        if packages.is_empty() {
+        if prepared.is_empty() {
             return Ok(Some(vec![]));
         }
         let plan = format!("install-review-v2:{pin_digest}");
         let result = timeout_at(deadline, async {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), prepared).await?;
-            consumer_v2::check(&consumers, &plan, packages, connect_ref).await
+            consumer_v2::check(&consumers, &plan, packages, requires, connect_ref).await
         })
         .await
         .map_err(|_| crate::catalog_sql::expired("check install review"))?;
@@ -478,7 +479,10 @@ impl Work {
         let mut complete = !facts.discovery_unavailable;
         let mut checked = Vec::new();
         let mut update_rows = Vec::new();
-        for pin in next.iter().filter(|pin| reached.contains(&pin.name)) {
+        for pin in next
+            .iter()
+            .filter(|pin| reached.contains(pin.name.as_str()))
+        {
             let before = old.closure.iter().find(|held| held.name == pin.name);
             let status = match before {
                 Some(held) if held.version == pin.version && held.same_content(pin) => "present",
@@ -499,10 +503,7 @@ impl Work {
             }
             let applicable = facts.applicable.contains(&pin.name);
             complete &= applicable;
-            if !removing
-                && applicable
-                && (status != "present" || pin.kind == Kind::Flow && facts.flow_consumer)
-            {
+            if !removing && applicable {
                 checked.push((pin.name.clone(), status == "present", status == "updated"));
             }
         }
@@ -535,30 +536,30 @@ impl Work {
             subject["title"] = json!(title);
         }
 
-        let prepared: Vec<PreparedPackage> = checked
+        let review_packages: Vec<_> = checked
             .iter()
-            .map(|(name, _, _)| {
-                facts
+            .map(|(name, present, updating)| ReviewPackage {
+                package: facts
                     .packages
                     .iter()
                     .find(|pkg| pkg.pin.name == *name)
-                    .expect("checked package is prepared")
-                    .clone()
-            })
-            .collect();
-        let review_packages: Vec<_> = prepared
-            .iter()
-            .zip(&checked)
-            .map(|(package, (_, present, updating))| ReviewPackage {
-                package,
+                    .expect("checked package is prepared"),
                 present: *present,
                 updating: *updating,
             })
             .collect();
+        // Only existing present-flow views can require a consumer that has
+        // no added packages to review.
+        let requested: Vec<_> = review_packages
+            .iter()
+            .filter(|pkg| !pkg.present || pkg.package.pin.kind == Kind::Flow && facts.flow_consumer)
+            .map(|pkg| pkg.package.clone())
+            .collect();
         let sections = self
             .review_sections(
-                &prepared,
+                &requested,
                 &review_packages,
+                &facts.requires,
                 &proposal
                     .selection
                     .digest()

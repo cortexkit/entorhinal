@@ -1211,8 +1211,18 @@ impl Work {
             let consumers = catalog_consumer::discover(self.daemon.as_ref(), &applicable).await?;
             let plan = format!("install-preview:{digest}");
             if share_checks && persona.is_some() {
-                catalog_consumer::check_persona(&consumers, &plan, &applicable, &[], connect_ref)
-                    .await?
+                catalog_consumer::check_review(
+                    &consumers,
+                    &plan,
+                    &applicable,
+                    &catalog_consumer::ReviewContext {
+                        installed: &[],
+                        requires: &requires,
+                        persona_flows: Some(&[]),
+                    },
+                    connect_ref,
+                )
+                .await?
             } else {
                 ReviewChecks {
                     checks: catalog_consumer::check_with_ref(
@@ -1250,35 +1260,29 @@ impl Work {
                 ReviewChecks::default()
             } else {
                 let plan = format!("install-review-preview:{digest}");
-                if persona.is_some() {
-                    // Present flows supplement the display check only, never
-                    // the generation check or install confirmation stamp.
-                    let requested: Vec<_> = added.iter().chain(&present_flows).cloned().collect();
-                    let consumers =
-                        catalog_consumer::discover(self.daemon.as_ref(), &requested).await?;
-                    catalog_consumer::check_persona(
-                        &consumers,
-                        &plan,
-                        &added,
-                        &present_flows,
-                        connect_ref,
-                    )
-                    .await?
-                } else {
-                    let consumers =
-                        catalog_consumer::discover(self.daemon.as_ref(), &added).await?;
-                    ReviewChecks {
-                        checks: catalog_consumer::check_with_ref(
-                            &consumers,
-                            &plan,
-                            None,
-                            &added,
-                            connect_ref,
-                        )
-                        .await?,
-                        ..ReviewChecks::default()
-                    }
-                }
+                // Installed packages are context for review checks only. Open
+                // routes for added kinds and for existing present-flow views.
+                let requested: Vec<_> = added.iter().chain(&present_flows).cloned().collect();
+                let consumers =
+                    catalog_consumer::discover(self.daemon.as_ref(), &requested).await?;
+                let added_names: BTreeSet<_> =
+                    added.iter().map(|pkg| pkg.pin.name.as_str()).collect();
+                let installed: Vec<_> = applicable
+                    .iter()
+                    .filter(|pkg| !added_names.contains(pkg.pin.name.as_str()))
+                    .collect();
+                catalog_consumer::check_review(
+                    &consumers,
+                    &plan,
+                    &added,
+                    &catalog_consumer::ReviewContext {
+                        installed: &installed,
+                        requires: &requires,
+                        persona_flows: persona.is_some().then_some(&present_flows),
+                    },
+                    connect_ref,
+                )
+                .await?
             };
             let subject = packages.iter().find(|package| package.pin.name == subject);
             for check in &mut checks {

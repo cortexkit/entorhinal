@@ -3,18 +3,19 @@
 //! A consumer that serves v2 echoes `review: "compact/v2"` and returns typed
 //! facts instead of consent text: the flow consumer returns one `flows` entry
 //! per requested flow, any other consumer returns `facts`, one entry per
-//! package. A consumer that ignores the request and answers the old shape
+//! added package. A consumer that ignores the request and answers the old shape
 //! keeps its `card_section` text as its section, except a flow consumer, which
 //! must serve v2 because the review carries no script text.
 use super::{
-    check_needs, decode_reply, refused, unavailable, wire_packages, Consumer, MAX_CHECKS_IN_FLIGHT,
+    check_needs, decode_reply, dependency_closure, refused, unavailable, wire_packages, Consumer,
+    MAX_CHECKS_IN_FLIGHT,
 };
 use crate::{log_client::TransportError, HandlerError};
 use entorhinal_catalog::{jcs, record::Manifest, Kind};
 use entorhinal_core::catalog_agent::{CardPicks, ConnectionNeed, ConsumerCheck, PreparedPackage};
 use futures_util::{stream::FuturesOrdered, StreamExt};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const REVIEW: &str = "compact/v2";
 /// Each consumer's whole reply, in canonical JSON.
@@ -27,6 +28,13 @@ pub(crate) struct ReviewPackage<'a> {
     pub package: &'a PreparedPackage,
     pub present: bool,
     pub updating: bool,
+}
+
+impl ReviewPackage<'_> {
+    fn context_only(&self) -> bool {
+        // Automations can supply a structured view for a present flow.
+        self.present && self.package.pin.kind != Kind::Flow
+    }
 }
 
 /// A consumer's typed review content.
@@ -81,11 +89,26 @@ async fn request<'a>(
     consumer: &Consumer,
     plan_id: &str,
     packages: &'a [ReviewPackage<'a>],
+    requires: &BTreeMap<String, Vec<String>>,
     connect_ref: Option<&str>,
 ) -> (Vec<&'a ReviewPackage<'a>>, Result<Value, HandlerError>) {
+    let required = dependency_closure(
+        packages
+            .iter()
+            .filter(|pkg| !pkg.present && consumer.kinds.contains(&pkg.package.pin.kind))
+            .map(|pkg| pkg.package.pin.name.as_str()),
+        requires,
+    );
     let checked: Vec<_> = packages
         .iter()
-        .filter(|pkg| consumer.kinds.contains(&pkg.package.pin.kind))
+        .filter(|pkg| {
+            if pkg.context_only() {
+                consumer.declared_kinds.contains(&pkg.package.pin.kind)
+                    && required.contains(pkg.package.pin.name.as_str())
+            } else {
+                consumer.kinds.contains(&pkg.package.pin.kind)
+            }
+        })
         .collect();
     let prepared: Vec<_> = checked.iter().map(|pkg| pkg.package).collect();
     let mut wire = wire_packages(&prepared);
@@ -153,6 +176,7 @@ pub(crate) async fn check(
     consumers: &[Consumer],
     plan_id: &str,
     packages: &[ReviewPackage<'_>],
+    requires: &BTreeMap<String, Vec<String>>,
     connect_ref: Option<&str>,
 ) -> Result<Vec<Section>, HandlerError> {
     let mut ordered: Vec<_> = consumers
@@ -160,14 +184,14 @@ pub(crate) async fn check(
         .filter(|consumer| {
             packages
                 .iter()
-                .any(|pkg| consumer.kinds.contains(&pkg.package.pin.kind))
+                .any(|pkg| !pkg.context_only() && consumer.kinds.contains(&pkg.package.pin.kind))
         })
         .collect();
     ordered.sort_by_key(|consumer| consumer.module.as_str());
     let mut calls = FuturesOrdered::new();
     let mut remaining = ordered.iter().copied();
     for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
-        calls.push_back(request(consumer, plan_id, packages, connect_ref));
+        calls.push_back(request(consumer, plan_id, packages, requires, connect_ref));
     }
     let mut sections = Vec::new();
     let mut has_picks = false;
@@ -175,7 +199,7 @@ pub(crate) async fn check(
     for consumer in ordered.iter().copied() {
         let (checked, reply) = calls.next().await.expect("queued check for module");
         if let Some(next) = remaining.next() {
-            calls.push_back(request(next, plan_id, packages, connect_ref));
+            calls.push_back(request(next, plan_id, packages, requires, connect_ref));
         }
         let reply = reply?;
         let size = check_size(&reply, &checked, &consumer.module)?;
@@ -187,12 +211,20 @@ pub(crate) async fn check(
             return Err(HandlerError {
                 code: "review_too_large".into(),
                 message: "the consumer sections exceed the install review limit".into(),
-                detail: Some(json!({"packages":packages.iter().map(|pkg| json!({
+                detail: Some(
+                    json!({"packages":packages.iter().filter(|pkg| !pkg.context_only()).map(|pkg| json!({
                     "package":pkg.package.pin.name,"version":pkg.package.pin.version,
-                })).collect::<Vec<_>>()})),
+                })).collect::<Vec<_>>()}),
+                ),
             });
         }
-        let section = validate(consumer, &checked, &reply)?;
+        // Present dependencies are context for interpreting the added packages,
+        // not owners of consent text, facts, picks or connection needs.
+        let displayed: Vec<_> = checked
+            .into_iter()
+            .filter(|pkg| !pkg.context_only())
+            .collect();
+        let section = validate(consumer, &displayed, &reply)?;
         if section.picks.is_some() && std::mem::replace(&mut has_picks, true) {
             return Err(violation(
                 &consumer.module,
@@ -252,7 +284,7 @@ fn validate(
     });
     let content = if reply.get("flows").is_some()
         && !inline_source
-        && consumer.declares_flow
+        && consumer.declared_kinds.contains(&Kind::Flow)
         && flows_checked
     {
         Content::Flows(validate_flows(module, checked, reply)?)
@@ -688,11 +720,15 @@ mod tests {
     }
 
     fn consumer(module: &str, kind: Kind, declares_flow: bool) -> Consumer {
+        let mut declared_kinds = vec![kind];
+        if declares_flow && kind != Kind::Flow {
+            declared_kinds.push(Kind::Flow);
+        }
         Consumer {
             module: module.into(),
             display_name: "Service Connections".into(),
             kinds: vec![kind],
-            declares_flow,
+            declared_kinds,
             route: Arc::new(Unused),
         }
     }
@@ -834,9 +870,15 @@ mod tests {
                 route: Arc::new(RecordedReply(recording)),
                 ..consumer("plexus", Kind::Plugin, false)
             };
-            let built = check(&[consumer], "real-recording", &offered, None)
-                .await
-                .and_then(|checked| assemble(checked, &Default::default(), "test-connect-ref"));
+            let built = check(
+                &[consumer],
+                "real-recording",
+                &offered,
+                &BTreeMap::new(),
+                None,
+            )
+            .await
+            .and_then(|checked| assemble(checked, &Default::default(), "test-connect-ref"));
             if case == "review-too-large" {
                 let error = built.expect_err("oversized review must refuse");
                 assert_eq!(error.code, "review_too_large");

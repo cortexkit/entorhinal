@@ -112,7 +112,7 @@ pub struct Consumer {
     module: String,
     display_name: String,
     kinds: Vec<Kind>,
-    declares_flow: bool,
+    declared_kinds: Vec<Kind>,
     route: Arc<dyn LogTransport>,
 }
 pub(super) struct InstalledCatalog {
@@ -221,7 +221,7 @@ impl InstalledCatalog {
                 module: module.clone(),
                 display_name,
                 kinds,
-                declares_flow: declared_kinds(entry).any(|kind| kind == Kind::Flow),
+                declared_kinds: declared_kinds(entry).collect(),
                 route,
             });
         }
@@ -262,6 +262,20 @@ fn subset<'a>(consumer: &Consumer, packages: &'a [PreparedPackage]) -> Vec<&'a P
         .iter()
         .filter(|p| consumer.kinds.contains(&p.pin.kind))
         .collect()
+}
+
+pub(super) fn dependency_closure<'a>(
+    roots: impl IntoIterator<Item = &'a str>,
+    requires: &'a BTreeMap<String, Vec<String>>,
+) -> BTreeSet<&'a str> {
+    let mut reached = BTreeSet::new();
+    let mut pending: Vec<_> = roots.into_iter().collect();
+    while let Some(name) = pending.pop() {
+        if reached.insert(name) {
+            pending.extend(requires.get(name).into_iter().flatten().map(String::as_str));
+        }
+    }
+    reached
 }
 
 fn wire_packages(packages: &[&PreparedPackage]) -> Vec<Value> {
@@ -350,22 +364,20 @@ pub(super) struct ReviewChecks {
     pub flows: BTreeMap<String, CheckedFlowSection>,
 }
 
-pub(super) async fn check_persona(
+pub(super) struct ReviewContext<'a> {
+    pub installed: &'a [&'a PreparedPackage],
+    pub requires: &'a BTreeMap<String, Vec<String>>,
+    pub persona_flows: Option<&'a [PreparedPackage]>,
+}
+
+pub(super) async fn check_review(
     consumers: &[Consumer],
     plan_id: &str,
     added: &[PreparedPackage],
-    present_flows: &[PreparedPackage],
+    context: &ReviewContext<'_>,
     connect_ref: Option<&str>,
 ) -> Result<ReviewChecks, HandlerError> {
-    check_details(
-        consumers,
-        plan_id,
-        None,
-        added,
-        connect_ref,
-        Some(present_flows),
-    )
-    .await
+    check_details(consumers, plan_id, None, added, connect_ref, Some(context)).await
 }
 
 async fn request_check<'a>(
@@ -374,12 +386,25 @@ async fn request_check<'a>(
     agent_id: Option<&str>,
     packages: &'a [PreparedPackage],
     connect_ref: Option<&str>,
-    persona_present_flows: Option<&'a [PreparedPackage]>,
+    context: Option<&'a ReviewContext<'a>>,
 ) -> (Vec<&'a PreparedPackage>, usize, Result<Value, HandlerError>) {
     let mut checked = subset(consumer, packages);
     let added_count = checked.len();
-    if consumer.kinds.contains(&Kind::Flow) {
-        checked.extend(persona_present_flows.into_iter().flatten());
+    if let Some(context) = context {
+        if !context.installed.is_empty() && added_count != 0 {
+            let required = dependency_closure(
+                checked.iter().map(|pkg| pkg.pin.name.as_str()),
+                context.requires,
+            );
+            checked.extend(context.installed.iter().copied().filter(|pkg| {
+                pkg.pin.kind != Kind::Flow
+                    && consumer.declared_kinds.contains(&pkg.pin.kind)
+                    && required.contains(pkg.pin.name.as_str())
+            }));
+        }
+        if consumer.kinds.contains(&Kind::Flow) {
+            checked.extend(context.persona_flows.into_iter().flatten());
+        }
     }
     let mut wire = wire_packages(&checked);
     for package in &mut wire[added_count..] {
@@ -405,22 +430,15 @@ async fn check_details(
     agent_id: Option<&str>,
     packages: &[PreparedPackage],
     connect_ref: Option<&str>,
-    persona_present_flows: Option<&[PreparedPackage]>,
+    context: Option<&ReviewContext<'_>>,
 ) -> Result<ReviewChecks, HandlerError> {
+    let persona_review = context.is_some_and(|context| context.persona_flows.is_some());
     let mut ordered: Vec<_> = consumers.iter().collect();
     ordered.sort_by_key(|consumer| consumer.module.as_str());
     let mut calls = FuturesOrdered::new();
     let mut remaining = ordered.iter().copied();
-    let request = |consumer| {
-        request_check(
-            consumer,
-            plan_id,
-            agent_id,
-            packages,
-            connect_ref,
-            persona_present_flows,
-        )
-    };
+    let request =
+        |consumer| request_check(consumer, plan_id, agent_id, packages, connect_ref, context);
     for consumer in remaining.by_ref().take(MAX_CHECKS_IN_FLIGHT) {
         calls.push_back(request(consumer));
     }
@@ -443,7 +461,7 @@ async fn check_details(
             message: format!("{} returned no human card text", consumer.module),
             detail: Some(json!({"module_id":consumer.module,"field":"card_section"})),
         };
-        if persona_present_flows.is_some() && added_count == 0 {
+        if persona_review && added_count == 0 {
             // Informational checks do not contribute install consent text,
             // picks, connection needs or approval proof facts.
             if reply
@@ -508,14 +526,9 @@ async fn check_details(
         let display_name =
             (consumer.display_name != consumer.module).then(|| consumer.display_name.clone());
         let singular = connect_ref.is_some()
-            && matches!(checked.as_slice(), [package] if package.pin.kind == Kind::Flow);
-        let flows = check_flows(
-            &reply,
-            consumer,
-            &checked,
-            singular || persona_present_flows.is_some(),
-        )?;
-        let review_flow = if persona_present_flows.is_some() {
+            && matches!(&checked[..added_count], [package] if package.pin.kind == Kind::Flow);
+        let flows = check_flows(&reply, consumer, &checked, singular || persona_review)?;
+        let review_flow = if persona_review {
             collect_flow_section(&mut result, consumer, flows);
             None
         } else {
@@ -572,7 +585,7 @@ fn check_flows(
         message: format!("{module} returned invalid structured flows"),
         detail: Some(json!({"module_id":module,"field":"flows"})),
     };
-    if !consumer.declares_flow {
+    if !consumer.declared_kinds.contains(&Kind::Flow) {
         return Err(malformed());
     }
     let mut identities = BTreeSet::new();
@@ -763,7 +776,7 @@ async fn catalog_consumer_checks_overlap_in_module_order() {
         module: name.into(),
         display_name: name.into(),
         kinds: vec![Kind::Persona],
-        declares_flow: false,
+        declared_kinds: vec![Kind::Persona],
         route: route.clone(),
     });
     let checks = tokio::time::timeout(

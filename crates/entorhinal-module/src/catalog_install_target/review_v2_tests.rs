@@ -3261,7 +3261,14 @@ async fn catalog_review_v2_builds_sections_from_real_automations_replies() {
                 updating: flow.updating,
             })
             .collect();
-        let checked = review_v2::check(&consumers, "real-recording", &offered, None).await;
+        let checked = review_v2::check(
+            &consumers,
+            "real-recording",
+            &offered,
+            &BTreeMap::new(),
+            None,
+        )
+        .await;
         if let Some(code) = expected_error {
             let error = checked.err().expect("fixture should refuse");
             assert_eq!(error.code, code);
