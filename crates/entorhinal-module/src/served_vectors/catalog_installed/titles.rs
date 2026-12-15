@@ -97,6 +97,10 @@ pub(super) async fn record_titles() {
             "  {{\"op\":{METHOD:?},\"request\":{{}},\"audience\":{audience:?},\"principal\":{principal},\"reply\":{reply}}}"
         ));
     }
+    records = records
+        .iter()
+        .map(|record| before_approval(record))
+        .collect();
     published_file(DIRECTORY, "titles.json", records);
 
     pins[2] = flow_pin(MISSING, "2.0.0", &later);

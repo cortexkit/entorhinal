@@ -18,18 +18,7 @@ pub(crate) use install_cache::InstallRecords;
 
 pub(super) const REVOCATION_SQL_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Public key of the offline CortexKit root that certifies publishing keys
-/// (Ed25519, key_id d4c16842f73cac77). Its private half exists only sealed in
-/// the credential vault and the vault's encrypted backups, and it signs
-/// nothing but publishing-key certificates.
-/// Every `@cortexkit` package this build trusts traces back to this key, so
-/// replacing it is a release decision, never a configuration change.
-pub const CORTEXKIT_ROOT: Option<&str> =
-    Some("8af2a8e892d79d2aa52981342f0b451ff5fb54c4e3da42389c12691fcb0a9e25");
-
-pub(crate) fn uses_cortexkit_root(scope: &str, root: Option<&str>) -> bool {
-    scope == "@cortexkit" && root.is_some()
-}
+pub use entorhinal_core::catalog_install_target::{uses_cortexkit_root, CORTEXKIT_ROOT};
 
 pub struct BuiltinRegistry {
     pub url: &'static str,

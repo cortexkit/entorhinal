@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     catalog_agent::CatalogPin,
     catalog_blob::read_verified,
+    catalog_install_target::approval::{local_approval_needed, selected_requires_root},
     catalog_install_target::{root_kind_name, InstallPin, InstallSelection, SkippedInstallPackage},
     catalog_use::Membership,
     project_pack::PackIdentity,
@@ -42,6 +43,8 @@ struct InstalledPackage {
     used_by: UsedBy,
     pinned: bool,
     here: Here,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_here: Option<ApprovalHere>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_for: Option<Vec<String>>,
 }
@@ -117,6 +120,12 @@ enum Here {
     Waiting,
     Skipped,
     Unknown,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ApprovalHere {
+    Needed,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -420,10 +429,19 @@ fn read_installed(
         .map(|((_, _, kind), (pin, pinned))| {
             let (here, waiting_for) = readiness.here(pin);
             let source = pin.source.catalog();
+            let publisher = source
+                .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
+                .transpose()?;
+            // A selected CortexKit release must verify against the pinned
+            // root even before this computer has staged a generation for it.
+            let certified = selected_requires_root(pin)
+                || publisher
+                    .as_ref()
+                    .is_some_and(|p| p.first_party == Some(true));
+            let approval_here = (pinned && local_approval_needed(conn, pin, certified)?)
+                .then_some(ApprovalHere::Needed);
             Ok(InstalledPackage {
-                publisher: source
-                    .map(|_| publisher(conn, &PackIdentity::from_pin(pin), kind))
-                    .transpose()?,
+                publisher,
                 manifest_sha256: source.map(|digests| digests.manifest_sha256.clone()),
                 title: None,
                 memory_profile: None,
@@ -434,6 +452,7 @@ fn read_installed(
                 kind: kind.into(),
                 pinned,
                 here,
+                approval_here,
                 waiting_for,
             })
         })

@@ -59,7 +59,7 @@ fn root(pin: &CatalogPin) -> InstallPin {
 fn without_readiness(mut reply: Value) -> Value {
     for row in reply["result"]["packages"].as_array_mut().unwrap() {
         let fields = row.as_object_mut().unwrap();
-        for field in ["here", "pinned", "waiting_for"] {
+        for field in ["approval_here", "here", "pinned", "waiting_for"] {
             fields.remove(field);
         }
     }
@@ -72,6 +72,11 @@ fn before_readiness(record: String, reply: Value) -> String {
     format!("{prefix}{}}}", without_readiness(reply))
 }
 
+// Old fixtures describe inventory before local approval was reported.
+fn before_approval(record: &str) -> String {
+    record.replace(r#""approval_here":"needed","#, "")
+}
+
 fn write_sums() {
     if std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() != Ok("1") {
         return;
@@ -80,6 +85,8 @@ fn write_sums() {
         .join("../../test-vectors")
         .join(DIRECTORY);
     let sums = [
+        "README.md",
+        "approval-here.json",
         "empty.json",
         "memory-profiles.json",
         "mixed.json",

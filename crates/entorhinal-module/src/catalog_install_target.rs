@@ -287,6 +287,7 @@ pub(super) struct Work {
     platform: &'static str,
     residence: Option<Arc<crate::hub_residence::Residence>>,
     hub_switch: Option<crate::hub_switch::Switch>,
+    machine_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -316,6 +317,7 @@ impl InstallMembership {
 }
 
 type Candidates = BTreeMap<(String, String), (VerifiedPackage, bool)>;
+type Requirements = BTreeMap<String, Vec<String>>;
 
 struct SelectionPlan {
     selection: InstallSelection,
@@ -1633,42 +1635,8 @@ impl Work {
                 .transpose()
             })
             .await?;
-        let versions: BTreeMap<_, _> = selection
-            .closure
-            .iter()
-            .filter(|p| p.source.catalog().is_some())
-            .map(|p| (p.name.clone(), p.version.clone()))
-            .collect();
-        let roots: BTreeMap<_, _> = selection
-            .pins
-            .iter()
-            .filter(|p| p.source.catalog().is_some())
-            .map(|p| (p.name.clone(), format!("={}", p.version)))
-            .collect();
-        let candidates = self
-            .candidates(
-                roots.keys().cloned().collect(),
-                &versions,
-                &versions,
-                true,
-                false,
-            )
-            .await?;
-        // Verify the exact named packages and reconstruct their graph before
-        // deciding which local runtime requirements need to be satisfied.
-        let mut closure = candidates
-            .values()
-            .map(|(package, _)| package_pin(package, roots.contains_key(&package.record.name)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let github_edges = github::GithubPins::from_selection(&selection)
-            .extend_closure(&mut closure, &candidates)?;
-        if closure != selection.closure {
-            return Err(HandlerError::new(
-                "install_lock_mismatch",
-                "locally verified closure does not match the shared install lock",
-            ));
-        }
-        let requires = requirements(&closure, &candidates, github_edges);
+        let roots = Self::locked_roots(&selection);
+        let (candidates, requires) = self.verify_locked_selection(&selection).await?;
         let skipped = skipped_packages(&selection, &requires, &catalog);
         let mut packages = prepared_packages(&selection, &candidates);
         packages.retain(|package| !skipped.contains_key(&package.pin.name));
@@ -1693,7 +1661,8 @@ impl Work {
             &BTreeMap::new(),
             self.platform,
         )?;
-        if !closure
+        if !selection
+            .closure
             .iter()
             .filter(|pin| pin.source.catalog().is_some())
             .eq(&resolved)
@@ -1708,8 +1677,8 @@ impl Work {
             .filter(|p| !p.root_certified && p.pin.source.catalog().is_some())
         {
             let lookup = package.pin.clone();
-            if !self
-                .db(move |store| Ok(store.catalog_install_has_local_approval(&lookup)?))
+            if self
+                .db(move |store| Ok(store.catalog_install_local_approval_needed(&lookup, false)?))
                 .await?
             {
                 return Err(HandlerError {
@@ -1770,6 +1739,53 @@ impl Work {
             Ok(true)
         })
         .await
+    }
+
+    fn locked_roots(selection: &InstallSelection) -> BTreeMap<String, String> {
+        selection
+            .pins
+            .iter()
+            .filter(|p| p.source.catalog().is_some())
+            .map(|p| (p.name.clone(), format!("={}", p.version)))
+            .collect()
+    }
+
+    async fn verify_locked_selection(
+        &self,
+        selection: &InstallSelection,
+    ) -> Result<(Candidates, Requirements), HandlerError> {
+        let versions: BTreeMap<_, _> = selection
+            .closure
+            .iter()
+            .filter(|p| p.source.catalog().is_some())
+            .map(|p| (p.name.clone(), p.version.clone()))
+            .collect();
+        let roots = Self::locked_roots(selection);
+        let candidates = self
+            .candidates(
+                roots.keys().cloned().collect(),
+                &versions,
+                &versions,
+                true,
+                false,
+            )
+            .await?;
+        // Verify the exact named packages and reconstruct their graph before
+        // deciding which local runtime requirements need to be satisfied.
+        let mut closure = candidates
+            .values()
+            .map(|(package, _)| package_pin(package, roots.contains_key(&package.record.name)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let github_edges = github::GithubPins::from_selection(selection)
+            .extend_closure(&mut closure, &candidates)?;
+        if closure != selection.closure {
+            return Err(HandlerError::new(
+                "install_lock_mismatch",
+                "locally verified closure does not match the shared install lock",
+            ));
+        }
+        let requires = requirements(&closure, &candidates, github_edges);
+        Ok((candidates, requires))
     }
 }
 
@@ -2156,6 +2172,7 @@ impl ProjectsHandler {
             platform,
             residence: self.residence(),
             hub_switch: self.hub_switch.clone(),
+            machine_id: self.health.origin.daemon_id().map(str::to_owned),
         }
     }
 

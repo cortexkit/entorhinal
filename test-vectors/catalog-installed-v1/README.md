@@ -1,7 +1,7 @@
 # Installed catalog packages v1
 
-These samples embed the real `catalog.installed {}` management reply on a
-reserved app route. `empty.json` uses a fresh store. `mixed.json` contains a
+These samples embed real `catalog.installed {}` management replies on app
+and local operator routes. `empty.json` uses a fresh store. `mixed.json` contains a
 flow used by two live agents, a project memory profile used by two projects,
 and a locked base profile used by this computer. The handler emits sorted,
 deduplicated IDs, ignores departed computers and omits kind-default uses.
@@ -18,6 +18,14 @@ a notice for a `used_by` change. The historical `empty.json`, `mixed.json` and
 `r4.json` keep their original bytes; the latter two comparisons omit the newly
 added readiness fields.
 
+`approval-here.json` records a selected third-party persona that requires the
+board-tidy flow (`@example/persona-cto` → `@example/flow-board-tidy`). Initially
+both need approval; then the parent is approved but the dependency still needs
+approval. After the local review is applied, neither has an approval marker.
+Selecting a later version of the persona on the phone marks the new release
+as needing approval again, without changing approval of its dependency.
+The older samples retain their original bytes by omitting the new marker.
+
 `memory-profiles.json` records the same inventory on the local app route and a
 daemon-stamped paired phone route. It shows a project pack that serves one
 domain and declares it in `default_for`, a base pack with no `serves` in its
@@ -30,18 +38,20 @@ verified local manifest include `memory_profile`, with the manifest's role,
 whose installed version's manifest has no title, and one whose manifest isn't available on this computer
 even though a later version's titled manifest is held.
 
-The fixture uses fixed identities and writes the local lock, generation, use
-index and local manifest blobs. No registry requests or downloaded packages are
-needed.
+The older fixtures use fixed identities and write the local lock, generation,
+use index and manifest blobs directly. The approval fixture uses signed releases
+from an in-process test registry. No external registry is needed.
 
 From the repository root, generate and verify the samples with serialized Cargo
 commands:
 
 ```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
+cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
 cargo test --workspace --all-targets --locked -- test_vector_sha256sums_match_samples
 ```
 
-The first run writes the samples and `SHA256SUMS`. The second compares the real
-handler replies byte for byte. The third verifies the published hashes.
+The first two runs write the samples and `SHA256SUMS`. The next two compare the
+real handler replies with the published samples. The last verifies the hashes.

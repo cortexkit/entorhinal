@@ -98,7 +98,7 @@ async fn record(f: &Fixture, records: &mut Vec<String>, expected: Value) -> Valu
     for row in packages.as_array().unwrap() {
         assert_eq!(row.get("waiting_for").is_some(), row["here"] == "waiting");
     }
-    records.push(record);
+    records.push(before_approval(&record));
     packages.clone()
 }
 

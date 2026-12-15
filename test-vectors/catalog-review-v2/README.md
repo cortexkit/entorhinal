@@ -11,7 +11,7 @@ replaced by `<review-N>`, `<source-N>`, and `<connect-ref-N>` in order of first
 appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
-`cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
+`approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
 `sections.json`, and `states.json`.
 
 These served exchanges use stand-in consumers. The
@@ -23,6 +23,15 @@ view per requested flow (no script text, `source: {language, member, sha256,
 bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 `card_section` text becomes its section `{module_id, label, text, packages}`.
 
+- `approve-here.json`: two selected and already approved persona roots,
+  `@example/persona-cto` and `@example/persona-second-root`, both require
+  `@example/flow-board-tidy`. A local review naming either root lists board-tidy
+  as the only release needing approval. Applying through the CTO root approves
+  the shared flow for both; the next inventory includes the second root and
+  the flow without approval markers. Also records prepare refusals for a
+  root-certified release, an already approved closure, and an unselected
+  version; both prepare and apply refusals on paired phone and remote desktop;
+  and `review_changed` when the selection is removed during confirmation.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown
@@ -76,7 +85,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   `catalog.installed` on the same route: board-tidy is `active`, but the phone
   confirmation does not approve the new third-party packages for activation
   on this computer. Then prepare and compare an update to board-tidy that
-  adds a README without changing the script.
+   adds a README without changing the script.
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.
@@ -102,3 +111,6 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 Regenerate with
 `ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_review_v2`,
 then `shasum -a 256 README.md *.json > SHA256SUMS` in this folder.
+
+The inventory reads in `cto-pair.json` and `phone.json` omit the newer
+`approval_here` markers to preserve the published bytes.
