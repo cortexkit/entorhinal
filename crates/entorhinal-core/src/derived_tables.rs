@@ -20,7 +20,6 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "member_box",
     "agent_name_claim",
     "agent",
-    "workspace_document",
     "workspace_member",
     "project_workspace",
     "project_alias",

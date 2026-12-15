@@ -922,7 +922,6 @@ const MUTATING_METHODS: &[&str] = &[
     project_pack::CLEAR,
     project_pack::SET_DEFAULT,
     project_pack::SEED,
-    "workspace.set_document",
     "agent.repair_workspaces",
     "agent.apply_avatar_manifest",
     "register",
@@ -1111,12 +1110,6 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
                 format!("'{method}' is accepted only from the operator (ck); this route was opened by {}", principal_label(principal)),
             ))
         };
-    }
-    if method == "workspace.set_document" && !matches!(principal, Some(Principal::Direct)) {
-        return Err(HandlerError::new(
-            "direct_caller_required",
-            "workspace documents require the operator (ck), with confirmation",
-        ));
     }
     if agent_ops::MUTATING_METHODS.contains(&method) {
         if method == "agent.repair_workspaces" && !matches!(principal, Some(Principal::Direct)) {
@@ -2335,8 +2328,8 @@ impl ProjectsHandler {
                     "default pack operations require the asynchronous served path",
                 ))
             }
-            method if memory_context::WRITES.contains(&method) => {
-                self.memory_write(method, request.params, &principal)
+            memory_context::DOMAIN_WRITE => {
+                self.project_domain_write(request.params, &principal)
             }
             "resolve" => self.resolve(request.params),
             "resolve_project_id" => self.resolve_project_id(request.params),
@@ -3175,9 +3168,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(project_pack::PREVIEW_SEED, ManagementOperationKind::Query, "List projects with a domain and an unset pack, with each eligible default or skip reason and the plan digest."),
                 management_operation(project_pack::SEED, ManagementOperationKind::Mutate, "Record defaults from an unchanged preview after one Direct operator confirmation."),
                 management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after computer or paired phone confirmation."),
-                management_operation("workspace.set_document", ManagementOperationKind::Mutate, "Accept a versioned workspace charter and document with optimistic revision checking (confirmed Direct only)."),
-                management_operation("workspace.document", ManagementOperationKind::Query, "Read one accepted workspace document revision, latest when omitted."),
-                management_operation("context.project", ManagementOperationKind::Query, "Read resolved project memory policy, workspace document metadata and membership digest in one snapshot."),
+                management_operation("context.project", ManagementOperationKind::Query, "Read the resolved project, its memory policy and workspace membership digest in one snapshot."),
                 management_operation("context.session", ManagementOperationKind::Query, "Read agent identity, active install pins, catalog generations and cached whereabouts in one snapshot."),
                 management_operation(fleet_epoch_current::METHOD, ManagementOperationKind::Query, "Read the locally cached committed hub epoch and highest committed fleet key in this computer's vault."),
                 management_operation(catalog_ops::ADD, ManagementOperationKind::Mutate, "Add a machine-local HTTPS registry and pinned key (Direct only, operator confirmation)."),
@@ -4616,10 +4607,7 @@ mod tests {
                 assert_eq!(executive.unwrap_err().code, "write_not_permitted");
             } else if matches!(
                 *method,
-                "agent.repair_workspaces"
-                    | "agent.apply_avatar_manifest"
-                    | "agent.dispose_many"
-                    | "workspace.set_document"
+                "agent.repair_workspaces" | "agent.apply_avatar_manifest" | "agent.dispose_many"
             ) {
                 assert_eq!(executive.unwrap_err().code, "direct_caller_required");
             } else {
@@ -4643,7 +4631,6 @@ mod tests {
                         "agent.repair_workspaces"
                             | "agent.apply_avatar_manifest"
                             | "agent.dispose_many"
-                            | "workspace.set_document"
                     ) {
                         "direct_caller_required"
                     } else {

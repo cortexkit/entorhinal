@@ -480,15 +480,16 @@ const OLD_PROJECT: &str = "pj-0000000000000001";
 const FLEET_PROJECT: &str = "pj-0000000000000002";
 const SIDE_PROJECT: &str = "pj-0000000000000003";
 
-async fn seed_registry(node: &Node, box_id: &str, computer: &str, doc: &str) {
+async fn seed_registry(node: &Node, box_id: &str, computer: &str) {
     append(
         node,
         json!({"op":"member.set_name","author":box_id,"display_name":computer}),
     )
     .await;
+    // Both fleets have a historical workspace document record that joining must ignore.
     append(node, json!({"op":"project.shared","tables":{
         "workspace":{"upsert":[{"workspace_id":"Work","name":"Work","created_at":700,"updated_at":700}],"delete":[]},
-        "workspace_document":{"upsert":[{"workspace_id":"Work","revision":1,"charter":"Charter","document":doc,"sha256":entorhinal_core::document_sha256("Charter", doc),"accepted_at_ms":700,"accepted_via":"direct"}],"delete":[]}
+        "workspace_document":{"upsert":[{"workspace_id":"Work","revision":1,"charter":"Build carefully.\n","document":"Initial policy\n","sha256":"98fa1e4f30b35465a40719902ccbe2c5c8d0879df84f09c901c63c9559f794ad","accepted_at_ms":700,"accepted_via":"direct"}],"delete":[]}
     }})).await;
     append(
         node,
@@ -594,8 +595,8 @@ async fn live_report_digest_decline_and_resume() {
         json!({"state":"none","hub_id":null,"id_changes":[]})
     );
     start_on_old_hub(&local).await;
-    seed_registry(&local.a, A, "Workshop", "Local notes").await;
-    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    seed_registry(&local.a, A, "Workshop").await;
+    seed_registry(&fleet.b, B, "Studio").await;
     append(&fleet.b, json!({"op":"project.shared","tables":{"workspace":{"upsert":[{"workspace_id":"Other","name":"Other","created_at":700,"updated_at":700}],"delete":[]}}})).await;
     let remote = "github.com/example/work";
     append(
@@ -791,7 +792,7 @@ async fn live_report_digest_decline_and_resume() {
     assert_eq!(report["residence"], json!({"revision":3,"read_at_ms":700}));
     assert_eq!(
         report["workspaces"],
-        json!([{"workspace_id":"Work","merged":true,"document_dropped":true}])
+        json!([{"workspace_id":"Work","merged":true}])
     );
     assert_eq!(
         report["projects"],
@@ -804,6 +805,11 @@ async fn live_report_digest_decline_and_resume() {
     assert_eq!(report["agents"][1]["renamed_to"], "Robin-Workshop-2");
     assert_eq!(report["profile_differs"], true);
     assert_eq!(report["dropped_pins"], json!([]));
+    crate::served_vectors::published_file(
+        "hub-join-v1",
+        "join-report-no-document.json",
+        vec![reports.pop().unwrap()],
+    );
     let mut structured = report.clone();
     for field in ["state", "summary", "report_digest"] {
         structured.as_object_mut().unwrap().remove(field);
@@ -946,10 +952,6 @@ async fn live_report_digest_decline_and_resume() {
         store.resolve("/local/checkout").unwrap().project_id,
         FLEET_PROJECT
     );
-    assert_eq!(
-        store.workspace_document("Work", None).unwrap().document,
-        "Fleet notes"
-    );
     crate::catalog_agent::tests::assert_agent_pin_tables_dropped(&store);
     assert!(store.verify().unwrap().ok);
     assert!(store.rebuild().unwrap().replay.ok);
@@ -1085,7 +1087,7 @@ async fn hub_join_empty_registry_completes_without_a_review() {
 async fn select_fleet(local: &IdentityRig, fleet: &mut IdentityRig, name: &str) -> Arc<ScopedKeys> {
     let node = &local.a;
     start_on_old_hub(local).await;
-    seed_registry(node, A, "Workshop", "Local notes").await;
+    seed_registry(node, A, "Workshop").await;
     let keys = Arc::new(ScopedKeys {
         old: first_id(local).await,
         new: first_id(fleet).await,
@@ -1133,7 +1135,7 @@ async fn hub_join_refuses_a_computer_removed_from_the_target_log() {
         return;
     };
     let mut fleet = IdentityRig::new().await.unwrap();
-    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    seed_registry(&fleet.b, B, "Studio").await;
     let _server = Box::pin(super::epochs::join_server(&fleet)).await;
     let removal = json!({"box_id":A,"epoch":1,"removal_id":"removed-before-join","key_history":[]});
     let (id, bytes) = signed(
@@ -1205,7 +1207,7 @@ async fn hub_join_rejects_a_paired_responder_absent_from_the_target_log() {
         return;
     };
     let mut fleet = IdentityRig::new().await.unwrap();
-    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    seed_registry(&fleet.b, B, "Studio").await;
     let _server = Box::pin(super::epochs::join_server(&fleet)).await;
     let keys = select_fleet(&local, &mut fleet, "outsider-join").await;
     // The fetcher must write the request on detection, without a report call.
@@ -1480,7 +1482,7 @@ async fn hub_join_cancels_at_checkpoint_zero_and_resumes_with_an_unnamed_vault()
         return;
     };
     let mut fleet = IdentityRig::new().await.unwrap();
-    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    seed_registry(&fleet.b, B, "Studio").await;
     let keys = select_fleet(&local, &mut fleet, "cancel-join").await;
     let node = &mut local.a;
     let prompt = confirm(&mut node.handler);
@@ -1611,7 +1613,7 @@ async fn hub_join_apply_fetches_a_key_committed_after_the_review() {
         return;
     };
     let mut fleet = IdentityRig::new().await.unwrap();
-    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    seed_registry(&fleet.b, B, "Studio").await;
     let keys = select_fleet(&local, &mut fleet, "rotated-join").await;
     let node = &mut local.a;
     confirm(&mut node.handler);
@@ -1672,7 +1674,7 @@ async fn key_committed_after_adoption(restart: bool) {
         return;
     };
     let mut fleet = IdentityRig::new().await.unwrap();
-    seed_registry(&fleet.b, B, "Studio", "Fleet notes").await;
+    seed_registry(&fleet.b, B, "Studio").await;
     let keys = select_fleet(&local, &mut fleet, "adopted-rotation").await;
     let node = &mut local.a;
     confirm(&mut node.handler);

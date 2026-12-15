@@ -205,23 +205,6 @@ async fn hub_memory_policy_round_trips_and_rebuilds() {
     call(&a, "register", json!({"projectId":"pj-P","name":"Project","workspaceId":"W","roots":[root],"domain":"@example/software"}), ROUTE).await;
     apply_through(&a, &b).await;
     assert_eq!(b.store().root_count("pj-P").unwrap(), 0);
-    for revision in 0..3 {
-        let (writer, other) = if revision == 0 { (&a, &b) } else { (&b, &a) };
-        call(writer, "workspace.set_document", json!({"workspace_id":"W","expected_revision":revision,"charter":if revision==2 {"\t".repeat(4096)}else{"Purpose".into()},"document":if revision==2 {"\"".repeat(65_536)}else{format!("Policy {revision}")},"request_key":format!("document-{revision}")}), ROUTE).await;
-        apply_through(writer, other).await;
-        let project = a.store().workspace_document("W", None).unwrap();
-        assert_eq!(project.revision, revision + 1);
-        let expected = serde_json::to_value(&project).unwrap();
-        for member in [&a, &b] {
-            assert!(member.store().verify().unwrap().ok);
-            member.store().rebuild().unwrap();
-            assert_eq!(
-                serde_json::to_value(member.store().workspace_document("W", None).unwrap())
-                    .unwrap(),
-                expected
-            );
-        }
-    }
     for (key, domain) in [
         ("domain", json!("@example/research")),
         ("clear", Value::Null),

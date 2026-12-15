@@ -542,8 +542,8 @@ Published handler-generated samples: [user-profile-v1](../test-vectors/user-prof
 
 ## Memory context
 
-[Memory context v1](memory-context.md) defines project domains, versioned accepted
-workspace documents, coherent reads, digest encodings and fleet upgrade order.
+[Memory context v1](memory-context.md) defines project domains, coherent reads,
+the membership digest and fleet upgrade order.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
@@ -552,9 +552,7 @@ workspace documents, coherent reads, digest encodings and fleet upgrade order.
 | `project.kinds {}` | query | any | List `{kinds: [{domain, default_pack?: {name}, title?, summary?, sources}]}`, sorted by domain and deduplicated. Sources are `defaults` (the held signed `@cortexkit` defaults, which also supplies `default_pack`) and `installed` (a locally available, digest-verified project-role manifest that names the domain in `body.serves`). Display-only `title` and `summary` are present only when the held signed defaults supply them for that domain. An installed pack is recorded in `project_pack` or `catalog_pin`; an unrecorded download does not count. The read never waits for the writer or contacts the registry. |
 | `project.preview_kind_seed {}` | query | Direct only | List live projects with no kind and return a `plan_digest` for the displayed plan. |
 | `project.seed_kinds {request_key, domain, plan_digest}` | mutate | Direct with operator confirmation only | Refuse a stale preview before prompting. If there is work, ask for presence once, emit one ordinary `project.set_domain` write per eligible project, and report rows skipped because their kind was set in the meantime. Retrying the same request returns its recorded result. |
-| `workspace.set_document` | mutate | Direct with operator confirmation only | Accept the next charter/document revision with optimistic concurrency. |
-| `workspace.document` | query | any | Read an accepted revision, latest by default. |
-| `context.project` | query | any | Resolve a folder and read its memory policy, document metadata, membership digest and stamp in one snapshot. |
+| `context.project` | query | any | Resolve a folder and read its memory policy, membership digest and stamp in one snapshot. |
 | `context.session` | query | any | Read agent resolution, memory/persona pins, catalog generations, whereabouts and stamp in one snapshot. |
 | `catalog.defaults {}` | query | any | Read the held, verified `@cortexkit` defaults statement from the local read connection, without contacting the registry. Returns `{registry, seq, issued_at, defaults: [{domain, pack}]}` sorted by domain, or `{registry: null, defaults: []}` when no statement is held. |
 | `catalog.read_blob {sha256, offset, length}` | query | reserved catalog consumer | Read a chunk of a verified stored archive or manifest. Returns `{bytes, offset, total}` with standard-base64 bytes. |

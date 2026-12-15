@@ -15,6 +15,11 @@ The scratch checkout path is replaced with `<root>`.
 
 Historical captures stay unchanged:
 
+- `memory-context-v1/context-project.json`: `project.json` shows
+  current replies for a registered project, an agentless unplaced project, an
+  unregistered folder, and a Git worktree. The retired document data is gone,
+  but `result.document` still reads `null` so the reply round-trips through the
+  shared identity decoder.
 - `memory-context-v1/context-session.json`: `ignored-agent-pins.json` replaces
   the two assistant cases that showed the legacy pin before and after revocation.
   The no-pin session is unchanged.

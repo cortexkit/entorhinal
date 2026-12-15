@@ -51,9 +51,7 @@ pub mod project_folder;
 pub mod project_kind;
 pub mod project_pack;
 pub mod workspace_approval;
-pub use memory::{
-    document_sha256, SetProjectDomainRequest, SetWorkspaceDocumentRequest, WorkspaceDocument,
-};
+pub use memory::SetProjectDomainRequest;
 pub mod enable_state;
 pub mod hub_join;
 pub mod hub_move;
@@ -86,6 +84,8 @@ pub mod store_origin;
 pub mod user_profile;
 mod volume_uuid;
 mod where_notify;
+#[cfg(test)]
+mod workspace_document_history_tests;
 pub use binding::*;
 pub use mutations::*;
 pub use ownership::{ResolveRemoteReply, ResolveRemoteStatus, SetOwnedRemotesRequest};
@@ -308,7 +308,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 59] = [
+const MIGRATIONS: [Migration; 60] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -544,6 +544,10 @@ const MIGRATIONS: [Migration; 59] = [
     Migration {
         version: 59,
         statements: catalog_default_install::V59_DEFAULT_INSTALL,
+    },
+    Migration {
+        version: 60,
+        statements: memory::V60_DROP_WORKSPACE_DOCUMENT,
     },
 ];
 

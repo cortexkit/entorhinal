@@ -310,8 +310,8 @@ pub(crate) fn restore_hub_snapshot(
                 || tables.contains_key(*name)
         });
     // Keep the bytes of a saved sharing-bootstrap snapshot: its digest is
-    // in the enable plan. Older snapshots can contain retired per-agent pins,
-    // which do not contribute to either projection check.
+    // in the enable plan. Retired tables in older snapshots do not contribute
+    // to either projection check.
     let restored_tables = || {
         tables
             .iter()

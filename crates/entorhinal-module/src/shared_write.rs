@@ -1902,7 +1902,6 @@ enum Write {
         entorhinal_core::project_pack::Request,
         Option<Box<entorhinal_core::project_pack::Plan>>,
     ),
-    Document(entorhinal_core::SetWorkspaceDocumentRequest),
     Assign(
         WorkspaceAssignmentRequest,
         Option<Box<WorkspaceAssignmentPlan>>,
@@ -1937,9 +1936,6 @@ impl Write {
             }
             super::project_pack::SET | super::project_pack::CLEAR => {
                 Self::Pack(super::project_pack::decode(method, params)?, None)
-            }
-            "workspace.set_document" => {
-                Self::Document(serde_json::from_value(params).map_err(invalid_params)?)
             }
             "set_workspace_root" => Self::WorkspaceRoot(
                 WorkspaceRootWrite::Set(serde_json::from_value(params).map_err(invalid_params)?),
@@ -2046,7 +2042,6 @@ impl Write {
             }
             Self::Domain(r) | Self::SeedDomain(r) => Some(r.request_key.as_str()),
             Self::Pack(..) => return Ok(None),
-            Self::Document(r) => Some(r.request_key.as_str()),
             Self::Folder(r, _) => r.request_key(),
             Self::WorkspaceRoot(r, _) => r.request_key(),
             Self::Assign(r, _) => {
@@ -2110,7 +2105,6 @@ impl Write {
                 })?;
                 writer.write_project_pack(&plan, approval, now)
             }
-            Self::Document(r) => writer.set_workspace_document_at(r, now),
             Self::Folder(r, plan) => {
                 let plan = plan.ok_or_else(|| {
                     HandlerError::new(
@@ -2258,7 +2252,6 @@ fn shared_candidate(op: &str) -> bool {
             | super::catalog_install_target::SET
             | "placement.backfill"
             | "user.set"
-            | "workspace.set_document"
             | "register"
             | "assign_workspace"
             | "upgrade_implicit"

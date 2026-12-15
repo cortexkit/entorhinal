@@ -6,8 +6,10 @@ provider with separate epoch-1 keys for each fleet. The target fleet serves
 the joining computer's signed key requests. Until the vault holds the target keys
 alongside the current fleet's keys, the join replies `join_keys_pending`.
 
-- `join-report.json` shows a review and report refusals, including the count
-  of unsettled writes in `pending_writes`.
+- `join-report-no-document.json` shows the current review. Workspace entries no
+  longer have `document_dropped`, and the prompt no longer mentions a document.
+  The historical `join-report.json` also shows report refusals, including the
+  count of unsettled writes in `pending_writes`.
 - `join-report-empty.json` shows `done` without review for an empty registry.
 - `join-report-removed.json` shows the refusal when the target fleet has removed
   the joining computer and it must be readmitted first.

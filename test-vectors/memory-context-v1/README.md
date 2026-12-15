@@ -24,7 +24,6 @@ Registered roots use canonical paths (including macOS's `/private/var` spelling)
   retired-agent `gone` refusal. Setup uses the existing snapshot/import helper,
   catalog lifecycle APIs, remote member-name application, claim cache, and move
   store APIs, without new raw SQL.
-- `workspace-document.json`: latest, revision 1, and unknown revision refusal.
 
 All reads use a reserved non-core caller, demonstrating that clients other than
 core can read this data without special privileges. These
@@ -57,6 +56,6 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- mem
 
 `SHA256SUMS` records the checksums of the JSON files and this README;
 recompute it after regeneration so consumers can verify their copies.
-Without that environment variable, the tests compare exact served bytes against
-the committed files (omitting the new member when comparing historical project
-replies). Existing resolve/enumerate vectors remain unchanged.
+`context-project.json` is historical. See
+[`context-v1/project.json`](../context-v1/project.json) for the corresponding
+current replies. The project-pack captures still match the served replies.

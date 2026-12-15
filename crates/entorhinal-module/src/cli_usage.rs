@@ -290,25 +290,6 @@ pub(super) const WORKSPACES: &[Verb] = &[
         "   ",
         "revoke approval without clearing the root",
     ),
-    group(
-        "document",
-        "read or edit an accepted workspace document",
-        &[
-            verb(
-                "show",
-                "<workspace> [--revision N]",
-                "\n                           ",
-                "read an accepted workspace document",
-            ),
-            verb(
-                "set",
-                "<workspace> [--charter-file PATH] [--document-file PATH] [--yes]",
-                "\n                           ",
-                "preview a unified diff; --yes accepts after operator confirmation",
-            )
-            .without_json(),
-        ],
-    ),
 ];
 
 pub(super) const AGENTS: &[Verb] = &[

@@ -1,11 +1,11 @@
-//! Operator-accepted memory policy is opaque shared text, not executable configuration.
+//! The operator-confirmed project domain used to select memory defaults.
 use crate::{
     agent::{AgentPrecheck, PlacementConfirmation},
     mutations::{append, domain, Action},
     JournalWriter, RegistryError, RegistryStore,
 };
-use entorhinal_catalog::{names, sha256_hex};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use entorhinal_catalog::names;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -19,9 +19,7 @@ CREATE TABLE workspace_document (
  PRIMARY KEY(workspace_id,revision)
 );
 "#;
-pub const CHARTER_LIMIT: usize = 4 * 1024;
-pub const DOCUMENT_LIMIT: usize = 64 * 1024;
-pub const SHARED_ENTRY_LIMIT: usize = 256 * 1024;
+pub(crate) const V60_DROP_WORKSPACE_DOCUMENT: &str = "DROP TABLE workspace_document;";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -30,26 +28,6 @@ pub struct SetProjectDomainRequest {
     #[serde(deserialize_with = "required_domain")]
     pub domain: Option<String>,
     pub request_key: String,
-}
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetWorkspaceDocumentRequest {
-    pub workspace_id: String,
-    pub expected_revision: i64,
-    pub charter: String,
-    pub document: String,
-    pub request_key: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceDocument {
-    pub workspace_id: String,
-    pub revision: i64,
-    pub charter: String,
-    pub document: String,
-    pub sha256: String,
-    pub accepted_at_ms: i64,
-    pub accepted_via: String,
 }
 
 fn required_domain<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
@@ -74,44 +52,6 @@ fn key(value: &str) -> Result<(), RegistryError> {
         ));
     }
     Ok(())
-}
-pub(crate) fn validate_text(field: &str, text: &str, limit: usize) -> Result<(), RegistryError> {
-    if text.len() > limit {
-        return Err(RegistryError::Domain {
-            code: "document_too_large".into(),
-            message: format!("{field} exceeds {limit} UTF-8 bytes"),
-            detail: Some(json!({"field":field,"limit":limit})),
-        });
-    }
-    if let Some((offset, _)) = text
-        .char_indices()
-        .find(|(_, c)| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
-    {
-        return Err(RegistryError::Domain {
-            code: "document_invalid_text".into(),
-            message: format!("{field} contains a control character at byte {offset}"),
-            detail: Some(json!({"field":field,"byte_offset":offset})),
-        });
-    }
-    Ok(())
-}
-/// SHA-256 of `ck-workspace-document-v1\0`, followed by each UTF-8 field's
-/// unsigned 64-bit big-endian byte length and bytes, charter before document.
-/// No newline or Unicode normalization is performed.
-pub fn document_sha256(charter: &str, document: &str) -> String {
-    let mut bytes = b"ck-workspace-document-v1\0".to_vec();
-    for text in [charter, document] {
-        bytes.extend_from_slice(&(text.len() as u64).to_be_bytes());
-        bytes.extend_from_slice(text.as_bytes());
-    }
-    sha256_hex(bytes)
-}
-pub(crate) fn load_document(
-    conn: &Connection,
-    workspace: &str,
-    revision: Option<i64>,
-) -> rusqlite::Result<Option<WorkspaceDocument>> {
-    conn.query_row("SELECT workspace_id,revision,charter,document,sha256,accepted_at_ms,accepted_via FROM workspace_document WHERE workspace_id=?1 AND (?2 IS NULL OR revision=?2) ORDER BY revision DESC LIMIT 1", params![workspace, revision], |r| Ok(WorkspaceDocument {workspace_id:r.get(0)?,revision:r.get(1)?,charter:r.get(2)?,document:r.get(3)?,sha256:r.get(4)?,accepted_at_ms:r.get(5)?,accepted_via:r.get(6)?})).optional()
 }
 fn summary(text: String) -> Result<String, RegistryError> {
     if text.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT {
@@ -141,134 +81,25 @@ fn plan_domain(conn: &Connection, req: &SetProjectDomainRequest) -> Result<Strin
         .ok_or_else(|| domain("project_unknown", &req.project_id))?;
     domain_summary(&name, req.domain.as_deref())
 }
-fn document_entry(doc: &WorkspaceDocument) -> crate::shared_entry::ProjectEntry {
-    crate::shared_entry::ProjectEntry {
-        op: "project.shared".into(),
-        tables: [(
-            "workspace_document".into(),
-            crate::shared_entry::TableChanges {
-                upsert: vec![serde_json::from_value(json!(doc)).expect("document is an object")],
-                delete: vec![],
-            },
-        )]
-        .into(),
-        agents: vec![],
-        member_name: None,
-        member_box: None,
-        requesting_agent_id: None,
-        authorization: None,
-    }
-}
-fn plan_document(
-    conn: &Connection,
-    req: &SetWorkspaceDocumentRequest,
-    now: i64,
-) -> Result<(WorkspaceDocument, String), RegistryError> {
-    key(&req.request_key)?;
-    validate_text("charter", &req.charter, CHARTER_LIMIT)?;
-    validate_text("document", &req.document, DOCUMENT_LIMIT)?;
-    let name: String = conn
-        .query_row(
-            "SELECT name FROM workspace WHERE workspace_id=?1",
-            [&req.workspace_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| domain("workspace_unknown", &req.workspace_id))?;
-    let current = load_document(conn, &req.workspace_id, None)?.map_or(0, |d| d.revision);
-    if req.expected_revision != current {
-        return Err(RegistryError::Domain {
-            code: "revision_conflict".into(),
-            message: format!("current revision is {current}"),
-            detail: Some(json!({"current_revision":current})),
-        });
-    }
-    let revision = current
-        .checked_add(1)
-        .ok_or_else(|| domain("revision_conflict", "revision exhausted"))?;
-    let doc = WorkspaceDocument {
-        workspace_id: req.workspace_id.clone(),
-        revision,
-        charter: req.charter.clone(),
-        document: req.document.clone(),
-        sha256: document_sha256(&req.charter, &req.document),
-        accepted_at_ms: now,
-        accepted_via: "direct".into(),
-    };
-    // Match the canonical JSON bytes submitted to the shared identity log,
-    // whose coordinator refuses entries over 256 KiB. Check before prompting
-    // and again under the writer lock, including unusually long workspace ids.
-    let encoded_bytes = crate::shared_entry::canonical_bytes(&document_entry(&doc)).len();
-    if encoded_bytes > SHARED_ENTRY_LIMIT {
-        return Err(RegistryError::Domain {
-            code: "document_too_large".into(),
-            message: format!("encoded shared entry exceeds {SHARED_ENTRY_LIMIT} bytes"),
-            detail: Some(
-                json!({"field":"encoded_entry","limit":SHARED_ENTRY_LIMIT,"bytes":encoded_bytes}),
-            ),
-        });
-    }
-    let text = summary(format!("set document of workspace {name} revision {revision} (charter {} bytes, document {} bytes, sha256 {})",doc.charter.len(),doc.document.len(),&doc.sha256[..12]))?;
-    Ok((doc, text))
-}
 
 impl RegistryStore {
-    pub fn workspace_document(
+    pub(crate) fn precheck_domain_confirmation(
         &self,
-        workspace_id: &str,
-        revision: Option<i64>,
-    ) -> Result<WorkspaceDocument, RegistryError> {
-        self.read(|conn| {
-            Ok(load_document(conn, workspace_id, revision)?.ok_or_else(|| {
-                domain(
-                    "revision_unknown",
-                    match revision {
-                        Some(revision) => {
-                            format!("workspace {workspace_id} has no accepted revision {revision}")
-                        }
-                        None => format!("workspace {workspace_id} has no accepted document yet"),
-                    },
-                )
-            }))
-        })?
-    }
-    pub(crate) fn precheck_memory_confirmation(
-        &self,
-        op: &str,
         params: Value,
-        now: i64,
     ) -> Result<AgentPrecheck, RegistryError> {
-        match op {
-            "project.set_domain" => {
-                let req: SetProjectDomainRequest = serde_json::from_value(params)
-                    .map_err(|e| domain("invalid_request", e.to_string()))?;
-                if let Some(bytes) = self.shared_request_cache(op, Some(&req.request_key))? {
-                    return Ok(AgentPrecheck::Cached(bytes));
-                }
-                let text = self.read(|c| Ok(plan_domain(c, &req)))??;
-                Ok(AgentPrecheck::Ready(text))
-            }
-            "workspace.set_document" => {
-                let req: SetWorkspaceDocumentRequest = serde_json::from_value(params)
-                    .map_err(|e| domain("invalid_request", e.to_string()))?;
-                if let Some(bytes) = self.shared_request_cache(op, Some(&req.request_key))? {
-                    return Ok(AgentPrecheck::Cached(bytes));
-                }
-                let (_, text) = self.read(|c| Ok(plan_document(c, &req, now)))??;
-                Ok(AgentPrecheck::Ready(text))
-            }
-            _ => unreachable!(),
+        let req: SetProjectDomainRequest =
+            serde_json::from_value(params).map_err(|e| domain("invalid_request", e.to_string()))?;
+        if let Some(bytes) =
+            self.shared_request_cache("project.set_domain", Some(&req.request_key))?
+        {
+            return Ok(AgentPrecheck::Cached(bytes));
         }
+        let text = self.read(|c| Ok(plan_domain(c, &req)))??;
+        Ok(AgentPrecheck::Ready(text))
     }
 }
 impl JournalWriter<'_> {
-    fn approve_memory(&self, text: &str, direct_only: bool) -> Result<(), RegistryError> {
-        if direct_only && self.principal != "direct" {
-            return Err(domain(
-                "direct_caller_required",
-                "workspace documents require the operator",
-            ));
-        }
+    fn approve_domain(&self, text: &str) -> Result<(), RegistryError> {
         if matches!(self.principal, "direct" | "reserved:callosum")
             && !matches!(&self.confirmation, PlacementConfirmation::Approved(a) if a.approves(text))
         {
@@ -326,7 +157,7 @@ impl JournalWriter<'_> {
                 }
             } else {
                 let text = plan_domain(tx, &req)?;
-                self.approve_memory(&text, false)?;
+                self.approve_domain(&text)?;
             }
             let seq = append(
                 tx,
@@ -349,45 +180,6 @@ impl JournalWriter<'_> {
             })
         })
     }
-    pub fn set_workspace_document_at(
-        &self,
-        req: SetWorkspaceDocumentRequest,
-        now: i64,
-    ) -> Result<Vec<u8>, RegistryError> {
-        if self.principal != "direct" {
-            return Err(domain(
-                "direct_caller_required",
-                "workspace documents require the operator",
-            ));
-        }
-        self.mutation("workspace.set_document", Some(&req.request_key), |tx| {
-            let (doc, text) = plan_document(tx, &req, now)?;
-            self.approve_memory(&text, true)?;
-            let seq = append(
-                tx,
-                "workspace.set_document",
-                &json!(doc),
-                "operator",
-                Some(&req.request_key),
-                now,
-                self.principal,
-            )?;
-            restore_document(tx, &doc)?;
-            Ok(Action {
-                changed: true,
-                seq: Some(seq),
-                value: json!(doc),
-                payload: json!(doc),
-            })
-        })
-    }
-}
-pub(crate) fn restore_document(
-    tx: &Transaction<'_>,
-    doc: &WorkspaceDocument,
-) -> rusqlite::Result<()> {
-    tx.execute("INSERT INTO workspace_document(workspace_id,revision,charter,document,sha256,accepted_at_ms,accepted_via) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![doc.workspace_id,doc.revision,doc.charter,doc.document,doc.sha256,doc.accepted_at_ms,doc.accepted_via])?;
-    Ok(())
 }
 
 #[cfg(test)]

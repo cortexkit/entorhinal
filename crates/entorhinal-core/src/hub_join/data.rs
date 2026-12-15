@@ -364,29 +364,15 @@ impl JoinPlan {
         for row in a.rows("workspace") {
             let id = text(row, "workspace_id");
             let merged = b.rows("workspace").iter().any(|r| r["workspace_id"] == id);
-            let old_doc = a
-                .rows("workspace_document")
-                .iter()
-                .find(|r| r["workspace_id"] == id);
-            let new_doc = b
-                .rows("workspace_document")
-                .iter()
-                .any(|r| r["workspace_id"] == id);
-            let document_dropped = old_doc.is_some() && new_doc;
             if !merged {
                 writes.push(table_write("workspace", row.clone()));
             }
-            if let Some(doc) = old_doc.filter(|_| !new_doc) {
-                writes.push(table_write("workspace_document", doc.clone()));
-            }
-            summary.push(match (merged, document_dropped) {
-                (_, true) => format!("Merge workspace {}; keep the fleet's document", plain(id)),
-                (true, false) => format!("Merge workspace {}", plain(id)),
-                (false, false) => format!("Add workspace {}", plain(id)),
+            summary.push(if merged {
+                format!("Merge workspace {}", plain(id))
+            } else {
+                format!("Add workspace {}", plain(id))
             });
-            workspaces.push(
-                json!({"workspace_id":id,"merged":merged,"document_dropped":document_dropped}),
-            );
+            workspaces.push(json!({"workspace_id":id,"merged":merged}));
         }
         for row in a.rows("project") {
             let old = text(row, "project_id");

@@ -62,6 +62,9 @@ Rules:
    session bindings, local role enrollment, move checkpoints, consent state and
    the liveness mirror.
 
+Migration 60 drops the workspace document table. Existing document writes and
+shared rows remain in history, but replay no longer restores their contents.
+
 Tests: `journal_principal_labels_are_pinned_and_refused_routes_append_nothing`,
 `requests_attribute_all_project_and_secondary_binding_rows_to_the_bound_principal`,
 `request_keys_cache_original_reply_across_restart_and_reject_cross_op_reuse`,
@@ -76,7 +79,6 @@ journal:
 | Table | Holds |
 |---|---|
 | `workspace` | Workspace ids, names and timestamps. |
-| `workspace_document` | Shared workspace documents. |
 | `project` | Project ids, names, and whether a project is implicit. |
 | `project_workspace` | Which workspace each project is placed in. |
 | `project_alias` | Old project ids that resolve to a current one. Aliases of implicit ids are not shared. |

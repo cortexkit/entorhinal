@@ -4,6 +4,7 @@ use crate::{
     RegisterRequest,
 };
 use cortexkit_store_types::{Isolation, StorageBackend, StorageDescriptor};
+use entorhinal_catalog::sha256_hex;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
@@ -69,16 +70,6 @@ impl Fixture {
         };
         PlacementConfirmation::Approved(approval)
     }
-    fn set(&self, req: SetWorkspaceDocumentRequest) -> WorkspaceDocument {
-        let approval = self.approval("workspace.set_document", json!(req));
-        self.store
-            .with_principal("direct")
-            .with_confirmation(approval)
-            .set_workspace_document_at(req, 700)
-            .unwrap();
-        self.verify();
-        self.store.workspace_document("W", None).unwrap()
-    }
     fn verify(&self) {
         let report = self.store.verify().unwrap();
         assert!(report.ok, "{report:?}");
@@ -86,157 +77,11 @@ impl Fixture {
         assert!(self.store.verify().unwrap().ok);
     }
 }
-fn doc(expected_revision: i64) -> SetWorkspaceDocumentRequest {
-    SetWorkspaceDocumentRequest {
-        workspace_id: "W".into(),
-        expected_revision,
-        charter: "Charter\n".into(),
-        document: format!("Document {expected_revision}\n"),
-        request_key: format!("document-{expected_revision}"),
-    }
-}
 fn code(error: RegistryError) -> String {
     match error {
         RegistryError::Domain { code, .. } => code,
         _ => panic!("{error}"),
     }
-}
-#[test]
-fn memory_document_revisions_hash_conflicts_limits_and_replay() {
-    let f = Fixture::new();
-    assert_eq!(
-        code(f.store.workspace_document("W", None).unwrap_err()),
-        "revision_unknown"
-    );
-    let first = f.set(doc(0));
-    let second = f.set(doc(1));
-    assert_eq!(first.revision, 1);
-    assert_eq!(second.revision, 2);
-    assert_ne!(first.sha256, second.sha256);
-    assert_eq!(f.store.workspace_document("W", Some(1)).unwrap(), first);
-    assert_eq!(f.store.workspace_document("W", None).unwrap(), second);
-    assert_eq!(
-        code(f.store.workspace_document("W", Some(3)).unwrap_err()),
-        "revision_unknown"
-    );
-    let stale = SetWorkspaceDocumentRequest {
-        request_key: "stale".into(),
-        ..doc(0)
-    };
-    let error = f
-        .store
-        .precheck_memory_confirmation("workspace.set_document", json!(stale), 700)
-        .err()
-        .unwrap();
-    assert!(
-        matches!(error,RegistryError::Domain{ref code,ref detail,..} if code=="revision_conflict"&&detail.as_ref().unwrap()["current_revision"]==2)
-    );
-    for (field, limit) in [("charter", CHARTER_LIMIT), ("document", DOCUMENT_LIMIT)] {
-        let mut req = json!(doc(2));
-        req[field] = json!("é".repeat(limit / 2 + 1));
-        let error = f
-            .store
-            .precheck_memory_confirmation("workspace.set_document", req, 700)
-            .err()
-            .unwrap();
-        assert!(
-            matches!(error,RegistryError::Domain{ref code,ref detail,..} if code=="document_too_large"&&detail.as_ref().unwrap()["field"]==field&&detail.as_ref().unwrap()["limit"]==limit)
-        );
-        let mut req = json!(doc(2));
-        req[field] = json!("é\0");
-        let error = f
-            .store
-            .precheck_memory_confirmation("workspace.set_document", req, 700)
-            .err()
-            .unwrap();
-        assert!(
-            matches!(error,RegistryError::Domain{ref code,ref detail,..} if code=="document_invalid_text"&&detail.as_ref().unwrap()["field"]==field&&detail.as_ref().unwrap()["byte_offset"]==2)
-        );
-    }
-    let req = SetWorkspaceDocumentRequest {
-        charter: "\t".repeat(CHARTER_LIMIT),
-        document: "\"".repeat(DOCUMENT_LIMIT),
-        ..doc(2)
-    };
-    let third = f.set(req);
-    assert!(
-        crate::shared_entry::canonical_bytes(&document_entry(&third)).len() < SHARED_ENTRY_LIMIT
-    );
-    assert_eq!(
-        document_sha256("ab", "c"),
-        "0b38e4d533a7177179b91823642e24568bcc8148dfb704e0760812c0edbc9864"
-    );
-    assert_ne!(document_sha256("a", "bc"), document_sha256("ab", "c"));
-    let mut huge = doc(3);
-    huge.workspace_id = "w".repeat(SHARED_ENTRY_LIMIT);
-    f.store
-        .apply_entry("fixture", "{}", "test", None, |tx| {
-            tx.execute(
-                "INSERT INTO workspace(workspace_id,name) VALUES(?1,'Short')",
-                [&huge.workspace_id],
-            )
-            .map(|_| ())
-        })
-        .unwrap();
-    assert_eq!(
-        code(
-            f.store
-                .precheck_memory_confirmation(
-                    "workspace.set_document",
-                    json!(SetWorkspaceDocumentRequest {
-                        expected_revision: 0,
-                        ..huge
-                    }),
-                    700
-                )
-                .err()
-                .unwrap()
-        ),
-        "document_too_large"
-    );
-}
-#[test]
-fn memory_document_direct_only_and_approval_bound_to_text() {
-    let f = Fixture::new();
-    for principal in [
-        "reserved:prefrontal-core",
-        "agent",
-        "entorhinal",
-        "reserved:other",
-    ] {
-        assert_eq!(
-            code(
-                f.store
-                    .with_principal(principal)
-                    .set_workspace_document_at(doc(0), 700)
-                    .unwrap_err()
-            ),
-            "direct_caller_required"
-        );
-    }
-    assert_eq!(
-        code(
-            f.store
-                .with_principal("direct")
-                .set_workspace_document_at(doc(0), 700)
-                .unwrap_err()
-        ),
-        "operator_approval_stale"
-    );
-    let approval = f.approval("workspace.set_document", json!(doc(0)));
-    let mut changed = doc(0);
-    changed.document.push('x');
-    assert_eq!(
-        code(
-            f.store
-                .with_principal("direct")
-                .with_confirmation(approval)
-                .set_workspace_document_at(changed, 700)
-                .unwrap_err()
-        ),
-        "operator_approval_stale"
-    );
-    assert_eq!(f.store.generation().unwrap(), 1);
 }
 #[test]
 fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
@@ -358,7 +203,7 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
     assert_eq!(
         code(
             f.store
-                .precheck_memory_confirmation("project.set_domain", json!(req), 700)
+                .precheck_domain_confirmation(json!(req))
                 .err()
                 .unwrap()
         ),
@@ -379,7 +224,6 @@ fn memory_domain_canonical_shared_replay_and_direct_confirmation() {
 #[test]
 fn memory_context_project_is_one_read_transaction() {
     let f = Fixture::new();
-    f.set(doc(0));
     let before = f.store.generation().unwrap();
     let writer = f.store.clone();
     crate::context::CHECKPOINT.with(|c| {
@@ -399,7 +243,6 @@ fn memory_context_project_is_one_read_transaction() {
     assert_eq!(snapshot["stamp"]["generation"], before);
     assert_eq!(snapshot["stamp"]["logPosition"], 0);
     assert_eq!(snapshot["members_digest"], sha256_hex("pj-P"));
-    assert_eq!(snapshot["document"]["revision"], 1);
     assert_eq!(
         f.store.context_project(&f.folder(), "fixed").unwrap()["domain"],
         "@scope/new"

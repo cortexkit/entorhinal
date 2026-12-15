@@ -1113,9 +1113,9 @@ impl RegistryStore {
         params: Value,
         now: i64,
     ) -> Result<AgentPrecheck, AgentMutationError> {
-        if matches!(op, "project.set_domain" | "workspace.set_document") {
+        if op == "project.set_domain" {
             return self
-                .precheck_memory_confirmation(op, params, now)
+                .precheck_domain_confirmation(params)
                 .map_err(Into::into);
         }
         if op == super::avatars::APPLY_METHOD {

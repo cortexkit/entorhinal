@@ -238,8 +238,8 @@ records as they were.
   the project. It can also record a memory domain, a package-style name
   (`@scope/name`) passed on to Context and Memory Manager. Set them with
   `ck projects pack` and `ck projects domain`.
-- **Workspace documents.** A workspace can carry a charter and a document,
-  shown and changed with `ck workspaces document`.
+- **Workspace policy.** Magic Context reads `.cortexkit/WORKSPACE.md` from the
+  workspace's approved folder.
 - **Publishing packages.** `ck packages publish` signs a package with a key held
   by Credential Vault. Agents and Projects never holds the signing key.
 - **The confirmation prompt.** The CortexKit daemon shows the prompt, and it
@@ -392,8 +392,6 @@ text). `--help` explains a command without running it.
 | `clear-root <workspace>` | Remove the workspace's folder. |
 | `approve <workspace>` | Approve the workspace's current folder after confirmation. |
 | `unapprove <workspace>` | Withdraw approval without removing the folder. |
-| `document show <workspace> [--revision N]` | Show an accepted workspace document. |
-| `document set <workspace> [--charter-file PATH] [--document-file PATH] [--yes]` | Preview the changes; `--yes` accepts them after confirmation. |
 
 ### `ck agents`
 

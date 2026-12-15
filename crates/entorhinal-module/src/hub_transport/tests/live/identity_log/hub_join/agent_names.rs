@@ -73,9 +73,9 @@ async fn record_agent_name_vectors() {
     let mut studio = IdentityRig::new().await.unwrap();
     let mut gallery = IdentityRig::new().await.unwrap();
     start_on_old_hub(&local).await;
-    seed_registry(&local.a, A, "Workshop", "Local notes").await;
-    seed_registry(&studio.b, B, "Studio", "Studio notes").await;
-    seed_registry(&gallery.b, B, "Gallery", "Gallery notes").await;
+    seed_registry(&local.a, A, "Workshop").await;
+    seed_registry(&studio.b, B, "Studio").await;
+    seed_registry(&gallery.b, B, "Gallery").await;
 
     let remote = "github.com/example/work";
     append(

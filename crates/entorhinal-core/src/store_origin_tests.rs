@@ -116,7 +116,6 @@ fn adopt_store_clears_local_state_keeps_shared() {
         "agent",
         "agent_name_claim",
         "member_name",
-        "workspace_document",
         "catalog_install_pin",
         "project_pack",
         "catalog_install_lock",

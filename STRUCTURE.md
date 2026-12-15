@@ -33,7 +33,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - `claim_cache.rs`, `role_cache.rs`, `where_notify.rs`: residence read shapes, local role enrollment and generation floors, and location-watch invalidation.
 - `move_record.rs`, `move_store.rs`: participant plan validation and the machine-local move checkpoint.
 - `catalog.rs`, `catalog_trust.rs`, `catalog_grants.rs`, `catalog_agent.rs`, `catalog_resolution.rs`: registries and statuses, publisher grants, pins, plans and generations, and adapting stored pins to the pure resolver.
-- `memory.rs`, `context.rs`: project domains, workspace documents and the `context.*` reads.
+- `memory.rs`, `context.rs`: project domains and the `context.*` reads.
 - `user_profile.rs`, `store_origin.rs`: the user profile, and which machine made the store.
 - `read_connection.rs`: the WAL reader every query uses.
 - `*_tests.rs`, `*/tests.rs`: unit tests next to the code they cover. `tests/` holds integration tests (agent import, journal replay and golden files, git metadata, rebinding, the SQLite build, Windows ACLs, dependency sources) and their fixtures. `examples/rehearse_import.rs` rehearses the identity import on store copies.
@@ -41,7 +41,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 ## `crates/entorhinal-module/src`
 
 - `main.rs`: the module. Manifest, `ProjectsHandler`, route admission (`admit_with`, `authorize_write`), the two dispatch paths (`execute` for store operations, `handle_served_request` for operations that wait on a prompt, the shared writer or another module), health, startup and the background-task starts.
-- `cli.rs`: the `ck projects`, `ck workspaces`, `ck agents`, `ck roles` and `ck packages` faces. `catalog_cli.rs` (the `ck packages` verbs) and `workspace_document_cli.rs` (`ck workspaces document`) are submodules of it.
+- `cli.rs`: the `ck projects`, `ck workspaces`, `ck agents`, `ck roles` and `ck packages` faces. `catalog_cli.rs` is its submodule for `ck packages` verbs.
 - Hub identity log: `shared_write.rs` (write routing), `hub_identity_log.rs` and `hub_write.rs` (tail and writer), `catch_up.rs`, `enable.rs` and `hub_switch/snapshot.rs` (startup, enable and join), `member.rs` (machine display names).
 - Residence and roles: `hub_residence.rs` (KV watch), `claims.rs` and `roles.rs` (served operations), `role_leases.rs` (lease service), `claim_codec.rs` (claim wire types).
 - Agents: `agent_ops.rs` (writes), `agent_reads.rs` (reads and the `agent.changes` long-poll), `watches.rs` (the two watches).
