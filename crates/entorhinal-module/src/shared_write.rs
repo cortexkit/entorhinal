@@ -1883,8 +1883,6 @@ mod tests {
 struct ApproveRootCheckedRequest {
     root: String,
     expected_registration_epoch: String,
-    #[serde(default)]
-    actor: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -2012,7 +2010,6 @@ impl Write {
                     FolderWrite::ApproveChecked {
                         path: req.root,
                         expected_registration_epoch: req.expected_registration_epoch,
-                        actor: req.actor.unwrap_or_else(|| "operator".into()),
                     },
                     None,
                 )

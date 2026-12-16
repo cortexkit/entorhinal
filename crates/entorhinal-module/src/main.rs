@@ -928,6 +928,7 @@ const MUTATING_METHODS: &[&str] = &[
     "assign_workspace",
     "set_workspace_root",
     workspace_approval::APPROVE,
+    workspace_approval::APPROVE_CHECKED,
     workspace_approval::UNAPPROVE,
     "set_owned_remotes",
     "upgrade_implicit",
@@ -958,7 +959,6 @@ const MUTATING_METHODS: &[&str] = &[
     "unapprove_root",
     "approve_project",
     "approve_projects",
-    "approve_workspace_root_checked",
     "unapprove_project",
     "agent.create",
     "agent.rename",
@@ -3085,6 +3085,13 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ("agent.where", &["phone"]),
     ("agent.where_many", &["phone"]),
     ("agent.where_watch", &["phone"]),
+    ("approve_project", &["app", "phone"]),
+    ("approve_projects", &["app", "phone"]),
+    ("approve_root", &["app", "phone"]),
+    ("approve_root_checked", &["app", "phone"]),
+    (workspace_approval::APPROVE, &["app", "phone"]),
+    (workspace_approval::APPROVE_CHECKED, &["app", "phone"]),
+    ("attach_root", &["app", "phone"]),
     (catalog_install_target::SET, &["phone"]),
     (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
     (catalog_installed::METHOD, &["app", "phone"]),
@@ -3325,7 +3332,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(
                     workspace_approval::APPROVE,
                     ManagementOperationKind::Mutate,
-                    "Direct only: approve the workspace's current root folder with operator confirmation.",
+                    "With operator confirmation, approve the workspace's current root folder.",
                 ),
                 management_operation(
                     workspace_approval::APPROVE_CHECKED,
@@ -6299,6 +6306,24 @@ mod tests {
                 "missing phone declaration for {operation}"
             );
         }
+        for operation in [
+            "approve_project",
+            "approve_projects",
+            "approve_root",
+            "approve_root_checked",
+            "approve_workspace_root",
+            "approve_workspace_root_checked",
+            "attach_root",
+            "catalog.review_apply",
+            "catalog.review_prepare",
+        ] {
+            assert!(
+                phone.iter().any(|entry| {
+                    entry["name"] == operation && entry["audience"] == json!(["app", "phone"])
+                }),
+                "missing app-and-phone declaration for {operation}"
+            );
+        }
         let apps: std::collections::BTreeSet<_> = phone
             .iter()
             .filter(|entry| {
@@ -6326,7 +6351,14 @@ mod tests {
                 "agent.session_for_harness",
                 "agent.sessions",
                 "agent.sessions_watch",
+                "approve_project",
+                "approve_projects",
+                "approve_root",
+                "approve_root_checked",
+                "approve_workspace_root",
+                "approve_workspace_root_checked",
                 "assign_workspace",
+                "attach_root",
                 "catalog.installed",
                 "catalog.installed_watch",
                 "catalog.review_apply",

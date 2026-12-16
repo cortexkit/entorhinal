@@ -294,8 +294,7 @@ impl WorkspaceRootWrite {
             if current.as_deref() != Some(expected_file_id.as_str()) {
                 return Err(crate::RegistryError::Domain {
                     code: "operator_approval_stale".to_string(),
-                    message: "the workspace or folder changed after operator confirmation"
-                        .to_string(),
+                    message: "the workspace root's file identity does not match the request".into(),
                     detail: Some(serde_json::json!({
                         "expected": expected_file_id,
                         "current": current,

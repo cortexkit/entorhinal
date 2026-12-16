@@ -1,6 +1,7 @@
 use super::*;
 use crate::catalog_agent::tests::install_target::replace;
 use crate::served_vectors::published_file;
+use crate::tool_provider::tests::response_body;
 use entorhinal_core::catalog_install_target::{InstallApprovalSource, InstallApprovalWrite};
 
 const INSTALLED: &str = "catalog.installed";
@@ -74,8 +75,16 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
 }
 
 async fn inventory(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
-    // Inventory reads use the same byte-exact row shape as the review
-    // exchanges: the caller is conveyed by the case name, not a new JSON field.
+    let reply = response_body(app(f, INSTALLED, json!({})).await);
+    let reply = std::str::from_utf8(&reply).unwrap();
+    // The catalog-installed-v1 samples use structured rows rather than bytes.
+    records.push(format!(
+        "  {{\"case\":{case:?},\"op\":{INSTALLED:?},\"request\":{{}},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{reply}}}"
+    ));
+    serde_json::from_str::<Value>(reply).unwrap()["result"]["packages"].clone()
+}
+
+async fn review_inventory(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
     local(f, records, case, INSTALLED, json!({})).await["result"]["packages"].clone()
 }
 
@@ -493,7 +502,7 @@ async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
     let V2 { f: other, .. } = approval_fixture().await;
     select_on_phone(&other, NAME).await;
     seed_approved(&other, &[NAME]);
-    let other_rows = inventory(&other, records, "other-computer-already-approved").await;
+    let other_rows = review_inventory(&other, records, "other-computer-already-approved").await;
     assert!(row(&other_rows, NAME).get("approval_here").is_none());
 
     let V2 { f, confirm, .. } = approval_fixture().await;
@@ -516,7 +525,7 @@ async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
     let other_digests = other_pin.source.catalog().unwrap();
     assert_eq!(digests.manifest_sha256, other_digests.manifest_sha256);
     assert_eq!(digests.archive_sha256, other_digests.archive_sha256);
-    let target_rows = inventory(&f, records, "target-computer-still-needs-approval").await;
+    let target_rows = review_inventory(&f, records, "target-computer-still-needs-approval").await;
     assert_eq!(row(&target_rows, NAME)["approval_here"], "needed");
     let prepared = routed(
         &f,
@@ -541,7 +550,7 @@ async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
     )
     .await;
     assert_eq!(status["result"]["state"], "applied", "{status}");
-    let applied = inventory(&f, records, "target-computer-now-approved").await;
+    let applied = review_inventory(&f, records, "target-computer-now-approved").await;
     assert!(row(&applied, NAME).get("approval_here").is_none());
     assert_eq!(store.catalog_install_selection().unwrap(), selection);
     assert!(store.catalog_install_has_local_approval(pin).unwrap());

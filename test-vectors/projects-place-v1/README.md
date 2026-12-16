@@ -52,30 +52,42 @@ A plain local `Direct` bind is sufficient for the admitted operations below.
 Entorhinal does not require a daemon application stamp. An admitted write may
 still require a presence prompt before it can commit. The list reads and
 `catalog.defaults` also admit non-Direct principals and do not prompt.
+Paired callers confirm on the asking device. For paired folder approvals and
+phone changes to domain or pack, the daemon must identify the route as coming
+from Connected Devices (`reserved:callosum`) for a paired desktop or phone. The
+route cannot act on behalf of an agent or flow. When a row notes a trusted
+local Desktop exception, other Direct callers confirm on the computer that
+serves the request.
 
 | Desktop action | Method | Admitted caller and presence | Sample outcomes |
 | --- | --- | --- | --- |
-| Add a project from a folder | `register` | Direct only; prompts | In a workspace and unplaced, including a plain folder that binds and is approved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, non-Direct, and prompt outcomes below |
-| New personal project | `register` with `roots: []` | Direct only; `ck` prompts, trusted Alfonso Desktop does not | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json) |
-| Add a folder to the selected project | `add_root` | Confirmed Direct or paired Alfonso Desktop; prompts after preflight | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
-| Approve project folders or a workspace root on the target | `approve_root`, `approve_project`, `approve_projects`, `approve_workspace_root` | Direct or unclaimed paired Alfonso Desktop or phone | [Paired approvals, stale registration and file identity, unpaired refusal, and checking approval after a lost reply](paired-folder-approval.json) |
-| Remove a folder from the selected project | `remove_root` | Direct or reserved executive; no prompt | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
-| Create a workspace | `register`, then `assign_workspace` | Direct; `register` prompts, assignment without live agent name claims does not | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
+| Add a project from a folder | `register` | Direct or paired Alfonso Desktop; trusted local Desktop can skip the prompt | In a workspace and unplaced, including a plain folder that binds and is approved; root already owned by another project, repository already owned, conflicting workspace, missing folder, stale approval, unauthorized caller, and prompt outcomes below |
+| New personal project | `register` with `roots: []` | Same admission and confirmation as rooted registration | [Rootless project registration and head creation](rootless-projects.json); [shared fleet refusals](rootless-sharing.json); [registration with a kind and default pack](rootless-default-pack.json); [caller-chosen ID with idempotency, rename and rootless refusal](rootless-explicit-id.json) |
+| Add a folder to the selected project | `add_root` | Direct or paired Alfonso Desktop; prompts after preflight except on trusted local Desktop | [Confirmed add, cancel, unavailable prompt, timeout, folder already registered to another project, missing folder, and stale approval](folder-writes.json) |
+| Approve project folders or a workspace root on the target | `approve_root`, `approve_project`, `approve_projects`, `approve_workspace_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | [Paired approvals, stale registration and file identity, unpaired refusal, and checking approval after a lost reply](paired-folder-approval.json) |
+| Remove a folder from the selected project | `remove_root` | Direct or reserved executive without a prompt, or paired Alfonso Desktop with confirmation | [Remove the second or first listed folder, and refuse the last folder with sharing off](folder-writes.json); [remove the last local folder with sharing on](shared-folder-removal.json) |
+| Create a workspace | `register`, then `assign_workspace` | Direct or paired Alfonso Desktop. Paired Desktop confirms both writes; Direct follows the rules for each method. | [Create Garden with its first project; join Garden without renaming it](create-workspace.json) |
 | (note) | | | An unapproved folder's `folderApprovals[].reason` is display text and can include operating-system details. Do not match on it. |
-| Rename a project | `register` | Direct only; prompts even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
-| Approve one project folder | `approve_root` | Direct or unclaimed paired Alfonso Desktop or phone; prompts (paired confirms on asking device) | Approves a bound folder; repeat is a no-op; unbound, replaced, stale, and non-Direct refusals |
+| Rename a project | `register` | Same admission and confirmation as registration, even without roots | Send its existing `projectId` with the new `name` and omit `roots` and `workspaceId`. `result.roots` in this reply reflects the empty input; the existing folders and workspace are kept. A name already held by another project is accepted; stale approval is refused. |
+| Approve one project folder | `approve_root` | Direct or unclaimed paired Alfonso Desktop or phone; trusted local Desktop can skip the prompt | Approves a bound folder; repeat is a no-op; unbound, replaced, stale, and unauthorized-caller refusals |
 | Approve plain folders | `approve_root`, `approve_project`, `approve_projects` | Same admission and presence as Git folders | [Startup-bound plain folders approved one at a time, by project, and in a batch](plain-folder-approval.json); missing-folder refusals, and explicit rebind after removing Git metadata |
-| Approve one project folder with expected epoch | `approve_root_checked` | Direct or unclaimed paired Alfonso Desktop or phone; prompts (paired confirms on asking device). `expected_registration_epoch` is required and must match the `enumerate` registration epoch; a mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Strict shape (`deny_unknown_fields`; `actor?` allowed). | [Checked approve: match, mismatch, strict-shape refusal, and paired Desktop plus phone](approve-checked.json) |
-| Approve workspace root with expected file id | `approve_workspace_root_checked` | Direct or unclaimed paired Alfonso Desktop or phone; prompts (paired confirms on asking device). `expected_file_id` is required and must match the `enumerate` file id; a mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Strict shape (`deny_unknown_fields`). | [Checked approve: match, mismatch, strict-shape refusal, and paired Desktop plus phone](approve-checked.json) |
-| Assign or move a project | `assign_workspace` | Direct; prompts when carrying live agent name claims. The reserved executive (`prefrontal`) may write without prompting. | Assign and move; unknown project, conflicting agent name, stale approval, and an unrelated reserved principal refused |
-| Clear project placement | `assign_workspace` with `workspaceId: null` | Direct; prompts for a change. The reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project agents), `unassign-fleet-not-ready` |
-| Set or clear a workspace folder | `set_workspace_root` | Direct only; prompts on set, not clear | Set and clear (`root: null`); non-Direct, unknown workspace, relative/missing path, path naming a file, and stale approval |
+| Approve one project folder with expected epoch | `approve_root_checked` | Same admission and confirmation as `approve_root` | [Checked approvals](approve-checked.json) |
+| Approve workspace root with expected file ID | `approve_workspace_root_checked` | Same admission and confirmation as `approve_workspace_root` | [Checked approvals](approve-checked.json) |
+| Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live agents' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting agent name, stale approval, and an unrelated reserved principal refused |
+| Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project agents), `unassign-fleet-not-ready` |
+| Set or clear a workspace folder | `set_workspace_root` | Direct confirms a set except on trusted local Desktop; Direct clears without a prompt. Paired Alfonso Desktop confirms both. | Set and clear (`root: null`); unauthorized caller, unknown workspace, relative/missing path, path naming a file, and stale approval |
 | Change domain | `project.set_domain` | Direct with presence, paired phone with confirmation on the phone, or reserved executive without presence | [Set, change, clear (`domain: null`), unknown project, invalid domain, stale approval, and cancellation](domain-writes.json). A non-null domain must be a canonical catalog package name (`@scope/name`). |
-| Change pack (set) | `project.set_pack` | Direct or paired phone; prompts (Direct confirms on the computer, paired phone confirms on the asking phone) | Existing [confirmed set reply](../memory-pack-v1/set-pack-reply.json) and [pre-confirmation refusals](../memory-pack-v1/README.md). [Request-key refusals](pack-request-keys.json) cover changed arguments (`request_key_conflict`) and a key already used by another operation (`request_key_reused_across_ops`). |
-| Change pack (clear) | `project.clear_pack` | Direct or paired phone; prompts (Direct confirms on the computer, paired phone confirms on the asking phone) | Existing [confirmed clear reply](../memory-pack-v1/clear-pack-reply.json). An already-unset pack is a no-op. |
-| Rename an Alfonso | `agent.rename` | Direct with presence, or reserved executive without presence | Confirmed rename; unknown or retired agent, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
+| Change pack (set) | `project.set_pack` | Direct or paired phone; changes prompt, verified no-ops do not | Existing [confirmed set reply](../memory-pack-v1/set-pack-reply.json) and [pre-confirmation refusals](../memory-pack-v1/README.md). [Request-key refusals](pack-request-keys.json) cover changed arguments (`request_key_conflict`) and a key already used by another operation (`request_key_reused_across_ops`). |
+| Change pack (clear) | `project.clear_pack` | Same admission and confirmation as `project.set_pack` | Existing [confirmed clear reply](../memory-pack-v1/clear-pack-reply.json). An already-unset pack is a no-op. |
+| Rename an Alfonso | `agent.rename` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed rename; unknown or retired agent, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
 | Retire an Alfonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired agent succeeds with the same `gone` value and a new generation. Unknown agent, stale approval, and unrelated reserved principal refused. |
-| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct with presence, or reserved executive without presence | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
+| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
+
+`approve_root_checked` takes exactly `{root, expected_registration_epoch}` and
+`approve_workspace_root_checked` takes exactly `{workspaceId, expected_file_id}`.
+Use the root record's `registrationEpoch` or the workspace's `fileId` from
+`enumerate`, respectively. A mismatch refuses `operator_approval_stale` with
+`detail: {expected, current}` before prompting.
 
 An explicit `projectId` must start with `pj-`. The
 [reserved prefix refusal](register-project-id-prefix.json) shows `register`
@@ -136,8 +148,8 @@ With the shared identity log off, removing the last folder returns `last_root`.
 With the log on, the last local folder can be removed; the project stays listed
 with empty `roots` and `rootRecords` arrays.
 
-`remove_root` takes `projectId` and `root`. None of the recorded removals asks
-for confirmation; the recorder checks that the presence prompt was not called.
+`remove_root` takes `projectId` and `root`. None of the recorded Direct removals
+asks for confirmation; a paired desktop confirms on the asking computer.
 A successful removal retires the folder's binding, deletes its approval, and
 revokes worker container registrations attached to that binding. It does not
 release a shared repository key or mark the project rootless.
@@ -168,7 +180,8 @@ records that sequence for `pj-hiring-plan`.
 `register` can also receive a `domain` and confirms the kind in the same
 prompt. The default-pack samples call `project.set_default_pack` by project
 ID before and after the registry supplies a signed supported default. The
-pack read also uses the project ID; no folder is needed.
+pack read also uses the project ID; no folder is needed. `project.set_default_pack`
+is admitted from Direct and the reserved executive without prompting.
 
 ## Reproduce and verify
 

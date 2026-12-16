@@ -169,9 +169,7 @@ impl RegistryStore {
 
     /// Every known fleet computer as `(box_id, display_name)`, from the same
     /// `member_box`/`member_name` tables that supply `agent.where` holder names.
-    /// `display_name` is `None` when no name is recorded for that box. The
-    /// caller adds this machine's own daemon box id when it is not yet in the
-    /// identity log, so prefix uniqueness covers the whole fleet.
+    /// `display_name` is `None` when no name is recorded for that box.
     pub fn fleet_computer_labels(
         &self,
     ) -> Result<Vec<(String, Option<String>)>, crate::RegistryError> {

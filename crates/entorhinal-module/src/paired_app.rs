@@ -92,9 +92,8 @@ pub(super) fn paired_suffix(device: &str, self_name: Option<&str>) -> String {
     }
 }
 
-/// Paired suffix with namesake disambiguation, using the same fleet member
-/// list `hub.members` reads. `members` holds `(box_id, display_name)` rows;
-/// the caller ensures this computer is included when its box id is known.
+/// Build the paired prompt suffix from the target computer's name and the
+/// known `(box_id, display_name)` rows.
 pub(super) fn paired_suffix_for_members(
     device: &str,
     display_name: Option<&str>,
@@ -122,31 +121,21 @@ impl crate::ProjectsHandler {
     }
 
     /// Paired suffix for an asking device, naming this computer when known.
-    /// An empty device means no paired suffix. When another fleet member
+    /// Without an asking device there is no paired suffix. When another fleet member
     /// shares this computer's display name, the suffix disambiguates it with
-    /// the shortest unique machine-id prefix (at least 8 hex), the same rule
-    /// Desktop and the phone use.
+    /// the shortest unique machine-id prefix (at least eight hex digits).
     pub(super) fn paired_prompt_suffix(&self, device: Option<&str>) -> String {
         let Some(device) = device else {
             return String::new();
         };
         let display_name = self.self_display_name();
-        let machine_id = self.health.origin.daemon_id().map(str::to_owned);
-        let mut members = self
+        let members = self
             .with_store(|store| store.fleet_computer_labels())
             .unwrap_or_default();
-        if let Some(box_id) = machine_id.clone() {
-            if !members
-                .iter()
-                .any(|(known, _)| known.eq_ignore_ascii_case(&box_id))
-            {
-                members.push((box_id, display_name.clone()));
-            }
-        }
         paired_suffix_for_members(
             device,
             display_name.as_deref(),
-            machine_id.as_deref(),
+            self.health.origin.daemon_id(),
             &members,
         )
     }

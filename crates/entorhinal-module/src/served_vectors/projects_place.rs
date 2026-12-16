@@ -1526,13 +1526,13 @@ async fn approve_checked_match_published_file() {
     );
     assert_eq!(f.prompt.count.load(Ordering::Relaxed), before);
 
-    // Strict shape refuses unknown members before prompting.
+    // The checked form rejects even the unchecked form's optional actor.
     let before = f.prompt.count.load(Ordering::Relaxed);
     f.record(
         "root-checked-strict-shape",
         DIRECT,
         "approve_root_checked",
-        json!({"root": single, "expected_registration_epoch": wrong_epoch, "unexpected": 1}),
+        json!({"root": single, "expected_registration_epoch": wrong_epoch, "actor": "operator"}),
         Some("invalid_params"),
     )
     .await;

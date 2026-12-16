@@ -31,7 +31,6 @@ pub enum FolderWrite {
     ApproveChecked {
         path: String,
         expected_registration_epoch: String,
-        actor: String,
     },
     ApproveProjects(ApproveProjectsRequest),
 }
@@ -479,9 +478,8 @@ impl FolderWrite {
             Self::Attach(req) => req.actor.as_deref(),
             Self::Add(req) => req.actor.as_deref(),
             Self::Remove(req) => req.actor.as_deref(),
-            Self::Approve { actor, .. } | Self::ApproveChecked { actor, .. } => {
-                Some(actor.as_str())
-            }
+            Self::Approve { actor, .. } => Some(actor.as_str()),
+            Self::ApproveChecked { .. } => Some("operator"),
             Self::ApproveProjects(req) => Some(req.actor.as_deref().unwrap_or("operator")),
         }
         .unwrap_or("module")
@@ -544,7 +542,7 @@ impl FolderWrite {
                 req.path.clone_from(&roots[0].root);
                 writer.attach_root_in(tx, &req, now, false)
             }
-            Self::Approve { project, .. } => {
+            Self::Approve { .. } | Self::ApproveChecked { .. } => {
                 let op = self.op();
                 let bindings = roots
                     .iter()
@@ -560,37 +558,11 @@ impl FolderWrite {
                     }
                 }
                 let project_id = &bindings[0].project_id;
-                let value = if *project {
+                let value = if matches!(self, Self::Approve { project: true, .. }) {
                     json!({"projectId":project_id,"roots":results})
                 } else {
                     json!({"canonicalRoot":roots[0].root,"registrationEpoch":bindings[0].epoch})
                 };
-                let (seq, payload) =
-                    last.map_or((None, Value::Null), |(seq, payload)| (Some(seq), payload));
-                Ok(Action {
-                    changed: seq.is_some(),
-                    seq,
-                    value,
-                    payload,
-                })
-            }
-            Self::ApproveChecked { .. } => {
-                let op = "approve_root";
-                let bindings = roots
-                    .iter()
-                    .map(|root| root.bound(op))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut results = Vec::new();
-                let mut last = None;
-                for (root, bound) in roots.iter().zip(&bindings) {
-                    let written = self.approve_bound_root(writer, tx, root, bound, now)?;
-                    results.push(json!({"root":root.root,"registrationEpoch":bound.epoch,"noop":written.is_none()}));
-                    if written.is_some() {
-                        last = written;
-                    }
-                }
-                let value =
-                    json!({"canonicalRoot":roots[0].root,"registrationEpoch":bindings[0].epoch});
                 let (seq, payload) =
                     last.map_or((None, Value::Null), |(seq, payload)| (Some(seq), payload));
                 Ok(Action {
@@ -737,8 +709,7 @@ impl FolderWrite {
             if current.as_deref() != Some(expected_registration_epoch.as_str()) {
                 return Err(crate::RegistryError::Domain {
                     code: "operator_approval_stale".to_string(),
-                    message: "the project or checkout changed after operator confirmation"
-                        .to_string(),
+                    message: "the root's registration epoch does not match the request".into(),
                     detail: Some(json!({
                         "expected": expected_registration_epoch,
                         "current": current,

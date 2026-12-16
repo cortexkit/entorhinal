@@ -195,7 +195,9 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 
 Most project mutations are admitted from Direct or the executive; anyone else
 gets `write_not_permitted`. `register`, `add_root`, and `set_workspace_root`
-are admitted from Direct and paired Alfonso Desktop. `attach_root`,
+are admitted from Direct and paired Alfonso Desktop. `remove_root` and
+`assign_workspace` also admit paired Desktop, in addition to Direct and the
+local executive. `attach_root`,
 `approve_root`, `approve_root_checked`, `approve_project`, `approve_projects`,
 `approve_workspace_root`, and `approve_workspace_root_checked` also admit paired
 phones. For these seven methods a paired route must be `reserved:callosum`
@@ -227,21 +229,25 @@ request would refuse them.
 `approve_workspace_root`, and `approve_workspace_root_checked` use named
 operator confirmation for Direct calls. The daemon can skip the prompt for
 trusted local Alfonso Desktop. With `ck`, the daemon shows a prompt naming the
-change. Paired devices confirm on the asking device; the app names the target
-computer. The target checks and records its own approval. If the checked
+change. Paired devices confirm on the asking device; the prompt names the target
+computer when its name is known. When another known computer has the same name,
+the label is `‹name · prefix›`, where `prefix` is the shortest unique prefix of
+its machine ID, at least eight hexadecimal characters. The target checks and
+records its own approval. If the checked
 registration epoch or workspace root file identity changes before committing,
 the request refuses `operator_approval_stale`. The checked variants carry
-`expected_registration_epoch` / `expected_file_id` as `enumerate` shows them;
-when the expected value differs from the current registration, they refuse
-`operator_approval_stale` with `detail: {expected, current}` before prompting,
-and the write rechecks as today.
+`expected_registration_epoch` / `expected_file_id` from the corresponding
+`enumerate` fields. If the expected value differs from the current one, they
+refuse `operator_approval_stale` with `detail: {expected, current}` before
+prompting. They also recheck the binding after confirmation, just like the
+unchecked variants.
 Registration and root additions approve bound folders in the same local
 transaction. Git checkouts use their Git token; plain folders outside a Git
 repository use the canonical path and filesystem identity. Neither binding
 evidence nor folder approval is sent to other machines. The replies
 include `folderApprovals` with `{root, state}` for each root and a `reason` for
-each folder left unapproved because it could not be bound. Unapproving and
-clearing a workspace root do not prompt.
+each folder left unapproved because it could not be bound. Direct calls to
+unapprove or clear a workspace root do not prompt.
 
 Bound roots keep the same response shape, including `incarnation.kind: "token"`
 and an opaque `incarnation.value`. A plain folder that becomes a Git checkout
@@ -332,7 +338,7 @@ prints “nothing to seed” and does not prompt.
 | `assign_workspace` | mutate | Move a registered project to a different workspace, optionally creating a named workspace, or clear placement with `workspaceId: null` (omitting `workspaceId` is invalid). Direct confirms when moving live name claims or clearing an existing placement; the local `reserved:prefrontal` relay does not prompt. Paired desktop confirms even otherwise prompt-free assignments. A move refuses `invalid_supervisor` with `detail: {reason: "supervisor_link_crosses_workspace", links: [agent_id…]}` if a live head's outgoing link would cross workspaces. Clearing refuses `workspace_required` with `detail: {project_id, agent_ids}` (up to 20 IDs in order) while the project has live heads or hirees, and `fleet_not_ready` if sharing is on and a member computer has not advertised support. An already unplaced project returns `noop: true`. |
 | `set_workspace_root` | mutate | Set and approve a workspace's root directory in one write, or clear it with `root: null`. Direct confirms a set except on trusted local Alfonso Desktop; Direct clears without a prompt. Paired desktop confirms both set and clear. |
 | `approve_workspace_root` | mutate | Approve the current root of `{workspaceId}` after confirmation. |
-| `approve_workspace_root_checked` | mutate | Approve the current root of `{workspaceId}` when `expected_file_id` matches the `enumerate` file id, after confirmation. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting; same admission, confirmation, prompt text and write as `approve_workspace_root`. |
+| `approve_workspace_root_checked` | mutate | Approve the current root with exactly `{workspaceId, expected_file_id}` when the `enumerate` `fileId` matches. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission and confirmation are the same as for `approve_workspace_root`. |
 | `unapprove_workspace_root` | mutate | Revoke approval for `{workspaceId}` without changing its root. |
 | `set_owned_remotes` | mutate | Replace a root's owned remote names, or reset to `origin` with null. |
 | `upgrade_implicit` | mutate | Promote an implicit project to a registered one, keeping its id. |
@@ -341,15 +347,15 @@ prints “nothing to seed” and does not prompt.
 | `clear_pack` | mutate | Clear the recorded memory pack for `{request_key, project_id}` to return to the previous choice. Same admission and confirmation as `set_pack`. |
 | `set_default_pack` | mutate | Record an eligible signed default for `{request_key, project_id}`, with no prompt and no replacement. |
 | `seed_packs` | mutate | Direct only. Confirm the preview identified by `{request_key, plan_digest}` once and report each row. |
-| `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, with operator confirmation. |
+| `add_root` | mutate | Add a root to a registered project and approve it if it can be bound. Direct or paired desktop, with operator confirmation; trusted local Desktop can skip the prompt. |
 | `refresh_root_key` | mutate | Fill a registered root's missing repository key from its current owned remotes, preserving its binding and approval. |
 | `attach_root` | mutate | Attach a local folder to an existing project's root key and approve it if it can be bound. |
 | `rebind_root` | mutate | Rebind a replaced or unbound folder, keeping its project id; approval is still required. `root_identity_unverifiable` includes `detail: {reason, root}` when the folder or Git identity could not be verified. |
-| `remove_root` | mutate | Remove one root, retiring its binding and worker containers. A paired desktop must confirm on the asking computer. |
+| `remove_root` | mutate | Remove one root, retiring its binding and worker containers. Direct and the executive do not prompt; a paired desktop confirms on the asking computer. |
 | `move_root_to_new_project` | mutate | Operator only, without a presence prompt: move a checkout and its recorded repository key into a newly registered project, in one shared write. |
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |
-| `approve_root_checked` | mutate | Approve one root's current binding when `expected_registration_epoch` matches the `enumerate` registration epoch, after confirmation. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting; same admission, confirmation, prompt text and write as `approve_root`. |
+| `approve_root_checked` | mutate | Approve one root with exactly `{root, expected_registration_epoch}` when the `enumerate` `registrationEpoch` matches. A mismatch refuses `operator_approval_stale` with `detail: {expected, current}` before prompting. Admission and confirmation are the same as for `approve_root`. |
 | `approve_project`, `unapprove_project` | mutate | The same for every root of the project a path belongs to; approval refuses unless every root is identified. |
 | `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one transaction on the target, with one prompt for `ck` or a paired device. Trusted local Alfonso Desktop can skip the prompt. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
