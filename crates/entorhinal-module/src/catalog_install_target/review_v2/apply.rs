@@ -386,8 +386,12 @@ impl ProjectsHandler {
         let (summary, operation) = match peer {
             Some(FederatedPeerClass::Phone) => (summary, Some(SET)),
             Some(FederatedPeerClass::App) => {
+                let device = self
+                    .admission_for(key)
+                    .paired_app_device()
+                    .map(str::to_owned);
                 paired_summary =
-                    format!("{summary}{}", self.admission_for(key).paired_app_suffix());
+                    format!("{summary}{}", self.paired_prompt_suffix(device.as_deref()));
                 (paired_summary.as_str(), None)
             }
             _ => (summary, direct_operation),

@@ -256,6 +256,28 @@ impl Place {
                 );
             }
         }
+        // Checked-approval mismatches carry the compared epochs in
+        // `detail: {expected, current}` without a `result` to alias above.
+        // Alias them with the same map so error samples stay byte-stable and
+        // keep `expected != current`.
+        for key in ["expected", "current"] {
+            if let Some(epoch) = reply["detail"][key].as_str() {
+                if epoch.len() == 32 && epoch.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let alias = if let Some(aliases) = &mut self.epoch_aliases {
+                        let next = aliases.len() + 1;
+                        *aliases.entry(epoch.to_owned()).or_insert(next)
+                    } else {
+                        // Without shared aliases, keep the wrong epoch as-is;
+                        // result epochs above already used positional aliases.
+                        continue;
+                    };
+                    record = record.replace(
+                        &json!(epoch).to_string(),
+                        &json!(format!("{alias:032x}")).to_string(),
+                    );
+                }
+            }
+        }
         record
     }
 
@@ -1383,6 +1405,242 @@ async fn paired_folder_approvals_match_published_file() {
         "the recorded write and read must name the same epoch"
     );
     f.publish("paired-folder-approval.json");
+}
+
+#[tokio::test]
+async fn approve_checked_match_published_file() {
+    let mut f = Place::new("approve-checked").await;
+    f.epoch_aliases = Some(BTreeMap::new());
+    use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
+    let store = f.store();
+    for (route, stamp) in [
+        (PAIRED_DESKTOP, crate::tests::app_stamp()),
+        (PAIRED_PHONE, crate::tests::phone_stamp(None)),
+    ] {
+        f.fixture
+            .handler
+            .on_bind(
+                &RouteBindRequest::new(
+                    RouteHandle::detached(route.0, route.1),
+                    subc_protocol::RouteTarget::ToolProvider {
+                        module_id: crate::MODULE_ID.into(),
+                    },
+                    subc_protocol::BindIdentity::new("paired-device", "test"),
+                )
+                .with_principal(crate::tests::reserved("callosum"))
+                .with_scope(stamp),
+            )
+            .await;
+    }
+    let single = f.folder("single", true);
+    let workspace = f.folder("studio", false);
+    store
+        .register(entorhinal_core::RegisterRequest {
+            project_id: Some("pj-single".into()),
+            name: "Single".into(),
+            roots: vec![single.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(store
+        .bind_unbound_roots("entorhinal")
+        .unwrap()
+        .iter()
+        .all(|entry| entry.outcome == "bound"));
+    store
+        .with_principal("direct")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: WORKSPACE.into(),
+                name: "Studio".into(),
+            },
+            700,
+        )
+        .unwrap();
+    store
+        .set_workspace_root(entorhinal_core::SetWorkspaceRootRequest {
+            workspace_id: WORKSPACE.into(),
+            root: Some(workspace.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Current values as `enumerate` shows them (`success` returns `result`).
+    let enumerated: Value = f.fixture.success(DIRECT, "enumerate", json!({})).await;
+    let project = enumerated["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["projectId"] == "pj-single")
+        .expect("single project in enumerate");
+    let current_epoch = project["rootRecords"][0]["registrationEpoch"]
+        .as_str()
+        .expect("registrationEpoch in enumerate")
+        .to_owned();
+    let workspace_view = enumerated["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["workspaceId"] == WORKSPACE)
+        .expect("workspace in enumerate");
+    let current_file_id = workspace_view["fileId"]
+        .as_str()
+        .expect("fileId in enumerate")
+        .to_owned();
+
+    let wrong_epoch = "ffffffffffffffffffffffffffffffff";
+    assert_ne!(wrong_epoch, current_epoch);
+    let wrong_file_id = "unix:999:999";
+    assert_ne!(wrong_file_id, current_file_id);
+
+    // --- approve_root_checked ---
+    let match_params = json!({"root": single, "expected_registration_epoch": current_epoch});
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    let reply = f
+        .record(
+            "root-checked-match-direct",
+            DIRECT,
+            "approve_root_checked",
+            match_params.clone(),
+            None,
+        )
+        .await;
+    assert_eq!(reply["result"]["canonicalRoot"], json!(single));
+    assert_eq!(reply["result"]["registrationEpoch"], json!(current_epoch));
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+
+    // Mismatch refuses before prompting, with expected/current detail.
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    let reply = f
+        .record(
+            "root-checked-mismatch-direct",
+            DIRECT,
+            "approve_root_checked",
+            json!({"root": single, "expected_registration_epoch": wrong_epoch}),
+            Some("operator_approval_stale"),
+        )
+        .await;
+    assert_eq!(
+        reply["detail"],
+        json!({"expected": wrong_epoch, "current": current_epoch})
+    );
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before);
+
+    // The checked form rejects even the unchecked form's optional actor.
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    f.record(
+        "root-checked-strict-shape",
+        DIRECT,
+        "approve_root_checked",
+        json!({"root": single, "expected_registration_epoch": wrong_epoch, "actor": "operator"}),
+        Some("invalid_params"),
+    )
+    .await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before);
+
+    // Paired Desktop and phone approve with the same expected epoch.
+    for (device, route, case) in [
+        ("desktop", PAIRED_DESKTOP, "root-checked-match-desktop"),
+        ("phone", PAIRED_PHONE, "root-checked-match-phone"),
+    ] {
+        // Reset to unapproved so each paired match is a real approval.
+        f.fixture
+            .success(DIRECT, "unapprove_root", json!({"root": single}))
+            .await;
+        let before = f.prompt.count.load(Ordering::Relaxed);
+        let reply = f
+            .record(
+                case,
+                route,
+                "approve_root_checked",
+                match_params.clone(),
+                None,
+            )
+            .await;
+        assert_eq!(reply["result"]["canonicalRoot"], json!(single));
+        assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+        assert_eq!(*f.prompt.route.lock().unwrap(), Some(route));
+        let summary = f.prompt.summary.lock().unwrap().clone();
+        assert!(
+            summary.ends_with("; asked from \u{2039}Paired device\u{203a}"),
+            "{device}: {summary}"
+        );
+    }
+
+    // --- approve_workspace_root_checked ---
+    let ws_match = json!({"workspaceId": WORKSPACE, "expected_file_id": current_file_id});
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    let reply = f
+        .record(
+            "workspace-checked-match-direct",
+            DIRECT,
+            "approve_workspace_root_checked",
+            ws_match.clone(),
+            None,
+        )
+        .await;
+    assert_eq!(reply["result"]["workspaceId"], json!(WORKSPACE));
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    let reply = f
+        .record(
+            "workspace-checked-mismatch-direct",
+            DIRECT,
+            "approve_workspace_root_checked",
+            json!({"workspaceId": WORKSPACE, "expected_file_id": wrong_file_id}),
+            Some("operator_approval_stale"),
+        )
+        .await;
+    assert_eq!(
+        reply["detail"],
+        json!({"expected": wrong_file_id, "current": current_file_id})
+    );
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before);
+
+    let before = f.prompt.count.load(Ordering::Relaxed);
+    f.record(
+        "workspace-checked-strict-shape",
+        DIRECT,
+        "approve_workspace_root_checked",
+        json!({"workspaceId": WORKSPACE, "expected_file_id": current_file_id, "unexpected": 1}),
+        Some("invalid_params"),
+    )
+    .await;
+    assert_eq!(f.prompt.count.load(Ordering::Relaxed), before);
+
+    for (device, route, case) in [
+        ("desktop", PAIRED_DESKTOP, "workspace-checked-match-desktop"),
+        ("phone", PAIRED_PHONE, "workspace-checked-match-phone"),
+    ] {
+        f.fixture
+            .success(
+                DIRECT,
+                "unapprove_workspace_root",
+                json!({"workspaceId": WORKSPACE}),
+            )
+            .await;
+        let before = f.prompt.count.load(Ordering::Relaxed);
+        let reply = f
+            .record(
+                case,
+                route,
+                "approve_workspace_root_checked",
+                ws_match.clone(),
+                None,
+            )
+            .await;
+        assert_eq!(reply["result"]["workspaceId"], json!(WORKSPACE));
+        assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+        assert_eq!(*f.prompt.route.lock().unwrap(), Some(route));
+        let summary = f.prompt.summary.lock().unwrap().clone();
+        assert!(
+            summary.ends_with("; asked from \u{2039}Paired device\u{203a}"),
+            "{device}: {summary}"
+        );
+    }
+
+    f.publish("approve-checked.json");
 }
 
 #[tokio::test]

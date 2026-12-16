@@ -28,6 +28,10 @@ pub enum FolderWrite {
         actor: String,
         project: bool,
     },
+    ApproveChecked {
+        path: String,
+        expected_registration_epoch: String,
+    },
     ApproveProjects(ApproveProjectsRequest),
 }
 
@@ -454,6 +458,9 @@ impl FolderWrite {
             Self::Remove(_) => "remove_root",
             Self::Approve { project: true, .. } => "approve_project",
             Self::Approve { project: false, .. } => "approve_root",
+            // Same journal write as `approve_root`; the method name differs
+            // for admission and discovery, but the approval record is identical.
+            Self::ApproveChecked { .. } => "approve_root",
             Self::ApproveProjects(_) => APPROVE_PROJECTS,
         }
     }
@@ -472,7 +479,10 @@ impl FolderWrite {
             Self::Register(req) => req.label.as_deref(),
             Self::Attach(req) => req.label.as_deref(),
             Self::Add(req) => req.label.as_deref(),
-            Self::Remove(_) | Self::Approve { .. } | Self::ApproveProjects(_) => None,
+            Self::Remove(_)
+            | Self::Approve { .. }
+            | Self::ApproveChecked { .. }
+            | Self::ApproveProjects(_) => None,
         }
     }
 
@@ -483,6 +493,7 @@ impl FolderWrite {
             Self::Add(req) => req.actor.as_deref(),
             Self::Remove(req) => req.actor.as_deref(),
             Self::Approve { actor, .. } => Some(actor.as_str()),
+            Self::ApproveChecked { .. } => Some("operator"),
             Self::ApproveProjects(req) => Some(req.actor.as_deref().unwrap_or("operator")),
         }
         .unwrap_or("module")
@@ -494,7 +505,10 @@ impl FolderWrite {
             Self::Add(req) => req.root = canonical(&req.root)?,
             Self::Remove(req) => req.root = crate::canonical_query_path(Path::new(&req.root))?.0,
             // attach_match retains its disabled-log refusal before path checks.
-            Self::Attach(_) | Self::Approve { .. } | Self::ApproveProjects(_) => {}
+            Self::Attach(_)
+            | Self::Approve { .. }
+            | Self::ApproveChecked { .. }
+            | Self::ApproveProjects(_) => {}
         }
         Ok(())
     }
@@ -513,7 +527,10 @@ impl FolderWrite {
                 project: false,
                 path,
                 ..
-            } => Ok(vec![crate::canonical_query_path(Path::new(path))?.0]),
+            }
+            | Self::ApproveChecked { path, .. } => {
+                Ok(vec![crate::canonical_query_path(Path::new(path))?.0])
+            }
             Self::Approve {
                 project: true,
                 path,
@@ -539,7 +556,7 @@ impl FolderWrite {
                 req.path.clone_from(&roots[0].root);
                 writer.attach_root_in(tx, &req, now, false)
             }
-            Self::Approve { project, .. } => {
+            Self::Approve { .. } | Self::ApproveChecked { .. } => {
                 let op = self.op();
                 let bindings = roots
                     .iter()
@@ -555,7 +572,7 @@ impl FolderWrite {
                     }
                 }
                 let project_id = &bindings[0].project_id;
-                let value = if *project {
+                let value = if matches!(self, Self::Approve { project: true, .. }) {
                     json!({"projectId":project_id,"roots":results})
                 } else {
                     json!({"canonicalRoot":roots[0].root,"registrationEpoch":bindings[0].epoch})
@@ -597,7 +614,10 @@ impl FolderWrite {
         roots: Vec<String>,
         action: &Action,
     ) -> Result<Target, RegistryError> {
-        let project = if matches!(self, Self::Approve { project: false, .. }) {
+        let project = if matches!(
+            self,
+            Self::Approve { project: false, .. } | Self::ApproveChecked { .. }
+        ) {
             binding::active_binding(conn, &roots[0])?
                 .expect("approved binding")
                 .project_id
@@ -692,6 +712,25 @@ impl FolderWrite {
         };
         let paths = request.roots(store, &tx)?;
         let roots = read_roots(&tx, &paths)?;
+        if let Self::ApproveChecked {
+            expected_registration_epoch,
+            ..
+        } = &request
+        {
+            let current = roots
+                .first()
+                .and_then(|root| root.binding.as_ref().map(|bound| bound.epoch.clone()));
+            if current.as_deref() != Some(expected_registration_epoch.as_str()) {
+                return Err(crate::RegistryError::Domain {
+                    code: "operator_approval_stale".to_string(),
+                    message: "the root's registration epoch does not match the request".into(),
+                    detail: Some(json!({
+                        "expected": expected_registration_epoch,
+                        "current": current,
+                    })),
+                });
+            }
+        }
         let placement = RefCell::new(None);
         let mut writer = store.with_principal("direct");
         writer.probe = Some(&placement);
@@ -719,7 +758,7 @@ impl FolderWrite {
             (Self::Remove(_), _) => "Remove from",
             (Self::Attach(_), true) => "Attach and approve for",
             (Self::Attach(_), false) => "Attach to",
-            (Self::Approve { .. }, _) => "Approve for",
+            (Self::Approve { .. } | Self::ApproveChecked { .. }, _) => "Approve for",
             (Self::ApproveProjects(_), _) => unreachable!("batch has its own summary"),
         };
         let mut prefix = format!("{action} project {:?}", target.name);
@@ -802,7 +841,10 @@ impl FolderWrite {
             {
                 return Err(stale());
             }
-            if !matches!(request, Self::Approve { .. } | Self::Remove(_)) {
+            if !matches!(
+                request,
+                Self::Approve { .. } | Self::ApproveChecked { .. } | Self::Remove(_)
+            ) {
                 let operation_changed = action.changed;
                 approve_registered(
                     writer,

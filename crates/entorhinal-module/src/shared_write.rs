@@ -1878,6 +1878,21 @@ mod tests {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveRootCheckedRequest {
+    root: String,
+    expected_registration_epoch: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveWorkspaceRootCheckedRequest {
+    #[serde(rename = "workspaceId")]
+    workspace_id: String,
+    expected_file_id: String,
+}
+
 #[derive(Clone)]
 struct InstallTargetWrite {
     change: super::catalog_install_target::Change,
@@ -1952,6 +1967,17 @@ impl Write {
                 ),
                 None,
             ),
+            workspace_approval::APPROVE_CHECKED => {
+                let req: ApproveWorkspaceRootCheckedRequest =
+                    serde_json::from_value(params).map_err(invalid_params)?;
+                Self::WorkspaceRoot(
+                    WorkspaceRootWrite::ApproveChecked {
+                        workspace_id: req.workspace_id,
+                        expected_file_id: req.expected_file_id,
+                    },
+                    None,
+                )
+            }
             "register" => Self::Folder(
                 FolderWrite::Register(serde_json::from_value(params).map_err(invalid_params)?),
                 None,
@@ -1978,6 +2004,17 @@ impl Write {
                         path,
                         actor: actor.unwrap_or_else(|| "operator".into()),
                         project,
+                    },
+                    None,
+                )
+            }
+            "approve_root_checked" => {
+                let req: ApproveRootCheckedRequest =
+                    serde_json::from_value(params).map_err(invalid_params)?;
+                Self::Folder(
+                    FolderWrite::ApproveChecked {
+                        path: req.root,
+                        expected_registration_epoch: req.expected_registration_epoch,
                     },
                     None,
                 )
@@ -3005,9 +3042,9 @@ impl ProjectsHandler {
                 let summary_suffix = if phone_folder {
                     admission
                         .paired_peer()
-                        .map(|peer| super::paired_app::asking_device_suffix(&peer.peer_name))
+                        .map(|peer| self.paired_prompt_suffix(Some(peer.peer_name.as_str())))
                 } else {
-                    paired_project.then(|| admission.paired_app_suffix())
+                    paired_project.then(|| self.paired_prompt_suffix(admission.paired_app_device()))
                 };
                 hub_or_local_sql(
                     store.as_ref(),

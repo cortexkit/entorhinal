@@ -901,7 +901,7 @@ impl ProjectsHandler {
                 }
                 let summary = format!(
                     "Cancel project folder job {id}{}",
-                    admission.paired_app_suffix()
+                    self.paired_prompt_suffix(admission.paired_app_device())
                 );
                 let _guard = self
                     .confirm_project_folder(&summary, method, route, &admission, received)
@@ -1015,7 +1015,7 @@ impl ProjectsHandler {
             &format!(
                 " from {}{}",
                 plan.request.source.description(),
-                admission.paired_app_suffix()
+                self.paired_prompt_suffix(admission.paired_app_device())
             ),
         )
         .ok_or_else(|| {

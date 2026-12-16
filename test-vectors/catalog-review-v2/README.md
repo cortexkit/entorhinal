@@ -35,7 +35,9 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   directly as a dependency-only release and approve it without selecting it as
   a root. The lost-reply sequence checks `catalog.review_status` on a target
   that still needed approval even though another computer had already approved
-  the same release.
+  the same release. The `other-computer-already-approved`,
+  `target-computer-still-needs-approval`, and `target-computer-now-approved`
+  inventory reads use the local operator route on the named computer.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown

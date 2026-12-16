@@ -167,7 +167,11 @@ impl ProjectsHandler {
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }
-        let summary = format!("{summary}{}", self.admission_for(key).paired_app_suffix());
+        let device = self
+            .admission_for(key)
+            .paired_app_device()
+            .map(str::to_owned);
+        let summary = format!("{summary}{}", self.paired_prompt_suffix(device.as_deref()));
         tokio::select! {
             biased;
             _ = guard.cancelled.wait_for(|closed| *closed) => return Err(OperatorConfirmError::Declined.into()),
