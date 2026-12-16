@@ -57,7 +57,13 @@ impl Records {
         if let Some(flow) = &admission.flow_id {
             entry["flow_id"] = json!(flow);
         }
-        if admission.paired_app_device().is_some() {
+        if admission.paired_peer().is_some_and(|peer| {
+            matches!(
+                peer.peer_class,
+                subc_protocol::scope::FederatedPeerClass::App
+                    | subc_protocol::scope::FederatedPeerClass::Phone
+            )
+        }) {
             entry["bind_harness"] = json!(admission.bind_harness);
         }
         self.entries.push(entry);

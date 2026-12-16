@@ -43,6 +43,15 @@ batch), or setting or approving a workspace root. The registry still validates
 the change before asking the daemon to confirm and checks it again before
 committing. The `ck` commands below still prompt when confirmation is needed.
 
+A paired Alfonso Desktop or paired phone can attach a folder or approve a
+project folder, a batch of projects, or a workspace root on another computer.
+The app shows the target computer and asks for presence on the device you are
+using. The target checks the exact folder binding and records its own approval;
+approval on one computer does not approve any other computer's folder. If the
+binding or workspace folder identity changed during confirmation, the target
+refuses `operator_approval_stale`. If an approval reply is lost, check the
+approval state with `enumerate` on the target computer.
+
 ## See which computers have folders
 
 `project.computers {}` lists the current fleet computers that report project

@@ -222,13 +222,6 @@ impl ProjectsHandler {
         };
         let attempt = work
             .db_until(deadline, "bind review attempt", move |store| {
-                if peer.is_some()
-                    && store
-                        .catalog_review_v2(&attempt.review_id)?
-                        .is_some_and(|review| review.body["change"].get("approve_here").is_some())
-                {
-                    super::approve_here::admit_local(peer)?;
-                }
                 let bound = store.catalog_review_v2_bind(&attempt, now)?;
                 recover_attempt(&store, bound, now, true)
             })
@@ -382,12 +375,23 @@ impl ProjectsHandler {
         &self,
         key: RouteKey,
         summary: &str,
-        operation: Option<&str>,
+        peer: Option<FederatedPeerClass>,
+        direct_operation: Option<&str>,
     ) -> Result<ConfirmationGuard, HandlerError> {
         let mut guard = ConfirmationGuard::take(&self.confirmation_slot, key)?;
         if !self.route_admissions().contains_key(&key) {
             return Err(OperatorConfirmError::Declined.into());
         }
+        let paired_summary;
+        let (summary, operation) = match peer {
+            Some(FederatedPeerClass::Phone) => (summary, Some(SET)),
+            Some(FederatedPeerClass::App) => {
+                paired_summary =
+                    format!("{summary}{}", self.admission_for(key).paired_app_suffix());
+                (paired_summary.as_str(), None)
+            }
+            _ => (summary, direct_operation),
+        };
         let deadline = Instant::now() + Duration::from_secs(270);
         let confirm = async {
             match operation {
@@ -446,9 +450,10 @@ impl ProjectsHandler {
         let binding = Binding::default();
         debug_assert_eq!(review.change_digest, change_digest(&change, &binding));
         if matches!(change, ReviewChange::ApproveHere(_)) {
-            super::approve_here::admit_local(peer)?;
-            return Box::pin(self.apply_local_approval(input, &review, &change, key, received))
-                .await;
+            return Box::pin(
+                self.apply_local_approval(input, &review, &change, key, peer, received),
+            )
+            .await;
         }
         // A change found before the prompt needs no confirmation at all.
         let before = self
@@ -461,34 +466,16 @@ impl ProjectsHandler {
             )
             .await?;
         let edit = change.change(fleet_key)?;
-        let admission = self.admission_for(key);
-        let (summary, operation, source) = match peer {
-            Some(FederatedPeerClass::Phone) => (
-                before.proposal.summary.clone(),
-                Some(SET),
-                InstallApprovalSource::FedPhone,
-            ),
-            Some(_) => (
-                format!(
-                    "{}{}",
-                    before.proposal.summary,
-                    admission.paired_app_suffix()
-                ),
-                None,
-                InstallApprovalSource::ComputerPrompt,
-            ),
-            None if before.proposal.allows_desktop_press(&edit) => (
-                before.proposal.summary.clone(),
-                Some(SET),
-                InstallApprovalSource::DesktopSkipped,
-            ),
-            None => (
-                before.proposal.summary.clone(),
-                None,
-                InstallApprovalSource::ComputerPrompt,
-            ),
+        let (direct_operation, source) = match peer {
+            Some(FederatedPeerClass::Phone) => (None, InstallApprovalSource::FedPhone),
+            None if before.proposal.allows_desktop_press(&edit) => {
+                (Some(SET), InstallApprovalSource::DesktopSkipped)
+            }
+            _ => (None, InstallApprovalSource::ComputerPrompt),
         };
-        let mut guard = Box::pin(self.confirm_review(key, &summary, operation)).await?;
+        let mut guard =
+            Box::pin(self.confirm_review(key, &before.proposal.summary, peer, direct_operation))
+                .await?;
         // The person may have waited: check everything again after the prompt.
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
@@ -528,6 +515,7 @@ impl ProjectsHandler {
         review: &StoredReview,
         change: &ReviewChange,
         key: RouteKey,
+        peer: Option<FederatedPeerClass>,
         received: Instant,
     ) -> Result<Value, Failure> {
         let binding = Binding::default();
@@ -586,7 +574,7 @@ impl ProjectsHandler {
             review.body["subject"]["name"].as_str().unwrap_or_default(),
             review.digest
         );
-        let mut guard = self.confirm_review(key, &summary, None).await?;
+        let mut guard = self.confirm_review(key, &summary, peer, None).await?;
         let deadline = Instant::now() + BUDGET_AFTER_CONFIRMATION;
         let after = tokio::select! {
             biased;

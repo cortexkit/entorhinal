@@ -826,7 +826,7 @@ impl ProjectsHandler {
         self.admit_store_method(method)?;
         let peer = admit(&self.admission_for(key))?;
         match method {
-            PREPARE => Box::pin(self.review_prepare(params, peer, received)).await,
+            PREPARE => Box::pin(self.review_prepare(params, received)).await,
             GET => {
                 let ById { review_id } = serde_json::from_value(params).map_err(invalid_params)?;
                 let review = self.stored_review(&review_id, received).await?;
@@ -859,7 +859,6 @@ impl ProjectsHandler {
     async fn review_prepare(
         &self,
         params: Value,
-        peer: Option<FederatedPeerClass>,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
         let Prepare {
@@ -869,9 +868,6 @@ impl ProjectsHandler {
         } = serde_json::from_value(params).map_err(invalid_params)?;
         if review != "v2" {
             return Err(HandlerError::new("invalid_params", "review must be \"v2\""));
-        }
-        if matches!(change, ReviewChange::ApproveHere(_)) {
-            approve_here::admit_local(peer)?;
         }
         let deadline = received + super::BUDGET;
         let binding = Binding::default();

@@ -2569,17 +2569,24 @@ impl ProjectsHandler {
         let admission = self.admission_for(key);
         let target = request.method == super::catalog_install_target::SET;
         let phone = target && super::catalog_install_target::admit_target_write(&admission)?;
-        let phone_project = matches!(
-            request.method.as_str(),
-            "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
-        ) && admission
+        let paired_phone = admission
             .paired_peer()
             .is_some_and(|peer| peer.peer_class == subc_protocol::scope::FederatedPeerClass::Phone);
-        let paired_project = super::paired_app::PROJECT_WRITES.contains(&request.method.as_str())
+        let phone_project = paired_phone
+            && matches!(
+                request.method.as_str(),
+                "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
+            );
+        let folder_approval =
+            super::paired_app::FOLDER_APPROVALS.contains(&request.method.as_str());
+        let phone_folder = paired_phone && folder_approval;
+        let paired_project = (folder_approval
+            || super::paired_app::PROJECT_WRITES.contains(&request.method.as_str()))
             && admission.paired_app_device().is_some();
         let direct = !agent_write
             && (paired_project
                 || phone_project
+                || phone_folder
                 || ((phone || matches!(admission.principal, Some(Principal::Direct)))
                     && (agent_ops::CONFIRMABLE_METHODS.contains(&request.method.as_str())
                         || request.method == super::user_profile::SET
@@ -2594,6 +2601,13 @@ impl ProjectsHandler {
             super::user_profile::admit(admission.principal.as_ref(), admission.flow_id.as_deref())?;
         }
         refuse_flow_write(&request.method, admission.flow_id.as_deref())?;
+        if folder_approval && (paired_project || phone_folder) && admission.claim_scope().is_some()
+        {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "folder approvals require a paired device route without an agent or flow claim",
+            ));
+        }
         if phone_project && admission.claim_scope().is_some() {
             return Err(HandlerError::new(
                 "caller_forbidden",
@@ -2962,7 +2976,13 @@ impl ProjectsHandler {
                 let method = request.method.clone();
                 let params = request.params.clone();
                 let clock = self.clock;
-                let summary_suffix = paired_project.then(|| admission.paired_app_suffix());
+                let summary_suffix = if phone_folder {
+                    admission
+                        .paired_peer()
+                        .map(|peer| super::paired_app::asking_device_suffix(&peer.peer_name))
+                } else {
+                    paired_project.then(|| admission.paired_app_suffix())
+                };
                 hub_or_local_sql(
                     store.as_ref(),
                     &hub_sql,
@@ -3090,7 +3110,10 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
+                // Paired folder approvals need a presence prompt, not the
+                // named-operation shortcut used by trusted local Desktop.
                 let confirm = if !paired_project
+                    && !phone_folder
                     && (phone_project
                         || matches!(
                             install_source,

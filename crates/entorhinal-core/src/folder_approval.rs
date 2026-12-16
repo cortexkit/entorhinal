@@ -665,7 +665,7 @@ impl FolderWrite {
             return Ok(FolderPrecheck::Cached(body));
         }
         if let Self::ApproveProjects(req) = self {
-            return req.precheck(store);
+            return req.precheck(store, summary_suffix);
         }
         let mut request = self.clone();
         request.normalize()?;
@@ -980,7 +980,11 @@ impl ApproveProjectsRequest {
         Ok(())
     }
 
-    fn precheck(&self, store: &RegistryStore) -> Result<FolderPrecheck, RegistryError> {
+    fn precheck(
+        &self,
+        store: &RegistryStore,
+        summary_suffix: &str,
+    ) -> Result<FolderPrecheck, RegistryError> {
         let copy = store.read(crate::read_connection::copy_snapshot)?;
         let projects = self
             .resolve(store, &copy)?
@@ -998,15 +1002,25 @@ impl ApproveProjectsRequest {
             .collect::<Result<Vec<_>, RegistryError>>()?;
         self.check_expected(&projects)?;
         let summary = (!self.expected.is_empty()).then(|| {
+            let listed_in = if summary_suffix.is_empty() {
+                "the terminal"
+            } else {
+                "the app"
+            };
             format!(
-                "Approve {} project folders listed in the terminal",
+                "Approve {} project folders listed in {listed_in}{summary_suffix}",
                 self.expected.len()
             )
         });
-        // A count is the only variable part of the summary, so it always fits.
-        debug_assert!(summary
+        if summary
             .as_ref()
-            .is_none_or(|s| s.len() <= crate::agent::OPERATOR_SUMMARY_LIMIT));
+            .is_some_and(|s| s.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT)
+        {
+            return Err(domain(
+                "operator_summary_too_long",
+                "project folder batch does not fit in one presence prompt",
+            ));
+        }
         Ok(FolderPrecheck::Ready(Box::new(FolderPlan {
             job: None,
             summary,

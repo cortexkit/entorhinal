@@ -21,6 +21,8 @@ use crate::{
 };
 
 const DIRECTORY: &str = "projects-place-v1";
+const PAIRED_DESKTOP: RouteKey = (80, 1);
+const PAIRED_PHONE: RouteKey = (81, 1);
 const WORKSPACE: &str = "wk-studio";
 const OTHER_WORKSPACE: &str = "wk-annex";
 const PROJECT: &str = "pj-atlas";
@@ -38,6 +40,7 @@ struct Prompt {
     count: AtomicUsize,
     next: Mutex<Option<HeldPrompt>>,
     summary: Mutex<String>,
+    route: Mutex<Option<RouteKey>>,
 }
 
 impl Prompt {
@@ -56,8 +59,9 @@ impl Prompt {
 
 #[async_trait::async_trait]
 impl OperatorConfirmer for Prompt {
-    async fn confirm_operator(&self, summary: &str, _: RouteKey) -> Decision {
+    async fn confirm_operator(&self, summary: &str, route: RouteKey) -> Decision {
         self.count.fetch_add(1, Ordering::Relaxed);
+        *self.route.lock().unwrap() = Some(route);
         summary.clone_into(&mut self.summary.lock().unwrap());
         let next = self.next.lock().unwrap().take();
         if let Some((entered, decision)) = next {
@@ -66,6 +70,14 @@ impl OperatorConfirmer for Prompt {
         } else {
             Ok(())
         }
+    }
+
+    async fn confirm_operation(&self, summary: &str, route: RouteKey, _: &str) -> Decision {
+        assert_ne!(
+            route, PAIRED_PHONE,
+            "phone folder approvals need an actual presence prompt"
+        );
+        self.confirm_operator(summary, route).await
     }
 }
 
@@ -192,6 +204,8 @@ impl Place {
         let principal = match route {
             DIRECT => json!({"kind":"direct"}),
             READER => json!({"kind":"reserved","moduleId":READER_MODULE}),
+            PAIRED_DESKTOP => json!({"kind":"reserved","moduleId":"callosum","peerClass":"app"}),
+            PAIRED_PHONE => json!({"kind":"reserved","moduleId":"callosum","peerClass":"phone"}),
             _ => panic!("unknown sample route {route:?}"),
         };
         // Embed the served success bytes without reserializing the envelope.
@@ -240,8 +254,18 @@ impl Place {
         params: Value,
         decide: impl Future<Output = Option<Decision>>,
     ) -> HandlerOutcome {
+        self.during_prompt_on(DIRECT, method, params, decide).await
+    }
+
+    async fn during_prompt_on(
+        &self,
+        route: RouteKey,
+        method: &str,
+        params: Value,
+        decide: impl Future<Output = Option<Decision>>,
+    ) -> HandlerOutcome {
         let (entered, reply) = self.prompt.hold();
-        let mut call = Box::pin(self.fixture.outcome(DIRECT, method, params));
+        let mut call = Box::pin(self.fixture.outcome(route, method, params));
         tokio::select! {
             outcome = &mut call => panic!("{method} finished before prompting: {outcome:?}"),
             entered = entered => entered.unwrap(),
@@ -1112,6 +1136,219 @@ async fn plain_project_folder_approval_matches_published_file() {
     assert_eq!(reply["result"]["approval"]["state"], "unapproved");
     assert_eq!(f.prompt.count.load(Ordering::Relaxed), prompts + 3);
     f.publish("plain-folder-approval.json");
+}
+
+#[tokio::test]
+async fn paired_folder_approvals_match_published_file() {
+    let mut f = Place::new("paired-approval").await;
+    use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
+    let store = f.store();
+    for (route, stamp) in [
+        (PAIRED_DESKTOP, crate::tests::app_stamp()),
+        (PAIRED_PHONE, crate::tests::phone_stamp(None)),
+    ] {
+        f.fixture
+            .handler
+            .on_bind(
+                &RouteBindRequest::new(
+                    RouteHandle::detached(route.0, route.1),
+                    subc_protocol::RouteTarget::ToolProvider {
+                        module_id: crate::MODULE_ID.into(),
+                    },
+                    subc_protocol::BindIdentity::new("paired-device", "test"),
+                )
+                .with_principal(crate::tests::reserved("callosum"))
+                .with_scope(stamp),
+            )
+            .await;
+    }
+    let single = f.folder("single", true);
+    let project = f.folder("project", false);
+    let batch = f.folder("batch", false);
+    let workspace = f.folder("studio", false);
+    for (id, name, root) in [
+        ("pj-single", "Single", &single),
+        (PROJECT, "Atlas", &project),
+        ("pj-batch", "Batch", &batch),
+    ] {
+        store
+            .register(entorhinal_core::RegisterRequest {
+                project_id: Some(id.into()),
+                name: name.into(),
+                roots: vec![root.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    assert!(store
+        .bind_unbound_roots("entorhinal")
+        .unwrap()
+        .iter()
+        .all(|entry| entry.outcome == "bound"));
+    store
+        .with_principal("direct")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: WORKSPACE.into(),
+                name: "Studio".into(),
+            },
+            700,
+        )
+        .unwrap();
+    store
+        .set_workspace_root(entorhinal_core::SetWorkspaceRootRequest {
+            workspace_id: WORKSPACE.into(),
+            root: Some(workspace.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let approve_single = json!({"root":single});
+    let stale = f
+        .during_prompt_on(
+            PAIRED_DESKTOP,
+            "approve_root",
+            approve_single.clone(),
+            async {
+                replace_checkout_token(&single);
+                let rebound: Value =
+                    serde_json::from_slice(&store.rebind_root(&single, "operator").unwrap())
+                        .unwrap();
+                assert_eq!(rebound["result"]["oldIdentity"], "replaced");
+                Some(Ok(()))
+            },
+        )
+        .await;
+    f.record_outcome(
+        "desktop-refuses-changed-registration",
+        PAIRED_DESKTOP,
+        "approve_root",
+        approve_single.clone(),
+        Some("operator_approval_stale"),
+        stale,
+    );
+
+    let workspace_params = json!({"workspaceId":WORKSPACE});
+    let original = f.fixture.dir.join("original-studio");
+    let stale = f
+        .during_prompt_on(
+            PAIRED_PHONE,
+            "approve_workspace_root",
+            workspace_params.clone(),
+            async {
+                std::fs::rename(&workspace, &original).unwrap();
+                std::fs::create_dir(&workspace).unwrap();
+                Some(Ok(()))
+            },
+        )
+        .await;
+    f.record_outcome(
+        "phone-refuses-changed-workspace-file",
+        PAIRED_PHONE,
+        "approve_workspace_root",
+        workspace_params.clone(),
+        Some("operator_approval_stale"),
+        stale,
+    );
+    std::fs::remove_dir(&workspace).unwrap();
+    std::fs::rename(original, &workspace).unwrap();
+
+    for (case, method, params) in [
+        ("approve-root", "approve_root", approve_single.clone()),
+        (
+            "approve-project",
+            "approve_project",
+            json!({"canonicalRoot":project}),
+        ),
+        (
+            "approve-projects",
+            "approve_projects",
+            json!({"canonicalRoots":[batch],"expected":[{"projectId":"pj-batch","root":batch}]}),
+        ),
+        (
+            "approve-workspace-root",
+            "approve_workspace_root",
+            workspace_params,
+        ),
+    ] {
+        for (device, route) in [("desktop", PAIRED_DESKTOP), ("phone", PAIRED_PHONE)] {
+            let before = f.prompt.count.load(Ordering::Relaxed);
+            f.record(
+                &format!("{device}-{case}"),
+                route,
+                method,
+                params.clone(),
+                None,
+            )
+            .await;
+            assert_eq!(f.prompt.count.load(Ordering::Relaxed), before + 1);
+            assert_eq!(*f.prompt.route.lock().unwrap(), Some(route));
+            let summary = f.prompt.summary.lock().unwrap().clone();
+            assert!(
+                summary.ends_with("; asked from ‹Paired device›"),
+                "{method}: {summary}"
+            );
+            if method == "approve_projects" {
+                assert!(summary.contains("listed in the app"), "{summary}");
+            }
+            if route == PAIRED_DESKTOP {
+                let (revoke, request) = match method {
+                    "approve_root" => ("unapprove_root", json!({"root":single})),
+                    "approve_project" => ("unapprove_project", json!({"canonicalRoot":project})),
+                    "approve_projects" => ("unapprove_project", json!({"canonicalRoot":batch})),
+                    _ => ("unapprove_workspace_root", json!({"workspaceId":WORKSPACE})),
+                };
+                f.fixture.success(DIRECT, revoke, request).await;
+            }
+        }
+    }
+    f.fixture
+        .success(DIRECT, "unapprove_root", approve_single.clone())
+        .await;
+    f.record(
+        "unpaired-refuses-root-approval",
+        READER,
+        "approve_root",
+        approve_single.clone(),
+        Some("write_not_permitted"),
+    )
+    .await;
+    drop(
+        f.record(
+            "desktop-approve-root-reply-lost",
+            PAIRED_DESKTOP,
+            "approve_root",
+            approve_single,
+            None,
+        )
+        .await,
+    );
+    let enumerated = f
+        .record(
+            "desktop-check-lost-approval",
+            PAIRED_DESKTOP,
+            "enumerate",
+            json!({}),
+            None,
+        )
+        .await;
+    let projects = enumerated["result"]["projects"].as_array().unwrap();
+    let approved = projects
+        .iter()
+        .find(|project| project["projectId"] == "pj-single")
+        .expect("the project whose approval reply was lost");
+    assert_eq!(approved["rootRecords"][0]["approval"]["state"], "approved");
+    // Plain folders get a random incarnation rather than a fixed Git marker.
+    let record = f.records.last_mut().unwrap();
+    for (id, marker) in [(PROJECT, "c"), ("pj-batch", "d")] {
+        let project = projects.iter().find(|p| p["projectId"] == id).unwrap();
+        let token = project["rootRecords"][0]["incarnation"]["value"]
+            .as_str()
+            .unwrap();
+        assert_eq!(token.len(), 64);
+        *record = record.replace(token, &marker.repeat(64));
+    }
+    f.publish("paired-folder-approval.json");
 }
 
 #[tokio::test]

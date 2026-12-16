@@ -194,11 +194,14 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 ## Projects
 
 Most project mutations are admitted from Direct or the executive; anyone else
-gets `write_not_permitted`. `register`, `attach_root`, `add_root`, `approve_root`,
-`approve_project`, `approve_projects`, `unapprove_root`, `unapprove_project`,
-`set_workspace_root`,
-`approve_workspace_root`, and `unapprove_workspace_root` are Direct-only, and
-refuse the executive with `write_not_permitted`.
+gets `write_not_permitted`. `register`, `add_root`, and `set_workspace_root`
+are admitted from Direct and paired Alfonso Desktop. `attach_root`,
+`approve_root`, `approve_project`, `approve_projects`, and
+`approve_workspace_root` also admit paired phones. For these five methods a
+paired route must be `reserved:callosum` with a daemon-stamped federated `app`
+or `phone` scope, without an agent or flow claim. `unapprove_root`,
+`unapprove_project`, and `unapprove_workspace_root` are Direct-only. None of
+these methods are admitted from the executive.
 `attach_derived_parent` remains admitted from the executive without a prompt.
 A Direct `assign_workspace`, `upgrade_implicit` or `seed_import` that would
 move active agents' name claims into another workspace first asks for operator
@@ -220,11 +223,12 @@ request would refuse them.
 
 `register`, `attach_root`, `add_root`, `approve_root`, `approve_project`,
 `approve_projects`, non-null `set_workspace_root`, and `approve_workspace_root`
-use named operator confirmation. The daemon skips the prompt for a route from
-trusted Alfonso Desktop. With `ck`, the daemon still shows a prompt naming the
-change. Validation comes first; if the checked target changes before committing
-(including checkout replacement at the same path), the request refuses
-`operator_approval_stale`.
+use named operator confirmation for Direct calls. The daemon can skip the
+prompt for trusted local Alfonso Desktop. With `ck`, the daemon shows a
+prompt naming the change. Paired devices confirm on the asking device; the
+app names the target computer. The target checks and records its own approval.
+If the checked registration epoch or workspace root file identity changes
+before committing, the request refuses `operator_approval_stale`.
 Registration and root additions approve bound folders in the same local
 transaction. Git checkouts use their Git token; plain folders outside a Git
 repository use the canonical path and filesystem identity. Neither binding
@@ -339,7 +343,7 @@ prints “nothing to seed” and does not prompt.
 | `attach_derived_parent` | mutate | Attach a worker container to a root's current approved binding. |
 | `approve_root`, `unapprove_root` | mutate | Approve or withdraw approval of one root's current binding. |
 | `approve_project`, `unapprove_project` | mutate | The same for every root of the project a path belongs to; approval refuses unless every root is identified. |
-| `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one local transaction, with one prompt from `ck` and none from trusted Alfonso Desktop. |
+| `approve_projects` | mutate | Approve the remaining roots of up to 100 distinct projects together in one transaction on the target, with one prompt for `ck` or a paired device. Trusted local Alfonso Desktop can skip the prompt. |
 | `seed_import` | mutate | Bulk-import registrations from a seed file (recovery). |
 | `rebuild` | mutate | Rebuild the derived tables by replaying the journal (recovery). |
 
@@ -888,11 +892,11 @@ stay on the computer that launched them and do not block a move.
 | `catalog.agent_remove {agent_id, package, digest, request_key}` | retired | — | Use `catalog.remove_from_all`. |
 | `catalog.app_install` | retired | — | Use `catalog.install_target_set`. |
 | `catalog.update_preview {package, version}` | query | Local Direct or paired phone without an agent or flow claim | Preview a verified installed root's update, including the file diff and package uses. Does not prompt or change the selection. |
-| `catalog.review_prepare {change, review: "v2", replaces?}` | query | Apps: unscoped local Direct (including the trusted desktop), or `reserved:callosum` with a daemon-stamped federated `app` or `phone` scope, without an agent or flow claim; `approve_here` is local Direct only | Install review v2. `change` is `{add: {name, version?}}`, `{update: {name, version}}` (or `{name, commit, content_sha256}` for a GitHub skill), `{remove: {name}}`, or `{approve_here: {name, version}}`. Resolves, verifies and runs each consumer's `check` with `review: "compact/v2"`, then stores the review machine-locally and returns `{state: "review", review_id, review_digest, expires_at_ms, complete: true, change, requested_by?, subject, packages, sections, picks?, needs?, sources, update?}`. For `approve_here`, the release and dependencies are `present`, pending approvals are marked `approval_here: "needed"`, and `update`, `picks` and `needs` are absent. An unselected release or closure without pending approvals refuses `approval_not_needed` with `detail: {name, version}`. Never prompts and never writes the selection, a pin, a grant or a generation. `replaces` must name a current review of the same change: otherwise `review_replaced` (with `detail.review_id`) or `replace_mismatch`. See [catalog.md](catalog.md#install-review-v2). |
+| `catalog.review_prepare {change, review: "v2", replaces?}` | query | Apps: unscoped local Direct (including the trusted desktop), or `reserved:callosum` with a daemon-stamped federated `app` or `phone` scope, without an agent or flow claim | Install review v2. `change` is `{add: {name, version?}}`, `{update: {name, version}}` (or `{name, commit, content_sha256}` for a GitHub skill), `{remove: {name}}`, or `{approve_here: {name, version}}`. Resolves, verifies and runs each consumer's `check` with `review: "compact/v2"`, then stores the review machine-locally and returns `{state: "review", review_id, review_digest, expires_at_ms, complete: true, change, requested_by?, subject, packages, sections, picks?, needs?, sources, update?}`. For `approve_here`, the release and dependencies are `present`, pending approvals are marked `approval_here: "needed"`, and `update`, `picks` and `needs` are absent. An unselected release or closure without pending approvals refuses `approval_not_needed` with `detail: {name, version}`. Never prompts and never writes the selection, a pin, a grant or a generation. `replaces` must name a current review of the same change: otherwise `review_replaced` (with `detail.review_id`) or `replace_mismatch`. See [catalog.md](catalog.md#install-review-v2). |
 | `catalog.review_get {review_id}` | query | Same as `catalog.review_prepare` | The stored review, in the same shape, including a proposal's review (`requested_by`). `review_unknown` if this computer did not prepare it. |
 | `catalog.review_source {review_id, source_ref, offset?, length?}` | query | Same as `catalog.review_prepare` | `{bytes, offset, total, sha256, language, expires_at_ms}`: a chunk (at most 1,048,576 bytes, standard base64) of exactly the script the review names, from its verified archive, re-hashed on every read. Refuses `review_unknown`, `review_expired`, `source_unknown` and `source_mismatch`. |
 | `catalog.review_compare {review_id, package}` | query | Same as `catalog.review_prepare` | The `catalog.update_preview` file comparison, computed between the review's exact `from` and `to` archives for that package. `not_in_review` if the review does not update it. |
-| `catalog.review_apply {request_key, review_id, review_digest, selections?}` | mutate | Same as `catalog.review_prepare`; `approve_here` requires this computer's confirmation, with paired phones and remote desktops refused as `caller_forbidden` (`detail.reason: "approve_here_local_only"`), also on prepare | The one approval of a v2 review. Rechecks before and after the device check, then saves the change through the shared install write and returns `{state: "applied", generation, pin_digest}`. `approve_here` instead records approval only for the marked exact releases in one local transaction, without a shared or journal write, and retries preparing this computer's generation. No effect on `review_changed` (new review in `detail` when available), `review_expired`, `review_replaced`, `review_bound_to_proposal` or `pick_invalid`. `request_key` is bound to `(review_id, review_digest, selections)`: another binding refuses `request_key_conflict`; the same key returns the same reply. |
+| `catalog.review_apply {request_key, review_id, review_digest, selections?}` | mutate | Same as `catalog.review_prepare`; confirmation on the asking device | The one approval of a v2 review. Rechecks before and after the device check, then saves the change through the shared install write and returns `{state: "applied", generation, pin_digest}`. `approve_here` instead records approval only for the marked exact releases on the target, without a shared or journal write, and retries preparing that computer's generation. No effect on `review_changed` (new review in `detail` when available), `review_expired`, `review_replaced`, `review_bound_to_proposal` or `pick_invalid`. `request_key` is bound to `(review_id, review_digest, selections)`: another binding refuses `request_key_conflict`; the same key returns the same reply. |
 | `catalog.review_status {request_key}` or `{review_id}` | query | Same as `catalog.review_prepare` | `{state: pending, applied, refused or unknown, generation?, code?}` for that one attempt (by review id, its latest attempt), kept 30 days. `unknown` means not seen here. |
 | `catalog.install_status {}` | query | Direct | Local diagnostics for `ck packages status --computer`: `{active, ready, pending_error?}`. Each generation summary has `generation_id`, `state`, and `skipped: [{name, version, reason}]`. |
 | `catalog.trust_publisher` | retired | — | No longer served. The current install flow does not use or create publisher grants. |

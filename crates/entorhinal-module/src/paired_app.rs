@@ -11,8 +11,17 @@ pub(super) const PROJECT_WRITES: &[&str] = &[
     crate::project_folder::CANCEL,
 ];
 
+pub(super) const FOLDER_APPROVALS: &[&str] = &[
+    "attach_root",
+    "approve_root",
+    "approve_project",
+    "approve_projects",
+    crate::workspace_approval::APPROVE,
+];
+
 pub(super) fn is_write(method: &str) -> bool {
     PROJECT_WRITES.contains(&method)
+        || FOLDER_APPROVALS.contains(&method)
         || matches!(
             method,
             move_admission::MOVE
@@ -20,6 +29,10 @@ pub(super) fn is_write(method: &str) -> bool {
                 | archive_ops::ARCHIVE
                 | archive_ops::ARCHIVE_CANCEL
         )
+}
+
+pub(super) fn asking_device_suffix(device: &str) -> String {
+    format!("; asked from ‹{device}›")
 }
 
 impl RouteAdmission {
@@ -47,6 +60,6 @@ impl RouteAdmission {
 
     pub(super) fn paired_app_suffix(&self) -> String {
         self.paired_app_device()
-            .map_or_else(String::new, |device| format!("; asked from ‹{device}›"))
+            .map_or_else(String::new, asking_device_suffix)
     }
 }

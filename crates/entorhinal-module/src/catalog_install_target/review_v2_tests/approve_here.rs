@@ -296,25 +296,34 @@ async fn catalog_review_v2_approval_here_vectors() {
 
     let mut records = Vec::new();
     let desktop = bind(&f, 81, crate::tests::app_stamp()).await;
-    let args = approve_here(CTO, "1.0.0");
-    for (kind, route) in [("phone", phone), ("remote-desktop", desktop)] {
-        let refused = routed(
-            &f,
-            route,
-            &mut records,
-            &format!("{kind}-prepare"),
-            PREPARE,
-            args.clone(),
-        )
-        .await;
-        assert_local_only(&refused);
-    }
-    let first = local(
+    let unpaired = bind(
         &f,
+        82,
+        ScopeStamp::new(
+            crate::tests::reserved("callosum"),
+            "device",
+            1,
+            subc_protocol::scope::ScopeKind::Federated,
+        ),
+    )
+    .await;
+    let refused = routed(
+        &f,
+        unpaired,
         &mut records,
-        "prepare-first-approved-root",
+        "unpaired-prepare",
         PREPARE,
-        args,
+        approve_here(CTO, "1.0.0"),
+    )
+    .await;
+    assert_eq!(refused["code"], "caller_forbidden");
+    let first = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-prepare",
+        PREPARE,
+        approve_here(CTO, "1.0.0"),
     )
     .await["result"]
         .clone();
@@ -349,23 +358,22 @@ async fn catalog_review_v2_approval_here_vectors() {
     let selection = store.catalog_install_selection().unwrap();
     let applies = apply(&first, "shared-dependency-approval");
     let prompt_count = confirm.calls.lock().unwrap().len();
-    for (kind, route) in [("phone", phone), ("remote-desktop", desktop)] {
-        let refused = routed(
-            &f,
-            route,
-            &mut records,
-            &format!("{kind}-apply"),
-            APPLY,
-            applies.clone(),
-        )
-        .await;
-        assert_local_only(&refused);
-    }
-    assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
-    let reply = local(
+    let refused = routed(
         &f,
+        unpaired,
         &mut records,
-        "apply-through-first-root",
+        "unpaired-apply",
+        APPLY,
+        applies.clone(),
+    )
+    .await;
+    assert_eq!(refused["code"], "caller_forbidden");
+    assert_eq!(confirm.calls.lock().unwrap().len(), prompt_count);
+    let reply = routed(
+        &f,
+        phone,
+        &mut records,
+        "phone-apply",
         APPLY,
         applies.clone(),
     )
@@ -382,11 +390,13 @@ async fn catalog_review_v2_approval_here_vectors() {
     );
     let confirms = confirm.calls.lock().unwrap().clone();
     assert_eq!(confirms.len(), prompt_count + 1);
+    let (operation, summary, route) = confirms.last().unwrap();
     assert_eq!(
-        confirms.last().unwrap().0,
-        None,
-        "must require computer presence"
+        operation.as_deref(),
+        Some(crate::catalog_install_target::SET)
     );
+    assert_eq!(*route, phone);
+    assert!(summary.contains(first["review_digest"].as_str().unwrap()));
 
     let after = local(
         &f,
@@ -401,6 +411,35 @@ async fn catalog_review_v2_approval_here_vectors() {
         assert!(row(rows, package).get("approval_here").is_none());
     }
     assert_eq!(row(rows, NAME)["approval_here"], "needed");
+    let desktop_review = routed(
+        &f,
+        desktop,
+        &mut records,
+        "remote-desktop-prepare",
+        PREPARE,
+        approve_here(NAME, "1.0.0"),
+    )
+    .await;
+    assert_eq!(
+        desktop_review["result"]["subject"]["name"], NAME,
+        "{desktop_review}"
+    );
+    let applied = routed(
+        &f,
+        desktop,
+        &mut records,
+        "remote-desktop-apply",
+        APPLY,
+        apply(&desktop_review["result"], "desktop-approval"),
+    )
+    .await;
+    assert_eq!(applied["result"]["state"], "applied", "{applied}");
+    let confirms = confirm.calls.lock().unwrap().clone();
+    assert_eq!(confirms.len(), prompt_count + 2);
+    let (operation, summary, route) = confirms.last().unwrap();
+    assert_eq!(operation, &None);
+    assert_eq!(*route, desktop);
+    assert!(summary.ends_with("; asked from ‹Paired device›"));
     for (case, name, version) in [
         ("already-approved", SECOND_ROOT, "1.0.0"),
         ("first-party", FIRST_PARTY, "1.0.0"),
@@ -411,23 +450,19 @@ async fn catalog_review_v2_approval_here_vectors() {
         assert_eq!(refused["detail"], json!({"name":name,"version":version}));
     }
     record_selection_race(&mut records).await;
+    record_release_changed_after_prepare(&mut records).await;
     record_dependency_approval(&mut records).await;
+    record_target_approval_after_lost_reply(&mut records).await;
     publish("approve-here.json", records);
-}
-
-fn assert_local_only(refused: &Value) {
-    assert_eq!(refused["code"], "caller_forbidden");
-    assert_eq!(
-        refused["detail"],
-        json!({"reason":"approve_here_local_only"})
-    );
 }
 
 async fn record_selection_race(records: &mut Vec<String>) {
     let V2 { mut f, .. } = approval_fixture().await;
     select_on_phone(&f, NAME).await;
-    let review = local(
+    let desktop = bind(&f, 81, crate::tests::app_stamp()).await;
+    let review = routed(
         &f,
+        desktop,
         records,
         "prepare-before-selection-change",
         PREPARE,
@@ -440,7 +475,7 @@ async fn record_selection_race(records: &mut Vec<String>) {
     let gate = Arc::new(Gate::default());
     f.tools.handler.operator_confirmer = gate.clone();
     let args = apply(&review, "selection-change-during-prompt");
-    let (applied, ()) = tokio::join!(app(&f, APPLY, args.clone()), async {
+    let (applied, ()) = tokio::join!(on_route(&f, desktop, APPLY, &args), async {
         gate.wait().await;
         replace(&store, Default::default(), "peer-cleared-selection");
         gate.release.notify_one();
@@ -455,6 +490,109 @@ async fn record_selection_race(records: &mut Vec<String>) {
     assert_eq!(refused["code"], "review_changed");
     assert!(!store
         .catalog_install_has_local_approval(&selection.closure[0])
+        .unwrap());
+}
+
+async fn record_target_approval_after_lost_reply(records: &mut Vec<String>) {
+    let V2 { f: other, .. } = approval_fixture().await;
+    select_on_phone(&other, NAME).await;
+    seed_approved(&other, &[NAME]);
+    let other_rows = inventory(&other, records, "other-computer-already-approved").await;
+    assert!(row(&other_rows, NAME).get("approval_here").is_none());
+
+    let V2 { f, confirm, .. } = approval_fixture().await;
+    f.tools
+        .handler
+        .health
+        .origin
+        .set_daemon(Some("second-approval-computer".into()));
+    let phone = select_on_phone(&f, NAME).await;
+    let store = f.store();
+    let selection = store.catalog_install_selection().unwrap();
+    let other_selection = other.store().catalog_install_selection().unwrap();
+    let pin = &selection.closure[0];
+    let other_pin = &other_selection.closure[0];
+    assert_eq!(
+        (&pin.name, &pin.version),
+        (&other_pin.name, &other_pin.version)
+    );
+    let digests = pin.source.catalog().unwrap();
+    let other_digests = other_pin.source.catalog().unwrap();
+    assert_eq!(digests.manifest_sha256, other_digests.manifest_sha256);
+    assert_eq!(digests.archive_sha256, other_digests.archive_sha256);
+    let target_rows = inventory(&f, records, "target-computer-still-needs-approval").await;
+    assert_eq!(row(&target_rows, NAME)["approval_here"], "needed");
+    let prepared = routed(
+        &f,
+        phone,
+        records,
+        "phone-prepare-on-target",
+        PREPARE,
+        approve_here(NAME, "1.0.0"),
+    )
+    .await;
+    assert_eq!(prepared["result"]["subject"]["name"], NAME, "{prepared}");
+    let args = apply(&prepared["result"], "target-approval-lost-reply");
+    // Capture the server's reply in the trace, but do not use it to settle the apply.
+    drop(routed(&f, phone, records, "target-apply-reply-lost", APPLY, args).await);
+    let status = routed(
+        &f,
+        phone,
+        records,
+        "phone-check-lost-apply",
+        STATUS,
+        json!({"request_key":"target-approval-lost-reply"}),
+    )
+    .await;
+    assert_eq!(status["result"]["state"], "applied", "{status}");
+    let applied = inventory(&f, records, "target-computer-now-approved").await;
+    assert!(row(&applied, NAME).get("approval_here").is_none());
+    assert_eq!(store.catalog_install_selection().unwrap(), selection);
+    assert!(store.catalog_install_has_local_approval(pin).unwrap());
+    assert_eq!(confirm.calls.lock().unwrap().last().unwrap().2, phone);
+}
+
+async fn record_release_changed_after_prepare(records: &mut Vec<String>) {
+    let V2 { f, confirm, .. } = approval_fixture().await;
+    let phone = select_on_phone(&f, NAME).await;
+    let offered = routed(
+        &f,
+        phone,
+        records,
+        "phone-prepare-before-release-change",
+        PREPARE,
+        approve_here(NAME, "1.0.0"),
+    )
+    .await;
+    assert_eq!(offered["result"]["subject"]["name"], NAME, "{offered}");
+    let store = f.store();
+    let original = store.catalog_install_selection().unwrap();
+    serve_persona_version(&f.registry, NAME, "2.0.0", &[], None);
+    change_on_phone(
+        &f,
+        phone,
+        json!({"change":{"update":{"name":NAME,"version":"2.0.0"}},"review":"v2"}),
+        "peer-update-release",
+    )
+    .await;
+    assert_eq!(
+        store.catalog_install_selection().unwrap().closure[0].version,
+        "2.0.0"
+    );
+    let prompts = confirm.calls.lock().unwrap().len();
+    let refused = routed(
+        &f,
+        phone,
+        records,
+        "phone-apply-after-release-change",
+        APPLY,
+        apply(&offered["result"], "stale-release"),
+    )
+    .await;
+    assert_eq!(refused["code"], "review_changed", "{refused}");
+    assert_eq!(confirm.calls.lock().unwrap().len(), prompts);
+    assert!(!store
+        .catalog_install_has_local_approval(&original.closure[0])
         .unwrap());
 }
 

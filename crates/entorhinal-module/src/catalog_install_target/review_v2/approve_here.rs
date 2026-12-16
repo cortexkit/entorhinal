@@ -4,7 +4,6 @@ use entorhinal_catalog::Kind;
 use entorhinal_core::{catalog_agent::CatalogPin, catalog_review_v2::StoredReview, RegistryError};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use subc_protocol::scope::FederatedPeerClass;
 use tokio::time::Instant;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,18 +30,6 @@ impl ApproveHere {
             detail: Some(json!({"name":self.name,"version":self.version})),
         }
     }
-}
-
-pub(super) fn admit_local(peer: Option<FederatedPeerClass>) -> Result<(), HandlerError> {
-    if peer.is_none() {
-        return Ok(());
-    }
-    Err(HandlerError {
-        code: "caller_forbidden".into(),
-        message: "approving a release here requires this computer's own Alfonso Desktop or ck"
-            .into(),
-        detail: Some(json!({"reason":"approve_here_local_only"})),
-    })
 }
 
 pub(super) struct LocalApproval {

@@ -25,16 +25,17 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 
 - `approve-here.json`: two selected and already approved persona roots,
   `@example/persona-cto` and `@example/persona-second-root`, both require
-  `@example/flow-board-tidy`. A local review naming either root lists board-tidy
-  as the only release needing approval. Applying through the CTO root approves
-  the shared flow for both; the next inventory includes the second root and
-  the flow without approval markers. Also records prepare refusals for a
-  root-certified release, an already approved closure, and an unselected
-  version; both prepare and apply refusals on paired phone and remote desktop;
-  and `review_changed` when the selection is removed during confirmation.
-  The final case names board-tidy directly as a dependency-only release:
-  prepare lists both roots as its parents, apply approves it without selecting
-  it as a root, and `catalog.installed` lists all three without approval markers.
+  `@example/flow-board-tidy`. A review naming either root lists board-tidy
+  as the only release needing approval. Applying through the CTO root from
+  a paired phone approves the shared flow for both; the next inventory includes
+  the second root and the flow without approval markers. A paired desktop also
+  approves a release; unpaired routes still refuse prepare and apply. The
+  recorder includes `review_changed` when a release changes after prepare or
+  the selection changes during confirmation. A review can also name board-tidy
+  directly as a dependency-only release and approve it without selecting it as
+  a root. The lost-reply sequence checks `catalog.review_status` on a target
+  that still needed approval even though another computer had already approved
+  the same release.
 - `cto-pair.json`: the CTO persona with board-tidy (a 20,033-byte script,
   already installed, so `present`) and remind-at (new). Prepare, read the
   same review, read board-tidy's script in two chunks, an unknown

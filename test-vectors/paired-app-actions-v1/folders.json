@@ -114,5 +114,71 @@
       "projectId": "pj-paired",
       "root": "/holder/second"
     }
+  },
+  {
+    "bind_harness": "fed-app:test-fingerprint",
+    "computer": "A",
+    "op": "attach_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "folderApprovals": [
+          {
+            "root": "/holder/attachment",
+            "state": "approved"
+          }
+        ],
+        "generation": 13,
+        "noop": false,
+        "projectId": "pj-paired",
+        "root": "/holder/attachment",
+        "rootKey": {
+          "kind": "label",
+          "rootKey": "paired"
+        }
+      }
+    },
+    "request": {
+      "label": "paired",
+      "path": "/holder/attachment",
+      "projectId": "pj-paired",
+      "requestKey": "paired-attach"
+    }
+  },
+  {
+    "bind_harness": "fed-phone:test-fingerprint",
+    "computer": "A",
+    "op": "attach_root",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "callosum"
+    },
+    "reply": {
+      "result": {
+        "folderApprovals": [
+          {
+            "root": "/holder/phone-attachment",
+            "state": "approved"
+          }
+        ],
+        "generation": 17,
+        "noop": false,
+        "projectId": "pj-paired",
+        "root": "/holder/phone-attachment",
+        "rootKey": {
+          "kind": "label",
+          "rootKey": "paired"
+        }
+      }
+    },
+    "request": {
+      "label": "paired",
+      "path": "/holder/phone-attachment",
+      "projectId": "pj-paired",
+      "requestKey": "phone-attach"
+    }
   }
 ]

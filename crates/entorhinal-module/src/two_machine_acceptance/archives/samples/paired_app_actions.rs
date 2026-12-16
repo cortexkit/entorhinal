@@ -22,7 +22,12 @@ fn device_scope(class: FederatedPeerClass) -> ScopeStamp {
         class,
         "test-fingerprint".into(),
         "test-pair".into(),
-        "Asking desktop".into(),
+        if class == FederatedPeerClass::Phone {
+            "Asking phone"
+        } else {
+            "Asking desktop"
+        }
+        .into(),
     );
     ScopeStamp::new(owner, "device", 1, ScopeKind::Federated)
         .with_attributes(ScopeAttributes::default().with_federated(Some(facts)))
@@ -73,8 +78,13 @@ async fn bind_app_handler(handler: &crate::ProjectsHandler) {
     .await;
 }
 
-#[derive(Default)]
-struct Capture(Mutex<Vec<String>>);
+struct Capture(Mutex<Vec<String>>, RouteKey);
+
+impl Default for Capture {
+    fn default() -> Self {
+        Self(Mutex::default(), APP)
+    }
+}
 
 #[async_trait]
 impl OperatorConfirmer for Capture {
@@ -83,7 +93,7 @@ impl OperatorConfirmer for Capture {
         summary: &str,
         key: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        assert_eq!(key, APP);
+        assert_eq!(key, self.1);
         self.0.lock().unwrap().push(summary.into());
         Ok(())
     }
@@ -94,7 +104,7 @@ impl OperatorConfirmer for Capture {
         _: RouteKey,
         _: &str,
     ) -> Result<(), OperatorConfirmError> {
-        panic!("a paired desktop must not use the trusted local desktop confirmation path");
+        panic!("a paired device must not use the trusted local desktop confirmation path");
     }
 }
 
@@ -368,7 +378,7 @@ async fn folder_cases() -> Vec<u8> {
     a.publish_node().await;
     bind_app(&a).await;
     let base = a.machine.repo("original", &[]);
-    let setup = a.call(DIRECT, "register", json!({"projectId":"pj-paired","name":"Paired project","roots":[base],"requestKey":"paired-project"})).await;
+    let setup = a.call(DIRECT, "register", json!({"projectId":"pj-paired","name":"Paired project","roots":[base],"label":"paired","requestKey":"paired-project"})).await;
     assert!(matches!(setup, HandlerOutcome::Response(_)), "{setup:?}");
     let root = a.machine.repo("second", &[]);
     let change = json!({"projectId":"pj-paired","root":root});
@@ -404,13 +414,55 @@ async fn folder_cases() -> Vec<u8> {
         matches!(enumeration, HandlerOutcome::Response(_)),
         "{enumeration:?}"
     );
+    let checkout = a.machine.repo("attachment", &[]);
+    records.alias_value(&checkout, "/holder/attachment");
+    let attached = call(
+        &mut records,
+        &a,
+        APP,
+        "attach_root",
+        json!({
+            "projectId":"pj-paired", "path":checkout, "label":"paired", "requestKey":"paired-attach"
+        }),
+    )
+    .await;
+    assert_eq!(
+        attached["result"]["folderApprovals"][0]["state"], "approved",
+        "{attached}"
+    );
     let summaries = confirm.0.lock().unwrap().clone();
-    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries.len(), 3);
     assert!(summaries[0].starts_with("Add"));
     assert!(summaries[1].starts_with("Remove from"));
     assert!(summaries
         .iter()
         .all(|summary| summary.ends_with("; asked from ‹Asking desktop›")));
+    bind_peer(
+        &a,
+        PEER,
+        "fed-phone:test-fingerprint",
+        Some(device_scope(FederatedPeerClass::Phone)),
+    )
+    .await;
+    let phone_confirm = Arc::new(Capture(Mutex::default(), PEER));
+    a.machine.handler.operator_confirmer = phone_confirm.clone();
+    let checkout = a.machine.repo("phone-attachment", &[]);
+    records.alias_value(&checkout, "/holder/phone-attachment");
+    let attached = call(
+        &mut records,
+        &a,
+        PEER,
+        "attach_root",
+        json!({
+            "projectId":"pj-paired", "path":checkout, "label":"paired", "requestKey":"phone-attach"
+        }),
+    )
+    .await;
+    assert_eq!(
+        attached["result"]["folderApprovals"][0]["state"], "approved",
+        "{attached}"
+    );
+    assert_eq!(phone_confirm.0.lock().unwrap().len(), 1);
     ArchiveMachine::close_all([a]).await;
     records.bytes()
 }

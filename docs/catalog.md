@@ -979,14 +979,16 @@ consumer sections as for other present packages, with no `update`, `picks`,
 or `needs`. If that version is not selected or none of those packages needs
 approval, prepare refuses `approval_not_needed` with `detail: {name, version}`.
 
-Both prepare and apply require this computer's own Alfonso Desktop or local
-`ck` route. Paired phones and desktops on other computers get `caller_forbidden`
-with `detail.reason: "approve_here_local_only"`. The digest binds this
-computer and the exact package identities to approve. Apply requires the
-computer's confirmation even from trusted local Alfonso Desktop, and refuses
-`review_changed` if the selection changes. If the selection changed or the
-release no longer needs approval, the refusal does not include a replacement
-review.
+Prepare and apply use the same local operator, paired Alfonso Desktop, and
+paired phone routes as add, update, and remove. The app shows the target
+computer; the person confirms on the device they are using. The client does
+not send a `confirm` field. Even trusted local Alfonso Desktop needs presence
+to approve here. The digest binds the target computer and the exact package
+identities (name, version, manifest and archive digests) to approve. Apply
+refuses `review_changed` if the selection changes. If the selection changed
+or the release no longer needs approval, the refusal does not include a
+replacement review. After a lost reply, check `catalog.review_status` on the
+target using the same `request_key`.
 
 Success has the ordinary `{state: "applied", generation, pin_digest}` shape.
 Apply records approval only for the marked packages, in one local transaction
