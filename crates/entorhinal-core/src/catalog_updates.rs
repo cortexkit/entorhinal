@@ -55,6 +55,33 @@ pub struct UpdatePoll {
     pub platform: String,
     pub candidates: Vec<UpdateCandidate>,
     pub roots: BTreeMap<String, Vec<UpdateAttempt>>,
+    #[serde(default)]
+    pub checked_roots: BTreeSet<String>,
+    pub status: Option<UpdateCheckStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct UpdateCheckStatus {
+    pub checked_at_ms: i64,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub failed: BTreeSet<UpdateFailure>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum UpdateFailure {
+    Unreachable { registry: String },
+    Invalid { registry: String },
+    Bounded { registry: String },
+    NotMapped { scope: String },
+}
+
+fn has_unchecked_roots(selection: &InstallSelection, checked: &BTreeSet<String>) -> bool {
+    selection
+        .pins
+        .iter()
+        .any(|pin| pin.source.catalog().is_some() && !checked.contains(&pin.name))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -124,6 +151,34 @@ impl HeldLock {
 }
 
 impl RegistryStore {
+    pub fn catalog_update_check_progress(
+        &self,
+        detect_new_roots: bool,
+    ) -> Result<(Option<i64>, bool), RegistryError> {
+        self.read(|conn| {
+            let (checked_at, checked_roots): (Option<i64>, Option<String>) = conn
+                .query_row(
+                    "SELECT json_extract(snapshot, '$.status.checked_at_ms'),
+                            CASE WHEN ?1 THEN json_extract(snapshot, '$.checked_roots') END
+                     FROM catalog_update_poll WHERE id=1",
+                    [detect_new_roots],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let unchecked = if detect_new_roots {
+                let checked = checked_roots
+                    .as_deref()
+                    .and_then(|text| serde_json::from_str(text).ok())
+                    .unwrap_or_default();
+                has_unchecked_roots(&crate::catalog_install_target::read(conn)?, &checked)
+            } else {
+                false
+            };
+            Ok((checked_at, unchecked))
+        })
+    }
+
     pub fn catalog_save_update_poll(&self, poll: &UpdatePoll) -> Result<(), CatalogWriteError> {
         let text = serde_json::to_string(poll).map_err(|error| {
             CatalogWriteError::Store(crate::shared_entry::decode_error(error).into())
@@ -309,7 +364,7 @@ pub(crate) fn read_updates(
     conn: &Connection,
     folder: &Path,
     selection: &InstallSelection,
-) -> rusqlite::Result<BTreeMap<String, InstalledUpdate>> {
+) -> rusqlite::Result<(BTreeMap<String, InstalledUpdate>, Option<UpdateCheckStatus>)> {
     let text: Option<String> = conn
         .query_row(
             "SELECT snapshot FROM catalog_update_poll WHERE id=1",
@@ -318,14 +373,17 @@ pub(crate) fn read_updates(
         )
         .optional()?;
     let mut updates = BTreeMap::new();
-    let Some(poll) = text
+    let Some(mut poll) = text
         .as_deref()
         .and_then(|text| serde_json::from_str::<UpdatePoll>(text).ok())
     else {
-        return Ok(updates);
+        return Ok((updates, None));
     };
+    if let Some(status) = &mut poll.status {
+        status.complete &= !has_unchecked_roots(selection, &poll.checked_roots);
+    }
     if poll.roots.is_empty() || selection.pins.is_empty() {
-        return Ok(updates);
+        return Ok((updates, poll.status));
     }
     let lock = HeldLock::load(selection.clone(), folder);
     let fit = Fit::new(conn, &lock, &poll.caps, &poll.platform)?;
@@ -373,5 +431,5 @@ pub(crate) fn read_updates(
             }
         }
     }
-    Ok(updates)
+    Ok((updates, poll.status))
 }

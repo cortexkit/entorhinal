@@ -1,7 +1,7 @@
 //! Machine-local catalog status refresh and project pack availability.
 use crate::{
     catalog_agent, catalog_blob::CatalogError, catalog_trust::CatalogTrust,
-    move_driver::SqlOperations, HealthGauges, ProjectsHandler,
+    move_driver::SqlOperations, HandlerError, HealthGauges, ProjectsHandler,
 };
 use entorhinal_core::{project_pack::PackIdentity, RegistryStore};
 use std::borrow::Cow;
@@ -13,8 +13,11 @@ use std::sync::{
 use std::time::Duration;
 use tokio::time::Instant;
 
+#[path = "catalog_poll/check.rs"]
+mod check;
 #[path = "catalog_poll/updates.rs"]
 mod updates;
+pub(super) use check::{UpdateChecks, CHECK_UPDATES};
 
 const HOUR_MS: u64 = 3_600_000;
 const FAST_MS: u64 = 600_000;
@@ -161,6 +164,7 @@ struct Worker {
     defaults_wake: Arc<tokio::sync::Notify>,
     defaults: Option<crate::catalog_install_target::defaults::DefaultWork>,
     update_work: Option<crate::catalog_install_target::Work>,
+    checks: Arc<UpdateChecks>,
     #[cfg(test)]
     test_update_caps: Option<Vec<String>>,
     snapshots: tokio::sync::Mutex<()>,
@@ -219,14 +223,7 @@ impl Worker {
         .map_err(|e| e.code)?;
         let statuses = self.scopes(scopes).await;
         let defaults = self.defaults().await;
-        let run_updates = self.update_work.is_some();
-        #[cfg(test)]
-        let run_updates = run_updates || self.test_update_caps.is_some();
-        let updates = if run_updates {
-            self.updates().await
-        } else {
-            Ok(())
-        };
+        let updates = self.maybe_updates(true).await.map(|_| ());
         statuses.and(defaults).and(updates)
     }
 
@@ -558,17 +555,17 @@ impl Worker {
         // Aborting the supervised task stops the network lanes; shutdown then
         // waits for their tracked blocking SQL jobs.
         tokio::join!(
-            self.run_polls(),
+            self.run_polls(Duration::ZERO),
             self.run_freshness(),
             self.run_packs(),
             self.run_defaults(),
             self.run_signed_installs(),
         );
     }
-    async fn run_polls(&self) {
+    async fn run_polls(&self, initial_delay: Duration) {
         let mut offset = None;
-        let mut hourly = tokio::time::Instant::now();
-        let mut fast = tokio::time::Instant::now();
+        let mut hourly = tokio::time::Instant::now() + initial_delay;
+        let mut fast = hourly;
         let mut fast_failures: u64 = 0;
         loop {
             if self.store.upgrade().is_none() {
@@ -644,6 +641,13 @@ impl Worker {
                     }
                 }
             }
+            let next_update = match self.maybe_updates(false).await {
+                Ok(due) => due,
+                Err(code) => {
+                    tracing::warn!(code = %code, "catalog update check did not complete successfully");
+                    None
+                }
+            };
             // Minute ticks discover registry scopes from flows newly pinned by
             // live agents, so network polling includes newly installed packages.
             // Freshness has its own exact-deadline timer. Hourly retries retain
@@ -654,7 +658,11 @@ impl Worker {
             } else {
                 tick
             };
-            tokio::time::sleep_until(hourly.min(fast_due).min(tick)).await;
+            let due = hourly.min(fast_due).min(tick);
+            tokio::select! {
+                _ = tokio::time::sleep_until(next_update.map_or(due, |update| due.min(update))) => (),
+                _ = self.checks.wake.notified() => (),
+            }
         }
     }
 }
@@ -690,6 +698,17 @@ impl ProjectsHandler {
         // still running with a store handle; wait until they have all ended.
         self.catalog_sql.wait().await;
     }
+
+    #[cfg(test)]
+    pub(super) fn start_catalog_poll_before_hourly(&self) {
+        let worker = self.catalog_poll_worker();
+        let mut task = self.catalog_poll_task.lock().unwrap();
+        assert!(task.is_none());
+        *task = Some(tokio::spawn(async move {
+            worker.run_polls(Duration::from_secs(3_600)).await;
+        }));
+    }
+
     pub(super) fn start_catalog_poll(&self) {
         if self.health.origin.is_foreign() {
             return;
@@ -716,6 +735,7 @@ impl ProjectsHandler {
             defaults_wake: Arc::default(),
             defaults: Some(self.kind_default_work()),
             update_work: Some(self.install_work()),
+            checks: self.catalog_update_checks.clone(),
             #[cfg(test)]
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),

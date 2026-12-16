@@ -784,6 +784,7 @@ struct ProjectsHandler {
     session_move_lock: Arc<tokio::sync::Mutex<()>>,
     catalog_poll_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     catalog_poll_wake: Arc<tokio::sync::Notify>,
+    catalog_update_checks: Arc<catalog_poll::UpdateChecks>,
     /// Counts the catalog's blocking jobs that hold a store handle: the poll
     /// worker's SQL (including kind-default reconciliation) and the startup jobs.
     catalog_sql: Arc<move_driver::SqlOperations>,
@@ -1311,6 +1312,7 @@ impl ProjectsHandler {
             session_move_lock: Arc::new(tokio::sync::Mutex::new(())),
             catalog_poll_task: Mutex::new(None),
             catalog_poll_wake: Arc::default(),
+            catalog_update_checks: Arc::default(),
             catalog_sql: Arc::default(),
             door_client: door_client::DoorClient::production(log_client::SubcConnector::from_args(
                 std::env::args_os().skip(1),
@@ -1438,6 +1440,7 @@ impl ProjectsHandler {
             catalog_publish::PREVIEW_RELEASE
                 | catalog_publish::PUBLISH_RELEASE
                 | catalog_publish::PUBLISHABLE_SCOPES
+                | catalog_poll::CHECK_UPDATES
         ) {
             catalog_publish::admit_release(method, &admission)?;
         } else {
@@ -2083,6 +2086,15 @@ impl ProjectsHandler {
         }
         if request.method == catalog_installed::METHOD {
             return match self.catalog_installed(request.params, received).await {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
+        if request.method == catalog_poll::CHECK_UPDATES {
+            if let Err(error) = self.admit(&request.method, key) {
+                return error.into_outcome();
+            }
+            return match self.catalog_check_updates(request.params).await {
                 Ok(body) => HandlerOutcome::Response(body),
                 Err(error) => error.into_outcome(),
             };
@@ -3127,6 +3139,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (catalog_install_target::SET, &["phone"]),
     (catalog_install_target::UPDATE_PREVIEW, &["phone"]),
     (catalog_installed::METHOD, &["app", "phone"]),
+    (catalog_poll::CHECK_UPDATES, &["app", "phone"]),
     (catalog_install_target::review_v2::APPLY, &["app", "phone"]),
     (
         catalog_install_target::review_v2::COMPARE,
@@ -3237,6 +3250,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(catalog_ops::LIST, ManagementOperationKind::Query, "List this machine's catalog registries, scopes and pinned key chains."),
                 management_operation(catalog_ops::DEFAULTS, ManagementOperationKind::Query, "Read the held verified CortexKit domain-to-pack defaults without contacting the registry."),
                  management_operation(catalog_installed::METHOD, ManagementOperationKind::Query, "List the computer install lock and each package's fleet users without contacting the registry."),
+                 management_operation(catalog_poll::CHECK_UPDATES, ManagementOperationKind::Query, "Start or join a check for installable catalog updates on this computer without waiting for the registry."),
                 management_operation(catalog_ops::READ_BLOB, ManagementOperationKind::Query, "Read verified package chunks; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_member::READ_MEMBER, ManagementOperationKind::Query, "Read chunks of a verified package member listed in the manifest; requires a catalog consumer kind capability in the daemon catalog."),
                 management_operation(catalog_install_target::GENERATION, ManagementOperationKind::Query, "Read current and ready computer generations, filtered to the caller's catalog consumer kinds."),
@@ -6417,6 +6431,7 @@ mod tests {
                 "approve_workspace_root_checked",
                 "assign_workspace",
                 "attach_root",
+                catalog_poll::CHECK_UPDATES,
                 "catalog.installed",
                 "catalog.installed_watch",
                 "catalog.publishable_scopes",
