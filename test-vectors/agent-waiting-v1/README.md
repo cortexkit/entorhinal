@@ -1,5 +1,7 @@
 # Served agent waiting v1
 
+The flat `waiting_modules` list was never emitted live and is replaced by [v2](../agent-waiting-v2/README.md), which the recorder now writes and verifies.
+
 The receiver keeps waiting rows locally for move data not yet imported by a
 participant. These samples use the served handlers, a held-here claim, and the
 change publisher with a recording sink. They seed waiting rows through the

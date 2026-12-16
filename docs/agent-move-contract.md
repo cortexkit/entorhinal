@@ -343,6 +343,9 @@ first, then the 32 most recently finished. Each entry shows `cut_id`,
 not shown. A participant's optional `diverged` explanation appears in `detail`
 next to its `module_id`, `ref` and state, and is also included in `agent.where`
 while the move is open or in its move diagnostics after completion.
+Each entry also shows the agent's current local `waiting_modules` when
+nonempty (see [Waiting modules](#13-waiting-modules)). These are not a record
+of what was waiting when that checkpoint was written.
 
 On the receiver, an `agent_data.import` reply item may carry `dropped`, a map
 from participant-defined reasons to counts of entries the participant dropped
@@ -681,10 +684,21 @@ and the exact `cut_id` in the import request. Cut IDs are opaque and unordered.
 
 `agent.waiting_for` reads the calling module's own committed row without
 waiting for the move slot or writer. Entorhinal itself never waits. For agents
-held here, `agent.where` and `agent.where_many` include `waiting_modules` only
-when at least one module is waiting. The list does not change the agent's
-holder or epoch. Watch `agent.waiting` in `entorhinal.changes` and re-read for
-the current answer; the marker includes no agent or module data.
+held here, `agent.where` and `agent.where_many` include the same
+`waiting_modules: [{module, since_ms, reason, detail?}]` as `agent.moves` and
+`agent.move_status`. The list is sorted by `module` and omitted when empty.
+`since_ms` is when the waiting row was created and does not change with the
+reason. The list does not change the agent's holder or epoch.
+
+- `not_installed`: the module is not installed here.
+- `format_unreadable`: the module is installed but cannot read the stored format.
+- `import_failed`: the import was refused. Only this reason includes `detail`,
+  with the participant's refusal `{code, message?}`.
+
+Waiting rows are local to the receiving machine and are not journaled. Watch
+`agent.waiting` in `entorhinal.changes` and re-read for the current answer. The
+marker advances when a row is added, removed, or changes reason or refusal
+detail; it includes no agent or module data.
 
 The waiting table and reads do not yet change the move driver or perform late
-imports. See [served examples](../test-vectors/agent-waiting-v1/README.md).
+imports. See [served examples](../test-vectors/agent-waiting-v2/README.md).

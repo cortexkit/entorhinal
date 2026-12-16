@@ -1,0 +1,254 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.moves",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "moves": [
+          {
+            "abort_requested": null,
+            "activated_at_ms": 690,
+            "agent_id": "agent_0000000000000042",
+            "attempts": 0,
+            "created_at_ms": 650,
+            "cut_accept": {
+              "attempts": 0,
+              "retry_at_ms": 0,
+              "state": "pending"
+            },
+            "cut_id": "11223344556677889900aabbccddeeff",
+            "cut_release": {
+              "state": "pending"
+            },
+            "detail": null,
+            "hold": null,
+            "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "peer_name": null,
+            "reason": null,
+            "record_version": 0,
+            "request_key": null,
+            "seal_sent": false,
+            "side": "receiver",
+            "step": "done",
+            "updated_at_ms": 680,
+            "waiting_modules": [
+              {
+                "module": "automations",
+                "reason": "not_installed",
+                "since_ms": 690
+              },
+              {
+                "module": "browser",
+                "reason": "not_installed",
+                "since_ms": 690
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
+    "computer": "A",
+    "op": "agent.moves",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "moves": [
+          {
+            "abort_requested": null,
+            "activated_at_ms": 690,
+            "agent_id": "agent_0000000000000042",
+            "attempts": 0,
+            "created_at_ms": 650,
+            "cut_accept": {
+              "attempts": 0,
+              "retry_at_ms": 0,
+              "state": "pending"
+            },
+            "cut_id": "11223344556677889900aabbccddeeff",
+            "cut_release": {
+              "state": "pending"
+            },
+            "detail": null,
+            "hold": null,
+            "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "peer_name": null,
+            "reason": null,
+            "record_version": 0,
+            "request_key": null,
+            "seal_sent": false,
+            "side": "receiver",
+            "step": "done",
+            "updated_at_ms": 680,
+            "waiting_modules": [
+              {
+                "module": "automations",
+                "reason": "not_installed",
+                "since_ms": 690
+              },
+              {
+                "module": "browser",
+                "reason": "format_unreadable",
+                "since_ms": 690
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
+    "computer": "A",
+    "op": "agent.moves",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "moves": [
+          {
+            "abort_requested": null,
+            "activated_at_ms": 690,
+            "agent_id": "agent_0000000000000042",
+            "attempts": 0,
+            "created_at_ms": 650,
+            "cut_accept": {
+              "attempts": 0,
+              "retry_at_ms": 0,
+              "state": "pending"
+            },
+            "cut_id": "11223344556677889900aabbccddeeff",
+            "cut_release": {
+              "state": "pending"
+            },
+            "detail": null,
+            "hold": null,
+            "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "peer_name": null,
+            "reason": null,
+            "record_version": 0,
+            "request_key": null,
+            "seal_sent": false,
+            "side": "receiver",
+            "step": "done",
+            "updated_at_ms": 680,
+            "waiting_modules": [
+              {
+                "module": "automations",
+                "reason": "not_installed",
+                "since_ms": 690
+              },
+              {
+                "detail": {
+                  "code": "digest_unindexed",
+                  "message": "Cannot verify the carried stream"
+                },
+                "module": "browser",
+                "reason": "import_failed",
+                "since_ms": 690
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
+    "computer": "A",
+    "op": "agent.moves",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "moves": [
+          {
+            "abort_requested": null,
+            "activated_at_ms": 690,
+            "agent_id": "agent_0000000000000042",
+            "attempts": 0,
+            "created_at_ms": 650,
+            "cut_accept": {
+              "attempts": 0,
+              "retry_at_ms": 0,
+              "state": "pending"
+            },
+            "cut_id": "11223344556677889900aabbccddeeff",
+            "cut_release": {
+              "state": "pending"
+            },
+            "detail": null,
+            "hold": null,
+            "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "peer_name": null,
+            "reason": null,
+            "record_version": 0,
+            "request_key": null,
+            "seal_sent": false,
+            "side": "receiver",
+            "step": "done",
+            "updated_at_ms": 680,
+            "waiting_modules": [
+              {
+                "module": "automations",
+                "reason": "not_installed",
+                "since_ms": 690
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "request": {}
+  },
+  {
+    "computer": "A",
+    "op": "agent.moves",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "moves": [
+          {
+            "abort_requested": null,
+            "activated_at_ms": 690,
+            "agent_id": "agent_0000000000000042",
+            "attempts": 0,
+            "created_at_ms": 650,
+            "cut_accept": {
+              "attempts": 0,
+              "retry_at_ms": 0,
+              "state": "pending"
+            },
+            "cut_id": "11223344556677889900aabbccddeeff",
+            "cut_release": {
+              "state": "pending"
+            },
+            "detail": null,
+            "hold": null,
+            "peer": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "peer_name": null,
+            "reason": null,
+            "record_version": 0,
+            "request_key": null,
+            "seal_sent": false,
+            "side": "receiver",
+            "step": "done",
+            "updated_at_ms": 680
+          }
+        ]
+      }
+    },
+    "request": {}
+  }
+]

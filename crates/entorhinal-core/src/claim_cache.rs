@@ -47,7 +47,7 @@ pub struct AgentWhere {
     #[serde(rename = "moveDiagnostics", skip_serializing_if = "Vec::is_empty")]
     pub move_diagnostics: Vec<Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub waiting_modules: Vec<String>,
+    pub waiting_modules: Vec<crate::agent_waiting::WaitingModuleStatus>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]

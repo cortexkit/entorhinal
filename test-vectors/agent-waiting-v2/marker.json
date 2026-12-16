@@ -1,0 +1,44 @@
+[
+  {
+    "key": "agent.waiting",
+    "value": {
+      "generation": 0,
+      "incarnation": "acceptance"
+    }
+  },
+  {
+    "key": "agent.waiting",
+    "value": {
+      "generation": 2,
+      "incarnation": "acceptance"
+    }
+  },
+  {
+    "key": "agent.waiting",
+    "value": {
+      "generation": 3,
+      "incarnation": "acceptance"
+    }
+  },
+  {
+    "key": "agent.waiting",
+    "value": {
+      "generation": 4,
+      "incarnation": "acceptance"
+    }
+  },
+  {
+    "key": "agent.waiting",
+    "value": {
+      "generation": 5,
+      "incarnation": "acceptance"
+    }
+  },
+  {
+    "key": "agent.waiting",
+    "value": {
+      "generation": 6,
+      "incarnation": "acceptance"
+    }
+  }
+]

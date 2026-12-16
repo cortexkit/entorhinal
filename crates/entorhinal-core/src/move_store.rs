@@ -452,6 +452,10 @@ fn public_move(conn: &rusqlite::Connection, row: &AgentMove) -> rusqlite::Result
     if !losses.is_empty() {
         object.insert("losses".into(), Value::Array(losses));
     }
+    let waiting = crate::agent_waiting::waiting_modules(conn, &row.agent_id)?;
+    if !waiting.is_empty() {
+        object.insert("waiting_modules".into(), serde_json::json!(waiting));
+    }
     Ok(value)
 }
 
@@ -1823,6 +1827,69 @@ mod tests {
         );
         assert_eq!(f.store.agent_waiting_revision().unwrap(), 2);
         assert_eq!(f.store.generation().unwrap(), before);
+    }
+
+    #[test]
+    fn agent_waiting_reason_migration_preserves_rows_and_marks_only_updates() {
+        use crate::agent_waiting::{waiting_modules, WaitingReason, WaitingRefusal, WaitingSince};
+
+        let f = Fixture::with_migrations(&crate::MIGRATIONS[..64]);
+        f.store
+            .db
+            .with_conn_fenced(|tx| {
+                tx.execute(
+                    "INSERT INTO agent_waiting VALUES('agent','browser','cut',42,'[]')",
+                    [],
+                )
+            })
+            .unwrap();
+        drop(f.store);
+        let store = RegistryStore::open(&f.descriptor).unwrap();
+        let before = store.generation().unwrap();
+        let waiting = || {
+            let rows = store.read(|conn| waiting_modules(conn, "agent")).unwrap();
+            assert_eq!(rows.len(), 1);
+            serde_json::to_value(&rows[0]).unwrap()
+        };
+        assert_eq!(store.agent_waiting_revision().unwrap(), 1);
+        assert_eq!(
+            waiting(),
+            json!({"module":"browser","since_ms":42,"reason":"not_installed"})
+        );
+
+        let refusal = WaitingReason::ImportFailed {
+            detail: WaitingRefusal {
+                code: "digest_unindexed".into(),
+                message: None,
+            },
+        };
+        let update = |cut, reason| store.set_agent_waiting_reason("agent", "browser", cut, reason);
+        assert!(!update("stale-cut", refusal.clone()).unwrap());
+        assert_eq!(store.agent_waiting_revision().unwrap(), 1);
+        assert!(update("cut", refusal.clone()).unwrap());
+        assert_eq!(store.agent_waiting_revision().unwrap(), 2);
+        assert!(!update("cut", refusal).unwrap());
+        assert_eq!(store.agent_waiting_revision().unwrap(), 2);
+        assert_eq!(
+            waiting(),
+            json!({"module":"browser","since_ms":42,"reason":"import_failed",
+                   "detail":{"code":"digest_unindexed"}})
+        );
+
+        assert!(update("cut", WaitingReason::FormatUnreadable).unwrap());
+        assert_eq!(store.agent_waiting_revision().unwrap(), 3);
+        assert_eq!(
+            waiting(),
+            json!({"module":"browser","since_ms":42,"reason":"format_unreadable"})
+        );
+        assert_eq!(
+            store.agent_waiting_for("agent", "browser").unwrap(),
+            Some(WaitingSince {
+                since_ms: 42,
+                cut_id: "cut".into()
+            })
+        );
+        assert_eq!(store.generation().unwrap(), before);
     }
 
     #[test]

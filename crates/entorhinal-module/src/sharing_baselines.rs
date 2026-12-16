@@ -1125,7 +1125,18 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!("table"),
             json!("agent_waiting"),
             json!("agent_waiting"),
-            json!("CREATE TABLE agent_waiting (\n    agent_id TEXT NOT NULL,\n    module TEXT NOT NULL CHECK(module <> 'entorhinal'),\n    cut_id TEXT NOT NULL,\n    since_ms INTEGER NOT NULL,\n    streams_json TEXT NOT NULL,\n    PRIMARY KEY (agent_id, module)\n)"),
+            json!(concat!(
+                "CREATE TABLE agent_waiting (\n",
+                "    agent_id TEXT NOT NULL,\n",
+                "    module TEXT NOT NULL CHECK(module <> 'entorhinal'),\n",
+                "    cut_id TEXT NOT NULL,\n",
+                "    since_ms INTEGER NOT NULL,\n",
+                "    streams_json TEXT NOT NULL, reason TEXT NOT NULL DEFAULT 'not_installed'\n",
+                "    CHECK(reason IN ('not_installed', 'format_unreadable', 'import_failed')), refusal_code TEXT, refusal_message TEXT\n",
+                "    CHECK((reason = 'import_failed' AND refusal_code IS NOT NULL)\n",
+                "       OR (reason <> 'import_failed' AND refusal_code IS NULL AND refusal_message IS NULL)),\n",
+                "    PRIMARY KEY (agent_id, module)\n)",
+            )),
         ],
         vec![
             json!("index"),
@@ -1149,6 +1160,20 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!(format!("CREATE TRIGGER {name} AFTER {action} ON agent_waiting BEGIN\n    UPDATE agent_waiting_marker SET revision=revision+1 WHERE id=1;\nEND")),
         ]);
     }
+    expected_schema.push(vec![
+        json!("trigger"),
+        json!("agent_waiting_reason_changed"),
+        json!("agent_waiting"),
+        json!(concat!(
+            "CREATE TRIGGER agent_waiting_reason_changed\n",
+            "AFTER UPDATE OF reason, refusal_code, refusal_message ON agent_waiting\n",
+            "WHEN OLD.reason IS NOT NEW.reason OR OLD.refusal_code IS NOT NEW.refusal_code\n",
+            "    OR OLD.refusal_message IS NOT NEW.refusal_message\n",
+            "BEGIN\n",
+            "    UPDATE agent_waiting_marker SET revision=revision+1 WHERE id=1;\n",
+            "END",
+        )),
+    ]);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()

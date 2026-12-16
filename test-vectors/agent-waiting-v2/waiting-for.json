@@ -1,0 +1,86 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.waiting_for",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "automations"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "cut_id": "11223344556677889900aabbccddeeff",
+        "since_ms": 690,
+        "waiting": true
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.waiting_for",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "engram"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "waiting": false
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.waiting_for",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "automations"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000099",
+        "waiting": false
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000099"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.waiting_for",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "code": "caller_forbidden",
+      "message": "agent.waiting_for requires a reserved module route"
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.waiting_for",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "automations"
+    },
+    "reply": {
+      "result": {
+        "agent_id": "agent_0000000000000042",
+        "waiting": false
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  }
+]

@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
     claims::{WAITING_FOR, WHERE, WHERE_MANY},
+    move_ops::{MOVES, STATUS},
     served_vectors::bus_changes_tests::{Published, KEYS},
     tests::reserved,
 };
 use entorhinal_core::{
-    agent_waiting::{CarriedStream, WaitingModule},
+    agent_waiting::{CarriedStream, WaitingModule, WaitingReason, WaitingRefusal},
     move_store::{AgentMove, MoveSide},
 };
 
@@ -59,12 +60,14 @@ fn received_move() -> AgentMove {
     }
 }
 
-fn assert_where(result: &Value, waiting: &[&str]) {
-    assert_eq!(result["status"], "held_here");
-    if waiting.is_empty() {
+fn assert_waiting(result: &Value, expected: &[Value]) {
+    if expected.is_empty() {
         assert!(result.get("waiting_modules").is_none());
     } else {
-        assert_eq!(result["waiting_modules"], json!(waiting));
+        assert_eq!(
+            result["waiting_modules"].as_array().unwrap().as_slice(),
+            expected
+        );
     }
 }
 
@@ -86,6 +89,8 @@ async fn agent_waiting_records_match_published_files() {
     let mut waiting = Records::default();
     let mut locations = Records::default();
     let mut batches = Records::default();
+    let mut moves = Records::default();
+    let mut statuses = Records::default();
     let mut markers = vec![json!({"key":MARKER,"value":initial})];
 
     let mut row = received_move();
@@ -137,13 +142,31 @@ async fn agent_waiting_records_match_published_files() {
 
     row.step = MoveStep::Done;
     assert!(store.update_agent_move(&row).unwrap());
-    for (generation, expected, remove) in [
-        (3, &[AUTOMATION, BROWSER][..], BROWSER),
-        (4, &[AUTOMATION][..], AUTOMATION),
-        (4, &[][..], ""),
+    let automation = json!({"module":AUTOMATION,"since_ms":690,"reason":"not_installed"});
+    let browser = json!({"module":BROWSER,"since_ms":690,"reason":"not_installed"});
+    let unreadable = json!({"module":BROWSER,"since_ms":690,"reason":"format_unreadable"});
+    let detail = WaitingRefusal {
+        code: "digest_unindexed".into(),
+        message: Some("Cannot verify the carried stream".into()),
+    };
+    let failed = json!({"module":BROWSER,"since_ms":690,"reason":"import_failed",
+                        "detail":{"code":"digest_unindexed","message":"Cannot verify the carried stream"}});
+    for (expected, update) in [
+        (
+            vec![automation.clone(), browser],
+            Some((3, BROWSER, Some(WaitingReason::FormatUnreadable))),
+        ),
+        (
+            vec![automation.clone(), unreadable],
+            Some((4, BROWSER, Some(WaitingReason::ImportFailed { detail }))),
+        ),
+        (vec![automation.clone(), failed], Some((5, BROWSER, None))),
+        (vec![automation], Some((6, AUTOMATION, None))),
+        (vec![], None),
     ] {
         let single = call(&mut locations, &machine, DIRECT, WHERE, params.clone()).await;
-        assert_where(&single["result"], expected);
+        assert_eq!(single["result"]["status"], "held_here");
+        assert_waiting(&single["result"], &expected);
         let batch = call(
             &mut batches,
             &machine,
@@ -155,9 +178,30 @@ async fn agent_waiting_records_match_published_files() {
         let agents = batch["result"]["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0]["agent_id"], AGENT);
-        assert_where(&agents[0], expected);
-        if !remove.is_empty() {
-            assert!(store.remove_agent_waiting(AGENT, remove, CUT).unwrap());
+        assert_eq!(agents[0]["status"], "held_here");
+        assert_waiting(&agents[0], &expected);
+        let listing = call(&mut moves, &machine, DIRECT, MOVES, json!({})).await;
+        let rows = listing["result"]["moves"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agent_id"], AGENT);
+        let status = call(
+            &mut statuses,
+            &machine,
+            DIRECT,
+            STATUS,
+            json!({"cut_id":CUT}),
+        )
+        .await;
+        assert_eq!(rows[0], status["result"]);
+        assert_waiting(&rows[0], &expected);
+        if let Some((generation, module, reason)) = update {
+            if let Some(reason) = reason {
+                assert!(store
+                    .set_agent_waiting_reason(AGENT, module, CUT, reason)
+                    .unwrap());
+            } else {
+                assert!(store.remove_agent_waiting(AGENT, module, CUT).unwrap());
+            }
             let value = publisher.take(&[MARKER]).await[MARKER].clone();
             assert_eq!(value["generation"], generation);
             markers.push(json!({"key":MARKER,"value":value}));
@@ -181,9 +225,11 @@ async fn agent_waiting_records_match_published_files() {
     let mut marker_bytes = serde_json::to_vec_pretty(&markers).unwrap();
     marker_bytes.push(b'\n');
     verify_in(
-        "../../test-vectors/agent-waiting-v1",
+        "../../test-vectors/agent-waiting-v2",
         BTreeMap::from([
             ("marker.json", marker_bytes),
+            ("move-status.json", statuses.bytes()),
+            ("moves.json", moves.bytes()),
             ("waiting-for.json", waiting.bytes()),
             ("where-many.json", batches.bytes()),
             ("where.json", locations.bytes()),

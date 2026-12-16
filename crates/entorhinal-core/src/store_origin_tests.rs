@@ -69,7 +69,7 @@ fn seed_local(store: &RegistryStore) {
         INSERT INTO workspace_root SELECT workspace_id,'/old/workspace',1 FROM workspace;
         INSERT INTO root_owned_remotes SELECT canonical_root,'["origin"]' FROM project_root;
         INSERT INTO agent_move(cut_id,agent_id,side,peer,step,plan,record_version,seal_sent,attempts,created_at_ms,updated_at_ms) VALUES('cut','agent','source','peer','preparing','{}',1,0,1,1,1);
-        INSERT INTO agent_waiting VALUES('agent','automation','cut',1,'[]');
+        INSERT INTO agent_waiting(agent_id,module,cut_id,since_ms,streams_json) VALUES('agent','automation','cut',1,'[]');
         UPDATE move_setting SET lid_close_moves=1;
         INSERT INTO session_binding(ref_kind,ref,agent_id,harness,session_id,project_root,registered_by,registered_at_ms,runner,ended_at_ms) VALUES('session','ref','agent','harness','session','/repo','host',1,'broca',NULL);
         INSERT INTO session_network VALUES('session','ref','no',1);
