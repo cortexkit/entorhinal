@@ -1452,7 +1452,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             versions.sort_unstable();
             assert_eq!(
                 versions,
-                (28..=64).chain([66]).collect::<Vec<_>>(),
+                (28..=66).collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }
