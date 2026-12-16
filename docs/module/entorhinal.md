@@ -362,7 +362,7 @@ text). `--help` explains a command without running it.
 | `pack show\|clear <project-id>` | Show or clear the project's recorded memory pack. |
 | `pack set <project-id> <name[@version]>` | Check and set a memory pack after confirmation. |
 | `pack seed` | Preview the memory packs to set for your projects, then set them after confirmation. |
-| `remove <project>` | Remove a project. |
+| `remove <project-id>` | Review and confirm removing a project registration, keeping all folders and files. |
 | `add-root <project> <dir>` | Add and approve another folder after confirmation. |
 | `refresh-key <dir>` | Fill a folder's missing repository key, keeping its approval. |
 | `attach <path> [--project ID] [--label L] [--yes]` | Preview which shared project a folder matches; `--yes` attaches it after confirmation. |
@@ -387,6 +387,7 @@ text). `--help` explains a command without running it.
 | Command | What it does |
 |---|---|
 | `list` | List workspaces. |
+| `remove <workspace-id>` | Review and confirm removing a workspace, keeping its projects registered and all files in place. |
 | `assign <project-id> <workspace-id>` | Put a project in a workspace (moving it if it is in another). |
 | `root <workspace> <directory>` (also `set-root`) | Set and approve the workspace's folder after confirmation. |
 | `clear-root <workspace>` | Remove the workspace's folder. |

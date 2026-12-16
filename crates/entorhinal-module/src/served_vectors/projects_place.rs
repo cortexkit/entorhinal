@@ -1573,9 +1573,15 @@ async fn rootless_projects_match_published_file() {
             json!({"projectId":garden_id,"workspaceId":WORKSPACE}),
         )
         .await;
-    f.fixture
-        .success(DIRECT, "remove", json!({"projectId":garden_id}))
+    let preview = f
+        .fixture
+        .success(
+            DIRECT,
+            "project.remove_preview",
+            json!({"project_id":garden_id}),
+        )
         .await;
+    f.fixture.success(DIRECT, "project.remove", json!({"project_id":garden_id,"plan_digest":preview["plan_digest"],"request_key":"remove-garden"})).await;
     let after_remove = f.fixture.success(DIRECT, "enumerate", json!({})).await;
     assert!(after_remove["projects"]
         .as_array()

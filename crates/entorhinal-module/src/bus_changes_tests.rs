@@ -436,9 +436,58 @@ const KEYS: &[&str] = &[
     "catalog.status",
     "fleet_epoch",
     "profile",
+    "project.removals",
     "registry",
     "role.connector_home",
 ];
+
+#[tokio::test]
+async fn project_remove_marker_moves_only_for_removed_projects() {
+    let f = Fixture::new("bus-project-removals").await;
+    let mut published = Published::start(&f.handler, Arc::default());
+    let initial = published.take(KEYS).await;
+    assert_eq!(
+        initial["project.removals"],
+        json!({"generation":0,"incarnation":INCARNATION})
+    );
+    published.idle().await;
+
+    let workspace = f
+        .success(
+            DIRECT,
+            "workspace.remove_preview",
+            json!({"workspace_id":"served-workspace"}),
+        )
+        .await;
+    f.success(DIRECT, "workspace.remove", json!({"workspace_id":"served-workspace","plan_digest":workspace["plan_digest"],"request_key":"bus-remove-workspace"})).await;
+    published.take(&["registry"]).await;
+    published.idle().await;
+    published.quiet();
+
+    let id = "pj-vector-served-project";
+    let plan = f
+        .success(DIRECT, "project.remove_preview", json!({"project_id":id}))
+        .await;
+    let receipt = f
+        .success(
+            DIRECT,
+            "project.remove",
+            json!({"project_id":id,"plan_digest":plan["plan_digest"],"request_key":"bus-remove"}),
+        )
+        .await;
+    let moved = published.take(&["project.removals", "registry"]).await;
+    assert_eq!(
+        moved["project.removals"]["generation"],
+        receipt["generation"]
+    );
+    let feed = f.success(DIRECT, "project.removals", json!({})).await;
+    assert_eq!(
+        feed["removals"],
+        json!([{"seq":receipt["generation"],"project_id":id}])
+    );
+    published.idle().await;
+    f.handler.stop_bus_changes().await;
+}
 
 #[tokio::test]
 async fn fleet_epoch_current_served_records_and_marker() {

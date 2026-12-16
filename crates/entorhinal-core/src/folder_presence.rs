@@ -252,51 +252,153 @@ impl RegistryStore {
                     Ok(members) => members,
                     Err(error) => return Ok(Err(error)),
                 },
-                None if conn.query_row("SELECT state='disabled' FROM identity_log_state WHERE id=1", [], |r| r.get::<_,bool>(0))? => daemon.into_iter().map(str::to_owned).collect(),
+                None if conn.query_row(
+                    "SELECT state='disabled' FROM identity_log_state WHERE id=1",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )? =>
+                {
+                    daemon.into_iter().map(str::to_owned).collect()
+                }
                 None => BTreeSet::new(),
             };
-            let mut statement = conn.prepare(
-                "SELECT subject_kind,subject_id,machine,root_key FROM folder_presence f
-                 WHERE (subject_kind='project' AND EXISTS (SELECT 1 FROM project p WHERE p.project_id=f.subject_id AND NOT p.rootless))
-                    OR (subject_kind='workspace' AND EXISTS (SELECT 1 FROM workspace w WHERE w.workspace_id=f.subject_id))
-                 ORDER BY 1,2,3,4"
-            )?;
-            let mut rows = statement.query([])?;
-            let mut projects = BTreeMap::<String, BTreeMap<String, ProjectComputer>>::new();
-            let mut workspaces = BTreeMap::<String, Vec<Computer>>::new();
-            let mut names = BTreeMap::<String, Option<String>>::new();
-            while let Some(row) = rows.next()? {
-                let machine: String = row.get(2)?;
-                if !members.contains(&machine) {
-                    continue;
-                }
-                let name = match names.entry(machine.clone()) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
-                    std::collections::btree_map::Entry::Vacant(entry) => entry.insert(crate::claim_cache::holder_name(conn, Some(&machine))?).clone(),
-                };
-                let id = row.get(1)?;
-                if row.get::<_, String>(0)? == "project" {
-                    let computer = projects.entry(id).or_default().entry(machine.clone()).or_insert_with(|| ProjectComputer {
-                        computer: Computer { machine, name },
-                        root_keys: Vec::new(),
-                        unkeyed: false,
-                    });
-                    match row.get::<_, Option<String>>(3)? {
-                        Some(key) => computer.root_keys.push(key),
-                        None => computer.unkeyed = true,
-                    }
-                } else {
-                    workspaces.entry(id).or_default().push(Computer { machine, name });
-                }
-            }
+            let (projects, workspaces) = computers_on(conn, &members, None, None)?;
             Ok(Ok(Computers {
                 generation: self.generation_from_connection(conn)?,
                 this_computer: daemon.map(str::to_owned),
-                projects: projects.into_iter().map(|(project_id, computers)| ProjectComputers { project_id, computers: computers.into_values().collect() }).collect(),
-                workspaces: workspaces.into_iter().map(|(workspace_id, computers)| WorkspaceComputers { workspace_id, computers }).collect(),
+                projects,
+                workspaces,
             }))
-        }).map_err(E::from)?
+        })
+        .map_err(E::from)?
     }
+}
+
+fn computers_on(
+    conn: &Connection,
+    members: &BTreeSet<String>,
+    kind: Option<&str>,
+    id: Option<&str>,
+) -> rusqlite::Result<(Vec<ProjectComputers>, Vec<WorkspaceComputers>)> {
+    let mut statement = conn.prepare(
+                "SELECT subject_kind,subject_id,machine,root_key FROM folder_presence f
+                 WHERE (?1 IS NULL OR (subject_kind=?1 AND subject_id=?2)) AND (
+                    (subject_kind='project' AND EXISTS (SELECT 1 FROM project p WHERE p.project_id=f.subject_id AND NOT p.rootless))
+                    OR (subject_kind='workspace' AND EXISTS (SELECT 1 FROM workspace w WHERE w.workspace_id=f.subject_id))
+                 )
+                  ORDER BY 1,2,3,4"
+            )?;
+    let mut rows = statement.query(params![kind, id])?;
+    let mut projects = BTreeMap::<String, BTreeMap<String, ProjectComputer>>::new();
+    let mut workspaces = BTreeMap::<String, Vec<Computer>>::new();
+    let mut names = BTreeMap::<String, Option<String>>::new();
+    while let Some(row) = rows.next()? {
+        let machine: String = row.get(2)?;
+        if !members.contains(&machine) {
+            continue;
+        }
+        let name = match names.entry(machine.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.get().clone(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry
+                .insert(crate::claim_cache::holder_name(conn, Some(&machine))?)
+                .clone(),
+        };
+        let id = row.get(1)?;
+        if row.get::<_, String>(0)? == "project" {
+            let computer = projects
+                .entry(id)
+                .or_default()
+                .entry(machine.clone())
+                .or_insert_with(|| ProjectComputer {
+                    computer: Computer { machine, name },
+                    root_keys: Vec::new(),
+                    unkeyed: false,
+                });
+            match row.get::<_, Option<String>>(3)? {
+                Some(key) => computer.root_keys.push(key),
+                None => computer.unkeyed = true,
+            }
+        } else {
+            workspaces
+                .entry(id)
+                .or_default()
+                .push(Computer { machine, name });
+        }
+    }
+    Ok((
+        projects
+            .into_iter()
+            .map(|(project_id, computers)| ProjectComputers {
+                project_id,
+                computers: computers.into_values().collect(),
+            })
+            .collect(),
+        workspaces
+            .into_iter()
+            .map(|(workspace_id, computers)| WorkspaceComputers {
+                workspace_id,
+                computers,
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Serialize)]
+pub(crate) struct RemovalComputer {
+    machine_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    pub(crate) folders: usize,
+}
+
+pub(crate) fn removal_computers(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    members: &BTreeSet<String>,
+    local: Option<&str>,
+    local_folders: usize,
+) -> rusqlite::Result<Vec<RemovalComputer>> {
+    let (projects, workspaces) = computers_on(conn, members, Some(kind), Some(id))?;
+    let mut computers = BTreeMap::new();
+    let mut insert = |computer: Computer, folders| {
+        computers.insert(
+            computer.machine.clone(),
+            RemovalComputer {
+                machine_id: computer.machine,
+                name: computer.name,
+                folders,
+            },
+        );
+    };
+    for computer in projects.into_iter().flat_map(|project| project.computers) {
+        insert(
+            computer.computer,
+            computer.root_keys.len() + usize::from(computer.unkeyed),
+        );
+    }
+    for computer in workspaces
+        .into_iter()
+        .flat_map(|workspace| workspace.computers)
+    {
+        insert(computer, 1);
+    }
+    if let Some(machine_id) = local {
+        // Local roots can be registered before the presence worker publishes
+        // them. Use the actual count on this computer, including unkeyed roots.
+        if kind == "project" || local_folders != 0 {
+            insert(
+                Computer {
+                    machine: machine_id.into(),
+                    name: crate::claim_cache::holder_name(conn, Some(machine_id))?,
+                },
+                local_folders,
+            );
+        } else {
+            computers.remove(machine_id);
+        }
+    }
+    Ok(computers.into_values().collect())
 }
 
 #[derive(Serialize)]

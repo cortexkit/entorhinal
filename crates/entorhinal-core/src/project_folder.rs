@@ -21,6 +21,11 @@ pub(crate) const V57_PROJECT_FOLDER_JOBS: &str = "
       status TEXT NOT NULL
     );";
 
+pub(crate) const V62_PROJECT_FOLDER_TARGET: &str = "
+    ALTER TABLE project_folder_job ADD COLUMN target_workspace_id TEXT;
+    ALTER TABLE project_folder_job ADD COLUMN target_project_id TEXT;
+";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
     pub workspace_id: String,
@@ -41,23 +46,14 @@ pub struct Registration {
 
 impl Registration {
     pub(crate) fn check(&self, conn: &Connection) -> Result<(), RegistryError> {
-        let stale = || {
-            domain(
-                "operator_approval_stale",
-                "the workspace, project or checkout changed after confirmation",
-            )
-        };
-        let current = destination(
+        recheck_destination(
             conn,
-            Some(&self.destination.workspace_id),
+            &self.destination,
             self.project_id.as_deref(),
             &self.root_key,
-        )
-        .map_err(|_| stale())?;
-        if current != self.destination
-            || crate::file_id(self.path.as_ref()).as_deref() != Some(&self.file_id)
-        {
-            return Err(stale());
+        )?;
+        if crate::file_id(self.path.as_ref()).as_deref() != Some(&self.file_id) {
+            return Err(stale_registration());
         }
         let canonical = crate::mutations::canonical(&self.path)?;
         let (remotes, error) = crate::ownership::root_remotes(conn, &canonical)?;
@@ -75,7 +71,7 @@ impl Registration {
             [&canonical],
             |row| row.get::<_, bool>(0),
         )? {
-            return Err(stale());
+            return Err(stale_registration());
         }
         Ok(())
     }
@@ -150,6 +146,8 @@ pub struct Unfinished {
     pub name: String,
     pub checkout_file_id: Option<String>,
     pub awaiting_hub: bool,
+    pub target_workspace_id: Option<String>,
+    pub target_project_id: Option<String>,
     pub status: Status,
 }
 
@@ -213,6 +211,23 @@ impl RegistryStore {
         self.read(|conn| Ok(destination(conn, workspace, project, key)))?
     }
 
+    pub fn recheck_project_folder_destination(
+        &self,
+        approved: &Destination,
+        project: Option<&str>,
+        key: &RootKey,
+    ) -> Result<(), RegistryError> {
+        self.read(|conn| Ok(recheck_destination(conn, approved, project, key)))?
+    }
+
+    pub fn check_project_folder_target(
+        &self,
+        workspace: &str,
+        project: Option<&str>,
+    ) -> Result<(), RegistryError> {
+        self.read(|conn| Ok(check_target(conn, workspace, project)))?
+    }
+
     pub fn insert_project_folder_job(&self, job: NewJob<'_>) -> Result<String, RegistryError> {
         let status =
             serde_json::to_string(&Status::preparing(job.id.to_owned())).map_err(status_error)?;
@@ -230,9 +245,9 @@ impl RegistryStore {
                 _ => return Ok(Err(domain("operator_approval_stale", "the workspace folder or project changed after confirmation"))),
             }
             conn.execute(
-                "INSERT INTO project_folder_job(job_id,request_key,request_digest,parent,parent_file_id,name,status)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![job.id, job.request_key, job.digest, job.destination.root, job.destination.file_id, job.name, status],
+                "INSERT INTO project_folder_job(job_id,request_key,request_digest,parent,parent_file_id,name,status,target_workspace_id,target_project_id)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![job.id, job.request_key, job.digest, job.destination.root, job.destination.file_id, job.name, status, job.destination.workspace_id, job.project],
             )?;
             Ok(Ok(job.id.to_owned()))
         }).map_err(RegistryError::Store)?
@@ -278,12 +293,13 @@ impl RegistryStore {
 
     pub fn unfinished_project_folders(&self) -> Result<Vec<Unfinished>, RegistryError> {
         self.read(|conn| Ok((|| {
-            let mut query = conn.prepare("SELECT parent,parent_file_id,name,checkout_file_id,awaiting_hub,status FROM project_folder_job WHERE awaiting_hub OR json_extract(status,'$.state') NOT IN ('done','failed','cancelled') ORDER BY job_id")?;
+            let mut query = conn.prepare("SELECT parent,parent_file_id,name,checkout_file_id,awaiting_hub,status,target_workspace_id,target_project_id FROM project_folder_job WHERE awaiting_hub OR json_extract(status,'$.state') NOT IN ('done','failed','cancelled') ORDER BY job_id")?;
             let mut rows = query.query([])?;
             let mut jobs = Vec::new();
             while let Some(row) = rows.next()? {
                 jobs.push(Unfinished { parent: row.get(0)?, parent_file_id: row.get(1)?, name: row.get(2)?,
-                    checkout_file_id: row.get(3)?, awaiting_hub: row.get(4)?, status: serde_json::from_str(&row.get::<_, String>(5)?).map_err(status_error)? });
+                    checkout_file_id: row.get(3)?, awaiting_hub: row.get(4)?, status: serde_json::from_str(&row.get::<_, String>(5)?).map_err(status_error)?,
+                    target_workspace_id: row.get(6)?, target_project_id: row.get(7)? });
             }
             Ok(jobs)
         })()))?
@@ -307,6 +323,55 @@ impl RegistryStore {
 
 fn status_error(error: serde_json::Error) -> RegistryError {
     RegistryError::Database(format!("project folder job status: {error}"))
+}
+
+fn stale_registration() -> RegistryError {
+    domain(
+        "operator_approval_stale",
+        "the workspace, project or checkout changed after confirmation",
+    )
+}
+
+fn recheck_destination(
+    conn: &Connection,
+    approved: &Destination,
+    project: Option<&str>,
+    key: &RootKey,
+) -> Result<(), RegistryError> {
+    let workspace = &approved.workspace_id;
+    check_target(conn, workspace, project)?;
+    match destination(conn, Some(workspace), project, key) {
+        Ok(current) if &current == approved => Ok(()),
+        _ => Err(stale_registration()),
+    }
+}
+
+fn check_target(
+    conn: &Connection,
+    workspace: &str,
+    project: Option<&str>,
+) -> Result<(), RegistryError> {
+    if let Some(id) = project {
+        if !conn
+            .prepare("SELECT 1 FROM project WHERE project_id=?1")?
+            .exists([id])?
+        {
+            return Err(domain(
+                "project_not_found",
+                format!("project {id} is no longer registered; the checkout was kept"),
+            ));
+        }
+    }
+    if !conn
+        .prepare("SELECT 1 FROM workspace WHERE workspace_id=?1")?
+        .exists([workspace])?
+    {
+        return Err(domain(
+            "not_found",
+            format!("workspace {workspace} is no longer registered; the checkout was kept"),
+        ));
+    }
+    Ok(())
 }
 
 fn destination(

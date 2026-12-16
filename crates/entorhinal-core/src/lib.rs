@@ -50,6 +50,7 @@ mod memory;
 pub mod project_folder;
 pub mod project_kind;
 pub mod project_pack;
+pub mod project_remove;
 pub mod workspace_approval;
 pub use memory::SetProjectDomainRequest;
 pub mod enable_state;
@@ -308,7 +309,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 61] = [
+const MIGRATIONS: [Migration; 62] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -552,6 +553,10 @@ const MIGRATIONS: [Migration; 61] = [
     Migration {
         version: 61,
         statements: binding::V61_PROJECT_FOLDER_IDENTITY,
+    },
+    Migration {
+        version: 62,
+        statements: project_folder::V62_PROJECT_FOLDER_TARGET,
     },
 ];
 

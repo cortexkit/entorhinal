@@ -1907,7 +1907,12 @@ enum Write {
         Option<Box<WorkspaceAssignmentPlan>>,
     ),
     Upgrade(UpgradeImplicitRequest),
-    Remove(RemoveRequest),
+    ConfirmedRemove(
+        Box<(
+            entorhinal_core::project_remove::Request,
+            entorhinal_core::project_remove::Computers,
+        )>,
+    ),
     Seed(SeedImportRequest),
     RefreshKey(entorhinal_core::RefreshRootKeyRequest),
     MoveRoot(entorhinal_core::MoveRootToNewProjectRequest),
@@ -1984,7 +1989,6 @@ impl Write {
             "upgrade_implicit" => {
                 Self::Upgrade(serde_json::from_value(params).map_err(invalid_params)?)
             }
-            "remove" => Self::Remove(serde_json::from_value(params).map_err(invalid_params)?),
             "seed_import" => Self::Seed(serde_json::from_value(params).map_err(invalid_params)?),
             "add_root" => Self::Folder(
                 FolderWrite::Add(serde_json::from_value(params).map_err(invalid_params)?),
@@ -2050,7 +2054,7 @@ impl Write {
                     .map_err(storage_error);
             }
             Self::Upgrade(r) => r.request_key.as_deref(),
-            Self::Remove(r) => r.request_key.as_deref(),
+            Self::ConfirmedRemove(removal) => return Ok(store.confirmed_removal_cache(&removal.0)?),
             Self::Seed(r) => r.request_key.as_deref(),
             Self::RefreshKey(_) => None,
             Self::MoveRoot(_) => None,
@@ -2144,7 +2148,15 @@ impl Write {
             Self::Assign(r, Some(plan)) => r.commit(writer, *plan, now),
             Self::Assign(r, None) => writer.assign_workspace_request_at(r, now),
             Self::Upgrade(r) => writer.upgrade_implicit_at(r, now),
-            Self::Remove(r) => writer.remove_at(r, now),
+            Self::ConfirmedRemove(removal) => {
+                if approval.is_none() {
+                    return Err(HandlerError::new(
+                        "operator_presence_unavailable",
+                        "removal requires operator confirmation",
+                    ));
+                }
+                writer.confirmed_remove_at(&removal.0, &removal.1, now)
+            }
             Self::Seed(r) => writer.seed_import_at(r, now),
             Self::RefreshKey(r) => writer.refresh_root_key_at(r, now),
             Self::MoveRoot(r) => writer.move_root_to_new_project_at(r, now),
@@ -2255,7 +2267,9 @@ fn shared_candidate(op: &str) -> bool {
             | "register"
             | "assign_workspace"
             | "upgrade_implicit"
-            | "remove"
+            | super::project_remove::PROJECT
+            | super::project_remove::WORKSPACE
+            | super::project_remove::MERGE
             | "seed_import"
             | "add_root"
             | "refresh_root_key"
@@ -2567,24 +2581,31 @@ impl ProjectsHandler {
         // Only the served async path can confirm writes. admit/execute remain
         // unconfirmed, including synchronous tests and non-confirmable methods.
         let admission = self.admission_for(key);
+        let removal = super::project_remove::write(&request.method);
+        if removal {
+            super::project_remove::admit_write(&request.method, &admission)?;
+        }
         let target = request.method == super::catalog_install_target::SET;
         let phone = target && super::catalog_install_target::admit_target_write(&admission)?;
         let paired_phone = admission
             .paired_peer()
             .is_some_and(|peer| peer.peer_class == subc_protocol::scope::FederatedPeerClass::Phone);
         let phone_project = paired_phone
-            && matches!(
-                request.method.as_str(),
-                "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
-            );
+            && (removal
+                || matches!(
+                    request.method.as_str(),
+                    "project.set_domain" | super::project_pack::SET | super::project_pack::CLEAR
+                ));
         let folder_approval =
             super::paired_app::FOLDER_APPROVALS.contains(&request.method.as_str());
         let phone_folder = paired_phone && folder_approval;
         let paired_project = (folder_approval
+            || removal
             || super::paired_app::PROJECT_WRITES.contains(&request.method.as_str()))
             && admission.paired_app_device().is_some();
         let direct = !agent_write
-            && (paired_project
+            && (removal
+                || paired_project
                 || phone_project
                 || phone_folder
                 || ((phone || matches!(admission.principal, Some(Principal::Direct)))
@@ -2781,6 +2802,11 @@ impl ProjectsHandler {
         .await?;
         let mut prepared = if agent_write {
             consent
+        } else if removal {
+            Some(Write::ConfirmedRemove(Box::new((
+                super::project_remove::decode(&request.method, request.params.clone())?,
+                self.removal_computers(),
+            ))))
         } else {
             (candidate || direct)
                 .then(|| Write::decode(&request.method, request.params.clone()))
@@ -3048,6 +3074,12 @@ impl ProjectsHandler {
                             }
                         } else if let Some(Write::User(req)) = &check {
                             store.precheck_user_confirmation(req)?
+                        } else if let Some(Write::ConfirmedRemove(removal)) = &check {
+                            removal.0.precheck(
+                                store,
+                                &removal.1,
+                                summary_suffix.as_deref().unwrap_or(""),
+                            )?
                         } else {
                             store.precheck_agent_confirmation(&method, params, clock())?
                         };

@@ -537,6 +537,21 @@ impl super::JournalWriter<'_> {
         F: FnOnce(&Transaction<'_>) -> Result<Action, E>,
         E: From<RegistryError>,
     {
+        self.mutation_with_receipt(op, key, check_cached, action, true)
+    }
+
+    pub(crate) fn mutation_with_receipt<F, E>(
+        &self,
+        op: &str,
+        key: Option<&str>,
+        check_cached: impl FnOnce(&Transaction<'_>) -> Result<(), E>,
+        action: F,
+        with_noop: bool,
+    ) -> Result<Vec<u8>, E>
+    where
+        F: FnOnce(&Transaction<'_>) -> Result<Action, E>,
+        E: From<RegistryError>,
+    {
         // Domain errors must ABORT the transaction, never commit around it:
         // with_conn_fenced commits on any Ok, so returning a domain error as
         // Ok(Err(_)) would commit whatever the action closure wrote before
@@ -670,7 +685,10 @@ impl super::JournalWriter<'_> {
                 if op != crate::user_profile::SET_OP {
                     map.insert("generation".to_string(), json!(generation));
                     // Agent replies keep core's reply keys, which have no `noop`.
-                    if !op.starts_with("agent.") && op != crate::folder_approval::APPROVE_PROJECTS {
+                    if with_noop
+                        && !op.starts_with("agent.")
+                        && op != crate::folder_approval::APPROVE_PROJECTS
+                    {
                         map.insert("noop".to_string(), json!(!action.changed));
                     }
                 }
@@ -1418,61 +1436,128 @@ impl super::JournalWriter<'_> {
 
     pub fn remove_at(&self, req: RemoveRequest, now: i64) -> Result<Vec<u8>, RegistryError> {
         let key = req.request_key.clone();
-        let actor = req.actor.clone().unwrap_or_else(|| "module".into());
+        self.mutation("remove", key.as_deref(), |tx| self.remove_in(tx, &req, now))
+    }
+
+    pub(crate) fn remove_in(
+        &self,
+        tx: &Transaction<'_>,
+        req: &RemoveRequest,
+        now: i64,
+    ) -> Result<Action, RegistryError> {
+        let key = req.request_key.as_deref();
+        let actor = req.actor.as_deref().unwrap_or("module");
         let payload =
-            serde_json::to_value(&req).map_err(|e| domain("encode_failed", e.to_string()))?;
-        self.mutation("remove", key.clone().as_deref(), move |tx| {
-            if let Some(w) = &req.workspace_id {
-                if tx.query_row("SELECT 1 FROM workspace WHERE workspace_id=?1", [w], |r| r.get::<_, i64>(0)).optional()?.is_none() {
-                    return Err(domain("not_found", w));
-                }
-                super::agent::ensure_workspace_unbound(tx, w)?;
-                let seq = append(tx, "remove", &payload, &actor, key.as_deref(), now, self.principal)?;
-                tx.execute("DELETE FROM project_workspace WHERE workspace_id=?1", [w])?;
-                tx.execute("DELETE FROM workspace_member WHERE workspace_id=?1", [w])?;
-                tx.execute("DELETE FROM workspace WHERE workspace_id=?1", [w])?;
-                return Ok(Action { changed: true, seq: Some(seq), value: json!({"workspaceId":w}), payload });
+            serde_json::to_value(req).map_err(|e| domain("encode_failed", e.to_string()))?;
+        if let Some(w) = &req.workspace_id {
+            if tx
+                .query_row("SELECT 1 FROM workspace WHERE workspace_id=?1", [w], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .optional()?
+                .is_none()
+            {
+                return Err(domain("not_found", w));
             }
-            let id = req.project_id.clone().ok_or_else(|| domain("invalid_params", "projectId is required"))?;
-            if tx.query_row("SELECT 1 FROM project WHERE project_id=?1", [&id], |r| r.get::<_, i64>(0)).optional()?.is_none() {
-                return Err(domain("not_found", id));
-            }
-            if let Some(s) = &req.successor_project_id {
-                if s == &id || tx.query_row("SELECT 1 FROM project WHERE project_id=?1", [s], |r| r.get::<_, i64>(0)).optional()?.is_none() {
-                    return Err(domain("not_found", s));
-                }
-                validate_project_id_prefix(&id)?;
-                validate_project_id_prefix(s)?;
-                if !crate::rootless::is_rootless(tx, &id)? {
-                    crate::rootless::require_folders(tx, s)?;
-                }
-            }
-            // Removing the source also merges its aliases when a successor is
-            // supplied. Refusing every bound source prevents two live heads from
-            // resolving to the successor and keeps existing agents on valid ids.
-            super::agent::ensure_project_unbound(tx, &id)?;
-            let dropped = tx.query_row("SELECT workspace_id FROM project_workspace WHERE project_id=?1", [&id], |r| r.get::<_, String>(0)).optional()?;
-            let seq = append(tx, "remove", &payload, &actor, key.as_deref(), now, self.principal)?;
-            super::binding::retire_project_bindings(tx, &id, seq)?;
-            if let Some(s) = &req.successor_project_id {
-                move_root_keys(tx, &id, Some(s))?;
-                tx.execute("UPDATE project_root SET project_id=?1 WHERE project_id=?2", [s,&id])?;
-                tx.execute("UPDATE derived_root_parent SET project_id=?1 WHERE project_id=?2", [s,&id])?;
-                tx.execute("UPDATE project_alias SET project_id=?1 WHERE project_id=?2", [s,&id])?;
-                tx.execute("DELETE FROM project_alias WHERE old_id=?1", [&id])?;
-                tx.execute("INSERT OR REPLACE INTO project_alias(old_id,project_id,created_at) VALUES(?1,?2,?3)", params![&id,s,now])?;
-            } else {
-                move_root_keys(tx, &id, None)?;
-                tx.execute("DELETE FROM project_root WHERE project_id=?1", [&id])?;
-                tx.execute("DELETE FROM derived_root_parent WHERE project_id=?1", [&id])?;
-                tx.execute("DELETE FROM project_alias WHERE project_id=?1 OR old_id=?1", [&id])?;
-            }
-            tx.execute("DELETE FROM project_workspace WHERE project_id=?1", [&id])?;
-            tx.execute("DELETE FROM workspace_member WHERE ref_kind='local' AND project_id=?1", [&id])?;
-            tx.execute("DELETE FROM project WHERE project_id=?1", [&id])?;
-            Ok(Action { changed: true, seq: Some(seq), value: json!({"projectId":id,"successorProjectId":req.successor_project_id,"droppedWorkspaceId":dropped}), payload })
+            super::agent::ensure_workspace_unbound(tx, w)?;
+            let seq = append(tx, "remove", &payload, actor, key, now, self.principal)?;
+            tx.execute("DELETE FROM project_workspace WHERE workspace_id=?1", [w])?;
+            tx.execute("DELETE FROM workspace_member WHERE workspace_id=?1", [w])?;
+            tx.execute("DELETE FROM workspace WHERE workspace_id=?1", [w])?;
+            return Ok(Action {
+                changed: true,
+                seq: Some(seq),
+                value: json!({"workspaceId":w}),
+                payload,
+            });
+        }
+        let id = req
+            .project_id
+            .clone()
+            .ok_or_else(|| domain("invalid_params", "projectId is required"))?;
+        if tx
+            .query_row("SELECT 1 FROM project WHERE project_id=?1", [&id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+            .is_none()
+        {
+            return Err(domain("not_found", id));
+        }
+        if let Some(s) = &req.successor_project_id {
+            validate_remove_successor(tx, &id, s)?;
+        }
+        // Removing the source also merges its aliases when a successor is
+        // supplied. Refusing every bound source prevents two live heads from
+        // resolving to the successor and keeps existing agents on valid ids.
+        super::agent::ensure_project_unbound(tx, &id)?;
+        let dropped = tx
+            .query_row(
+                "SELECT workspace_id FROM project_workspace WHERE project_id=?1",
+                [&id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        let seq = append(tx, "remove", &payload, actor, key, now, self.principal)?;
+        super::binding::retire_project_bindings(tx, &id, seq)?;
+        if let Some(s) = &req.successor_project_id {
+            move_root_keys(tx, &id, Some(s))?;
+            tx.execute(
+                "UPDATE project_root SET project_id=?1 WHERE project_id=?2",
+                [s, &id],
+            )?;
+            tx.execute(
+                "UPDATE derived_root_parent SET project_id=?1 WHERE project_id=?2",
+                [s, &id],
+            )?;
+            tx.execute(
+                "UPDATE project_alias SET project_id=?1 WHERE project_id=?2",
+                [s, &id],
+            )?;
+            tx.execute("DELETE FROM project_alias WHERE old_id=?1", [&id])?;
+            tx.execute("INSERT OR REPLACE INTO project_alias(old_id,project_id,created_at) VALUES(?1,?2,?3)", params![&id,s,now])?;
+        } else {
+            move_root_keys(tx, &id, None)?;
+            tx.execute("DELETE FROM project_root WHERE project_id=?1", [&id])?;
+            tx.execute("DELETE FROM derived_root_parent WHERE project_id=?1", [&id])?;
+            tx.execute(
+                "DELETE FROM project_alias WHERE project_id=?1 OR old_id=?1",
+                [&id],
+            )?;
+        }
+        tx.execute("DELETE FROM project_workspace WHERE project_id=?1", [&id])?;
+        tx.execute(
+            "DELETE FROM workspace_member WHERE ref_kind='local' AND project_id=?1",
+            [&id],
+        )?;
+        tx.execute("DELETE FROM project WHERE project_id=?1", [&id])?;
+        Ok(Action {
+            changed: true,
+            seq: Some(seq),
+            value: json!({"projectId":id,"successorProjectId":req.successor_project_id,"droppedWorkspaceId":dropped}),
+            payload,
         })
     }
+}
+
+pub(crate) fn validate_remove_successor(
+    conn: &Connection,
+    source: &str,
+    into: &str,
+) -> Result<(), RegistryError> {
+    if source == into
+        || !conn
+            .prepare("SELECT 1 FROM project WHERE project_id=?1")?
+            .exists([into])?
+    {
+        return Err(domain("not_found", into));
+    }
+    validate_project_id_prefix(source)?;
+    validate_project_id_prefix(into)?;
+    if !crate::rootless::is_rootless(conn, source)? {
+        crate::rootless::require_folders(conn, into)?;
+    }
+    Ok(())
 }
 
 fn move_root_keys(tx: &Transaction<'_>, id: &str, successor: Option<&str>) -> rusqlite::Result<()> {

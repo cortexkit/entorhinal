@@ -379,6 +379,13 @@ impl Worker {
                     incarnation: &incarnation,
                 })?,
             );
+            values.insert(
+                "project.removals",
+                encode(&Generation {
+                    generation: store.project_removals_head().map_err(|e| e.to_string())?,
+                    incarnation: &incarnation,
+                })?,
+            );
             values.insert("profile", encode(&Profile { token })?);
             values.insert(
                 "catalog.install",

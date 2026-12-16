@@ -1687,10 +1687,12 @@ pub(crate) mod tests {
                     );
                     let folder_job_write =
                         matches!(*method, "project.folder_add" | "project.folder_cancel");
-                    // Project pack writes share the folder writes' rule: Direct must
-                    // use the served operator prompt, and the executive is refused.
+                    let registration_remove = crate::project_remove::write(method);
+                    // Direct must use the served operator prompt for these writes.
+                    // The prefrontal module cannot make these writes unconfirmed.
                     let operator_confirmed = confirmed_folder_write
                         || folder_job_write
+                        || registration_remove
                         || crate::project_pack::CONFIRMED.contains(method);
                     let direct_only = operator_confirmed
                         || matches!(
@@ -1726,7 +1728,7 @@ pub(crate) mod tests {
                             CALLER,
                             method,
                             Value::Null,
-                            if folder_job_write {
+                            if folder_job_write || registration_remove {
                                 "caller_forbidden"
                             } else {
                                 "write_not_permitted"

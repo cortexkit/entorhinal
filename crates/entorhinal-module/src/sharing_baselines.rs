@@ -1093,7 +1093,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
                 "      checkout_file_id TEXT,\n",
                 "      awaiting_hub INTEGER NOT NULL DEFAULT 0,\n",
                 "      status TEXT NOT NULL\n",
-                "    )"
+                "    , target_workspace_id TEXT, target_project_id TEXT)"
             )),
         ],
         vec![

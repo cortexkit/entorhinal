@@ -450,8 +450,16 @@ async fn disabled_workload_keeps_local_journal_and_never_connects() {
         );
     }
     assert_eq!(m.rows("registry_journal"), before);
-    m.call("remove", json!({"projectId":"pj-L"})).await.unwrap();
-    m.call("remove", json!({"workspaceId":"W"})).await.unwrap();
+    let preview = m
+        .call("project.remove_preview", json!({"project_id":"pj-L"}))
+        .await
+        .unwrap();
+    m.call("project.remove", json!({"project_id":"pj-L","plan_digest":preview["plan_digest"],"request_key":"disabled-remove-project"})).await.unwrap();
+    let preview = m
+        .call("workspace.remove_preview", json!({"workspace_id":"W"}))
+        .await
+        .unwrap();
+    m.call("workspace.remove", json!({"workspace_id":"W","plan_digest":preview["plan_digest"],"request_key":"disabled-remove-workspace"})).await.unwrap();
     let implicit_root = m.repo("implicit", &[("origin", "disabled/implicit")]);
     m.call("upgrade_implicit", json!({"implicitId":entorhinal_core::implicit_project_id(&implicit_root),"projectId":"pj-U","name":"Upgraded","roots":[implicit_root]})).await.unwrap();
     let seeded = m.repo("seeded", &[("origin", "disabled/seeded")]);

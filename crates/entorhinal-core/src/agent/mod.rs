@@ -44,7 +44,7 @@ use std::fmt;
 
 use rusqlite::Connection;
 
-use crate::{mutations::domain, RegistryError};
+use crate::RegistryError;
 
 /// A live agent's project must stay present, so its identity and name claim
 /// keep referring to a project: removing it, or merging it into a successor,
@@ -54,18 +54,7 @@ pub(crate) fn ensure_project_unbound(
     conn: &Connection,
     project_id: &str,
 ) -> Result<(), RegistryError> {
-    let bound: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agent WHERE project_id=?1 AND terminal_reason IS NULL)",
-        [project_id],
-        |row| row.get(0),
-    )?;
-    if bound {
-        return Err(domain(
-            "bound_by_live_agent",
-            format!("project {project_id} is bound by a live agent"),
-        ));
-    }
-    Ok(())
+    check_unbound(conn, "project", project_id, false)
 }
 
 /// Workspace heads bind their own workspace; other agents bind through their
@@ -74,21 +63,42 @@ pub(crate) fn ensure_workspace_unbound(
     conn: &Connection,
     workspace_id: &str,
 ) -> Result<(), RegistryError> {
-    let bound: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agent a WHERE a.terminal_reason IS NULL AND (
+    check_unbound(conn, "workspace", workspace_id, false)
+}
+
+pub(crate) fn check_unbound(
+    conn: &Connection,
+    kind: &str,
+    id: &str,
+    with_detail: bool,
+) -> Result<(), RegistryError> {
+    let predicate = if kind == "project" {
+        "a.project_id=?1"
+    } else {
+        "(
             (a.role='workspace_head' AND a.workspace_id=?1)
             OR EXISTS(SELECT 1 FROM project_workspace pw
-                      WHERE pw.project_id=a.project_id AND pw.workspace_id=?1)))",
-        [workspace_id],
-        |row| row.get(0),
-    )?;
-    if bound {
-        return Err(domain(
-            "bound_by_live_agent",
-            format!("workspace {workspace_id} is bound by a live agent"),
-        ));
+                      WHERE pw.project_id=a.project_id AND pw.workspace_id=?1))"
+    };
+    let ids = conn
+        .prepare(&format!(
+            "SELECT a.agent_id FROM agent a WHERE a.terminal_reason IS NULL AND {predicate}
+         ORDER BY a.agent_id LIMIT ?2"
+        ))?
+        .query_map(
+            rusqlite::params![id, if with_detail { 20 } else { 1 }],
+            |row| row.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if ids.is_empty() {
+        Ok(())
+    } else {
+        Err(RegistryError::Domain {
+            code: "bound_by_live_agent".into(),
+            message: format!("{kind} {id} is bound by a live agent"),
+            detail: with_detail.then(|| serde_json::json!({"agent_ids":ids})),
+        })
     }
-    Ok(())
 }
 
 /// Explain whether a name is empty, too long after normalization, or contains a
