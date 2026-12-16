@@ -59,7 +59,7 @@ windows-sys = { workspace = true, features = ["Win32_Security", "Win32_System_Jo
 [dev-dependencies]
 entorhinal-core = { path = "../entorhinal-core", features = ["test-fixtures"] }
 tracing-subscriber = "0.3"
-cortexkit-agent-identity = "0.1.9"
+cortexkit-agent-identity = "0.2.0"
 cortexkit-bus-testkit = { workspace = true }
 cortexkit-project-identity = "0.1.6"
 cortexkit-role-llm-runner = "=0.7.19"

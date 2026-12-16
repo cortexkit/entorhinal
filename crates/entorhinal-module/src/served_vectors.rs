@@ -6672,7 +6672,7 @@ async fn memory_context_v1_records_match_published_files() {
         let (record, reply) = fixture
             .record("context.project", json!({"folder":folder}))
             .await;
-        assert_eq!(reply["result"].get("document"), Some(&Value::Null));
+        assert!(reply["result"].get("document").is_none());
         if folder == &root || folder == &worktree {
             assert_eq!(reply["result"]["project_id"], "served-project");
             assert_eq!(reply["result"]["domain"], "@example/software");
