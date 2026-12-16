@@ -27,6 +27,9 @@ create action rows.
   checked fact has `connector: null` and empty needs, warnings, and choices.
   The test also checks that replacing an installed connector with this package
   adds a `removed` connector row; the reverse transition has an `added` row.
+- `scopes-connector-dropped.json`: a pre-tag recording of an update to a plugin
+  without a connector. The reply removes the previous connector, Google sign-in,
+  and two scopes. See `SOURCE.txt` for provenance.
 - `old-mode.json`: a request without `review`, byte-identical to
   `../catalog-consumer-plexus-check/plugin-check-linear.json`. The test also
   checks that unknown and non-string `review` values retain these bytes.

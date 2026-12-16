@@ -33,10 +33,6 @@ pub(super) fn is_write(method: &str) -> bool {
         )
 }
 
-pub(super) fn asking_device_suffix(device: &str) -> String {
-    format!("; asked from ‹{device}›")
-}
-
 /// Shortest prefix of `machine_id` that no other box id shares, at least 8
 /// hex chars. Falls back to the full id when no shorter prefix is unique.
 pub(super) fn shortest_unique_prefix(machine_id: &str, others: &[String]) -> String {
@@ -80,18 +76,6 @@ pub(super) fn computer_label(
     format!("{name} · {prefix}")
 }
 
-/// Paired prompt suffix naming this computer and the asking device. When no
-/// display name is known for this computer, falls back to naming only the
-/// asking device so prompts keep working on unnamed machines.
-pub(super) fn paired_suffix(device: &str, self_name: Option<&str>) -> String {
-    match self_name {
-        Some(name) if !name.trim().is_empty() => {
-            format!("; on ‹{name}›, asked from ‹{device}›")
-        }
-        _ => asking_device_suffix(device),
-    }
-}
-
 /// Build the paired prompt suffix from the target computer's name and the
 /// known `(box_id, display_name)` rows.
 pub(super) fn paired_suffix_for_members(
@@ -100,14 +84,18 @@ pub(super) fn paired_suffix_for_members(
     machine_id: Option<&str>,
     members: &[(String, Option<String>)],
 ) -> String {
-    let (Some(name), Some(box_id)) = (display_name, machine_id) else {
-        return paired_suffix(device, display_name);
+    let name = display_name.map(str::trim).filter(|name| !name.is_empty());
+    let machine_id = machine_id.filter(|id| !id.is_empty());
+    let label = match (name, machine_id) {
+        (Some(name), Some(id)) => computer_label(name, id, members),
+        (Some(name), None) => name.to_owned(),
+        (None, Some(id)) => {
+            let prefix: String = id.chars().take(8).map(|c| c.to_ascii_lowercase()).collect();
+            format!("computer {prefix}")
+        }
+        // Older daemons can omit the machine id from HELLO_ACK.
+        (None, None) => "this computer".to_owned(),
     };
-    let name = name.trim();
-    if name.is_empty() || box_id.trim().is_empty() {
-        return asking_device_suffix(device);
-    }
-    let label = computer_label(name, box_id, members);
     format!("; on ‹{label}›, asked from ‹{device}›")
 }
 
@@ -172,24 +160,31 @@ mod tests {
     #[test]
     fn paired_suffix_names_this_computer_when_known() {
         assert_eq!(
-            paired_suffix("Asking desktop", Some("Studio")),
+            paired_suffix_for_members("Asking desktop", Some("Studio"), None, &[]),
             "; on ‹Studio›, asked from ‹Asking desktop›"
         );
     }
 
     #[test]
-    fn paired_suffix_falls_back_without_a_known_name() {
+    fn paired_suffix_names_unnamed_computer_by_machine_id() {
+        for name in [None, Some(""), Some("   ")] {
+            assert_eq!(
+                paired_suffix_for_members(
+                    "Asking desktop",
+                    name,
+                    Some("A1b2c3d4e5f60718293a4b5c6d7e8f90"),
+                    &[],
+                ),
+                "; on ‹computer a1b2c3d4›, asked from ‹Asking desktop›"
+            );
+        }
+    }
+
+    #[test]
+    fn paired_suffix_without_machine_identity_still_names_the_target() {
         assert_eq!(
-            paired_suffix("Asking desktop", None),
-            "; asked from ‹Asking desktop›"
-        );
-        assert_eq!(
-            paired_suffix("Asking desktop", Some("")),
-            "; asked from ‹Asking desktop›"
-        );
-        assert_eq!(
-            paired_suffix("Asking desktop", Some("   ")),
-            "; asked from ‹Asking desktop›"
+            paired_suffix_for_members("Asking desktop", None, None, &[]),
+            "; on ‹this computer›, asked from ‹Asking desktop›"
         );
     }
 

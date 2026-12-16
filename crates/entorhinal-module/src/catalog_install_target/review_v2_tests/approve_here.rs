@@ -13,7 +13,7 @@ async fn approval_fixture() -> V2 {
         .handler
         .health
         .origin
-        .set_daemon(Some("approval-test-computer".into()));
+        .set_daemon(Some("a1b2c3d4e5f60718293a4b5c6d7e8f90".into()));
     v2
 }
 
@@ -444,7 +444,7 @@ async fn catalog_review_v2_approval_here_vectors() {
     let (operation, summary, route) = confirms.last().unwrap();
     assert_eq!(operation, &None);
     assert_eq!(*route, desktop);
-    assert!(summary.ends_with("; asked from ‹Paired device›"));
+    assert!(summary.ends_with("; on ‹computer a1b2c3d4›, asked from ‹Paired device›"));
     for (case, name, version) in [
         ("already-approved", SECOND_ROOT, "1.0.0"),
         ("first-party", FIRST_PARTY, "1.0.0"),
