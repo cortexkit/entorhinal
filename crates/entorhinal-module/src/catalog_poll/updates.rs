@@ -3,7 +3,8 @@ use entorhinal_catalog::{names, semver::Version};
 use entorhinal_core::{
     catalog_install_target::InstallPin,
     catalog_updates::{
-        newer_release, HeldLock, Release, UpdateAttempt, UpdateCandidate, UpdatePoll,
+        newer_release, HeldLock, Release, UpdateAttempt, UpdateCandidate, UpdateCheckStatus,
+        UpdateFailure, UpdatePoll,
     },
 };
 use serde_json::Value;
@@ -21,8 +22,28 @@ fn storage(error: impl std::fmt::Display) -> CatalogError {
 }
 
 enum Unproved {
-    Bound,
-    Failed(Cow<'static, str>),
+    Bound(BTreeSet<String>),
+    Failed(String, Cow<'static, str>),
+}
+
+fn unreachable(code: &str) -> bool {
+    matches!(
+        code,
+        "registry_transport"
+            | "registry_timeout"
+            | "registry_http_error"
+            | "catalog_timeout"
+            | "status_unavailable"
+            | "status_key_unavailable"
+            | "publish_unavailable"
+            | "feed_after_unavailable"
+            | "hub_unavailable"
+            | "store_unavailable"
+    )
+}
+
+fn scope(name: &str) -> &str {
+    name.split_once('/').map_or(name, |(scope, _)| scope)
 }
 
 struct Listing {
@@ -39,10 +60,11 @@ struct Fetch<'a> {
     listings: BTreeMap<String, Result<Listing, Cow<'static, str>>>,
     verified: BTreeMap<Release, Result<Option<Arc<UpdateCandidate>>, Cow<'static, str>>>,
     settings: Option<Result<Settings, Cow<'static, str>>>,
+    current: String,
 }
 
 impl Fetch<'_> {
-    async fn settings(&mut self) -> Result<Settings, Unproved> {
+    async fn settings(&mut self) -> Result<Settings, Cow<'static, str>> {
         if self.settings.is_none() {
             let result = match &self.worker.update_work {
                 Some(work) => work
@@ -59,11 +81,7 @@ impl Fetch<'_> {
             };
             self.settings = Some(result.map(|(caps, platform)| (Arc::new(caps), platform)));
         }
-        self.settings
-            .as_ref()
-            .unwrap()
-            .clone()
-            .map_err(Unproved::Failed)
+        self.settings.as_ref().unwrap().clone()
     }
 
     async fn fetch_listing(&mut self, name: &str) -> Result<Listing, Cow<'static, str>> {
@@ -105,9 +123,10 @@ impl Fetch<'_> {
     }
 
     async fn listing(&mut self, name: &str) -> Result<&[(Version, String)], Unproved> {
+        self.current = name.into();
         if !self.listings.contains_key(name) {
             if self.listings.len() >= MAX_PACKAGES {
-                return Err(Unproved::Bound);
+                return Err(Unproved::Bound(BTreeSet::from([name.into()])));
             }
             let result = self.fetch_listing(name).await;
             self.listings.insert(name.into(), result);
@@ -115,7 +134,7 @@ impl Fetch<'_> {
         self.listings[name]
             .as_ref()
             .map(|listing| listing.versions.as_slice())
-            .map_err(|code| Unproved::Failed(code.clone()))
+            .map_err(|code| Unproved::Failed(name.into(), code.clone()))
     }
 
     async fn candidate(
@@ -123,6 +142,7 @@ impl Fetch<'_> {
         name: &str,
         version: &str,
     ) -> Result<Option<Arc<UpdateCandidate>>, Unproved> {
+        self.current = name.into();
         let key = (name.into(), version.into());
         if !self.verified.contains_key(&key) {
             // Count all attempts, not just versions that passed verification.
@@ -133,7 +153,7 @@ impl Fetch<'_> {
                 .count()
                 >= MAX_VERSIONS
             {
-                return Err(Unproved::Bound);
+                return Err(Unproved::Bound(BTreeSet::from([name.into()])));
             }
             let listing = self.listings[name].as_ref().expect("listing succeeded");
             let trust = self
@@ -146,7 +166,7 @@ impl Fetch<'_> {
             {
                 Ok((verified, first_party)) => {
                     let pin = crate::catalog_install_target::package_pin(&verified, false)
-                        .map_err(|error| Unproved::Failed(error.code.into()))?;
+                        .map_err(|error| Unproved::Failed(name.into(), error.code.into()))?;
                     let registry = trust.registry();
                     Ok(Some(Arc::new(UpdateCandidate {
                         pin,
@@ -169,15 +189,17 @@ impl Fetch<'_> {
             };
             self.verified.insert(key.clone(), result);
         }
-        self.verified[&key].clone().map_err(Unproved::Failed)
+        self.verified[&key]
+            .clone()
+            .map_err(|code| Unproved::Failed(name.into(), code))
     }
 
     async fn graph(
         &mut self,
         offer: &UpdateCandidate,
-    ) -> Result<(Vec<Arc<UpdateCandidate>>, bool), Unproved> {
+    ) -> Result<(Vec<Arc<UpdateCandidate>>, BTreeSet<String>), Unproved> {
         let mut candidates = Vec::new();
-        let mut truncated = false;
+        let mut truncated = BTreeSet::new();
         let mut seen = BTreeSet::from([offer.pin.name.clone()]);
         let mut queue: VecDeque<_> = offer.manifest.requires.packages.keys().cloned().collect();
         while let Some(name) = queue.pop_front() {
@@ -185,7 +207,9 @@ impl Fetch<'_> {
                 continue;
             }
             let listing = self.listing(&name).await?;
-            truncated |= listing.len() > MAX_VERSIONS;
+            if listing.len() > MAX_VERSIONS {
+                truncated.insert(name.clone());
+            }
             let versions: Vec<_> = listing
                 .iter()
                 .take(MAX_VERSIONS)
@@ -209,7 +233,7 @@ impl Fetch<'_> {
         let installed = root
             .version
             .parse()
-            .map_err(|_| Unproved::Failed(Cow::Borrowed("invalid_reply")))?;
+            .map_err(|_| Unproved::Failed(root.name.clone(), Cow::Borrowed("invalid_reply")))?;
         let versions: Vec<_> = self
             .listing(&root.name)
             .await?
@@ -227,7 +251,8 @@ impl Fetch<'_> {
             }
             // Catalog discovery is only needed when there is a release to
             // resolve. An offline daemon should not fail a poll with no offers.
-            let (caps, platform) = self.settings().await?;
+            let failed = |code| Unproved::Failed(root.name.clone(), code);
+            let (caps, platform) = self.settings().await.map_err(failed)?;
             // Keep the published alternatives even when a dependency is pinned
             // today: a later selection can release it without another poll.
             let (dependencies, truncated) = self.graph(&offer).await?;
@@ -237,12 +262,12 @@ impl Fetch<'_> {
                     .iter()
                     .map(|candidate| (candidate.pin.name.clone(), candidate.pin.version.clone()))
                     .collect(),
-                truncated,
+                truncated: !truncated.is_empty(),
             };
             let store = self
                 .worker
                 .store()
-                .ok_or(Unproved::Failed(Cow::Borrowed("store_unavailable")))?;
+                .ok_or_else(|| failed(Cow::Borrowed("store_unavailable")))?;
             let lock = lock.clone();
             let fits = crate::catalog_sql::run(self.worker.sql.tracked(move || {
                 store
@@ -250,13 +275,13 @@ impl Fetch<'_> {
                     .map_err(storage)
             }))
             .await
-            .map_err(|error| Unproved::Failed(error.code))?;
+            .map_err(|error| failed(error.code))?;
             attempts.push(attempt);
             if fits {
                 break;
             }
-            if truncated {
-                return Err(Unproved::Bound);
+            if !truncated.is_empty() {
+                return Err(Unproved::Bound(truncated));
             }
         }
         Ok(attempts)
@@ -264,47 +289,96 @@ impl Fetch<'_> {
 }
 
 impl Worker {
-    pub(super) async fn updates(&self) -> Result<(), Cow<'static, str>> {
+    pub(super) async fn discover_updates(
+        &self,
+    ) -> Result<(UpdatePoll, Option<Cow<'static, str>>), Cow<'static, str>> {
         let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
-        let lock = Arc::new(
-            crate::catalog_sql::run(self.sql.tracked(move || {
-                let selection = store.catalog_install_selection().map_err(storage)?;
-                Ok::<_, CatalogError>(HeldLock::load(selection, store.store_folder()))
-            }))
-            .await
-            .map_err(|error| error.code)?,
-        );
+        let (lock, registries) = crate::catalog_sql::run(self.sql.tracked(move || {
+            let selection = store.catalog_install_selection().map_err(storage)?;
+            Ok::<_, CatalogError>((
+                Arc::new(HeldLock::load(selection, store.store_folder())),
+                store.catalog_registries().map_err(storage)?,
+            ))
+        }))
+        .await
+        .map_err(|error| error.code)?;
+        let mapped: BTreeMap<_, _> = registries
+            .iter()
+            .flat_map(|registry| {
+                registry
+                    .scopes
+                    .iter()
+                    .map(move |scope| (scope.as_str(), &registry.url))
+            })
+            .collect();
+        let default = registries.iter().find(|registry| registry.is_default);
         let mut poll = UpdatePoll::default();
         let deadline = Instant::now() + UPDATE_BUDGET;
-        let mut failed = None;
-        let mut bounded = false;
+        let mut last_error = None;
+        let mut failed = BTreeSet::new();
+        let mut report = |name: &str, error: Option<&str>| {
+            let scope = scope(name);
+            let registry = mapped
+                .get(scope)
+                .copied()
+                .or_else(|| default.map(|registry| &registry.url));
+            failed.insert(match registry.cloned() {
+                None => UpdateFailure::NotMapped {
+                    scope: scope.into(),
+                },
+                Some(registry) => match error {
+                    None => UpdateFailure::Bounded { registry },
+                    Some(code) if unreachable(code) => UpdateFailure::Unreachable { registry },
+                    Some(_) => UpdateFailure::Invalid { registry },
+                },
+            });
+        };
         let mut fetch = Fetch {
             worker: self,
             trusts: BTreeMap::new(),
             listings: BTreeMap::new(),
             verified: BTreeMap::new(),
             settings: None,
+            current: String::new(),
         };
+        let mut expired = false;
         for root in lock
             .selection
             .pins
             .iter()
             .filter(|root| root.source.catalog().is_some())
         {
+            poll.checked_roots.insert(root.name.clone());
+            if expired {
+                report(&root.name, Some("catalog_timeout"));
+                continue;
+            }
+            fetch.current.clone_from(&root.name);
             match tokio::time::timeout_at(deadline, fetch.root(&lock, root)).await {
                 Ok(Ok(attempts)) if !attempts.is_empty() => {
                     poll.roots.insert(root.name.clone(), attempts);
                 }
                 Ok(Ok(_)) => (),
-                Ok(Err(Unproved::Bound)) => bounded = true,
-                Ok(Err(Unproved::Failed(error))) => failed = Some(error),
+                Ok(Err(Unproved::Bound(names))) => {
+                    for name in &names {
+                        report(name, None);
+                    }
+                }
+                Ok(Err(Unproved::Failed(name, error))) => {
+                    report(&name, Some(&error));
+                    last_error = Some(error);
+                }
                 Err(_) => {
-                    failed = Some(Cow::Borrowed("catalog_timeout"));
-                    break;
+                    report(&fetch.current, Some("catalog_timeout"));
+                    last_error = Some(Cow::Borrowed("catalog_timeout"));
+                    expired = true;
                 }
             }
         }
-        if bounded {
+        if failed
+            .iter()
+            .any(|entry| matches!(entry, UpdateFailure::Bounded { .. }))
+        {
             tracing::warn!(max_packages = MAX_PACKAGES, max_versions_per_package = MAX_VERSIONS,
                 "catalog update discovery reached its search limit; incomplete roots are not advertised");
         }
@@ -317,15 +391,24 @@ impl Worker {
                 .filter_map(|result| result.ok().flatten().map(Arc::unwrap_or_clone))
                 .collect();
         }
-        // Publish one local snapshot. Failed or truncated searches remove the
-        // previous observations for those roots; an unchanged poll is silent.
+        poll.status = Some(UpdateCheckStatus {
+            checked_at_ms: 0,
+            complete: failed.is_empty(),
+            failed,
+        });
+        Ok((poll, last_error))
+    }
+
+    pub(super) async fn save_updates(&self, mut poll: UpdatePoll) -> Result<(), Cow<'static, str>> {
+        // Publish the offers and completion status together. An affected root
+        // must not retain an offer from a previous check.
+        poll.status.as_mut().expect("check finished").checked_at_ms = (self.clock)();
         let store = self.store().ok_or(Cow::Borrowed("store_unavailable"))?;
         crate::catalog_sql::run(
             self.sql
                 .tracked(move || store.catalog_save_update_poll(&poll).map_err(storage)),
         )
         .await
-        .map_err(|error| error.code)?;
-        failed.map_or(Ok(()), Err)
+        .map_err(|error| error.code)
     }
 }

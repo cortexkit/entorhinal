@@ -1503,7 +1503,7 @@ been approved on this computer. It is absent otherwise and does not change
 `here`. An approval of an older version does not cover a selected update.
 
 An explicitly selected catalog root can also have `update: {version,
-approval_here?}`. The hourly status poll checks the root's registry. The read
+approval_here?}`. The hourly poll checks the root's registry. The read
 uses the verified local candidates and the current lock, keeping other roots
 and their dependencies pinned as in an update review. It reports the newest
 compatible release that is not withdrawn or revoked. A prerelease is eligible
@@ -1512,14 +1512,34 @@ minor and patch. The nested `approval_here: "needed"` means the offered release
 is not certified by the CortexKit root and its exact version and digests have
 not been approved on this computer. The old release's approval does not count.
 The offer itself does not install anything or replace the update review.
-No `update` means no offer, not that the root is known to be up to date. The
-field is also absent when discovery fails, cannot verify the listing, or
-cannot finish within its search bounds. The read never contacts the registry.
+
+The top-level `updates: {checked_at_ms, complete, failed?}` describes the latest
+finished check on this computer and is absent before the first check finishes.
+`complete: true` means every installed catalog root's listing and its needed
+dependency listings were read and verified within the search bounds. Otherwise,
+`failed` lists `{registry, reason}` entries: `unreachable` for a network or HTTP
+status failure, `invalid` for an unverifiable or malformed reply, or `bounded`
+when the 64-package or four-version limit cuts the search short. `registry` is
+always a URL. An unmapped scope without a default registry instead reports
+`{scope, reason: "not_mapped"}`. Roots affected by a failure have no offer;
+verified offers for other roots remain. Apps may
+show "Up to date" only when `complete` is true and the row has no `update`.
+A catalog root added after the last check makes `complete` false without a new
+failure entry. The poll worker checks newly added roots after the same ten-minute
+floor. The inventory read never contacts the registry.
+
+`catalog.check_updates {}` starts the same update discovery as the hourly poll,
+without checking installed release statuses or default packages. It returns
+immediately with `{state: "started"}`, `{state: "running", started_at_ms}` if a
+check is in progress, or `{state: "recent", checked_at_ms}` if one finished less
+than ten minutes ago. The hourly poll and all callers share that floor. Local
+Direct routes, including the trusted local Desktop, and paired Desktop and phone
+routes without an agent or flow claim can ask for a check without confirmation.
 
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
-notice, including when a release stops needing approval here or the selection
-graph becomes known, and when an update offer appears, changes or disappears.
+notice, including when a release stops needing approval here, the selection
+graph becomes known, or an update check finishes.
 The stream carries invalidations, not rows. For modules using the bus,
 the `catalog.install` counter in `entorhinal.changes` also advances when a
 consumer acknowledges a ready generation without being the last to do so.

@@ -15,7 +15,7 @@ use crate::{
     catalog_blob::read_verified,
     catalog_install_target::approval::{local_approval_needed, selected_requires_root},
     catalog_install_target::{root_kind_name, InstallPin, InstallSelection, SkippedInstallPackage},
-    catalog_updates::{read_updates, InstalledUpdate},
+    catalog_updates::{read_updates, InstalledUpdate, UpdateCheckStatus},
     catalog_use::Membership,
     project_pack::PackIdentity,
     RegistryError, RegistryStore,
@@ -24,6 +24,8 @@ use crate::{
 #[derive(Debug, PartialEq, Serialize)]
 pub struct CatalogInstalled {
     packages: Vec<InstalledPackage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updates: Option<UpdateCheckStatus>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -440,7 +442,7 @@ fn read_installed(
         }
     }
     let selection = crate::catalog_install_target::read(conn)?;
-    let mut updates = read_updates(conn, folder, &selection)?;
+    let (mut offers, updates) = read_updates(conn, folder, &selection)?;
     let roots: BTreeSet<_> = selection.pins.iter().map(|pin| pin.name.as_str()).collect();
     let generations = Generation::read(conn)?;
     let readiness = Readiness::read(conn, &selection, &generations)?;
@@ -489,10 +491,10 @@ fn read_installed(
                 },
                 here,
                 approval_here,
-                update: selected.then(|| updates.remove(&pin.name)).flatten(),
+                update: selected.then(|| offers.remove(&pin.name)).flatten(),
                 waiting_for,
             })
         })
         .collect::<rusqlite::Result<_>>()?;
-    Ok(CatalogInstalled { packages })
+    Ok(CatalogInstalled { packages, updates })
 }
