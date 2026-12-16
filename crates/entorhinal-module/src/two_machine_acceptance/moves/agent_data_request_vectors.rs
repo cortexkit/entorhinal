@@ -99,6 +99,7 @@ async fn participant(
         stream: format!("reserved:{RUNNER}"),
         end_offset: 42,
         digest: "a".repeat(64),
+        floor: None,
     };
     participant.set_prepare(
         serde_json::from_value(json!({"items":[{

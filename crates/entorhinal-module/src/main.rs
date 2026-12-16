@@ -135,6 +135,7 @@ mod hub_switch;
 mod hub_transport;
 mod hub_write;
 mod incarnation;
+mod late_import;
 #[allow(dead_code)]
 mod log_client;
 mod member;

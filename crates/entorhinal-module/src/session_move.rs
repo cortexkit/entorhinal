@@ -464,6 +464,7 @@ impl SessionMove {
                         stream: STREAM.into(),
                         end_offset: 0,
                         digest: sha256_hex([]),
+                        floor: None,
                     }),
                 };
                 self.save(id, &state)?;
@@ -530,6 +531,7 @@ impl SessionMove {
                 stream: STREAM.into(),
                 end_offset,
                 digest,
+                floor: None,
             },
         };
         self.save(id, &state)?;

@@ -850,6 +850,27 @@ impl RegistryStore {
                         Some(serde_json::json!({"live_refs":checked_refs.len(),"cap":256})),
                     ));
                 }
+                if let Some(module) = crate::agent_waiting::importing_module(tx, &row.agent_id)? {
+                    // The late import holds the Fonso's move slot; the caller
+                    // retries once it settles, which takes seconds.
+                    return Err(crate::session_refusal(
+                        "move_in_progress",
+                        "waiting data for the Fonso is being imported",
+                        Some(serde_json::json!({"late_import":module})),
+                    ));
+                }
+                if row.kind == Some(MoveKind::Archive) {
+                    // An archive cannot carry data still waiting for its module
+                    // here, and must not leave it behind.
+                    let modules = crate::agent_waiting::waiting_module_names(tx, &row.agent_id)?;
+                    if !modules.is_empty() {
+                        return Err(crate::session_refusal(
+                            "agent_data_waiting",
+                            "the Fonso has data waiting for modules this computer does not run yet",
+                            Some(serde_json::json!({"modules":modules})),
+                        ));
+                    }
+                }
                 let open = open_moves(tx)?;
                 if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                     return Err(crate::session_refusal(
@@ -1751,6 +1772,7 @@ mod tests {
                 end: 42,
                 digest: "b".repeat(64),
             }],
+            refs: vec![],
         };
 
         // A duplicate or a row for Entorhinal must roll back the whole activation.
@@ -1827,6 +1849,111 @@ mod tests {
         );
         assert_eq!(f.store.agent_waiting_revision().unwrap(), 2);
         assert_eq!(f.store.generation().unwrap(), before);
+    }
+
+    #[test]
+    fn late_import_holds_the_move_slot_and_archives_refuse_waiting_data() {
+        use crate::agent_waiting::{CarriedStream, WaitingModule, WaitingReason, WaitingRefusal};
+
+        let f = Fixture::new();
+        view_agent(&f);
+        let mut received = view_row();
+        received.step = MoveStep::Activating;
+        f.store.insert_agent_move(&received).unwrap();
+        received.step = MoveStep::Activated;
+        let stream = |name: &str| CarriedStream {
+            session_ref: name.into(),
+            floor: 0,
+            end: 4,
+            digest: "c".repeat(64),
+        };
+        f.store
+            .activate_agent_move_with_waiting(
+                &received,
+                &[],
+                &[],
+                &[WaitingModule {
+                    module: "browser".into(),
+                    streams: vec![stream("s1"), stream("s2")],
+                    refs: vec![MoveRef {
+                        ref_kind: "agent".into(),
+                        reference: "agent_00000001".into(),
+                    }],
+                }],
+            )
+            .unwrap();
+        let rows = f.store.list_agent_waiting().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].refs[0].reference, "agent_00000001");
+        assert!(!rows[0].importing && !rows[0].retired);
+
+        // The receiving move still holds the slot until it is done.
+        let claim = || {
+            f.store
+                .claim_late_import("agent_00000001", "browser", "cut")
+        };
+        assert!(!claim().unwrap());
+        received.step = MoveStep::Done;
+        assert!(f.store.update_agent_move(&received).unwrap());
+        assert!(!f
+            .store
+            .claim_late_import("agent_00000001", "browser", "older-cut")
+            .unwrap());
+        assert!(claim().unwrap());
+        assert!(f.store.agent_waiting_rows("agent_00000001").unwrap()[0].importing);
+
+        let mut next = checkpoint("next", MoveSide::Source);
+        next.agent_id = "agent_00000001".into();
+        next.abort_requested = None;
+        let refused = f.store.admit_agent_move(&next, &[]).unwrap_err();
+        assert_eq!(refused.code, "move_in_progress");
+        assert_eq!(refused.detail.unwrap()["late_import"], "browser");
+
+        // A refusal frees the slot and records why, once.
+        let revision = f.store.agent_waiting_revision().unwrap();
+        let failed = WaitingReason::ImportFailed {
+            detail: WaitingRefusal {
+                code: "carried_stream_invalid".into(),
+                message: None,
+            },
+        };
+        let finish = |outcome| {
+            f.store
+                .finish_late_import("agent_00000001", "browser", "cut", outcome)
+                .unwrap()
+        };
+        assert!(finish(Some(failed.clone())));
+        assert!(!finish(Some(failed.clone())));
+        assert_eq!(f.store.agent_waiting_revision().unwrap(), revision + 1);
+        assert_eq!(
+            f.store.agent_waiting_rows("agent_00000001").unwrap()[0].reason,
+            failed
+        );
+
+        let mut archive = next.clone();
+        archive.cut_id = "archive".into();
+        archive.request_key = Some("key-archive".into());
+        archive.kind = Some(MoveKind::Archive);
+        archive.step = MoveStep::WaitingForTurn;
+        let refused = f.store.admit_agent_move(&archive, &[]).unwrap_err();
+        assert_eq!(refused.code, "agent_data_waiting");
+        assert_eq!(refused.detail.unwrap(), json!({"modules":["browser"]}));
+
+        // A plain move carries the row, and the open move keeps the late import out.
+        f.store.admit_agent_move(&next, &[]).unwrap();
+        assert!(!claim().unwrap());
+
+        // Retire discard forgets one stream at a time and then the row.
+        assert!(!f
+            .store
+            .discarded_waiting_stream("agent_00000001", "browser", "cut", "s1")
+            .unwrap());
+        assert!(f
+            .store
+            .discarded_waiting_stream("agent_00000001", "browser", "cut", "s2")
+            .unwrap());
+        assert!(f.store.list_agent_waiting().unwrap().is_empty());
+        assert_eq!(f.store.agent_waiting_revision().unwrap(), revision + 2);
     }
 
     #[test]

@@ -587,6 +587,24 @@ impl ProjectsHandler {
             }
             return Err(error);
         }
+        let agent_id = request.agent_id.clone();
+        let waiting = self
+            .move_sql(received, move |handler| {
+                handler.with_store(|s| s.agent_waiting_rows(&agent_id))
+            })
+            .await?;
+        if !waiting.is_empty() {
+            // An archive can't carry data still waiting for its module here,
+            // and must not leave it behind. The store refuses again at admission.
+            return Err(HandlerError {
+                code: "agent_data_waiting".into(),
+                message: "the Fonso has data waiting for modules this computer does not run yet"
+                    .into(),
+                detail: Some(
+                    json!({"modules":waiting.iter().map(|r| &r.module).collect::<Vec<_>>()}),
+                ),
+            });
+        }
         let (mut snapshot, mut plan) = self.archive_snapshot(received, &request.agent_id).await?;
         use super::door_client::ArchiveProtection;
         if self.read_archive_protection().await? == Some(ArchiveProtection::PasswordRequired)

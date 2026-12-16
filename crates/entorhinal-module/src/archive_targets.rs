@@ -16,6 +16,7 @@ use crate::{
     HandlerError, ProjectsHandler,
 };
 use entorhinal_core::{
+    agent_waiting::WaitingRow,
     move_store::{AgentMove, MoveKind},
     session_carry::{PACKAGE_CLOSURE_KIND, SESSION_BINDINGS_KIND},
     RegistryStore,
@@ -39,6 +40,10 @@ struct SourceModule {
     /// The format the source writes each of those kinds in, for the kinds it
     /// declares one for.
     writes: BTreeMap<String, String>,
+    /// The agent's data in this module is still waiting on the source, so a
+    /// move carries the waiting streams instead of a fresh export: a target
+    /// that runs the module imports them as carried data, or they wait again.
+    carried: bool,
 }
 
 /// Why a computer may not be able to take the agent back. Serialized tagged
@@ -48,6 +53,11 @@ struct SourceModule {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Reason {
     DifferentRunner {
+        module: String,
+    },
+    /// The target doesn't run a module the agent's chats can do without; a
+    /// move carries its data there and it waits until the module is installed.
+    WaitsForModule {
         module: String,
     },
     MissingRefKind {
@@ -67,6 +77,7 @@ impl Reason {
     fn sort_key(&self) -> (&str, &str, &str) {
         match self {
             Self::DifferentRunner { module } => (module, "different_runner", ""),
+            Self::WaitsForModule { module } => (module, "waits_for_module", ""),
             Self::MissingRefKind { module, ref_kind } => (module, "missing_ref_kind", ref_kind),
             Self::VersionPairUntested {
                 module, ref_kind, ..
@@ -99,15 +110,26 @@ struct Member {
 /// For each source module the target must run the same module; then, for
 /// each ref kind the agent has there, the target must support that kind and
 /// declare that it reads the written format. Missing declarations are untested.
-fn reasons(source: &[SourceModule], node: &Node) -> Vec<Reason> {
+/// With `waits`, a missing module that a chat doesn't need to run is reported
+/// as waiting for that module rather than as a different runner.
+fn reasons(source: &[SourceModule], node: &Node, waits: bool) -> Vec<Reason> {
     let mut reasons = Vec::new();
     for module in source {
         let Some(target) = node.participants.iter().find(|p| p.module == module.module) else {
-            reasons.push(Reason::DifferentRunner {
-                module: module.module.clone(),
+            reasons.push(if waits && crate::hub_moves::can_wait(&module.module) {
+                Reason::WaitsForModule {
+                    module: module.module.clone(),
+                }
+            } else {
+                Reason::DifferentRunner {
+                    module: module.module.clone(),
+                }
             });
             continue;
         };
+        if module.carried {
+            continue;
+        }
         for kind in &module.kinds {
             if !target.ref_kinds.contains(kind) {
                 reasons.push(Reason::MissingRefKind {
@@ -138,6 +160,7 @@ fn reasons(source: &[SourceModule], node: &Node) -> Vec<Reason> {
 fn can_take(source: &[SourceModule], reasons: &[Reason]) -> bool {
     reasons.iter().all(|reason| match reason {
         Reason::Unknown | Reason::VersionPairUntested { .. } => false,
+        Reason::WaitsForModule { .. } => true,
         Reason::DifferentRunner { module } | Reason::MissingRefKind { module, .. } => source
             .iter()
             .any(|source| &source.module == module && source.optional),
@@ -146,13 +169,13 @@ fn can_take(source: &[SourceModule], reasons: &[Reason]) -> bool {
 
 /// One target per member, sorted by box. `source` is `None` when what the
 /// archive holds is unknown, which makes every target unknown.
-fn targets(source: Option<&[SourceModule]>, mut members: Vec<Member>) -> Vec<Target> {
+fn targets(source: Option<&[SourceModule]>, mut members: Vec<Member>, waits: bool) -> Vec<Target> {
     members.sort_by(|a, b| a.box_id.cmp(&b.box_id));
     members
         .into_iter()
         .map(|member| match (source, member.node) {
             (Some(source), Some(node)) => {
-                let reasons = reasons(source, &node);
+                let reasons = reasons(source, &node, waits);
                 Target {
                     box_id: member.box_id,
                     name: member.name,
@@ -199,9 +222,26 @@ fn live_source(own: &Node, agent_kinds: &BTreeSet<String>) -> Vec<SourceModule> 
                 optional: participant.optional,
                 kinds,
                 writes,
+                carried: false,
             })
         })
         .collect()
+}
+
+/// Each module whose data for the agent is still waiting here, as a move
+/// would carry it. A module that runs here but hasn't imported yet replaces
+/// its own entry: it takes no part in the move.
+fn add_carried(source: &mut Vec<SourceModule>, waiting: &[WaitingRow]) {
+    for row in waiting {
+        source.retain(|module| module.module != row.module);
+        source.push(SourceModule {
+            module: row.module.clone(),
+            optional: false,
+            kinds: row.refs.iter().map(|r| r.ref_kind.clone()).collect(),
+            writes: BTreeMap::new(),
+            carried: true,
+        });
+    }
 }
 
 /// What an archive this computer wrote holds: the restore plan its checkpoint
@@ -224,6 +264,7 @@ fn archived_source(row: &AgentMove) -> Option<Vec<SourceModule>> {
                     module: participant.module,
                     optional: participant.optional,
                     writes: participant.formats.unwrap_or_default(),
+                    carried: false,
                 })
             })
             .collect(),
@@ -318,17 +359,48 @@ impl ProjectsHandler {
                 Member { box_id, name, node }
             })
             .collect();
+        let live = archived.is_none();
+        // Waiting data travels only where every computer reads `waiting`, and
+        // never yet through an archive file.
+        let waits = live
+            && members.iter().all(|member| {
+                member
+                    .node
+                    .as_ref()
+                    .is_some_and(|node| node.advertises(crate::hub_moves::MOVE_WAITING_OP))
+            });
+        let waiting = if live {
+            store
+                .agent_waiting_rows(&agent_id)?
+                .into_iter()
+                .filter(|row| !row.retired)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let source = match archived {
             Some(row) => archived_source(&row),
             None => match own {
-                Some(own) => Some(live_source(&own, &agent_kinds(&store, &agent_id)?)),
+                Some(own) => {
+                    let mut source = live_source(&own, &agent_kinds(&store, &agent_id)?);
+                    add_carried(&mut source, &waiting);
+                    Some(source)
+                }
                 None => None,
             },
         };
-        encode_result(json!({
+        let mut reply = json!({
             "agent_id":agent_id,
-            "targets":targets(source.as_deref(), members),
-        }))
+            "targets":targets(source.as_deref(), members, waits),
+        });
+        if !waiting.is_empty() {
+            // Archiving refuses while data waits here; moves still carry it.
+            reply["archive_refused"] = json!({
+                "code":"agent_data_waiting",
+                "modules":waiting.iter().map(|row| &row.module).collect::<Vec<_>>(),
+            });
+        }
+        encode_result(reply)
     }
 }
 
@@ -386,6 +458,7 @@ mod tests {
                 .iter()
                 .map(|(k, f)| ((*k).to_owned(), (*f).to_owned()))
                 .collect(),
+            carried: false,
         }
     }
 
@@ -451,7 +524,7 @@ mod tests {
                 participant("prefrontal", &["agent"], None),
             ],
         );
-        let reasons = reasons(&source, &target);
+        let reasons = reasons(&source, &target, false);
         assert_eq!(
             serde_json::to_value(&reasons).unwrap(),
             json!([
@@ -468,6 +541,63 @@ mod tests {
     }
 
     #[test]
+    fn archive_targets_reports_waits_for_module_only_for_modules_that_can_wait() {
+        let mut source = vec![
+            module("occipital", true, &["agent"], &[("agent", "o/1")]),
+            module("broca", false, &["session"], &[("session", "b/1")]),
+        ];
+        add_carried(
+            &mut source,
+            &[WaitingRow {
+                agent_id: "agent".into(),
+                module: "browser".into(),
+                cut_id: "cut".into(),
+                since_ms: 1,
+                streams: vec![],
+                refs: vec![entorhinal_core::move_record::MoveRef {
+                    ref_kind: "agent".into(),
+                    reference: "agent".into(),
+                }],
+                reason: entorhinal_core::agent_waiting::WaitingReason::NotInstalled,
+                importing: false,
+                retired: false,
+            }],
+        );
+        let bare = node(B, vec![]);
+        let waits = reasons(&source, &bare, true);
+        assert_eq!(
+            serde_json::to_value(&waits).unwrap(),
+            json!([
+                {"kind":"different_runner","module":"broca"},
+                {"kind":"waits_for_module","module":"browser"},
+                {"kind":"waits_for_module","module":"occipital"},
+            ])
+        );
+        assert!(!can_take(&source, &waits));
+        // Until every computer reads `waiting`, a missing module is a different runner.
+        assert!(reasons(&source, &bare, false)
+            .iter()
+            .all(|r| matches!(r, Reason::DifferentRunner { .. })));
+
+        let runner = node(
+            B,
+            vec![
+                participant("broca", &["session"], Some((&[], &["b/1"]))),
+                // Runs the carried module: it imports the carried streams.
+                participant("browser", &["agent"], None),
+            ],
+        );
+        let reasons = reasons(&source, &runner, true);
+        assert_eq!(
+            reasons,
+            [Reason::WaitsForModule {
+                module: "occipital".into()
+            }]
+        );
+        assert!(can_take(&source, &reasons));
+    }
+
+    #[test]
     fn archive_targets_can_take_without_an_optional_module_but_not_a_required_one() {
         let source = [
             module("mc", true, &["agent"], &[("agent", "mc/1")]),
@@ -481,7 +611,7 @@ mod tests {
                 participant("runner", &["session"], Some((&[], &["r/1"]))),
             ],
         );
-        let reasons_able = reasons(&source, &able);
+        let reasons_able = reasons(&source, &able, false);
         assert_eq!(
             reasons_able,
             [Reason::DifferentRunner {
@@ -494,7 +624,7 @@ mod tests {
             A,
             vec![participant("mc", &["agent"], Some((&[], &["mc/1"])))],
         );
-        let reasons_missing = reasons(&source, &without_required);
+        let reasons_missing = reasons(&source, &without_required, false);
         assert_eq!(
             reasons_missing,
             [
@@ -521,7 +651,7 @@ mod tests {
                 ),
             ]
         };
-        let known = serde_json::to_value(targets(Some(&source), members())).unwrap();
+        let known = serde_json::to_value(targets(Some(&source), members(), false)).unwrap();
         assert_eq!(
             known,
             json!([
@@ -532,7 +662,7 @@ mod tests {
                 {"box":B,"name":null,"can_take":false,"reasons":[{"kind":"unknown"}]},
             ])
         );
-        let unknown = serde_json::to_value(targets(None, members())).unwrap();
+        let unknown = serde_json::to_value(targets(None, members(), false)).unwrap();
         assert_eq!(
             unknown,
             json!([

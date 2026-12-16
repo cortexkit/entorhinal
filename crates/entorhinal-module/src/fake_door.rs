@@ -100,6 +100,12 @@ struct State {
     archives: BTreeMap<String, ArchiveCut>,
     /// Restore cuts by their own fresh cut id.
     restores: BTreeMap<String, RestoreCut>,
+    /// Streams a move delivered to a module that never wrote to them here,
+    /// keyed by (author, module, sessionRef), with their floor.
+    waiting: BTreeMap<(String, String, String), u64>,
+    /// Waiting streams already discarded, so a repeat answers the same floor.
+    discarded: BTreeMap<(String, String, String), u64>,
+    discard_calls: Vec<Value>,
 }
 
 #[derive(Clone)]
@@ -145,7 +151,8 @@ impl FakeDoor {
                     "session.admit",
                     "session.read",
                     "session.cover",
-                    "archive.protection"
+                    "archive.protection",
+                    DISCARD_WAITING
                 ]
                 .contains(&op)
         );
@@ -170,6 +177,71 @@ impl FakeDoor {
     pub(crate) fn session_calls(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().session_calls.clone()
     }
+    /// Record a stream a move delivered for `module`, as Backup and Restore
+    /// keeps it after the cut is released.
+    pub(crate) fn set_waiting_stream(&self, module: &str, session_ref: &str, floor: u64) {
+        self.state.lock().unwrap().waiting.insert(
+            (self.author.clone(), module.into(), session_ref.into()),
+            floor,
+        );
+    }
+    /// Whether a waiting stream is still stored (not yet discarded).
+    pub(crate) fn waiting_stream(&self, module: &str, session_ref: &str) -> bool {
+        self.state.lock().unwrap().waiting.contains_key(&(
+            self.author.clone(),
+            module.into(),
+            session_ref.into(),
+        ))
+    }
+    pub(crate) fn discard_calls(&self) -> Vec<Value> {
+        self.state.lock().unwrap().discard_calls.clone()
+    }
+
+    /// `cut.discard_waiting`, answering as engram's samples do.
+    fn discard_waiting(&self, params: &Value) -> Result<Vec<u8>, TransportError> {
+        let mut state = self.state.lock().unwrap();
+        state.discard_calls.push(params.clone());
+        match state
+            .scripts
+            .get_mut(&(self.author.clone(), DISCARD_WAITING.into()))
+            .and_then(VecDeque::pop_front)
+        {
+            Some(Effect::Refuse(code)) => return Err(refuse(&code, None)),
+            Some(Effect::FailBefore(error)) => return Err(error),
+            _ => {}
+        }
+        let field = |name: &str| refuse("invalid_request", Some(json!({"field":name})));
+        let object = params.as_object().ok_or_else(|| field("module"))?;
+        if object.len() != 2 {
+            return Err(field("module"));
+        }
+        let module = object
+            .get("module")
+            .and_then(Value::as_str)
+            .filter(|module| !module.is_empty() && *module != "entorhinal")
+            .ok_or_else(|| field("module"))?;
+        let session_ref = object
+            .get("sessionRef")
+            .and_then(Value::as_str)
+            .filter(|reference| valid_hex(reference, 16))
+            .ok_or_else(|| field("sessionRef"))?;
+        let key = (
+            self.author.clone(),
+            module.to_owned(),
+            session_ref.to_owned(),
+        );
+        let floor = match state.waiting.remove(&key) {
+            Some(floor) => {
+                state.discarded.insert(key, floor);
+                floor
+            }
+            None => *state
+                .discarded
+                .get(&key)
+                .ok_or_else(|| refuse("not_waiting", None))?,
+        };
+        Ok(serde_json::to_vec(&json!({"result":{"floor":floor}})).unwrap())
+    }
     pub(crate) fn replace_payload(&self, cut: &str, bytes: Vec<u8>, rehash: bool) {
         let mut state = self.state.lock().unwrap();
         let record = state.cuts.get_mut(cut).unwrap();
@@ -187,6 +259,17 @@ impl FakeDoor {
     }
     pub(crate) fn cut(&self, cut_id: &str) -> Option<Cut> {
         self.state.lock().unwrap().cuts.get(cut_id).cloned()
+    }
+    /// Report a trim floor for one stream of a sealed cut, as `cut.read`
+    /// lists it for a stream trimmed before the move.
+    pub(crate) fn set_cut_floor(&self, cut_id: &str, session_ref: &str, floor: u64) {
+        let mut state = self.state.lock().unwrap();
+        let item = state
+            .cuts
+            .get_mut(cut_id)
+            .and_then(|cut| cut.items.iter_mut().find(|i| i.session_ref == session_ref))
+            .expect("a sealed stream");
+        item.floor = Some(floor);
     }
 
     pub(crate) fn admit(&self, session_ref: &str) -> Result<(), TransportError> {
@@ -237,6 +320,9 @@ impl FakeDoor {
                 return recorded_protection(PROTECTION_CALLER_FORBIDDEN);
             }
             return Err(refuse("caller_forbidden", None));
+        }
+        if method == DISCARD_WAITING {
+            return self.discard_waiting(&params);
         }
         if method == ARCHIVE_PROTECTION {
             if params != json!({}) {
@@ -385,6 +471,7 @@ fn session(
                 stream: "reserved:entorhinal".into(),
                 end_offset: end as u64,
                 digest: entorhinal_catalog::sha256_hex(payload),
+                floor: None,
             };
             state
                 .streams
@@ -1479,6 +1566,7 @@ mod tests {
             stream: "reserved:broca".into(),
             end_offset: 42,
             digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            floor: None,
         }
     }
     fn cut(id: &str) -> CutRequest {
@@ -2051,6 +2139,7 @@ mod release_tests {
             stream: "reserved:pi".into(),
             end_offset: 42,
             digest: "33".repeat(32),
+            floor: None,
         };
         door.set_stream(item.clone());
         door.script("cut.seal", Effect::Seal(SealState::Published, None));
@@ -2140,6 +2229,7 @@ mod archive_tests {
             stream: "reserved:entorhinal".into(),
             end_offset: page["endOffset"].as_u64().unwrap(),
             digest: page["digest"].as_str().unwrap().into(),
+            floor: None,
         };
         assert_eq!(
             door.state.lock().unwrap().streams
@@ -2522,5 +2612,55 @@ mod archive_tests {
                 name,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod discard_waiting_tests {
+    //! The fake answers `cut.discard_waiting` as engram's v1 samples do.
+
+    use super::*;
+
+    fn sample(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/engram-cut-discard-waiting-v1")
+            .join(name);
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn discard_waiting_answers_as_engram_samples() {
+        let door = FakeDoor::new([1; 16]);
+        door.set_waiting_stream("cerebellum", "01010101010101010101010101010101", 6);
+        for (name, caller) in [
+            ("01-waiting.json", "reserved:entorhinal"),
+            ("02-repeated.json", "reserved:entorhinal"),
+            ("03-written-after-import.json", "reserved:entorhinal"),
+            ("04-local-stream.json", "reserved:entorhinal"),
+            ("05-caller-forbidden.json", "reserved:cerebellum"),
+            ("06-invalid-module.json", "reserved:entorhinal"),
+            ("07-unknown-stream.json", "reserved:entorhinal"),
+            ("08-unreleased-cut.json", "reserved:entorhinal"),
+        ] {
+            let sample = sample(name);
+            if name.starts_with("08") {
+                // A stream still held by an accepted, unreleased cut.
+                door.script(DISCARD_WAITING, Effect::Refuse("trim_cut_reserved".into()));
+            }
+            let answer = door.handle(caller, DISCARD_WAITING, sample["params"].clone());
+            match (answer, sample.get("error")) {
+                (Ok(bytes), None) => assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap(),
+                    sample["reply"],
+                    "{name}"
+                ),
+                (Err(TransportError::Refusal { code, detail, .. }), Some(error)) => {
+                    assert_eq!(code, error["code"], "{name}");
+                    assert_eq!(detail.as_ref(), error.get("detail"), "{name}");
+                }
+                (answer, _) => panic!("{name}: {answer:?}"),
+            }
+        }
+        assert!(!door.waiting_stream("cerebellum", "01010101010101010101010101010101"));
     }
 }

@@ -15,6 +15,21 @@ use crate::{door_client::SealedCut, HandlerError};
 pub(super) const HOUR: i64 = 60 * 60 * 1000;
 pub(super) const WEEK: i64 = 7 * 24 * HOUR;
 
+/// The `shared_ops` token a computer lists once its build reads `waiting` on
+/// hub move records and `carried` on their participants. Every computer reads
+/// every move record and older builds refuse unknown members, so a source
+/// writes either only while every fleet computer lists this token.
+pub(crate) const MOVE_WAITING_OP: &str = "agent.move.waiting";
+
+/// Modules a Fonso's chats need to run: a destination without one of them
+/// cannot take the Fonso, so their data never waits for a later install.
+pub(crate) const NEVER_WAITS: [&str; 4] =
+    ["broca", "entorhinal", "magic-context", "thalamus-harness"];
+
+pub(crate) fn can_wait(module: &str) -> bool {
+    !NEVER_WAITS.contains(&module)
+}
+
 pub(super) fn move_key(cut: &str) -> String {
     format!("move.{cut}")
 }
@@ -103,6 +118,8 @@ pub(super) struct Move {
     pub pin_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
     pub reason: Option<MoveReason>,
     pub detail: Option<Value>,
     pub cut: SealedCut,
@@ -121,6 +138,7 @@ impl Move {
             participants: plan.participants.clone(),
             pin_digest: plan.pin_digest.clone(),
             skipped: Vec::new(),
+            waiting: plan.waiting.clone(),
             reason: None,
             detail: None,
             cut,
@@ -148,6 +166,7 @@ impl Move {
                 State::Aborted => MoveRecordState::Aborted,
             },
             skipped: self.skipped.clone(),
+            waiting: self.waiting.clone(),
             reason: self.reason.clone(),
             detail: self.detail.clone(),
         }
@@ -292,10 +311,12 @@ pub(super) struct Node {
     pub participants: Vec<Participant>,
     #[serde(default)]
     pub engram_hub_cuts: bool,
-    /// Shared identity-log ops this computer's build can apply. A writer
-    /// emits a newer op only when every member computer lists it, because an
-    /// older computer stops syncing at an entry it can't apply. Absent means
-    /// the computer has not advertised support for any newer op.
+    /// Shared identity-log ops and hub move-record members this computer's
+    /// build can apply. A writer emits a newer op or member only when every
+    /// member computer lists it, because an older computer stops syncing at an
+    /// entry it can't apply and refuses a move record with a member it doesn't
+    /// know. Absent means the computer has not advertised support for any newer
+    /// op or member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_ops: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +353,14 @@ impl Node {
                     (1..=128).contains(&op.len()) && op.bytes().all(|b| b.is_ascii_graphic())
                 })
         })
+    }
+
+    /// Whether this computer's build lists a shared operation or move-record
+    /// member in `shared_ops`.
+    pub(crate) fn advertises(&self, op: &str) -> bool {
+        self.shared_ops
+            .as_ref()
+            .is_some_and(|ops| ops.iter().any(|name| name == op))
     }
 
     pub(super) fn supports(&self, participant: &MoveParticipant) -> bool {

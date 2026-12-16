@@ -26,6 +26,7 @@ fn stream(module: &str) -> WaitingModule {
             end: 42,
             digest: "a".repeat(64),
         }],
+        refs: vec![],
     }
 }
 

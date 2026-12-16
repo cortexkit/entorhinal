@@ -14,7 +14,12 @@ use crate::{
     HandlerError, LivenessState, SessionKey,
 };
 use cortexkit_role_agent_data::errors::DriverAction;
-use cortexkit_role_agent_data::{busy::BusyState, diverged::DivergedState};
+use cortexkit_role_agent_data::{
+    busy::BusyState,
+    describe::CARRIED_IMPORT,
+    diverged::DivergedState,
+    request::{Carried, CarriedKind, CarriedStream},
+};
 use entorhinal_core::{
     move_record::{self as wire, MoveReason, MoveRecord, MoveRecordState as State},
     move_store::{AgentMove, MoveKind, MoveSide, MoveStep as Step},
@@ -159,6 +164,14 @@ struct Progress {
     dropped: BTreeMap<String, ImportDrops>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restore: Option<restore::Progress>,
+    /// Plan participants whose data stays waiting here for their module: the
+    /// plan's `waiting` list plus each carried participant this computer
+    /// cannot import yet (its module isn't running or doesn't advertise
+    /// `carried_import`). Decided once with the preconditions; `None` before.
+    /// These modules are never called for this cut; activation writes their
+    /// waiting rows instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waiting_here: Option<Vec<String>>,
 }
 /// One participant's reported drops: `sessionRef` to reason to count.
 type ImportDrops = BTreeMap<String, BTreeMap<String, u64>>;
@@ -167,6 +180,14 @@ impl Progress {
         self.skipped_absent
             .as_ref()
             .is_some_and(|skipped| skipped.iter().any(|m| m == module))
+    }
+    /// Whether this receiver leaves the module's data waiting.
+    fn waits(&self, plan: &MoveRecord, module: &str) -> bool {
+        plan.waiting.iter().any(|m| m == module)
+            || self
+                .waiting_here
+                .as_ref()
+                .is_some_and(|waiting| waiting.iter().any(|m| m == module))
     }
     fn optional_skips(&self, plan: &MoveRecord) -> Vec<String> {
         plan.participants
@@ -228,12 +249,48 @@ pub(crate) fn import_losses(row: &AgentMove) -> Vec<Value> {
 }
 
 /// The plan participants this receiver calls: every one except those
-/// recorded as skipped because they are absent here.
+/// recorded as skipped because they are absent here, and those whose data
+/// waits here for its module.
 fn called<'a>(plan: &'a MoveRecord, progress: &Progress) -> Vec<&'a wire::MoveParticipant> {
     plan.participants
         .iter()
-        .filter(|p| !progress.skips(&p.module_id))
+        .filter(|p| !progress.skips(&p.module_id) && !progress.waits(plan, &p.module_id))
         .collect()
+}
+
+/// The streams the cut carries for one module, as carried descriptors.
+fn module_streams(
+    items: &[crate::door_client::CutItem],
+    module: &str,
+) -> Vec<entorhinal_core::agent_waiting::CarriedStream> {
+    let stream = format!("reserved:{module}");
+    items
+        .iter()
+        .filter(|item| item.stream == stream)
+        .map(|item| entorhinal_core::agent_waiting::CarriedStream {
+            session_ref: item.session_ref.clone(),
+            floor: item.floor.unwrap_or(0),
+            end: item.end_offset,
+            digest: item.digest.clone(),
+        })
+        .collect()
+}
+
+/// The `carried` member for a participant whose streams it did not export
+/// on this move.
+pub(crate) fn carried_member(
+    kind: CarriedKind,
+    agent_id: &str,
+    streams: &[entorhinal_core::agent_waiting::CarriedStream],
+) -> Result<Carried, &'static str> {
+    Carried::new(
+        kind,
+        agent_id,
+        streams
+            .iter()
+            .map(|s| CarriedStream::new(s.session_ref.clone(), s.floor, s.end, s.digest.clone()))
+            .collect::<Result<_, _>>()?,
+    )
 }
 
 fn ignore_package_closure(plan: &mut MoveRecord, progress: &mut Progress) {
@@ -486,7 +543,10 @@ impl Receiver {
         if progress.skipped_absent.is_some() {
             return Ok(());
         }
-        let absent = absent_participants(plan, supervisor, catalog);
+        let absent: Vec<_> = absent_participants(plan, supervisor, catalog)
+            .into_iter()
+            .filter(|p| !p.carried && !plan.waiting.contains(&p.module_id))
+            .collect();
         // The sealed manifest proves whether a required participant with refs
         // carries no data and names the streams lost for an optional skip.
         let items = if let Some(items) = &progress.hub_items {
@@ -537,6 +597,80 @@ impl Receiver {
         progress.skipped_streams = skipped_streams(&items, &progress.optional_skips(plan));
         self.save(row, progress).await
     }
+    /// Decide once which carried participants this computer can import now,
+    /// and keep the rest waiting with the plan's own `waiting` list.
+    async fn decide_waiting(
+        &mut self,
+        row: &mut AgentMove,
+        plan: &MoveRecord,
+        progress: &mut Progress,
+        supervisor: &SupervisorListResponse,
+        catalog: &CatalogList,
+    ) -> Result<(), Failure> {
+        if progress.waiting_here.is_some() {
+            return Ok(());
+        }
+        let mut waiting = plan.waiting.clone();
+        for p in plan
+            .participants
+            .iter()
+            .filter(|p| p.carried && !plan.waiting.contains(&p.module_id))
+        {
+            let running = supervisor
+                .modules
+                .iter()
+                .any(|m| m.module_id == p.module_id && m.enabled)
+                && catalog
+                    .modules
+                    .iter()
+                    .any(|m| m.module_id == p.module_id && m.ready);
+            let importable = running && {
+                let description = self
+                    .client(&p.module_id)
+                    .await?
+                    .describe()
+                    .await
+                    .map_err(|e| Failure::participant(&p.module_id, "agent_data.describe", e))?;
+                description
+                    .features
+                    .is_some_and(|features| features.iter().any(|f| f == CARRIED_IMPORT))
+            };
+            if !importable {
+                waiting.push(p.module_id.clone());
+            }
+        }
+        waiting.sort();
+        waiting.dedup();
+        progress.waiting_here = Some(waiting);
+        self.save(row, progress).await
+    }
+
+    /// The request for `diverged`, `import` and `activate`: a carried
+    /// participant also gets its streams from this cut, under their names.
+    fn participant_request(
+        &self,
+        row: &AgentMove,
+        progress: &Progress,
+        p: &wire::MoveParticipant,
+    ) -> Result<CutRequest, Failure> {
+        let mut request = self.data_request(row, p)?;
+        if p.carried {
+            let items = progress
+                .hub_items
+                .as_deref()
+                .ok_or_else(|| Failure::hold("plan_malformed", json!({"op":"cut.read"})))?;
+            request.carried = Some(
+                carried_member(
+                    CarriedKind::Move,
+                    &row.agent_id,
+                    &module_streams(items, &p.module_id),
+                )
+                .map_err(|e| Failure::hold("plan_malformed", json!({"message":e})))?,
+            );
+        }
+        Ok(request)
+    }
+
     fn request(&self, p: &wire::MoveParticipant) -> Result<CutRequest, Failure> {
         Ok(CutRequest::new(
             Refs::new(
@@ -844,6 +978,8 @@ impl Receiver {
             // its fork check (agent_data.diverged) can run.
             self.decide_skipped_absent(row, plan, progress, &supervisor, &catalog)
                 .await?;
+            self.decide_waiting(row, plan, progress, &supervisor, &catalog)
+                .await?;
             for p in called(plan, progress) {
                 let configured = supervisor
                     .modules
@@ -1083,7 +1219,7 @@ impl Receiver {
             match pending.op.as_str() {
                 "agent_data.import" => {
                     let reply = client
-                        .import(&self.data_request(row, p)?)
+                        .import(&self.participant_request(row, progress, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e));
                     match reply {
@@ -1111,7 +1247,7 @@ impl Receiver {
                 }
                 "agent_data.diverged" => {
                     client
-                        .diverged(&self.request(p)?)
+                        .diverged(&self.participant_request(row, progress, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
                 }
@@ -1124,7 +1260,7 @@ impl Receiver {
                 }
                 "agent_data.activate" => {
                     client
-                        .activate(&self.data_request(row, p)?)
+                        .activate(&self.participant_request(row, progress, p)?)
                         .await
                         .map_err(|e| Failure::participant(&p.module_id, &pending.op, e))?;
                     if progress.hub_decision == Some(Decision::Activate)
@@ -1163,7 +1299,9 @@ impl Receiver {
                 progress.pending = None;
                 return self.save(row, progress).await;
             }
-            let answer = client.diverged(&self.request(p)?).await;
+            let answer = client
+                .diverged(&self.participant_request(row, progress, p)?)
+                .await;
             if !matches!(answer, Err(ClientError::OutcomeUnknown)) {
                 progress.pending = None;
                 self.save(row, progress).await?;
@@ -1207,7 +1345,9 @@ impl Receiver {
                 progress.pending = None;
                 return self.save(row, progress).await;
             }
-            let answer = client.import(&self.data_request(row, p)?).await;
+            let answer = client
+                .import(&self.participant_request(row, progress, p)?)
+                .await;
             // Drops are durable before the receiver goes on to the next participant.
             if let Ok(reply) = &answer {
                 progress.record_drops(&p.module_id, reply);
@@ -1242,7 +1382,9 @@ impl Receiver {
                 op: "agent_data.activate".into(),
             });
             self.save(row, progress).await?;
-            let answer = client.activate(&self.data_request(row, p)?).await;
+            let answer = client
+                .activate(&self.participant_request(row, progress, p)?)
+                .await;
             if answer.is_ok() {
                 progress.hub_activated.push(p.module_id.clone());
             }
@@ -1275,9 +1417,20 @@ impl Receiver {
             .filter(|r| is_binding_ref_kind(&r.ref_kind))
             .collect::<Vec<_>>();
         let carried = self.carried_bindings(plan).await?;
+        let items = progress.hub_items.clone().unwrap_or_default();
+        let waiting: Vec<_> = plan
+            .participants
+            .iter()
+            .filter(|p| progress.waits(plan, &p.module_id))
+            .map(|p| entorhinal_core::agent_waiting::WaitingModule {
+                module: p.module_id.clone(),
+                streams: module_streams(&items, &p.module_id),
+                refs: p.refs.clone(),
+            })
+            .collect();
         let (activated, installed) = self
             .worker
-            .sql(move |s| Ok(s.activate_agent_move_carrying(&next, &refs, &carried)))
+            .sql(move |s| Ok(s.activate_agent_move_with_waiting(&next, &refs, &carried, &waiting)))
             .await?
             .map_err(HandlerError::from)?;
         *row = activated;
@@ -1752,6 +1905,7 @@ mod tests {
                 stream: "reserved:required".into(),
                 end_offset: 1,
                 digest: "a".repeat(64),
+                floor: None,
             }]),
             ..Default::default()
         };

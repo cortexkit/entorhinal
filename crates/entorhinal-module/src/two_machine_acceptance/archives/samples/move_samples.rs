@@ -11,6 +11,7 @@ mod advertisement;
 mod broca_incompatible_version;
 mod participant_refused;
 mod progress;
+mod waiting;
 
 const MOVE: &str = "agent.move";
 const WHERE: &str = "agent.where";
@@ -182,6 +183,70 @@ async fn listed(records: &mut MoveRecords, case: &str, machine: &ArchiveMachine,
     );
 }
 
+/// Rewrite `machine`'s signed node record without some of its modules and
+/// `shared_ops`, as a computer without those modules, or an older build,
+/// would publish it. Every other member keeps its published bytes.
+async fn advertise_without(
+    world: &World,
+    machine: &ArchiveMachine,
+    observer: &ArchiveMachine,
+    modules: &[&str],
+    ops: &[&str],
+) {
+    use crate::{
+        fleet_record::{self, Header, UnverifiedRecord},
+        hub_write::Transport,
+    };
+    let computer = machine.box_id;
+    let key = hub_moves::node_key(computer);
+    let transport = LinkTransport(
+        world.broker.clone(),
+        machine.machine.handler.health.clone(),
+        computer,
+    );
+    let current = transport
+        .kv_entry(&key, Instant::now() + std::time::Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    let record = UnverifiedRecord::parse(&key, &current.value.unwrap()).unwrap();
+    // Node records are sealed; start from the body a peer decrypted.
+    assert!(observer.watched_node(computer).await.is_some());
+    let mut node = observer
+        .machine
+        .store()
+        .hub_kv_cached(&key)
+        .unwrap()
+        .and_then(|row| row.body)
+        .unwrap();
+    node["participants"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| !modules.contains(&p["module"].as_str().unwrap()));
+    node["shared_ops"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|op| !ops.contains(&op.as_str().unwrap()));
+    let bytes = fleet_record::prepare(
+        &signer(&world.keys),
+        world.keys.as_ref(),
+        &Header {
+            kind: "node".into(),
+            key: key.clone(),
+            writer: computer.into(),
+            writer_ep: record.header().writer_ep,
+            entry_id: format!("{:032x}", current.revision + 1),
+        },
+        &node,
+    )
+    .await
+    .unwrap();
+    world
+        .broker
+        .write(&key, current.revision, bytes.into_bytes())
+        .unwrap();
+}
+
 fn script(machine: &ArchiveMachine, op: &str, code: &str, message: &str) {
     machine.participants["runner"].script(
         op,
@@ -227,4 +292,46 @@ async fn served_agent_move_v1_records_match_published_files() {
         check(file, bytes);
     }
     check("SHA256SUMS", sums.into_bytes());
+}
+
+/// The waiting-module samples: a move that leaves a module's data waiting,
+/// its late import (unreadable, refused, resumed), the data carried on by a
+/// second move, and the discard after a retire.
+#[tokio::test]
+async fn served_agent_move_waiting_v1_records_match_published_files() {
+    let moves = Box::pin(waiting::run()).await;
+    let late = Box::pin(waiting::late_import()).await;
+    let carried = Box::pin(waiting::carried()).await;
+    let retire = Box::pin(waiting::retire()).await;
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-vectors/agent-move-waiting-v1");
+    let refresh = std::env::var("ENTO_WRITE_SERVED_VECTORS").as_deref() == Ok("1");
+    let mut sums = String::new();
+    for (file, records) in [
+        ("carried.json", carried),
+        ("late-import.json", late),
+        ("retire.json", retire),
+        ("waiting.json", moves),
+    ] {
+        let (sum, bytes) = records.publish(file);
+        sums.push_str(&sum);
+        let path = root.join(file);
+        if refresh {
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+        } else {
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                String::from_utf8(bytes).unwrap(),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    let sums_path = root.join("SHA256SUMS");
+    if refresh {
+        std::fs::write(&sums_path, sums).unwrap();
+    } else {
+        assert_eq!(std::fs::read_to_string(&sums_path).unwrap(), sums);
+    }
 }

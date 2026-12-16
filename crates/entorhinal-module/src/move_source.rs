@@ -26,6 +26,7 @@ use cortexkit_role_agent_data::{
     release::ArchiveId,
 };
 use entorhinal_core::{
+    agent_waiting::CarriedStream as WaitingStream,
     move_record::{
         self as wire, ExternalRef, MoveParticipant, MoveReason, MoveRecord,
         MoveRecordState as State,
@@ -160,8 +161,40 @@ struct Plan {
         skip_serializing_if = "Option::is_none"
     )]
     archive_wait: Option<Value>,
+    /// Each module whose data was still waiting on this computer when the
+    /// move was admitted, with the waiting row's cut and streams. The source
+    /// seals those streams instead of asking the module to export.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    carried: BTreeMap<String, CarriedData>,
+    /// The modules the person was told would wait on the destination. A
+    /// destination that lacks another module stops the move before the seal.
+    /// Absent on rows admitted before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    approved_waiting: Option<Vec<String>>,
+    /// The hub move record's `waiting` list, decided just before the seal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<String>,
     #[serde(default, rename = "_source")]
     source: Progress,
+}
+
+/// One carried module's waiting data, as its waiting row recorded it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CarriedData {
+    pub(crate) cut_id: String,
+    pub(crate) streams: Vec<WaitingStream>,
+}
+
+/// The sealed cut item for one carried stream. Its writer label is the
+/// owning module's, as when the module first exported it.
+fn carried_item(module: &str, stream: &WaitingStream) -> CutItem {
+    CutItem {
+        session_ref: stream.session_ref.clone(),
+        stream: format!("reserved:{module}"),
+        end_offset: stream.end,
+        digest: stream.digest.clone(),
+        floor: None,
+    }
 }
 
 impl Plan {
@@ -184,6 +217,7 @@ impl Plan {
             pin_digest: self.pin_digest.clone(),
             state: State::Published,
             skipped: Vec::new(),
+            waiting: self.waiting.clone(),
             reason: None,
             detail: None,
         }
@@ -599,6 +633,9 @@ impl Source {
                 .as_ref()
                 .is_some_and(|(record, _)| record.state == State::Released)
             {
+                self.forget_carried(&row, &plan)
+                    .await
+                    .map_err(|f| HandlerError::new(&f.code, f.detail.to_string()))?;
                 Self::change_step(&mut row, &mut plan, Step::Released);
                 self.save(&mut row, &plan, true)
                     .await
@@ -745,7 +782,10 @@ impl Source {
                 MoveReason::DoorRefused
             } else if matches!(error.code.as_str(), "move_too_large" | "record_too_large") {
                 MoveReason::MoveTooLarge
-            } else if error.code == "participant_unavailable_on_target" {
+            } else if matches!(
+                error.code.as_str(),
+                "participant_unavailable_on_target" | "agent_data_waiting" | "waiting_changed"
+            ) {
                 MoveReason::Other(error.code.clone())
             } else if error.code == "inbox_full" {
                 MoveReason::ReceiverInboxFull
@@ -931,27 +971,63 @@ impl Source {
         Ok(seen)
     }
 
-    async fn check_target(&self, plan: &Plan) -> Result<(), Failure> {
-        let Some(target) = self
-            .hub()?
-            .watched_node(&plan.to)
-            .await
-            .map_err(hub_failure)?
-        else {
-            return Ok(());
-        };
+    /// Decide, just before the seal, which participants wait on the
+    /// destination. A participant whose data travels (it exported items, or
+    /// it is carried) and that the destination's node record doesn't list
+    /// waits there, unless it is one a chat needs to run or some fleet
+    /// computer cannot read `waiting` yet; then the move stops, as before.
+    async fn check_target(&self, plan: &mut Plan) -> Result<(), Failure> {
+        let hub = self.hub()?;
+        let target = hub.watched_node(&plan.to).await.map_err(hub_failure)?;
         let mut participants = plan.participants.clone();
         participants.retain_mut(crate::move_readiness::keep_live_refs);
-        for p in &participants {
-            if !p.optional
-                && !target.supports(p)
-                && plan.source.exports_with_items.contains(&p.module_id)
-            {
+        let missing: Vec<&MoveParticipant> = target.as_ref().map_or_else(Vec::new, |target| {
+            participants
+                .iter()
+                .filter(|p| {
+                    !target.supports(p)
+                        && (p.carried || plan.source.exports_with_items.contains(&p.module_id))
+                })
+                .collect()
+        });
+        let carried: Vec<String> = participants
+            .iter()
+            .filter(|p| p.carried)
+            .map(|p| p.module_id.clone())
+            .collect();
+        let readable = if carried.is_empty() && missing.is_empty() {
+            false
+        } else {
+            hub.fleet_advertises(hub_moves::MOVE_WAITING_OP)
+                .await
+                .map_err(hub_failure)?
+        };
+        if !carried.is_empty() && !readable {
+            let mut failure = Failure::new("move.export", "agent_data_waiting");
+            failure.detail = json!({"modules":carried});
+            return Err(failure);
+        }
+        let mut waiting = Vec::new();
+        for p in missing {
+            if readable && hub_moves::can_wait(&p.module_id) {
+                waiting.push(p.module_id.clone());
+            } else if !p.optional || p.carried {
                 let mut failure = Failure::new("move.export", "participant_unavailable_on_target");
                 failure.detail = json!({"module":p.module_id});
                 return Err(failure);
             }
         }
+        waiting.sort();
+        if let Some(module) = plan
+            .approved_waiting
+            .as_ref()
+            .and_then(|approved| waiting.iter().find(|m| !approved.contains(m)))
+        {
+            let mut failure = Failure::new("move.export", "waiting_changed");
+            failure.detail = json!({"module":module,"waiting":waiting});
+            return Err(failure);
+        }
+        plan.waiting = waiting;
         Ok(())
     }
 
@@ -961,6 +1037,11 @@ impl Source {
         let prepared_participants = plan.source.prepared.then(|| participants.clone());
         let mut items = Vec::new();
         for participant in &mut participants {
+            if participant.carried {
+                // Its data is waiting here: the module neither prepares nor
+                // exports, and the waiting streams are sealed below.
+                continue;
+            }
             let client = self
                 .client(&mut plan.source, &participant.module_id)
                 .await?;
@@ -1029,6 +1110,7 @@ impl Source {
                 stream: item.stream,
                 end_offset: item.end_offset,
                 digest: item.digest,
+                floor: None,
             }));
             plan.source
                 .participant_succeeded("agent_data.prepare", &participant.module_id);
@@ -1037,6 +1119,18 @@ impl Source {
             if row.abort_requested.is_some() {
                 return Ok(());
             }
+        }
+        for participant in participants.iter().filter(|p| p.carried) {
+            let carried = plan
+                .carried
+                .get(&participant.module_id)
+                .ok_or_else(|| Failure::new("plan.read", "plan_malformed"))?;
+            items.extend(
+                carried
+                    .streams
+                    .iter()
+                    .map(|stream| carried_item(&participant.module_id, stream)),
+            );
         }
         if let Some(prepared) = prepared_participants {
             // An unsealed cut can be prepared again without the retired stream,
@@ -1066,6 +1160,9 @@ impl Source {
                 })?;
         }
         for participant in plan.participants.clone() {
+            if participant.carried {
+                continue;
+            }
             let client = self
                 .client(&mut plan.source, &participant.module_id)
                 .await?;
@@ -1219,6 +1316,7 @@ impl Source {
                 }
                 if let Some((record, _)) = observed {
                     if record.state == State::Released {
+                        self.forget_carried(row, plan).await?;
                         Self::change_step(row, plan, Step::Released);
                         self.save(row, plan, true).await?;
                     }
@@ -1787,6 +1885,20 @@ impl Source {
         Ok(Duration::ZERO)
     }
 
+    /// The Fonso has left with its carried data, so this computer no longer
+    /// keeps it waiting. Runs before the released checkpoint: while the move is
+    /// still open no late import can start, so none ever runs for these cuts.
+    async fn forget_carried(&self, row: &AgentMove, plan: &Plan) -> Result<(), Failure> {
+        for (module, carried) in &plan.carried {
+            let (agent, module, cut) =
+                (row.agent_id.clone(), module.clone(), carried.cut_id.clone());
+            self.worker
+                .sql(move |store| store.remove_agent_waiting(&agent, &module, &cut))
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn abort_door_cut(&self) -> Result<(), Failure> {
         match self.worker.door.abort(&self.door_cut()).await {
             Ok(_) => Ok(()),
@@ -1805,7 +1917,7 @@ impl Source {
         let mut participants = plan.participants.clone();
         participants.retain_mut(crate::move_readiness::keep_live_refs);
         for participant in participants {
-            if plan.source.aborted.contains(&participant.module_id) {
+            if participant.carried || plan.source.aborted.contains(&participant.module_id) {
                 continue;
             }
             self.client(&mut plan.source, &participant.module_id)
@@ -1832,6 +1944,7 @@ impl Source {
             return Err(record_unavailable());
         };
         if record.state == State::Released {
+            self.forget_carried(row, plan).await?;
             Self::change_step(row, plan, Step::Released);
             self.save(row, plan, true).await?;
             return Ok(Duration::ZERO);
@@ -1893,6 +2006,7 @@ impl Source {
             .write_move(&body, Some(seen))
             .await
             .map_err(hub_failure)? as i64;
+        self.forget_carried(row, plan).await?;
         Self::change_step(row, plan, Step::Released);
         self.save(row, plan, true).await?;
         Ok(Duration::ZERO)
@@ -1932,7 +2046,7 @@ impl Source {
         let mut participants = plan.participants.clone();
         participants.retain_mut(crate::move_readiness::keep_live_refs);
         for participant in participants {
-            if plan.source.enforced.contains_key(&participant.module_id) {
+            if participant.carried || plan.source.enforced.contains_key(&participant.module_id) {
                 continue;
             }
             if matches!(destination, ReleaseDestination::Computer { skipped }
@@ -2166,6 +2280,7 @@ mod tests {
             stream: "reserved:a".into(),
             end_offset: 42,
             digest: "a".repeat(64),
+            floor: None,
         };
         let mut row = f.row();
         let mut plan: Plan = serde_json::from_value(row.plan.clone()).unwrap();
@@ -2421,6 +2536,7 @@ mod tests {
             stream: "reserved:data".into(),
             end_offset: 1,
             digest: "a".repeat(64),
+            floor: None,
         };
         f.door.set_stream(item.clone());
         row.plan["_source"]["items"] = json!([item]);

@@ -517,6 +517,7 @@ impl ProjectsHandler {
             releaser.spawn(crate::cut_release::run(worker.clone()));
             releaser.spawn(advertise_nodes(worker.clone(), commits));
             releaser.spawn(reap_moves(worker.clone()));
+            releaser.spawn(crate::late_import::run(worker.clone()));
             let mut owners = TaskOwners::default();
             let mut tasks = tokio::task::JoinSet::new();
             let poll = async {

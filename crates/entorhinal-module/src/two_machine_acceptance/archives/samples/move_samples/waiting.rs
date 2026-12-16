@@ -1,0 +1,383 @@
+//! A move to a computer without some of the Fonso's modules: their data
+//! waits there, is imported once the module runs, travels on with a later
+//! move, and is discarded when the Fonso is retired.
+
+use super::{progress::hand_over, *};
+use crate::{
+    door_client::{CutItem, DISCARD_WAITING},
+    fake_door::Effect as DoorEffect,
+    hub_moves::MOVE_WAITING_OP,
+    late_import::LateImports,
+};
+
+const BROWSER: &str = "browser";
+const OPTIONAL: &str = "optional";
+const MODULES: &[&str] = &["runner", BROWSER, OPTIONAL];
+
+fn refusal(code: &str, message: &str) -> Effect {
+    Effect::Refuse(Refusal {
+        code: code.into(),
+        message: Some(message.into()),
+        detail: None,
+    })
+}
+
+async fn where_row(records: &mut MoveRecords, machine: &ArchiveMachine, case: &str) -> Value {
+    records
+        .call(case, machine, WHERE, json!({"agent_id":AGENT}))
+        .await["result"]
+        .clone()
+}
+
+/// The hub move record as the computer's watch holds it.
+async fn hub_record(
+    records: &mut MoveRecords,
+    case: &str,
+    machine: &ArchiveMachine,
+    cut: &str,
+) -> Value {
+    let seen = machine
+        .read_watched(cut, || machine.hub.watched_move(cut))
+        .await
+        .unwrap()
+        .unwrap();
+    let body = json!(seen.body);
+    records.push(
+        case,
+        machine,
+        Vec::new(),
+        "hub_record",
+        "record",
+        body.clone(),
+    );
+    body
+}
+
+fn calls(machine: &ArchiveMachine, module: &str, method: &str) -> Vec<Value> {
+    machine.participants[module]
+        .wire_calls()
+        .into_iter()
+        .filter(|(called, _)| called == method)
+        .map(|(_, params)| params)
+        .collect()
+}
+
+/// Two computers running `MODULES`, where B neither runs nor advertises the
+/// browser and optional modules. `ops` are dropped from B's node record.
+async fn computers(world: &World, ops: &[&str]) -> (ArchiveMachine, ArchiveMachine) {
+    // Only A and B are fleet members, so their node records decide whether
+    // every computer reads `waiting`.
+    world
+        .peers
+        .0
+        .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+    let a = world.machine(A, MODULES);
+    let b = world.machine(B, MODULES);
+    b.set_running(&["runner"]);
+    ready(&a, &b).await;
+    advertise_without(world, &b, &a, &[BROWSER, OPTIONAL], ops).await;
+    until(|| async {
+        a.watched_node(B).await.is_some_and(|node| {
+            !node.participants.iter().any(|p| p.module == BROWSER)
+                && node.advertises(MOVE_WAITING_OP) == ops.is_empty()
+        })
+    })
+    .await;
+    (a, b)
+}
+
+/// Move the Fonso from A to B, leaving the browser and optional modules'
+/// data waiting on B.
+async fn waiting_move(
+    records: &mut MoveRecords,
+    world: &World,
+) -> (ArchiveMachine, ArchiveMachine, String) {
+    let (a, b) = computers(world, &[]).await;
+    let cut = start(records, &a, "move-with-waiting-modules").await;
+    a.drive_to(&cut, MoveStep::Published).await;
+    // The browser stream was trimmed before the move: `cut.read` reports its
+    // floor, and the waiting row keeps it for the late import.
+    a.door.set_cut_floor(&cut, &format!("{:032x}", 17), 6);
+    let record = hub_record(records, "hub-move-with-waiting", &a, &cut).await;
+    assert_eq!(record["waiting"], json!([BROWSER, OPTIONAL]));
+    assert!(record.get("skipped").is_none());
+    hand_over(&a, &b, &cut).await;
+    b.drive_to(&cut, MoveStep::Done).await;
+    a.drive_to(&cut, MoveStep::Released).await;
+    // B never calls a module whose data waits; A released both.
+    for module in [BROWSER, OPTIONAL] {
+        assert!(b.participants[module].wire_calls().is_empty(), "{module}");
+        assert_eq!(calls(&a, module, "agent_data.release").len(), 1, "{module}");
+    }
+    let done = status(
+        records,
+        "status-done-with-waiting",
+        &b,
+        &cut,
+        MoveStep::Done,
+    )
+    .await;
+    assert_eq!(
+        done["waiting_modules"],
+        json!([
+            {"module":BROWSER,"since_ms":done["waiting_modules"][0]["since_ms"],"reason":"not_installed"},
+            {"module":OPTIONAL,"since_ms":done["waiting_modules"][1]["since_ms"],"reason":"not_installed"},
+        ])
+    );
+    let row = where_row(records, &b, "where-waiting").await;
+    assert_eq!(row["status"], "held_here");
+    assert_eq!(row["waiting_modules"], done["waiting_modules"]);
+    (a, b, cut)
+}
+
+pub(super) async fn run() -> MoveRecords {
+    let world = World::new().await;
+    let mut records = MoveRecords::default();
+    let (a, b, _) = waiting_move(&mut records, &world).await;
+    ArchiveMachine::close_all([a, b]).await;
+
+    // Until every computer reads `waiting`, a missing module stops the move.
+    let world = World::new().await;
+    let (a, b) = computers(&world, &[MOVE_WAITING_OP]).await;
+    let cut = start(&mut records, &a, "move-to-older-computer").await;
+    a.drive_to(&cut, MoveStep::Aborted).await;
+    let aborted = status(
+        &mut records,
+        "status-older-computer",
+        &a,
+        &cut,
+        MoveStep::Aborted,
+    )
+    .await;
+    assert_eq!(aborted["reason"], "participant_unavailable_on_target");
+    assert_eq!(aborted["detail"]["detail"]["module"], BROWSER);
+    ArchiveMachine::close_all([a, b]).await;
+    records
+}
+
+pub(super) async fn late_import() -> MoveRecords {
+    let world = World::new().await;
+    let mut records = MoveRecords::default();
+    let (a, b, cut) = waiting_move(&mut records, &world).await;
+    let worker = b.worker();
+    let mut imports = LateImports::default();
+    let reason = |row: &Value| row["waiting_modules"][0]["reason"].clone();
+
+    // Installed, but it can't take carried streams yet: nothing is sent.
+    b.set_running(&["runner", BROWSER]);
+    imports.pass(&worker).await.unwrap();
+    let row = where_row(&mut records, &b, "where-format-unreadable").await;
+    assert_eq!(reason(&row), "format_unreadable");
+    assert!(calls(&b, BROWSER, "agent_data.import").is_empty());
+
+    // It takes them now, but refuses this one.
+    b.participants[BROWSER].set_features(&["carried_import"]);
+    b.participants[BROWSER].script(
+        "agent_data.import",
+        refusal("floor_unsupported", "this module reads whole streams"),
+    );
+    imports.pass(&worker).await.unwrap();
+    let row = where_row(&mut records, &b, "where-import-failed").await;
+    assert_eq!(reason(&row), "import_failed");
+    assert_eq!(
+        row["waiting_modules"][0]["detail"]["code"],
+        "floor_unsupported"
+    );
+    // The same module is not asked again until it changes.
+    imports.pass(&worker).await.unwrap();
+    assert_eq!(calls(&b, BROWSER, "agent_data.import").len(), 1);
+
+    // A crash mid-import leaves the move slot held; a move waits for it.
+    b.participants[BROWSER].set_features(&["carried_import", "newer_build"]);
+    let store = b.machine.store();
+    assert!(store.claim_late_import(AGENT, BROWSER, &cut).unwrap());
+    claim_ready(&b, "held_here").await;
+    claim_ready(&a, "held_elsewhere").await;
+    let refused = records
+        .call(
+            "move-during-late-import",
+            &b,
+            MOVE,
+            move_request(A, "move-during-late-import"),
+        )
+        .await;
+    assert_eq!(refused["code"], "move_in_progress");
+    assert_eq!(refused["detail"]["late_import"], BROWSER);
+
+    // The restarted driver resumes the same import and activates.
+    let mut restarted = LateImports::default();
+    restarted.pass(&worker).await.unwrap();
+    let imported = calls(&b, BROWSER, "agent_data.import");
+    let activated = calls(&b, BROWSER, "agent_data.activate");
+    assert_eq!((imported.len(), activated.len()), (2, 1));
+    let rows = store.agent_waiting_rows(AGENT).unwrap();
+    let carried = json!({"kind":"late","agent_id":AGENT,"streams":[{
+        "sessionRef":format!("{:032x}", 17),"floor":6,"end":42,"digest":"a".repeat(64)}]});
+    assert_eq!(imported[1]["carried"], carried);
+    assert_eq!(imported[1]["cutId"], cut);
+    assert_eq!(activated[0], imported[1]);
+    records.push(
+        "late-import-requests",
+        &b,
+        Vec::new(),
+        "participant_calls",
+        "calls",
+        json!([
+            {"method":"agent_data.import","params":imported[1]},
+            {"method":"agent_data.activate","params":activated[0]},
+        ]),
+    );
+    assert_eq!(
+        rows.iter().map(|r| r.module.as_str()).collect::<Vec<_>>(),
+        [OPTIONAL]
+    );
+    let row = where_row(&mut records, &b, "where-imported").await;
+    assert_eq!(row["waiting_modules"][0]["module"], OPTIONAL);
+    drop(store);
+    ArchiveMachine::close_all([a, b]).await;
+    records
+}
+
+pub(super) async fn carried() -> MoveRecords {
+    let world = World::new().await;
+    let mut records = MoveRecords::default();
+    let (a, b, _) = waiting_move(&mut records, &world).await;
+    claim_ready(&b, "held_here").await;
+    claim_ready(&a, "held_elsewhere").await;
+    for module in [BROWSER, OPTIONAL] {
+        a.participants[module].set_features(&["carried_import"]);
+    }
+    let store = b.machine.store();
+    // Backup and Restore keeps a received cut's streams on B; the fake door
+    // models that import here so B can seal them again.
+    for row in store.agent_waiting_rows(AGENT).unwrap() {
+        for stream in row.streams {
+            b.door.set_stream(CutItem {
+                session_ref: stream.session_ref,
+                stream: format!("reserved:{}", row.module),
+                end_offset: stream.end,
+                digest: stream.digest,
+                floor: None,
+            });
+        }
+    }
+    // The browser now runs on B, but its data still waits there.
+    b.set_running(&["runner", BROWSER]);
+    b.participants[BROWSER].set_features(&["carried_import"]);
+    let reply = records
+        .call("second-move", &b, MOVE, move_request(A, "second-move"))
+        .await;
+    let cut = records.cut(&reply);
+    // No late import starts for the older cut while the move is open.
+    LateImports::default().pass(&b.worker()).await.unwrap();
+    assert!(calls(&b, BROWSER, "agent_data.import").is_empty());
+
+    b.drive_to(&cut, MoveStep::Published).await;
+    assert!(calls(&b, BROWSER, "agent_data.prepare").is_empty());
+    let record = hub_record(&mut records, "hub-move-carried", &b, &cut).await;
+    let carried: Vec<_> = record["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["carried"] == true)
+        .map(|p| p["module_id"].clone())
+        .collect();
+    assert_eq!(carried, [json!(BROWSER), json!(OPTIONAL)]);
+    assert!(record.get("waiting").is_none());
+    hand_over(&b, &a, &cut).await;
+    a.drive_to(&cut, MoveStep::Done).await;
+    b.drive_to(&cut, MoveStep::Released).await;
+    for module in [BROWSER, OPTIONAL] {
+        let imported = calls(&a, module, "agent_data.import");
+        let last = imported.last().unwrap();
+        assert_eq!(last["cutId"], cut, "{module}");
+        assert_eq!(last["carried"]["kind"], "move", "{module}");
+        assert_eq!(
+            calls(&a, module, "agent_data.activate").last().unwrap()["carried"],
+            last["carried"]
+        );
+    }
+    // B forgot the carried data; A imported it and keeps nothing waiting.
+    assert!(store.agent_waiting_rows(AGENT).unwrap().is_empty());
+    assert!(a
+        .machine
+        .store()
+        .agent_waiting_rows(AGENT)
+        .unwrap()
+        .is_empty());
+    let done = status(
+        &mut records,
+        "status-done-carried",
+        &a,
+        &cut,
+        MoveStep::Done,
+    )
+    .await;
+    assert!(done.get("waiting_modules").is_none());
+    drop(store);
+    ArchiveMachine::close_all([a, b]).await;
+    records
+}
+
+pub(super) async fn retire() -> MoveRecords {
+    let world = World::new().await;
+    let mut records = MoveRecords::default();
+    let (a, b, _) = waiting_move(&mut records, &world).await;
+    let store = b.machine.store();
+    let rows = store.agent_waiting_rows(AGENT).unwrap();
+    let browser = rows[0].streams[0].session_ref.clone();
+    // Backup and Restore holds the browser stream as waiting; the optional
+    // module's stream is unknown there, so its discard ends at once.
+    b.door.set_waiting_stream(BROWSER, &browser, 0);
+    b.door.script(
+        DISCARD_WAITING,
+        DoorEffect::Refuse("trim_cut_reserved".into()),
+    );
+    store
+        .apply_entry("fixture.retire", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "UPDATE agent SET terminal_reason='retired',terminal_at_ms=800 WHERE agent_id=?1",
+                [AGENT],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let worker = b.worker();
+    let mut imports = LateImports::default();
+    imports.pass(&worker).await.unwrap();
+    // The reserved stream retries; the unknown one is done with its row.
+    let left = store.agent_waiting_rows(AGENT).unwrap();
+    assert_eq!(
+        left.iter().map(|r| r.module.as_str()).collect::<Vec<_>>(),
+        [BROWSER]
+    );
+    imports.pass(&worker).await.unwrap();
+    assert_eq!(b.door.discard_calls().len(), 2, "backoff holds the retry");
+    advance_driver_clock(10 * 60_000);
+    imports.pass(&worker).await.unwrap();
+    assert!(store.agent_waiting_rows(AGENT).unwrap().is_empty());
+    assert!(!b.door.waiting_stream(BROWSER, &browser));
+    let discards = b.door.discard_calls();
+    assert_eq!(
+        discards,
+        [
+            json!({"module":BROWSER,"sessionRef":browser}),
+            json!({"module":OPTIONAL,"sessionRef":rows[1].streams[0].session_ref}),
+            json!({"module":BROWSER,"sessionRef":browser}),
+        ]
+    );
+    records.push(
+        "retire-discard-requests",
+        &b,
+        Vec::new(),
+        "door_calls",
+        "calls",
+        json!(discards
+            .into_iter()
+            .map(|params| json!({"method":DISCARD_WAITING,"params":params}))
+            .collect::<Vec<_>>()),
+    );
+    drop(store);
+    ArchiveMachine::close_all([a, b]).await;
+    records
+}

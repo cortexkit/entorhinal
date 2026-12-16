@@ -115,6 +115,29 @@ impl Residence {
         self.watched_node(&self.box_id).await
     }
 
+    /// Whether every current fleet member's node record lists `op` in its
+    /// `shared_ops`. A member whose record is absent, stale or from an
+    /// earlier membership episode counts as not listing it.
+    pub(crate) async fn fleet_advertises(&self, op: &str) -> Result<bool, HandlerError> {
+        if !self.ready() {
+            return Err(self.not_ready());
+        }
+        let applied = self.backend.applied(Instant::now() + BUDGET).await?;
+        let Some(members) = self.backend.current_members(applied) else {
+            return Ok(false);
+        };
+        for (box_id, _) in members {
+            if !self
+                .watched_node(&box_id)
+                .await?
+                .is_some_and(|node| node.advertises(op))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) async fn watched_node_readiness(
         &self,
         box_id: &str,
@@ -716,7 +739,7 @@ impl Residence {
         participants: Vec<Participant>,
         engram_hub_cuts: bool,
     ) -> Result<(), HandlerError> {
-        let shared_ops = Some(vec![
+        let mut shared_ops: Vec<String> = vec![
             entorhinal_core::agent::SET_SUPERVISOR_OP.into(),
             entorhinal_core::catalog_install_target::CUTOVER.into(),
             entorhinal_core::catalog_install_target::CONNECT_REF_OP.into(),
@@ -728,7 +751,11 @@ impl Residence {
             entorhinal_core::project_removal_receipt::SHARED_OP.into(),
             entorhinal_core::PROJECT_ROOTLESS_OP.into(),
             entorhinal_core::UNPLACE_PROJECT_OP.into(),
-        ]);
+            crate::hub_moves::MOVE_WAITING_OP.into(),
+        ];
+        // Readers require the list sorted.
+        shared_ops.sort();
+        let shared_ops = Some(shared_ops);
         let candidate = json!(Node {
             v: 1,
             box_id: self.box_id.clone(),

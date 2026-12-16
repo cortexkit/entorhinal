@@ -93,7 +93,7 @@ async fn where_row(records: &mut MoveRecords, machine: &ArchiveMachine, case: &s
     reply["result"].clone()
 }
 
-async fn watched_move(machine: &ArchiveMachine, cut: &str, state: hub_moves::State) {
+pub(super) async fn watched_move(machine: &ArchiveMachine, cut: &str, state: hub_moves::State) {
     let seen = machine
         .read_watched(cut, || machine.hub.watched_move(cut))
         .await
@@ -102,7 +102,7 @@ async fn watched_move(machine: &ArchiveMachine, cut: &str, state: hub_moves::Sta
     assert_eq!(seen.body.state, state);
 }
 
-async fn hand_over(a: &ArchiveMachine, b: &ArchiveMachine, cut: &str) {
+pub(super) async fn hand_over(a: &ArchiveMachine, b: &ArchiveMachine, cut: &str) {
     watched_move(b, cut, hub_moves::State::Published).await;
     poll_hub(&b.worker(), &b.hub).await.unwrap();
     b.drive_to(cut, MoveStep::Staged).await;
@@ -263,6 +263,8 @@ async fn completed_with_losses(records: &mut MoveRecords) {
     let a = world.machine(A, &["runner", "optional"]);
     let b = world.machine(B, RUNNER);
     ready(&a, &b).await;
+    // Computers C and D publish no node record, so the fleet doesn't read
+    // `waiting` yet and the optional module's data stays behind.
     let cut = start(records, &a, "move-with-optional-participant").await;
     a.drive_to(&cut, MoveStep::Published).await;
     hand_over(&a, &b, &cut).await;

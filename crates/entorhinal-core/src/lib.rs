@@ -312,7 +312,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 66] = [
+const MIGRATIONS: [Migration; 67] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -576,6 +576,10 @@ const MIGRATIONS: [Migration; 66] = [
     Migration {
         version: 66,
         statements: project_removal_receipt::V66_PROJECT_REMOVAL_RECEIPT,
+    },
+    Migration {
+        version: 67,
+        statements: agent_waiting::V67_AGENT_WAITING_IMPORT,
     },
 ];
 

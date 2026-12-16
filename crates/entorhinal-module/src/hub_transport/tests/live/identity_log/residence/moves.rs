@@ -140,6 +140,7 @@ impl Moving {
             stream: "reserved:data".into(),
             end_offset: 42,
             digest: "a".repeat(64),
+            floor: None,
         };
         door.set_stream(item.clone());
         from.set_prepare(

@@ -36,6 +36,11 @@ fn driver_clock() -> i64 {
     DRIVER_NOW.get()
 }
 
+/// Move the clock the drivers read forward, as time passing between ticks.
+pub(super) fn advance_driver_clock(ms: i64) {
+    DRIVER_NOW.set(DRIVER_NOW.get() + ms);
+}
+
 struct Image;
 
 impl SnapshotClaims for Image {
@@ -229,6 +234,8 @@ pub(super) struct ArchiveMachine {
     log: Arc<IdentityLog<LinkTransport, TestKeys>>,
     pub progress: watch::Receiver<Option<usize>>,
     pub participants: BTreeMap<&'static str, Arc<FakeParticipant>>,
+    /// The daemon's module lists: replace them to install or remove a module.
+    pub daemon: FakeDaemon,
     pub door: FakeDoor,
     pub gates: Arc<Gates>,
     pub releases: Releases,
@@ -370,11 +377,7 @@ impl ArchiveMachine {
             );
         }
 
-        let daemon = FakeDaemon::new(DaemonSnapshot::new(
-            1,
-            modules.iter().map(|module| json!({"module_id":module,"state":"running","enabled":true,"live":true,"health":"ok"})).collect(),
-            modules.iter().map(|module| json!({"module_id":module,"ready":true,"roles":[provider_role()],"control_ops":[],"capabilities":{"provides":["agent-data/v1"],"requires":[]}})).collect(),
-        ));
+        let daemon = FakeDaemon::new(snapshot(modules));
         let mut participants = BTreeMap::new();
         let mut routes: BTreeMap<String, Arc<dyn LogTransport>> = BTreeMap::new();
         for (index, &module) in modules.iter().enumerate() {
@@ -408,6 +411,7 @@ impl ArchiveMachine {
                         stream: format!("reserved:{module}"),
                         end_offset: 42,
                         digest: "a".repeat(64),
+                        floor: None,
                     };
                     door.set_stream(item.clone());
                     peer.set_prepare(serde_json::from_value(json!({"items":[{"ref_kind":"agent","ref":AGENT,"sessionRef":item.session_ref,"stream":item.stream,"endOffset":42,"digest":item.digest,"format":"test/v1","frozen":true}],"external":[]})).unwrap());
@@ -425,7 +429,7 @@ impl ArchiveMachine {
                 participants.insert(module, peer);
             }
         }
-        handler.participant_discovery = Arc::new(Discovery(daemon, routes));
+        handler.participant_discovery = Arc::new(Discovery(daemon.clone(), routes));
 
         // The real admission handler starts a driver if none is registered.
         // Register it with neither a store nor a hub, then drive the actual
@@ -464,6 +468,7 @@ impl ArchiveMachine {
             log,
             progress,
             participants,
+            daemon,
             door,
             gates,
             releases,
@@ -597,8 +602,16 @@ impl ArchiveMachine {
             optional: name == "optional",
             formats: formats(name),
         }))
-        .collect();
+        .collect::<Vec<_>>();
+        // Readers refuse a record whose participants aren't sorted by module.
+        let mut participants = participants;
+        participants.sort_by(|a, b| a.module.cmp(&b.module));
         self.advertise_node(participants).await;
+    }
+
+    /// Replace the daemon's lists: exactly these modules run here.
+    pub(super) fn set_running(&self, modules: &[&str]) {
+        self.daemon.restart(snapshot(modules));
     }
 
     pub(super) async fn call(
@@ -635,7 +648,7 @@ impl ArchiveMachine {
 
     pub(super) async fn tick(&self, cut: &str) {
         self.residence_caught_up().await;
-        DRIVER_NOW.set(DRIVER_NOW.get() + 60_000);
+        advance_driver_clock(60_000);
         let worker = self.worker();
         let handler = &self.machine.handler;
         let row = self.row(cut);
@@ -693,6 +706,14 @@ impl ArchiveMachine {
         }
         panic!("expected {step:?}, got {:?}", self.row(cut));
     }
+}
+
+fn snapshot(modules: &[&str]) -> DaemonSnapshot {
+    DaemonSnapshot::new(
+        1,
+        modules.iter().map(|module| json!({"module_id":module,"state":"running","enabled":true,"live":true,"health":"ok"})).collect(),
+        modules.iter().map(|module| json!({"module_id":module,"ready":true,"roles":[provider_role()],"control_ops":[],"capabilities":{"provides":["agent-data/v1"],"requires":[]}})).collect(),
+    )
 }
 
 fn formats(module: &str) -> Option<Formats> {

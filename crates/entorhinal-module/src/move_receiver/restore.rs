@@ -133,6 +133,7 @@ fn restore_plan(row: &AgentMove) -> Result<MoveRecord, Failure> {
             .map_err(|_| Failure::hold("plan_malformed", Value::Null))?,
         pin_digest: row.plan["pin_digest"].as_str().map(str::to_owned),
         skipped: Vec::new(),
+        waiting: Vec::new(),
         reason: None,
         detail: None,
     })
@@ -165,6 +166,7 @@ fn freeze_plan(row: &mut AgentMove, plan: RestorePlan) -> Result<(), Failure> {
             refs,
             external: Vec::new(),
             optional: participant.optional,
+            carried: false,
         };
         if !valid_refs || participants.insert(module_id, p).is_some() {
             return Err(Failure::hold(UNREADABLE, json!({"reason":"invalid"})));

@@ -150,6 +150,12 @@ pub struct MoveParticipant {
     pub external: Vec<ExternalRef>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// The participant's data is still waiting on the source for its module,
+    /// so the source sealed the waiting streams instead of asking the module to
+    /// export. Omitted when false: older readers refuse unknown members, so a
+    /// source writes it only once every fleet computer advertises that it reads it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +175,12 @@ pub struct MoveRecord {
     pub pin_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// Participants whose data travels in the cut but whose module the
+    /// destination does not run; the destination keeps that data waiting until
+    /// the module is installed. Sorted, part of the immutable plan, and omitted
+    /// when empty, under the same fleet-wide advertisement gate as `carried`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
     pub reason: Option<MoveReason>,
     pub detail: Option<Value>,
 }
@@ -293,6 +305,18 @@ fn validate_move(subject: &str, record: &MoveRecord) -> Result<(), CodecError> {
                     .iter()
                     .any(|p| p.optional && p.module_id == *module)
             }))
+    {
+        return Err(CodecError::MalformedBody);
+    }
+    if record.waiting.windows(2).any(|pair| pair[0] >= pair[1])
+        || record
+            .waiting
+            .iter()
+            .any(|module| !record.participants.iter().any(|p| &p.module_id == module))
+        || record
+            .skipped
+            .iter()
+            .any(|module| record.waiting.contains(module))
     {
         return Err(CodecError::MalformedBody);
     }
@@ -493,6 +517,7 @@ pub fn check_pinned_plan(pinned: &MoveRecord, current: &MoveRecord) -> Result<()
         && pinned.claim_version == current.claim_version
         && pinned.participants == current.participants
         && pinned.pin_digest == current.pin_digest
+        && pinned.waiting == current.waiting
     {
         Ok(())
     } else {
@@ -549,10 +574,12 @@ mod tests {
             claim_version: 3,
             pin_digest: None,
             skipped: vec![],
+            waiting: vec![],
             participants: vec![
                 MoveParticipant {
                     module_id: "alpha".into(),
                     optional: false,
+                    carried: false,
                     refs: vec![MoveRef {
                         ref_kind: "pi-session".into(),
                         reference: "session-a".into(),
@@ -567,6 +594,7 @@ mod tests {
                 MoveParticipant {
                     module_id: "beta".into(),
                     optional: false,
+                    carried: false,
                     refs: vec![MoveRef {
                         ref_kind: "pi-session".into(),
                         reference: "session-a".into(),
@@ -674,6 +702,41 @@ mod tests {
         assert_eq!(
             decode_move_record(&subject, &serde_json::to_vec(&unknown).unwrap()),
             Err(CodecError::MalformedBody)
+        );
+    }
+
+    #[test]
+    fn waiting_and_carried_round_trip_validate_and_pin_the_plan() {
+        let mut record = record();
+        let legacy = encode_move_record(SUBJECT, &record).unwrap();
+        assert!(!String::from_utf8_lossy(&legacy).contains("waiting"));
+        assert!(!String::from_utf8_lossy(&legacy).contains("carried"));
+        record.participants[1].carried = true;
+        record.waiting = vec!["alpha".into(), "beta".into()];
+        let bytes = encode_move_record(SUBJECT, &record).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains(r#""waiting":["alpha","beta"]"#));
+        assert!(text.contains(r#""carried":true"#));
+        assert_eq!(decode_move_record(SUBJECT, &bytes).unwrap(), record);
+
+        let mut unsorted = record.clone();
+        unsorted.waiting.reverse();
+        assert_eq!(
+            encode_move_record(SUBJECT, &unsorted),
+            Err(CodecError::MalformedBody)
+        );
+        let mut unknown = record.clone();
+        unknown.waiting = vec!["gamma".into()];
+        assert_eq!(
+            encode_move_record(SUBJECT, &unknown),
+            Err(CodecError::MalformedBody)
+        );
+
+        let mut changed = record.clone();
+        changed.waiting.pop();
+        assert_eq!(
+            check_pinned_plan(&record, &changed),
+            Err(CodecError::PlanMismatch)
         );
     }
 

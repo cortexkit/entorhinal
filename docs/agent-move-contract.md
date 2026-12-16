@@ -700,7 +700,80 @@ reason. The list does not change the Fonso's holder or epoch.
 Waiting rows are local to the receiving machine and are not journaled. Watch
 `agent.waiting` in `entorhinal.changes` and re-read for the current answer. The
 marker advances when a row is added, removed, or changes reason or refusal
-detail; it includes no Fonso or module data.
+detail; it includes no Fonso or module data. Every such change also wakes
+`agent.where_watch`.
 
-The waiting table and reads do not yet change the move driver or perform late
-imports. See [served examples](../test-vectors/agent-waiting-v2/README.md).
+### 13.1 When a move leaves data waiting
+
+Every computer reads every hub move record, and older builds refuse members
+they don't know. A computer whose build reads the members below lists
+`agent.move.waiting` in its node record's `shared_ops`. A source writes
+`waiting` or a `carried` participant only while every current fleet member
+lists it; otherwise a missing module stops the move as before
+(`participant_unavailable_on_target`), and a Fonso with data waiting here
+cannot move (`agent_data_waiting`, `detail: {modules}`).
+
+- **Admission.** Data still waiting here travels as carried streams: the
+  module takes no part in `prepare`, `export`, `busy` or `release`, and the
+  plan names it with `carried: true`. The confirmation names each module the
+  destination doesn't run whose data can wait: "*Fonso* can't use *module*
+  on *computer* until it's installed there".
+- **Before the seal.** Each participant whose data travels (it exported
+  items, or it is carried) and that the destination's node record doesn't
+  list goes into the plan's sorted `waiting` list. Model Runner (`broca`),
+  Third-Party Harnesses (`thalamus-harness`), Magic Context (`magic-context`)
+  and Entorhinal never wait: a destination without one still stops the move.
+  A waiting module the person wasn't told about stops it with
+  `waiting_changed` (`detail: {module, waiting}`). The seal includes each
+  carried module's waiting streams as they were received.
+- **Receiver.** It never calls a module in `waiting`, nor a carried module
+  that doesn't run here or doesn't list `carried_import` in its `describe`
+  `features`; those stay waiting. A carried module that can import gets
+  `carried: {kind: "move", agent_id, streams}` on `diverged`, `import` and
+  `activate`, with each stream's `{sessionRef, floor, end, digest}` from
+  `cut.read` (a missing `floor` reads as 0). The activation commit writes one
+  waiting row per waiting module, with the same descriptors and the module's
+  refs.
+- **Source.** After `activated` it releases every participant except carried
+  ones, then forgets its own waiting rows for the carried modules before
+  recording `released`. An aborted move keeps them.
+
+### 13.2 Late import
+
+Every 15 seconds the move driver looks at the waiting rows. When a waiting
+module is enabled and ready in the daemon's lists, it asks `describe`:
+
+- Without `carried_import` in `features`, the row reads `format_unreadable`
+  and nothing is sent.
+- Otherwise the driver takes the Fonso's move slot (the row's `importing`
+  mark), then sends `import` and `activate` with the row's refs, its cut id
+  and `carried: {kind: "late", ...}`. Success deletes the row. A refusal
+  `incompatible_version` reads `format_unreadable`; a retryable refusal or a
+  lost reply frees the slot and retries with backoff; any other refusal reads
+  `import_failed` with the refusal. A row that failed is tried again only once
+  the module's `describe` answers differently, or after a restart.
+- The slot is taken only while the Fonso has no open move, archive or
+  restore here and is not retired or merged. While it is held, `agent.move`
+  refuses `move_in_progress` with `detail: {late_import: module}` (an
+  archive already refuses while any data waits). The mark survives a
+  restart, which resumes the same import; the participant answers a repeated
+  `import` or `activate` with its saved outcome.
+- A module that stops running puts its row back to `not_installed`.
+
+### 13.3 Archive and retire
+
+`agent.archive` refuses `agent_data_waiting` (`detail: {modules}`, sorted)
+before anything is frozen while the Fonso has waiting rows here, and
+`agent.archive_targets` adds the same `archive_refused: {code, modules}`.
+Carrying waiting data in an archive file is not supported yet.
+
+Once the Fonso is retired, the driver asks Backup and Restore to
+`cut.discard_waiting {module, sessionRef}` each waiting stream and deletes
+the row with its last stream. A success or `not_waiting` ends that stream
+(`not_waiting`: the module owns it now, or no move delivered it).
+`trim_cut_reserved`, `lease_acquiring`, `unavailable` and lost replies retry
+with backoff. `caller_forbidden`, `invalid_request` and
+`stream_label_too_long` are logged once and held until the module restarts.
+
+See [served examples](../test-vectors/agent-waiting-v2/README.md) and
+[waiting moves](../test-vectors/agent-move-waiting-v1/README.md).

@@ -196,6 +196,7 @@ impl SessionMove {
                     stream: STREAM.into(),
                     end_offset: bytes.len() as u64,
                     digest: sha256_hex(&bytes),
+                    floor: None,
                 };
                 crate::catalog_sql::run({
                     let dir = dir.clone();

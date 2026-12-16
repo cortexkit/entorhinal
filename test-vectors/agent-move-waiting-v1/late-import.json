@@ -1,0 +1,192 @@
+[
+  {
+    "case": "move-with-waiting-modules",
+    "computer": "A",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"}}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-with-waiting-modules\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
+  },
+  {
+    "case": "hub-move-with-waiting",
+    "computer": "A",
+    "outcome": "hub_record",
+    "principal": {
+      "kind": "direct"
+    },
+    "record": {
+      "agent_id": "agent_0000000000000042",
+      "cut": {
+        "manifestSha256": "opaque-manifest",
+        "sealedKey": "opaque-key"
+      },
+      "cut_id": "00000000000000000000000000000001",
+      "detail": null,
+      "gen_n": 1,
+      "participants": [
+        {
+          "external": [],
+          "module_id": "browser",
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "ref_kind": "agent"
+            }
+          ]
+        },
+        {
+          "external": [],
+          "module_id": "optional",
+          "optional": true,
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "ref_kind": "agent"
+            }
+          ]
+        },
+        {
+          "external": [],
+          "module_id": "runner",
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      ],
+      "reason": null,
+      "receiver": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "state": "published",
+      "v": 1,
+      "waiting": [
+        "browser",
+        "optional"
+      ]
+    },
+    "request_bytes": ""
+  },
+  {
+    "case": "status-done-with-waiting",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"abort_requested\":null,\"activated_at_ms\":1260700,\"agent_id\":\"agent_0000000000000042\",\"attempts\":0,\"created_at_ms\":960700,\"cut_accept\":{\"attempts\":0,\"retry_at_ms\":0,\"state\":\"pending\"},\"cut_id\":\"00000000000000000000000000000001\",\"cut_release\":{\"state\":\"pending\"},\"detail\":null,\"hold\":null,\"peer\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"peer_name\":\"Computer A\",\"reason\":null,\"record_version\":10,\"request_key\":null,\"seal_sent\":false,\"side\":\"receiver\",\"step\":\"done\",\"updated_at_ms\":1320700,\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":1260700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1260700}]}}",
+    "request_bytes": "{\"method\":\"agent.move_status\",\"params\":{\"cut_id\":\"00000000000000000000000000000001\"}}"
+  },
+  {
+    "case": "where-waiting",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"not_installed\",\"since_ms\":1260700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1260700}]}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "where-format-unreadable",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"browser\",\"reason\":\"format_unreadable\",\"since_ms\":1260700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1260700}]}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "where-import-failed",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"detail\":{\"code\":\"floor_unsupported\",\"message\":\"this module reads whole streams\"},\"module\":\"browser\",\"reason\":\"import_failed\",\"since_ms\":1260700},{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1260700}]}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  },
+  {
+    "case": "move-during-late-import",
+    "computer": "B",
+    "outcome": "error",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"code\":\"move_in_progress\",\"detail\":{\"late_import\":\"browser\"},\"message\":\"waiting data for the Fonso is being imported\"}",
+    "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"move-during-late-import\",\"to\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+  },
+  {
+    "calls": [
+      {
+        "method": "agent_data.import",
+        "params": {
+          "carried": {
+            "agent_id": "agent_0000000000000042",
+            "kind": "late",
+            "streams": [
+              {
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "end": 42,
+                "floor": 6,
+                "sessionRef": "00000000000000000000000000000011"
+              }
+            ]
+          },
+          "cutId": "00000000000000000000000000000001",
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      },
+      {
+        "method": "agent_data.activate",
+        "params": {
+          "carried": {
+            "agent_id": "agent_0000000000000042",
+            "kind": "late",
+            "streams": [
+              {
+                "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "end": 42,
+                "floor": 6,
+                "sessionRef": "00000000000000000000000000000011"
+              }
+            ]
+          },
+          "cutId": "00000000000000000000000000000001",
+          "refs": [
+            {
+              "ref": "agent_0000000000000042",
+              "ref_kind": "agent"
+            }
+          ]
+        }
+      }
+    ],
+    "case": "late-import-requests",
+    "computer": "B",
+    "outcome": "participant_calls",
+    "principal": {
+      "kind": "direct"
+    },
+    "request_bytes": ""
+  },
+  {
+    "case": "where-imported",
+    "computer": "B",
+    "outcome": "response",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply_bytes": "{\"result\":{\"cut_id\":\"00000000000000000000000000000001\",\"epoch\":2,\"holder\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_box\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"holder_name\":\"Computer B\",\"known\":true,\"moveErrors\":[{\"code\":\"cut_accept_pending\",\"cut_id\":\"00000000000000000000000000000001\"}],\"read_at_ms\":700,\"stale\":false,\"status\":\"held_here\",\"waiting_modules\":[{\"module\":\"optional\",\"reason\":\"not_installed\",\"since_ms\":1260700}]}}",
+    "request_bytes": "{\"method\":\"agent.where\",\"params\":{\"agent_id\":\"agent_0000000000000042\"}}"
+  }
+]

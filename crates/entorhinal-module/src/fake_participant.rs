@@ -100,6 +100,14 @@ impl FakeParticipant {
     pub(crate) fn set_formats(&self, formats: cortexkit_role_agent_data::describe::Formats) {
         self.state.lock().unwrap().description.formats = Some(formats);
     }
+    /// Answer `describe` with these `features` (none omits the member).
+    pub(crate) fn set_features(&self, features: &[&str]) {
+        let mut state = self.state.lock().unwrap();
+        let description = state.description.clone();
+        state.description = description
+            .with_features(features.iter().map(|f| (*f).to_owned()).collect())
+            .expect("test features are valid");
+    }
     pub(crate) fn set_import(&self, reply: ImportReply) {
         self.state.lock().unwrap().import = reply;
     }

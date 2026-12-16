@@ -29,6 +29,15 @@ pub(crate) const OPS: [&str; 8] = [
     "cut.release",
 ];
 pub(crate) const ITEM_CAP: usize = 1024;
+/// Discards one waiting stream of a retired Fonso for the module that owns
+/// it. Admitted only for entorhinal; not tied to a cut.
+pub(crate) const DISCARD_WAITING: &str = "cut.discard_waiting";
+
+/// The `cut.discard_waiting` reply: the stream's floor after the discard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DiscardWaitingReply {
+    pub(crate) floor: u64,
+}
 
 pub(crate) fn route_target() -> RouteTarget {
     RouteTarget::InternalService {
@@ -63,6 +72,11 @@ pub(crate) struct CutItem {
     #[serde(rename = "endOffset")]
     pub(crate) end_offset: u64,
     pub(crate) digest: String,
+    /// The stream's trim floor as `cut.read` reports it: the lowest offset
+    /// still stored. Absent from older cuts, where it reads as 0, and never
+    /// sent in a seal request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) floor: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -717,6 +731,28 @@ impl DoorClient {
         // Leave retries to the durable releaser instead of probing cut.status.
         self.once(&Request::Release(cut.clone())).await
     }
+    /// Discards a waiting stream that a move delivered for `module` and that
+    /// module never wrote to here. An exact repeat answers the same reply; a
+    /// stream the module owns now, or that no move delivered, refuses
+    /// `not_waiting`. The caller schedules retries: nothing here is cut-bound,
+    /// so a lost reply is not probed with `cut.status`.
+    pub(crate) async fn discard_waiting(
+        &self,
+        session_ref: &str,
+        module: &str,
+    ) -> Result<DiscardWaitingReply, DoorError> {
+        let transport = self.connector.connect().await.map_err(map_transport)?;
+        let bytes = transport
+            .call(
+                DISCARD_WAITING,
+                serde_json::json!({"module":module,"sessionRef":session_ref}),
+            )
+            .await
+            .map_err(map_transport)?;
+        serde_json::from_slice::<Envelope<DiscardWaitingReply>>(&bytes)
+            .map(|reply| reply.result)
+            .map_err(|error| DoorError::InvalidReply(error.to_string()))
+    }
 }
 
 fn map_transport(error: TransportError) -> DoorError {
@@ -768,6 +804,7 @@ mod tests {
                 stream: "reserved:broca".into(),
                 end_offset: 42,
                 digest: DIGEST.into(),
+                floor: None,
             }],
         }
     }
@@ -1106,6 +1143,111 @@ mod tests {
                 stub.client().seal(&seal()).await,
                 Err(DoorError::InvalidReply(_))
             ));
+        }
+    }
+
+    mod engram_discard_waiting_samples {
+        //! Engram's `cut.discard_waiting` v1 samples, copied byte for byte into
+        //! `tests/fixtures/engram-cut-discard-waiting-v1/` (see SOURCE.txt
+        //! there). Each request this client sends must equal the sample's
+        //! params, and each reply or refusal must decode as the retire
+        //! discard step reads it.
+
+        use super::*;
+        use sha2::{Digest, Sha256};
+        use std::path::{Path, PathBuf};
+
+        const SUMS_SHA256: &str =
+            "c4e7b0032b98fb90ee27503893e621fcf14281f9a062b48f147bc7bb837d795d";
+
+        fn samples_dir() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/engram-cut-discard-waiting-v1")
+        }
+
+        fn read_bytes(name: &str) -> Vec<u8> {
+            std::fs::read(samples_dir().join(name))
+                .unwrap_or_else(|error| panic!("{name}: {error}"))
+        }
+
+        fn sample(name: &str) -> Value {
+            serde_json::from_slice(&read_bytes(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+        }
+
+        /// The frame engram answered the sample's request with.
+        fn answer(sample: &Value) -> Result<Vec<u8>, TransportError> {
+            match sample.get("error") {
+                Some(error) => Err(TransportError::Refusal {
+                    code: error["code"].as_str().unwrap().into(),
+                    detail: error.get("detail").cloned(),
+                    message: error["message"].as_str().map(str::to_owned),
+                }),
+                None => Ok(serde_json::to_vec(&sample["reply"]).unwrap()),
+            }
+        }
+
+        #[test]
+        fn discard_waiting_samples_match_their_checksums() {
+            let sums = read_bytes("SHA256SUMS");
+            assert_eq!(format!("{:x}", Sha256::digest(&sums)), SUMS_SHA256);
+            let mut listed = BTreeSet::new();
+            for line in std::str::from_utf8(&sums).unwrap().lines() {
+                let (sum, name) = line.split_once("  ").expect("a SHA256SUMS line");
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(read_bytes(name))),
+                    sum,
+                    "{name}"
+                );
+                listed.insert(name.to_owned());
+            }
+            let present: BTreeSet<_> = std::fs::read_dir(samples_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name != "SHA256SUMS" && name != "SOURCE.txt")
+                .collect();
+            assert_eq!(listed, present);
+            assert_eq!(listed.len(), 9);
+        }
+
+        #[tokio::test]
+        async fn discard_waiting_sends_engrams_params_and_decodes_every_answer() {
+            for (name, expected) in [
+                ("01-waiting.json", Ok(6)),
+                ("02-repeated.json", Ok(6)),
+                ("03-written-after-import.json", Err(("not_waiting", None))),
+                ("04-local-stream.json", Err(("not_waiting", None))),
+                ("05-caller-forbidden.json", Err(("caller_forbidden", None))),
+                (
+                    "06-invalid-module.json",
+                    Err(("invalid_request", Some(json!({"field":"module"})))),
+                ),
+                ("07-unknown-stream.json", Err(("not_waiting", None))),
+                ("08-unreleased-cut.json", Err(("trim_cut_reserved", None))),
+            ] {
+                let sample = sample(name);
+                assert_eq!(sample["method"], DISCARD_WAITING, "{name}");
+                let stub = Stub::new(vec![answer(&sample)]);
+                let result = stub
+                    .client()
+                    .discard_waiting(
+                        sample["params"]["sessionRef"].as_str().unwrap(),
+                        sample["params"]["module"].as_str().unwrap(),
+                    )
+                    .await;
+                assert_eq!(
+                    stub.calls.lock().unwrap().as_slice(),
+                    [(DISCARD_WAITING.to_owned(), sample["params"].clone())],
+                    "{name}: request"
+                );
+                match (result, expected) {
+                    (Ok(reply), Ok(floor)) => assert_eq!(reply.floor, floor, "{name}"),
+                    (Err(DoorError::Refused { code, detail, .. }), Err((want, want_detail))) => {
+                        assert_eq!(code, want, "{name}");
+                        assert_eq!(detail, want_detail, "{name}");
+                    }
+                    (result, _) => panic!("{name}: {result:?}"),
+                }
+            }
         }
     }
 

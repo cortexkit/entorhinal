@@ -4,7 +4,7 @@
 use super::{
     agent_ops::OperatorConfirmError,
     encode_result,
-    hub_moves::{Formats, Node},
+    hub_moves::{can_wait, Formats, Node, MOVE_WAITING_OP},
     participant_client::{self, AgentRef, ParticipantClient, PlannedParticipant},
     participant_discovery::{discover_participants, Participant},
     sessions::MoveLiveness,
@@ -231,8 +231,37 @@ impl ProjectsHandler {
         if !carry_bindings {
             available.retain(|p| p.module_id != "entorhinal");
         }
-        let plan =
+        let mut plan =
             plan_move_participants(&available, &request.agent_id, &refs, carry_bindings).await?;
+        // Data still waiting here for a module travels as carried streams: its
+        // module, even if it runs here now, takes no part in prepare or export.
+        let agent_id = request.agent_id.clone();
+        let waiting_rows: Vec<_> = self
+            .move_sql(received, move |handler| {
+                handler.with_store(|s| s.agent_waiting_rows(&agent_id))
+            })
+            .await?
+            .into_iter()
+            .filter(|row| !row.retired)
+            .collect();
+        if let Some(row) = waiting_rows.iter().find(|row| row.importing) {
+            return Err(HandlerError {
+                code: "move_in_progress".into(),
+                message: "waiting data for the Fonso is being imported".into(),
+                detail: Some(json!({"late_import":row.module})),
+            });
+        }
+        let waits_readable = hub.fleet_advertises(MOVE_WAITING_OP).await?;
+        if !waiting_rows.is_empty() && !waits_readable {
+            return Err(HandlerError {
+                code: "agent_data_waiting".into(),
+                message: "some computers can't carry data still waiting for its module yet".into(),
+                detail: Some(
+                    json!({"modules":waiting_rows.iter().map(|r| &r.module).collect::<Vec<_>>()}),
+                ),
+            });
+        }
+        plan.retain(|p| !waiting_rows.iter().any(|r| r.module == p.client.module_id));
         let (target, readiness) = match hub.watched_node_readiness(&peer).await? {
             Some((node, readiness)) => (Some(node), readiness),
             None => (None, None),
@@ -240,6 +269,28 @@ impl ProjectsHandler {
         if let Some(node) = &target {
             check_receiver_formats(&plan, node)?;
         }
+        let carried: Vec<MoveParticipant> = waiting_rows
+            .iter()
+            .map(|row| MoveParticipant {
+                module_id: row.module.clone(),
+                refs: row.refs.clone(),
+                external: vec![],
+                optional: false,
+                carried: true,
+            })
+            .collect();
+        // The modules the destination doesn't run whose data will wait there,
+        // as the person is told before confirming. Unknown without its record.
+        let approved_waiting: Option<Vec<String>> = target.as_ref().map(|node| {
+            let mut modules: Vec<String> = freeze_participants(&plan)
+                .iter()
+                .chain(&carried)
+                .filter(|p| waits_readable && can_wait(&p.module_id) && !node.supports(p))
+                .map(|p| p.module_id.clone())
+                .collect();
+            modules.sort();
+            modules
+        });
         self.move_sql(received, move |handler| {
             let selection = handler.with_store(RegistryStore::catalog_install_selection)?;
             crate::move_readiness::check(&selection, readiness).map_err(Into::into)
@@ -253,8 +304,17 @@ impl ProjectsHandler {
                 agent.name, agent.agent_id, peer_name
             );
             if let Some(target) = &target {
+                for module in approved_waiting.iter().flatten() {
+                    summary.push_str(&format!(
+                        "; {} can't use {module} on {peer_name} until it's installed there",
+                        agent.name
+                    ));
+                }
                 for participant in plan.iter().filter(|p| p.description.optional) {
                     let module = &participant.client.module_id;
+                    if approved_waiting.iter().flatten().any(|m| m == module) {
+                        continue;
+                    }
                     if !target.participants.iter().any(|p| {
                         &p.module == module
                             && participant
@@ -309,12 +369,29 @@ impl ProjectsHandler {
             };
             confirmation = Some(guard);
         }
-        let participants = freeze_participants(&plan);
+        let mut participants = freeze_participants(&plan);
+        participants.extend(carried);
+        participants.sort_by(|a, b| a.module_id.cmp(&b.module_id));
+        let carried_data: serde_json::Map<String, Value> = waiting_rows
+            .iter()
+            .map(|row| {
+                (
+                    row.module.clone(),
+                    json!({"cut_id":row.cut_id,"streams":row.streams}),
+                )
+            })
+            .collect();
         let mut random = [0u8; 16];
         getrandom::getrandom(&mut random)
             .map_err(|e| HandlerError::new("storage_error", e.to_string()))?;
         let now = (self.clock)();
-        let move_plan = json!({"agent_id":agent.agent_id,"from":own,"to":peer,"claim_version":claim_version,"hub_gen":claim_version,"participants":participants});
+        let mut move_plan = json!({"agent_id":agent.agent_id,"from":own,"to":peer,"claim_version":claim_version,"hub_gen":claim_version,"participants":participants});
+        if !carried_data.is_empty() {
+            move_plan["carried"] = Value::Object(carried_data);
+        }
+        if let Some(approved) = approved_waiting {
+            move_plan["approved_waiting"] = json!(approved);
+        }
         let row = AgentMove {
             cut_id: super::log_client::encode_hex(&random),
             agent_id: request.agent_id,
@@ -518,6 +595,7 @@ pub(super) fn freeze_participants(plan: &[PlannedParticipant]) -> Vec<MovePartic
                 })
                 .collect(),
             external: vec![],
+            carried: false,
         })
         .collect()
 }
