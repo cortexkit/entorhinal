@@ -1,4 +1,4 @@
-//! Direct-only publishing: local checks, operator authorization, vault signing, durable retry.
+//! Catalog publishing: local checks, operator authorization, vault signing, durable retry.
 use crate::{
     agent_ops::{ConfirmationGuard, OperatorConfirmError},
     HandlerError, ProjectsHandler, RouteKey,
@@ -25,7 +25,7 @@ pub const PUBLISH: &str = "catalog.publish";
 pub const PREVIEW_RELEASE: &str = "catalog.preview_release";
 pub const PUBLISH_RELEASE: &str = "catalog.publish_release";
 pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
-pub(crate) use release::MAX_PACKAGES;
+pub(crate) use release::{admit_release, MAX_PACKAGES};
 const CREDENTIAL_ID: &str = "signing:cortexkit-publish:1";
 const PUBLISHER_KEY_MISSING: &str = "publisher_key_missing";
 
