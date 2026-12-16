@@ -1,5 +1,5 @@
 use super::*;
-use crate::{paired_app::asking_device_suffix, RouteAdmission};
+use crate::RouteAdmission;
 use entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT;
 use std::collections::BTreeMap;
 use subc_protocol::{scope::FederatedPeerClass, Principal};
@@ -475,13 +475,8 @@ impl ProjectsHandler {
         };
 
         if needs_prompt {
-            let suffix = admission
-                .paired_peer()
-                .filter(|peer| peer.peer_class == FederatedPeerClass::Phone)
-                .map_or_else(
-                    || admission.paired_app_suffix(),
-                    |peer| asking_device_suffix(&peer.peer_name),
-                );
+            let suffix = self
+                .paired_prompt_suffix(admission.paired_peer().map(|peer| peer.peer_name.as_str()));
             let summary = release_summary(&request.scope, &preview, &suffix)?;
             // A plain route-bound confirmation prompts even on trusted local Desktop.
             authorization_step(
