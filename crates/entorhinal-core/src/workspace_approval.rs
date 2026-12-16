@@ -33,6 +33,7 @@ pub(crate) const V37_WORKSPACE_VOLUME_UUID: &str =
     "ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;";
 
 pub const APPROVE: &str = "approve_workspace_root";
+pub const APPROVE_CHECKED: &str = "approve_workspace_root_checked";
 pub const UNAPPROVE: &str = "unapprove_workspace_root";
 pub(crate) const UPDATE_IDENTITY: &str = "update_workspace_root_approval_identity";
 const SET: &str = "set_workspace_root";
@@ -48,6 +49,10 @@ pub struct WorkspaceApprovalRequest {
 pub enum WorkspaceRootWrite {
     Set(SetWorkspaceRootRequest),
     Approve(WorkspaceApprovalRequest),
+    ApproveChecked {
+        workspace_id: String,
+        expected_file_id: String,
+    },
 }
 
 pub enum WorkspaceRootPrecheck {
@@ -225,7 +230,8 @@ impl WorkspaceRootWrite {
     fn op(&self) -> &'static str {
         match self {
             Self::Set(_) => SET,
-            Self::Approve(_) => APPROVE,
+            // Same journal write as `approve_workspace_root`.
+            Self::Approve(_) | Self::ApproveChecked { .. } => APPROVE,
         }
     }
 
@@ -233,25 +239,28 @@ impl WorkspaceRootWrite {
         validate_workspace_id(match self {
             Self::Set(req) => &req.workspace_id,
             Self::Approve(req) => &req.workspace_id,
+            Self::ApproveChecked { workspace_id, .. } => workspace_id,
         })
     }
 
     pub fn request_key(&self) -> Option<&str> {
         match self {
             Self::Set(req) => req.request_key.as_deref(),
-            Self::Approve(_) => None,
+            Self::Approve(_) | Self::ApproveChecked { .. } => None,
         }
     }
 
     fn target<'a>(&'a self, before: &'a Workspace) -> Result<Option<&'a str>, RegistryError> {
         let root = match self {
             Self::Set(req) => req.root.as_deref(),
-            Self::Approve(_) => Some(before.root.as_deref().ok_or_else(|| {
-                domain(
-                    "workspace_root_not_set",
-                    "the workspace has no root to approve",
-                )
-            })?),
+            Self::Approve(_) | Self::ApproveChecked { .. } => {
+                Some(before.root.as_deref().ok_or_else(|| {
+                    domain(
+                        "workspace_root_not_set",
+                        "the workspace has no root to approve",
+                    )
+                })?)
+            }
         };
         if let Some(root) = root {
             validate_root(root)?;
@@ -277,11 +286,28 @@ impl WorkspaceRootWrite {
             .ok_or_else(|| domain("not_found", &id))?;
         let root = self.target(&before)?.map(str::to_owned);
         let identity = root.as_deref().and_then(FolderIdentity::read);
+        if let Self::ApproveChecked {
+            expected_file_id, ..
+        } = self
+        {
+            let current = identity.as_ref().map(|id| id.file_id.clone());
+            if current.as_deref() != Some(expected_file_id.as_str()) {
+                return Err(crate::RegistryError::Domain {
+                    code: "operator_approval_stale".to_string(),
+                    message: "the workspace or folder changed after operator confirmation"
+                        .to_string(),
+                    detail: Some(serde_json::json!({
+                        "expected": expected_file_id,
+                        "current": current,
+                    })),
+                });
+            }
+        }
         let action = match (self, &identity) {
             (Self::Set(_), Some(_)) => "Set and approve the root of",
             (Self::Set(_), None) => "Set the root (without approval) of",
-            (Self::Approve(_), Some(_)) => "Approve the root of",
-            (Self::Approve(_), None) => {
+            (Self::Approve(_) | Self::ApproveChecked { .. }, Some(_)) => "Approve the root of",
+            (Self::Approve(_) | Self::ApproveChecked { .. }, None) => {
                 return Err(domain(
                     FILE_ID_UNAVAILABLE,
                     "the workspace root's file identity could not be read",
@@ -328,7 +354,7 @@ impl WorkspaceRootWrite {
         let key = self.request_key();
         let actor = match self {
             Self::Set(req) => req.actor.as_deref().unwrap_or("operator"),
-            Self::Approve(_) => "operator",
+            Self::Approve(_) | Self::ApproveChecked { .. } => "operator",
         };
         writer.mutation(self.op(), key, |tx| {
             let stale = || {

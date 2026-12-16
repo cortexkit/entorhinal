@@ -14,9 +14,11 @@ pub(super) const PROJECT_WRITES: &[&str] = &[
 pub(super) const FOLDER_APPROVALS: &[&str] = &[
     "attach_root",
     "approve_root",
+    "approve_root_checked",
     "approve_project",
     "approve_projects",
     crate::workspace_approval::APPROVE,
+    crate::workspace_approval::APPROVE_CHECKED,
 ];
 
 pub(super) fn is_write(method: &str) -> bool {

@@ -1878,6 +1878,23 @@ mod tests {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveRootCheckedRequest {
+    root: String,
+    expected_registration_epoch: String,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveWorkspaceRootCheckedRequest {
+    #[serde(rename = "workspaceId")]
+    workspace_id: String,
+    expected_file_id: String,
+}
+
 #[derive(Clone)]
 struct InstallTargetWrite {
     change: super::catalog_install_target::Change,
@@ -1947,6 +1964,17 @@ impl Write {
                 ),
                 None,
             ),
+            workspace_approval::APPROVE_CHECKED => {
+                let req: ApproveWorkspaceRootCheckedRequest =
+                    serde_json::from_value(params).map_err(invalid_params)?;
+                Self::WorkspaceRoot(
+                    WorkspaceRootWrite::ApproveChecked {
+                        workspace_id: req.workspace_id,
+                        expected_file_id: req.expected_file_id,
+                    },
+                    None,
+                )
+            }
             "register" => Self::Folder(
                 FolderWrite::Register(serde_json::from_value(params).map_err(invalid_params)?),
                 None,
@@ -1973,6 +2001,18 @@ impl Write {
                         path,
                         actor: actor.unwrap_or_else(|| "operator".into()),
                         project,
+                    },
+                    None,
+                )
+            }
+            "approve_root_checked" => {
+                let req: ApproveRootCheckedRequest =
+                    serde_json::from_value(params).map_err(invalid_params)?;
+                Self::Folder(
+                    FolderWrite::ApproveChecked {
+                        path: req.root,
+                        expected_registration_epoch: req.expected_registration_epoch,
+                        actor: req.actor.unwrap_or_else(|| "operator".into()),
                     },
                     None,
                 )
