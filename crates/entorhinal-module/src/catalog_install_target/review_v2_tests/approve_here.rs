@@ -75,7 +75,7 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
 
 async fn inventory(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
     // Inventory reads use the same byte-exact row shape as the review
-    // exchanges: the caller is conveyed by the case name, not a new member.
+    // exchanges: the caller is conveyed by the case name, not a new JSON field.
     local(f, records, case, INSTALLED, json!({})).await["result"]["packages"].clone()
 }
 
