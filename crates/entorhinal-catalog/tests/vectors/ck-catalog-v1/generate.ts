@@ -1354,7 +1354,7 @@ function verifyPluginBody(
 
     const { auth, actions } = connector
     if (!isObject(auth)) return manifestInvalid("body.connector.auth")
-    const authField = closedObjectField(auth, ["method"], ["oauth_profile", "key_provider"])
+    const authField = closedObjectField(auth, ["method"], ["oauth_profile", "key_provider", "scopes"])
     if (authField) return manifestInvalid(`body.connector.auth.${authField}`)
     if (auth.method !== "oauth" && auth.method !== "api_key" && auth.method !== "none") return manifestInvalid("body.connector.auth.method")
     if (Object.hasOwn(auth, "oauth_profile") && typeof auth.oauth_profile !== "string") return manifestInvalid("body.connector.auth.oauth_profile")
@@ -1367,6 +1367,24 @@ function verifyPluginBody(
       }
     } else if (Object.hasOwn(auth, "key_provider")) {
       return manifestInvalid("body.connector.auth.key_provider")
+    }
+
+    if (Object.hasOwn(auth, "scopes")) {
+      const field = "body.connector.auth.scopes"
+      if (auth.method !== "oauth") return manifestInvalid(field)
+      if (!Array.isArray(auth.scopes) || auth.scopes.length === 0 || auth.scopes.length > 64) return manifestInvalid(field)
+      for (let i = 0; i < auth.scopes.length; i++) {
+        const scope = auth.scopes[i]
+        if (typeof scope !== "string" || scope.length === 0 || Buffer.byteLength(scope) > 256 || !/^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope)) {
+          return manifestInvalid(`${field}[${i}]`)
+        }
+      }
+      const seen = new Set<string>()
+      for (let i = 0; i < auth.scopes.length; i++) {
+        const scope = auth.scopes[i] as string
+        if (seen.has(scope)) return manifestInvalid(`${field}[${i}]`)
+        seen.add(scope)
+      }
     }
 
     const hasTools = Object.hasOwn(connector, "tools")
@@ -1457,6 +1475,15 @@ function pluginVectors() {
   })
   const listedTools = { manifest: connector.manifest, auth, tools: "listed" }
   const fromServer = { manifest: connector.manifest, auth: { ...auth, oauth_profile: "mcp" }, tools: "from_server" }
+  const google = { packageName: "@cortexkit/plugin-google-gmail-test" }
+  const googleBody = (connector: Record<string, unknown>) => ({
+    ...empty, connector,
+    capability: { tag: "plugin:cortexkit.google_gmail_test/v1", title: "Google test", summary: "Test Google tools.", guide: "GUIDE.md" },
+  })
+  const scopes = ["https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/calendar.events"]
+  const googleAuth = { method: "oauth", oauth_profile: "mcp", scopes }
+  const googleServer = { manifest: connector.manifest, auth: googleAuth, tools: "from_server" }
+  const withScopes = (value: unknown) => googleBody({ ...googleServer, auth: { ...googleAuth, scopes: value } })
 
   return {
     schema: "ck-catalog-v1/plugin",
@@ -1508,6 +1535,26 @@ function pluginVectors() {
       refuse("plugin_tools_unknown_value", notionBody(listedTools), "body.connector.tools", notion),
       refuse("plugin_tools_not_a_string", notionBody({ ...listedTools, tools: true }), "body.connector.tools", notion),
       refuse("plugin_tools_unknown_value_with_actions", notionBody({ ...listedTools, actions: connector.actions }), "body.connector.tools", notion),
+      sample("plugin_oauth_scopes_from_server", googleBody(googleServer), ok, google),
+      sample("plugin_oauth_scopes_listed_tools", googleBody({ manifest: connector.manifest, auth: googleAuth, actions: { reads: 1, writes: 1 } }), ok, google),
+      refuse("plugin_scopes_api_key", googleBody({ ...googleServer, auth: { method: "api_key", key_provider: "google", scopes } }), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_none", googleBody({ ...googleServer, auth: { method: "none", scopes } }), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_null", withScopes(null), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_not_array", withScopes("scope"), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_empty", withScopes([]), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_65_entries", withScopes(Array.from({ length: 65 }, (_, i) => `scope${i}`)), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_number", withScopes([scopes[0], 42]), "body.connector.auth.scopes[1]", google),
+      refuse("plugin_scopes_empty_entry", withScopes([""]), "body.connector.auth.scopes[0]", google),
+      refuse("plugin_scopes_space", withScopes(["scope with space"]), "body.connector.auth.scopes[0]", google),
+      refuse("plugin_scopes_double_quote", withScopes(['scope"name']), "body.connector.auth.scopes[0]", google),
+      refuse("plugin_scopes_backslash", withScopes(["scope\\name"]), "body.connector.auth.scopes[0]", google),
+      refuse("plugin_scopes_non_ascii", withScopes(["scopé"]), "body.connector.auth.scopes[0]", google),
+      refuse("plugin_scopes_257_bytes", withScopes(["a".repeat(257)]), "body.connector.auth.scopes[0]", google),
+      refuse("plugin_scopes_duplicate", withScopes([scopes[0], scopes[0]]), "body.connector.auth.scopes[1]", google),
+      sample("plugin_scopes_at_limits", withScopes(["a".repeat(256), ...Array.from({ length: 63 }, (_, i) => `scope${i}`)]), ok, google),
+      refuse("plugin_scopes_invalid_before_duplicate", withScopes(["scope", "scope", ""]), "body.connector.auth.scopes[2]", google),
+      refuse("plugin_scopes_count_before_entry", withScopes(["", ...Array.from({ length: 64 }, (_, i) => `scope${i}`)]), "body.connector.auth.scopes", google),
+      refuse("plugin_scopes_method_before_shape", googleBody({ ...googleServer, auth: { method: "none", scopes: null } }), "body.connector.auth.scopes", google),
     ],
   }
 }
