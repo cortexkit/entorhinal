@@ -1678,14 +1678,14 @@ pub(crate) mod tests {
                     let confirmed_folder_write = matches!(
                         *method,
                         "approve_root"
-                            | "approve_root_checked"
+                            | "approve_root_confirmed"
                             | "approve_project"
                             | "approve_projects"
                             | "register"
                             | "attach_root"
                             | "add_root"
                             | crate::workspace_approval::APPROVE
-                            | crate::workspace_approval::APPROVE_CHECKED
+                            | crate::workspace_approval::APPROVE_CONFIRMED
                     );
                     let folder_job_write =
                         matches!(*method, "project.folder_add" | "project.folder_cancel");

@@ -33,7 +33,7 @@ pub(crate) const V37_WORKSPACE_VOLUME_UUID: &str =
     "ALTER TABLE workspace_root_approval ADD COLUMN volume_uuid TEXT NULL;";
 
 pub const APPROVE: &str = "approve_workspace_root";
-pub const APPROVE_CHECKED: &str = "approve_workspace_root_checked";
+pub const APPROVE_CONFIRMED: &str = "approve_workspace_root_confirmed";
 pub const UNAPPROVE: &str = "unapprove_workspace_root";
 pub(crate) const UPDATE_IDENTITY: &str = "update_workspace_root_approval_identity";
 const SET: &str = "set_workspace_root";

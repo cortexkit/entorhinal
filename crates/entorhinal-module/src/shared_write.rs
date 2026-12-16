@@ -1752,6 +1752,147 @@ mod tests {
             }
 
             #[tokio::test]
+            async fn checked_folder_approvals_use_one_plain_confirm_on_the_asking_route() {
+                let mut f = Fixture::new("served-checked-folder-confirms");
+                let (mut module, direct, served) =
+                    start(&mut f, std::iter::repeat_n(OperatorAnswer::Confirmed, 8)).await;
+                f.handler
+                    .store
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .set_root_records(true);
+                let root = f.dir.join("checkout");
+                std::fs::create_dir_all(root.join(".git")).unwrap();
+                std::fs::write(root.join(".git/config"), "[core]\n").unwrap();
+                let root = crate::tests::canonical_test_path(root);
+                let workspace = f.dir.join("workspace");
+                std::fs::create_dir(&workspace).unwrap();
+                let workspace = crate::tests::canonical_test_path(workspace);
+                for (method, params) in [
+                    (
+                        "register",
+                        json!({"projectId":"pj-P","name":"Project","roots":[root],"workspaceId":"W"}),
+                    ),
+                    (
+                        "set_workspace_root",
+                        json!({"workspaceId":"W","root":workspace}),
+                    ),
+                ] {
+                    let reply = call(&mut module, direct, method, params).await;
+                    assert_eq!(
+                        reply.header.ty,
+                        FrameType::Response,
+                        "{method}: {}",
+                        String::from_utf8_lossy(&reply.body)
+                    );
+                }
+
+                let reply = call(&mut module, direct, "enumerate", json!({})).await;
+                let enumerated: Value = serde_json::from_slice(&reply.body).unwrap();
+                let epoch = enumerated["result"]["projects"][0]["rootRecords"][0]
+                    ["registrationEpoch"]
+                    .as_str()
+                    .expect("the registered project root is bound");
+                let file_id = enumerated["result"]["workspaces"][0]["fileId"]
+                    .as_str()
+                    .expect("the workspace root has a file ID");
+
+                let mut routes = Vec::new();
+                for (label, key, stamp) in [
+                    ("desktop", (80, 1), crate::tests::app_stamp()),
+                    ("phone", (81, 1), crate::tests::phone_stamp(None)),
+                ] {
+                    let route = module
+                        .bind_route(
+                            RouteBindRequest::new(
+                                RouteHandle::detached(key.0, key.1),
+                                RouteTarget::ToolProvider {
+                                    module_id: MODULE_ID.into(),
+                                },
+                                BindIdentity::new("paired-device", "test"),
+                            )
+                            .with_principal(crate::tests::reserved("callosum"))
+                            .with_scope(stamp),
+                        )
+                        .await;
+                    routes.push((label, key, route));
+                }
+                // The daemon can skip some named confirmations on Direct routes.
+                routes.push(("direct", DIRECT, direct));
+
+                let mut confirms = module.confirm_requests().count();
+                for (label, key, route) in routes {
+                    for (method, params, stale, unapprove, root_ref) in [
+                        (
+                            "approve_root_confirmed",
+                            json!({"root":root,"expected_registration_epoch":epoch}),
+                            json!({"root":root,"expected_registration_epoch":"ffffffffffffffffffffffffffffffff"}),
+                            "unapprove_root",
+                            json!({"root":root}),
+                        ),
+                        (
+                            "approve_workspace_root_confirmed",
+                            json!({"workspaceId":"W","expected_file_id":file_id}),
+                            json!({"workspaceId":"W","expected_file_id":"unix:999:999"}),
+                            "unapprove_workspace_root",
+                            json!({"workspaceId":"W"}),
+                        ),
+                    ] {
+                        let reply = call(&mut module, direct, unapprove, root_ref.clone()).await;
+                        assert_eq!(reply.header.ty, FrameType::Response, "{unapprove}");
+                        for (params, code) in [
+                            (stale, "operator_approval_stale"),
+                            (root_ref, "invalid_params"),
+                        ] {
+                            let reply = call(&mut module, route, method, params).await;
+                            assert_eq!(error(&reply)["code"], code, "{label}: {method}");
+                            assert_eq!(
+                                module.confirm_requests().count(),
+                                confirms,
+                                "{label}: {method} prompted before refusing {code}"
+                            );
+                        }
+                        let reply = call(&mut module, route, method, params).await;
+                        assert_eq!(
+                            reply.header.ty,
+                            FrameType::Response,
+                            "{label}: {method}: {}",
+                            String::from_utf8_lossy(&reply.body)
+                        );
+                        let requests: Vec<_> = module.confirm_requests().skip(confirms).collect();
+                        assert_eq!(requests.len(), 1, "{label}: {method}: {requests:?}");
+                        let (_, request) = &requests[0];
+                        assert_eq!(
+                            (request.route_channel, request.route_epoch),
+                            key,
+                            "{label}: {method}"
+                        );
+                        assert_eq!(
+                            (request.kind.as_ref(), request.operation.as_deref()),
+                            (None, None),
+                            "{label}: {method}"
+                        );
+                        confirms += 1;
+                    }
+                }
+                finish(&mut module, &served).await;
+            }
+
+            #[tokio::test]
+            async fn retired_checked_folder_approval_names_are_unknown() {
+                let mut f = Fixture::new("served-retired-folder-approvals");
+                let (mut module, route, served) = start(&mut f, []).await;
+                for method in ["approve_root_checked", "approve_workspace_root_checked"] {
+                    let reply = call(&mut module, route, method, json!({})).await;
+                    assert_eq!(error(&reply)["code"], "unknown_method", "{method}");
+                }
+                assert_eq!(module.confirm_requests().count(), 0);
+                finish(&mut module, &served).await;
+            }
+
+            #[tokio::test]
             async fn every_scripted_refusal_maps_to_its_code_and_writes_nothing() {
                 let declined = (
                     "operator_declined",
@@ -1880,14 +2021,14 @@ mod tests {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApproveRootCheckedRequest {
+struct ApproveRootConfirmedRequest {
     root: String,
     expected_registration_epoch: String,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApproveWorkspaceRootCheckedRequest {
+struct ApproveWorkspaceRootConfirmedRequest {
     #[serde(rename = "workspaceId")]
     workspace_id: String,
     expected_file_id: String,
@@ -1967,8 +2108,8 @@ impl Write {
                 ),
                 None,
             ),
-            workspace_approval::APPROVE_CHECKED => {
-                let req: ApproveWorkspaceRootCheckedRequest =
+            workspace_approval::APPROVE_CONFIRMED => {
+                let req: ApproveWorkspaceRootConfirmedRequest =
                     serde_json::from_value(params).map_err(invalid_params)?;
                 Self::WorkspaceRoot(
                     WorkspaceRootWrite::ApproveChecked {
@@ -2008,8 +2149,8 @@ impl Write {
                     None,
                 )
             }
-            "approve_root_checked" => {
-                let req: ApproveRootCheckedRequest =
+            "approve_root_confirmed" => {
+                let req: ApproveRootConfirmedRequest =
                     serde_json::from_value(params).map_err(invalid_params)?;
                 Self::Folder(
                     FolderWrite::ApproveChecked {
@@ -3202,10 +3343,11 @@ impl ProjectsHandler {
                 }
                 // The SDK waits up to 290 seconds. Our receipt-relative 270-second
                 // bound expires first and drops its future, withdrawing the prompt.
-                // Paired folder approvals need a presence prompt, not the
-                // named-operation shortcut used by trusted local Desktop.
+                // Checked approvals and paired folder approvals require a
+                // prompt, not a named operation the daemon could skip.
                 let confirm = if !paired_project
                     && !phone_folder
+                    && !ALWAYS_PROMPT_FOLDER_WRITES.contains(&request.method.as_str())
                     && (phone_project
                         || matches!(
                             install_source,
