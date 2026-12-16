@@ -178,12 +178,12 @@ fn package_members(v: &Value) -> Vec<Member<'_>> {
 fn reproduce_readme() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("README.md")).unwrap()),
-        "b6b8c486753775277d401b3573111f3d64c2011eec020f8a79749130b4143d72"
+        "86a57033bce175b362b9a2773a2b4e68c5d812e45e5c5b79070d1d170b1c0e60"
     );
     let sums = fs::read_to_string(dir().join("SHA256SUMS")).unwrap();
     assert_eq!(
         c::sha256_hex(sums.as_bytes()),
-        "146592e4d1c5f34405384c6a3dcce4c3f6444c13ff94efd664157f2f0142f20e"
+        "956e414ef45ea8cad10ac94b381049d4687e6e2fc5118f028385227a228a8700"
     );
     for line in sums.lines() {
         let (expected, path) = line.split_once("  ").unwrap();
@@ -411,18 +411,17 @@ fn reproduce_source() {
     let bytes = fs::read(dir().join("SOURCE.txt")).unwrap();
     assert_eq!(
         c::sha256_hex(&bytes),
-        "47d83449e5718b1bc62c43264d31751b12c57be5c435c6389fcec51eeac67c10"
+        "7017b91764283a7d414e675b29b84cb61ae2cb3557cc1937cd6d5847e4b05739"
     );
     let text = String::from_utf8(bytes).unwrap();
-    assert!(
-        text.contains("cf6a0044233d066285a4a0212618ac24a79d9e67 (tag ck-catalog-v1-forked-from)")
-    );
+    assert!(text
+        .contains("c7dceed8ffafe50fc1ba0890fb5658d419dfaa8d (tag ck-catalog-v1-connector-scopes)"));
 }
 #[test]
 fn reproduce_generator() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("generate.ts")).unwrap()),
-        "eb4a4c2da7ee8c28966c0c7154657550a6728bfa7e539f6bef9f561edb2d9b19"
+        "70c6f5fdcdcb24fbffc4d2f598b3fa7e6c2c30193d112699fdedb610225267e9"
     );
 }
 #[test]
@@ -1298,12 +1297,12 @@ fn role_publish_checks_shape_before_contract_and_tags() {
 fn reproduce_plugin() {
     assert_eq!(
         c::sha256_hex(fs::read(dir().join("plugin.json")).unwrap()),
-        "f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70"
+        "6cdb50f86dedf95e32845a955e3b188cc68c914d1d5e34429b1681432b3aca28"
     );
     // The registry restricts connector publishers; the client checks the shape.
     reproduce_manifest_cases(
         "plugin.json",
-        42,
+        62,
         c::Kind::Plugin,
         Some("plugin_third_party_connector"),
     );

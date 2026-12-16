@@ -892,11 +892,14 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
                 &connector["auth"],
                 "body.connector.auth",
                 &["method"],
-                &["oauth_profile", "key_provider"],
+                &["oauth_profile", "key_provider", "scopes"],
             )?;
             let method = auth["method"].as_str();
             if !matches!(method, Some("oauth" | "api_key" | "none")) {
                 return Err(manifest_invalid("body.connector.auth.method"));
+            }
+            if let Some(scopes) = auth.get("scopes") {
+                validate_oauth_scopes(scopes, method == Some("oauth"))?;
             }
             if auth.get("oauth_profile").is_some_and(|v| !v.is_string()) {
                 return Err(manifest_invalid("body.connector.auth.oauth_profile"));
@@ -970,6 +973,34 @@ fn validate_plugin(m: &Manifest, body: &Map<String, Value>) -> Result<(), Refusa
     validate_unique_strings(flows, "body.flows", "body.flows[]", |name| {
         m.requires.packages.contains_key(name)
     })
+}
+
+fn validate_oauth_scopes(scopes: &Value, is_oauth: bool) -> Result<(), Refusal> {
+    const FIELD: &str = "body.connector.auth.scopes";
+    if !is_oauth {
+        return Err(manifest_invalid(FIELD));
+    }
+    let scopes = scopes
+        .as_array()
+        .filter(|scopes| !scopes.is_empty() && scopes.len() <= 64)
+        .ok_or_else(|| manifest_invalid(FIELD))?;
+    for (index, scope) in scopes.iter().enumerate() {
+        if !scope.as_str().is_some_and(|scope| {
+            (1..=256).contains(&scope.len())
+                && scope
+                    .bytes()
+                    .all(|byte| matches!(byte, 0x21 | 0x23..=0x5b | 0x5d..=0x7e))
+        }) {
+            return Err(manifest_invalid(format!("{FIELD}[{index}]")));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    for (index, scope) in scopes.iter().enumerate() {
+        if !seen.insert(scope.as_str().expect("scope entries were validated")) {
+            return Err(manifest_invalid(format!("{FIELD}[{index}]")));
+        }
+    }
+    Ok(())
 }
 
 fn validate_ability(m: &Manifest) -> Result<(), Refusal> {

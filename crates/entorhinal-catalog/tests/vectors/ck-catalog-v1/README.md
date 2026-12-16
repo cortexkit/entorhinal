@@ -347,6 +347,19 @@ A fork of a fork names the package it was copied from, not the first one.
 | `manifest_forked_from_missing_version`, `manifest_forked_from_range_version` (`^1.2.0`), `manifest_forked_from_version_above_safe_integer`, `manifest_forked_from_overlong_version` | `manifest_invalid` at `forked_from.version`. |
 | `manifest_forked_from_extra_member` | `manifest_invalid` at `forked_from.extra`. |
 
+## Amendment 15 plugin OAuth scopes
+
+`plugin.json` accepts optional `body.connector.auth.scopes` with OAuth in both
+tool modes. It is an unordered set of 1–64 distinct strings, each 1–256 bytes
+of RFC 6749 scope-token bytes (`%x21 / %x23-5B / %x5D-7E`): printable ASCII
+without spaces, double quotes or backslashes. Browse entries do not change.
+
+The refusal cases pin `manifest_invalid` at `body.connector.auth.scopes` for
+non-OAuth methods, non-arrays, empty arrays and more than 64 entries. Invalid
+entries and duplicates name the indexed entry; shape and count checks precede
+entry checks, which precede duplicate checks. The limits and precedence cases
+also pin these boundaries and ordering.
+
 ## Persona v1 inheritance
 
 A v1 persona's `extends` may name a canonical `@scope/name` listed in
@@ -557,7 +570,7 @@ the check fails if either list is stale.
 | names.json | `1ac3168c15c6ef734a02bd1cafd1cf308360a52880a2ffcdba130ff6a7a1c62a` |
 | persona-v2.json | `1a027f4521fefc23fb9477b5899208dadddf0411973dc82da8087c67e446ed16` |
 | role.json | `16b8012858a3fca59457977de4cd81e7efe22de1daedf4e907c32e7b7061c9ae` |
-| plugin.json | `f494ffd0f2a8165d9436eb869b9233a733eb810769beba8d07d7938d2847be70` |
+| plugin.json | `6cdb50f86dedf95e32845a955e3b188cc68c914d1d5e34429b1681432b3aca28` |
 | github-skills.json | `fd520034083d8b852b13fd548d7c9cb54199cf39ecfdbe3388b9ab70d0703a6e` |
 | skill-retired.json | `eeccd3e4ec5ef76ff7edea0ed73e6c92d41e435423d3560128c48465bb75736f` |
 | ability-package.json | `d909e1ec93fee67f94b9f71eb1b1a7355ebdb6016ad0e45d863c2fa9a60c6477` |
