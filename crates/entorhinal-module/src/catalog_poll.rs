@@ -700,13 +700,22 @@ impl ProjectsHandler {
     }
 
     #[cfg(test)]
-    pub(super) fn start_catalog_poll_before_hourly(&self) {
+    pub(super) async fn start_catalog_poll_on_manual_check(&self) {
         let worker = self.catalog_poll_worker();
-        let mut task = self.catalog_poll_task.lock().unwrap();
-        assert!(task.is_none());
-        *task = Some(tokio::spawn(async move {
-            worker.run_polls(Duration::from_secs(3_600)).await;
-        }));
+        let (ready, waiting) = tokio::sync::oneshot::channel();
+        {
+            let mut task = self.catalog_poll_task.lock().unwrap();
+            assert!(task.is_none());
+            *task = Some(tokio::spawn(async move {
+                // Delaying the hourly pass doesn't stop the first loop iteration
+                // from checking a new root. Wait until the manual call queues work.
+                let manual = worker.checks.wake.notified();
+                ready.send(()).unwrap();
+                manual.await;
+                worker.run_polls(Duration::from_secs(3_600)).await;
+            }));
+        }
+        waiting.await.unwrap();
     }
 
     pub(super) fn start_catalog_poll(&self) {

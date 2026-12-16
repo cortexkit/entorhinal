@@ -330,9 +330,7 @@ async fn catalog_installed_update_check_manual_vectors() {
         .await;
     assert_eq!(refusal(malformed)["code"], "invalid_request");
 
-    // Delay the poll worker's startup hourly pass so this check runs only the
-    // manual work. Hold the registry reply to observe the running state.
-    f.fixture.handler.start_catalog_poll_before_hourly();
+    f.fixture.handler.start_catalog_poll_on_manual_check().await;
     r.calls.lock().unwrap().clear();
     let watch = crate::watches::CATALOG_INSTALLED;
     let request = json!({"method":watch,"params":{}}).to_string();
