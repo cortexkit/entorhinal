@@ -28,7 +28,7 @@ enum ExpiredWrite {
 }
 
 fn location_moved(current: &Record) -> HandlerError {
-    let mut error = HandlerError::new("location_moved", "the agent's residence changed");
+    let mut error = HandlerError::new("location_moved", "the Fonso's residence changed");
     error.detail = Some(json!({"holder":current.holder.computer()}));
     error
 }
@@ -213,11 +213,11 @@ impl Residence {
         let Some((record, _)) = self.move_residence(agent).await? else {
             return Err(HandlerError::new(
                 "not_holder",
-                "claim the agent before moving it",
+                "claim the Fonso before moving it",
             ));
         };
         if record.holder.archive_id().is_some() {
-            return Err(HandlerError::new("not_holder", "the agent is archived"));
+            return Err(HandlerError::new("not_holder", "the Fonso is archived"));
         }
         if record.holder.computer() != Some(self.box_id.as_str())
             || self.move_member(&self.box_id).await? != Some(record.holder_ep)

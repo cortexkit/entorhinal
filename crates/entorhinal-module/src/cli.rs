@@ -519,12 +519,12 @@ projects themselves live under 'ck projects'",
         ),
         Face::Agents => format!(
             "\
-ck agents — operator-confirmed agent identities
+ck agents — operator-confirmed Fonso identities
 
 usage: ck agents <verb> [args] [--subc <connection file>] [--json]
 
 {}
-  <agent> is an id or a live name, optionally workspace/name
+  <Fonso> is an id or a live name, optionally workspace/name
   --request-key <key>        reuse a write's key for a safe retry
   --subc <path>              daemon connection file; defaults to discovery
   --json                     raw response instead of the rendered form",
@@ -1364,7 +1364,7 @@ impl CallFailure {
                     }
                     "operator_summary_too_long" => "shorten the tag, name or label set",
                     "authority_not_cut_over" => {
-                        "agent identity authority has not been cut over to this registry"
+                        "Fonso identity authority has not been cut over to this registry"
                     }
                     _ => "",
                 };
@@ -2653,7 +2653,7 @@ fn format_agents(verb: &str, value: &Value) -> String {
     if verb == "list" {
         let agents = value["agents"].as_array().expect("combined agent list");
         if agents.is_empty() {
-            return "no agents".into();
+            return "no Fonsos".into();
         }
         let rows = agents
             .iter()
@@ -2668,11 +2668,12 @@ fn format_agents(verb: &str, value: &Value) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        return format!("{rows}\n\n{} agent(s)", agents.len());
+        let noun = if agents.len() == 1 { "Fonso" } else { "Fonsos" };
+        return format!("{rows}\n\n{} {noun}", agents.len());
     }
     if value.get("status").is_some() {
         return format!(
-            "agent:       {}\nstatus:      {}\ngone:        {}\nmerged_into: {}",
+            "Fonso:       {}\nstatus:      {}\ngone:        {}\nmerged_into: {}",
             text(&value["agent_id"]),
             text(&value["status"]),
             value["gone"],
@@ -2683,7 +2684,7 @@ fn format_agents(verb: &str, value: &Value) -> String {
         Some(placed) => format!("{placed} (from project)"),
         None => text(&value["workspace_id"]),
     };
-    format!("agent:     {}\nname:      {}\nrole:      {}\ntag:       {}\nproject:   {}\nworkspace: {}\nlabels:    {}", text(&value["agent_id"]), text(&value["name"]), text(&value["role"]), text(&value["tag"]), text(&value["project_id"]), workspace, value["labels"])
+    format!("Fonso:     {}\nname:      {}\nrole:      {}\ntag:       {}\nproject:   {}\nworkspace: {}\nlabels:    {}", text(&value["agent_id"]), text(&value["name"]), text(&value["role"]), text(&value["tag"]), text(&value["project_id"]), workspace, value["labels"])
 }
 
 fn format_agent_moves(value: &Value) -> String {
@@ -2695,7 +2696,7 @@ fn format_agent_moves(value: &Value) -> String {
         .iter()
         .map(|row| {
             let mut lines = vec![format!(
-                "move {}  {} {}  agent {}  peer {}",
+                "move {}  {} {}  Fonso {}  peer {}",
                 text(&row["cut_id"]),
                 text(&row["side"]),
                 text(&row["step"]),
@@ -3057,6 +3058,16 @@ mod tests {
             parse_as(Face::Entorhinal, &[]),
             Invocation::Module
         ));
+    }
+
+    #[test]
+    fn cli_usage_names_fonsos_without_renaming_ck_agents() {
+        let Invocation::Report(help) = parse_as(Face::Agents, &["move", "--help"]) else {
+            panic!("expected usage for ck agents move");
+        };
+        assert!(help.starts_with("usage: ck agents move <Fonso> --to <machine>\n"));
+        assert!(help.contains("move an idle Fonso to another named machine"));
+        assert!(usage(Face::Agents).contains("<Fonso> is an id or a live name"));
     }
 
     /// The supervisor's spawn shape (`--subc <path>`, no verb) serves ONLY
@@ -4950,7 +4961,9 @@ mod agent_tests {
             script.calls()[1].1,
             json!({"project_id":"P","workspace_id":"W","cursor":"agent_0000000000000001"})
         );
-        assert!(format_agents("list", &listed).contains("2 agent(s)"));
+        assert!(format_agents("list", &listed).ends_with("\n2 Fonsos"));
+        assert!(format_agents("list", &json!({"agents":[digest.clone()]})).ends_with("\n1 Fonso"));
+        assert_eq!(format_agents("list", &json!({"agents":[]})), "no Fonsos");
         let mut replies = vec![Ok(
             json!({"agent_id":ID,"status":"live","gone":null,"merged_into":null}),
         )];
@@ -5057,7 +5070,7 @@ mod agent_tests {
         }]});
         assert_eq!(
             format_agent_moves(&done),
-            "move cut-1  receiver done  agent agent-1  peer Desk\n  completed with losses:\n    aft: content_mismatch 3 (stream c6ea741d409f833ee60be91d9176e493)\n    aft: root_missing 12 (stream c6ea741d409f833ee60be91d9176e493)"
+            "move cut-1  receiver done  Fonso agent-1  peer Desk\n  completed with losses:\n    aft: content_mismatch 3 (stream c6ea741d409f833ee60be91d9176e493)\n    aft: root_missing 12 (stream c6ea741d409f833ee60be91d9176e493)"
         );
         let staged = json!({"moves":[{
             "cut_id":"cut-1","side":"receiver","step":"staged",
@@ -5072,7 +5085,7 @@ mod agent_tests {
         }]});
         assert_eq!(
             format_agent_moves(&clean),
-            "move cut-1  receiver done  agent agent-1  peer Desk"
+            "move cut-1  receiver done  Fonso agent-1  peer Desk"
         );
     }
 

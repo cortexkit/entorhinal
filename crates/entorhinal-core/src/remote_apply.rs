@@ -198,7 +198,7 @@ pub fn validate_agent_extension(
         domain(
             "supersede_forks_agents",
             format!(
-                "agent {id} has forked history; make name or live-head moves after superseding"
+                "Fonso {id} has forked history; make name or live-head moves after superseding"
             ),
         )
     };
@@ -219,7 +219,7 @@ pub fn validate_agent_extension(
         let new = agents.get(old.agent_id.as_str()).ok_or_else(|| {
             domain(
                 "supersede_drops_agents",
-                format!("agent {} is missing", old.agent_id),
+                format!("Fonso {} is missing", old.agent_id),
             )
         })?;
         if new.row.agent_generation < old.row.agent_generation
@@ -227,7 +227,7 @@ pub fn validate_agent_extension(
         {
             return Err(domain(
                 "supersede_regresses_agents",
-                format!("agent {} regresses", old.agent_id),
+                format!("Fonso {} regresses", old.agent_id),
             ));
         }
         if new.row.agent_generation == old.row.agent_generation && new.row != old.row {

@@ -235,7 +235,7 @@ impl RegistryStore {
             let Some((ref_kind, session_ref)) = binding else {
                 return Ok(Err(session_refusal(
                     "not_found",
-                    "no agent session is registered under this harness and session",
+                    "no Fonso session is registered under this harness and session",
                     None,
                 )));
             };

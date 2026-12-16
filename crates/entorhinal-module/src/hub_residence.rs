@@ -1837,7 +1837,7 @@ impl Residence {
             let agent = saved["agent_id"]
                 .as_str()
                 .filter(|id| entorhinal_core::agent::valid_agent_id(id))
-                .ok_or_else(|| bad_record("saved create has no valid agent id"))?;
+                .ok_or_else(|| bad_record("saved create has no valid Fonso id"))?;
             Ok(Record::new(&self.box_id, writer_ep, 1, false).step(CREATE_KV, key(agent), 0))
         };
         let replan = preview.map(|preview| CreateReplan {
@@ -1972,7 +1972,7 @@ impl Residence {
                 ) {
                     let error = HandlerError::new(
                         "residence_create_episode_closed",
-                        "the agent was created but its writer episode closed before residence could be written",
+                        "the Fonso was created but its writer episode closed before residence could be written",
                     );
                     if !hub_write::refuse_attempt(&self.sql, attempt, error, deadline).await? {
                         // A concurrent retry may have advanced to the KV step.
@@ -2035,10 +2035,10 @@ impl Residence {
             )
             .await?
         else {
-            return Err(HandlerError::new("unknown_agent", "unknown agent"));
+            return Err(HandlerError::new("unknown_agent", "unknown Fonso"));
         };
         if row.gone().is_some() {
-            return Err(HandlerError::new("gone", "agent is gone"));
+            return Err(HandlerError::new("gone", "Fonso is gone"));
         }
         let old = self.sql.cached(&key(agent), deadline).await?;
         if old.as_ref().is_some_and(|old| old.integrity_failed) {
@@ -2073,13 +2073,13 @@ impl Residence {
         )
         .map_err(crate::invalid_params)?;
         let Some(holder) = body.holder.computer() else {
-            return Err(HandlerError::new("agent_archived", "the agent is archived"));
+            return Err(HandlerError::new("agent_archived", "the Fonso is archived"));
         };
         let applied = self.backend.applied(deadline).await?;
         if self.backend.current_member(holder, applied) == Some(body.holder_ep) {
             return Err(HandlerError::new(
                 "holder_is_member",
-                "move the agent from its current member instead",
+                "move the Fonso from its current member instead",
             ));
         }
         let next = body
@@ -2190,7 +2190,7 @@ impl ProjectsHandler {
             return Err(OperatorConfirmError::Declined.into());
         }
         let summary = format!(
-            "Take residence of agent '{}' at generation {} on this computer",
+            "Take residence of Fonso '{}' at generation {} on this computer",
             input.agent_id,
             plan.1.gen - 1
         );

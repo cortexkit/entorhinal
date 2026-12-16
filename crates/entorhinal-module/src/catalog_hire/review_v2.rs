@@ -52,7 +52,7 @@ impl ProjectsHandler {
         {
             return Err(HandlerError::new(
                 "invalid_request",
-                "requested_by.agent_id is not an agent id",
+                "requested_by.agent_id is not a Fonso id",
             ));
         }
         let work = self.install_work().without_trust_writes();

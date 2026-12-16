@@ -432,7 +432,7 @@ impl ProjectsHandler {
         if review.requested_by.is_some() {
             return Err(HandlerError::new(
                 "review_bound_to_proposal",
-                "this review belongs to an Alfonso's proposal; approve it on its card",
+                "this review belongs to a Fonso's proposal; approve it on its card",
             )
             .into());
         }

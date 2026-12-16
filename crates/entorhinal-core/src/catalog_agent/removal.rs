@@ -174,7 +174,7 @@ fn validate_subject(agent: &str, package: &str) -> Result<(), RegistryError> {
     if agent.is_empty() || !names::map_name(package).is_ok_and(|n| n.canonical == package) {
         return Err(domain(
             "invalid_request",
-            "removal requires an agent and a canonical package name",
+            "removal requires a Fonso and a canonical package name",
         ));
     }
     Ok(())
@@ -188,7 +188,7 @@ fn propose(
 ) -> Result<Removal, RegistryError> {
     let row = crate::agent::load_row(conn, agent)?
         .filter(|row| row.status == "live")
-        .ok_or_else(|| domain("gone", "the agent is not live"))?;
+        .ok_or_else(|| domain("gone", "the Fonso is not live"))?;
     let pins = read_pins(conn, agent)?;
     let mut manifests = crate::catalog_resolution::retain_after_removal(&pins, package, |pin| {
         // The pin authenticates the exact manifest independently of registry

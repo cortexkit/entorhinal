@@ -1,5 +1,7 @@
 # Served automation packs v1
 
+A Fonso is your long-lived AI partner.
+
 These samples pin flow installation, fifteen-minute freshness markers and held
 status invalidations described in [the catalog contract](../../docs/catalog.md).
 `flow-record.json` contains the signed script-flow record returned by the
@@ -34,7 +36,7 @@ comparison.
   A `changes` notice names the versions whose served status moved; read the
   generation or `context.session` again for the new status.
 
-Agent, plan, generation and process-incarnation identities are fixed fixture
+Fonso, plan, generation and process-incarnation identities are fixed fixture
 values. Local times are fixed: lane entry/confirmation at 100 ms, plan readiness
 at 200 ms, generation creation at 300 ms and activation at 700 ms. The freshness
 tick observes the 900100 ms deadline, a feed confirms the status again at

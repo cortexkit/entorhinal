@@ -16,7 +16,7 @@
       "version": 2
     }
   },
-  "card_section": "Flow update\nUpdate “Catalog fixture” to version 2?\nPackage: example--flow-watch\nVersion: 2\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nWhat changed: Move to the new endpoint and allow the new writes.\nUpdates version 1, installed on your computers\nRuns: Every minute → Every 5 minutes\nCan change: + Web requests to new.example (POST)\nReaches the web: − old.example (GET)\nReaches the web: + new.example (GET, POST)\nScript: + New version. The source view shows it.",
+  "card_section": "Flow update\nUpdate “Catalog fixture” to version 2?\nPackage: example--flow-watch\nVersion: 2\nRuns as: nothing runs until you turn it on for a Fonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nWhat changed: Move to the new endpoint and allow the new writes.\nUpdates version 1, installed on your computers\nRuns: Every minute → Every 5 minutes\nCan change: + Web requests to new.example (POST)\nReaches the web: − old.example (GET)\nReaches the web: + new.example (GET, POST)\nScript: + New version. The source view shows it.",
   "flows": [
     {
       "flow": {

@@ -199,7 +199,7 @@ impl InstallApprovalWrite {
         if !crate::agent::load_row(conn, &request.identity.agent_id)?
             .is_some_and(|agent| agent.status == "live")
         {
-            return Err(crate::mutations::domain("gone", "requesting agent is gone"));
+            return Err(crate::mutations::domain("gone", "requesting Fonso is gone"));
         }
         let checked =
             crate::agent::consent::load_request(conn, &request.identity)?.ok_or_else(|| {

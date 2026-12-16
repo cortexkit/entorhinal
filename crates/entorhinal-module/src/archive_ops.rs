@@ -101,18 +101,18 @@ struct Snapshot {
 }
 
 fn claim_unavailable() -> HandlerError {
-    HandlerError::new("claim_unavailable", "the agent's claim is not current")
+    HandlerError::new("claim_unavailable", "the Fonso's claim is not current")
 }
 
 fn held_here(location: AgentWhere) -> Result<AgentWhere, HandlerError> {
     if location.stale || location.epoch == 0 {
         Err(claim_unavailable())
     } else if location.archive_id.is_some() {
-        Err(HandlerError::new("agent_archived", "the agent is archived"))
+        Err(HandlerError::new("agent_archived", "the Fonso is archived"))
     } else if location.status != "held_here" {
         Err(HandlerError {
             code: "held_elsewhere".into(),
-            message: "the agent is held by another computer".into(),
+            message: "the Fonso is held by another computer".into(),
             detail: Some(
                 json!({"holder":location.holder,"holder_name":location.holder_name,"epoch":location.epoch}),
             ),
@@ -169,7 +169,7 @@ fn restore_location(location: &AgentWhere, archive: &str) -> Result<(), HandlerE
     }
     Err(HandlerError {
         code: "archive_superseded".into(),
-        message: "the requested archive is not the agent's current residence".into(),
+        message: "the requested archive is not the Fonso's current residence".into(),
         detail: Some(detail),
     })
 }
@@ -379,7 +379,7 @@ impl ProjectsHandler {
                 return encode_result(json!({"cut_id":row.cut_id,"state":cut_state(&row, kind)}));
             }
             let summary = format!(
-                "cancel archive \"{}\" for agent \"{}\"",
+                "cancel archive \"{}\" for Fonso \"{}\"",
                 row.cut_id, row.agent_id
             );
             Some(self.confirm_move_control(&summary, key, received).await?)
@@ -425,9 +425,9 @@ impl ProjectsHandler {
             if matches!(method, ARCHIVE_CANCEL | RESTORE_CANCEL) {
                 "caller cannot cancel archive or restore cuts"
             } else if method == RESTORE {
-                "caller cannot restore agents"
+                "caller cannot restore Fonsos"
             } else {
-                "caller cannot archive agents"
+                "caller cannot archive Fonsos"
             },
         ))
     }
@@ -448,11 +448,11 @@ impl ProjectsHandler {
                 }
                 let agent = handler
                     .with_store(|store| store.agent_row(&id))?
-                    .ok_or_else(|| HandlerError::new("unknown_agent", "unknown agent"))?;
+                    .ok_or_else(|| HandlerError::new("unknown_agent", "unknown Fonso"))?;
                 if let Some(gone) = agent.gone() {
                     return Err(HandlerError {
                         code: "gone".into(),
-                        message: "agent is gone".into(),
+                        message: "Fonso is gone".into(),
                         detail: Some(gone),
                     });
                 }
@@ -607,7 +607,7 @@ impl ProjectsHandler {
         let mut confirmation = None;
         if confirm {
             let summary = format!(
-                "archive agent \"{}\" (\"{}\")",
+                "archive Fonso \"{}\" (\"{}\")",
                 snapshot.label.name, snapshot.label.agent_id
             );
             let deadline = received + super::shared_write::OPERATOR_BOUND;
@@ -714,11 +714,11 @@ impl ProjectsHandler {
         let store = self.with_store(|store| Ok(store.clone()))?;
         let agent = store
             .agent_row(agent_id)?
-            .ok_or_else(|| HandlerError::new("unknown_agent", "unknown agent"))?;
+            .ok_or_else(|| HandlerError::new("unknown_agent", "unknown Fonso"))?;
         if let Some(gone) = agent.gone() {
             return Err(HandlerError {
                 code: "gone".into(),
-                message: "agent is gone".into(),
+                message: "Fonso is gone".into(),
                 detail: Some(gone),
             });
         }
@@ -802,7 +802,7 @@ impl ProjectsHandler {
                 return Err(OperatorConfirmError::Declined.into());
             }
             let summary = format!(
-                "restore agent \"{}\" (\"{}\")",
+                "restore Fonso \"{}\" (\"{}\")",
                 snapshot.agent.name, snapshot.agent.agent_id
             );
             tokio::select! {
@@ -1870,7 +1870,7 @@ mod tests {
             );
             assert_eq!(
                 f.prompt.calls.lock().unwrap().as_slice(),
-                [format!("archive agent \"Archive me\" (\"{}\")", f.agent)]
+                [format!("archive Fonso \"Archive me\" (\"{}\")", f.agent)]
             );
             assert!(f.store().list_open_agent_moves().unwrap().is_empty());
         }

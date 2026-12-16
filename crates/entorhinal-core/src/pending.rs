@@ -360,7 +360,7 @@ pub(crate) fn apply_hub_local(
             // The log position still lands, but must not recreate local pins or grants.
             return Err(RegistryError::Domain {
                 code: "operation_retired".into(),
-                message: "per-agent catalog installs are retired".into(),
+                message: "per-Fonso catalog installs are retired".into(),
                 detail: Some(json!({"replacement":"catalog.install_target_set"})),
             });
         }

@@ -1,11 +1,13 @@
-# Agents and Projects
+# Fonsos and Projects
 
-Agents and Projects keeps the list of your projects, workspaces and agents on
+A Fonso is your long-lived AI partner.
+
+Fonsos and Projects keeps the list of your projects, workspaces and Fonsos on
 each of your computers. It knows which project a folder belongs to, which
-folders you have approved for agents to work in, and which computer each agent
+folders you have approved for Fonsos to work in, and which computer each Fonso
 lives on. When you share through your hub, it keeps that list the same on all
-your computers, and it moves an agent from one computer to another when you ask.
-It also keeps the packages your agents install. Its module id is `entorhinal`.
+your computers, and it moves a Fonso from one computer to another when you ask.
+It also keeps the packages your Fonsos install. Its module id is `entorhinal`.
 
 ## What it does
 
@@ -14,40 +16,40 @@ For you, it:
 - Gives every project a lasting id, so the project keeps its identity when you
   move, rename or clone its folder again.
 - Records which folders belong to each project, and whether you approved them
-  for agents to work in on this computer.
+  for Fonsos to work in on this computer.
 - Groups projects into workspaces.
-- Keeps each agent's name, role, tag, labels and avatar.
-- Tracks which computer holds each agent, moves an idle agent to another of your
-  computers, and archives and restores agents.
-- Shares projects, workspaces, agents and computer names between your computers
+- Keeps each Fonso's name, role, tag, labels and avatar.
+- Tracks which computer holds each Fonso, moves an idle Fonso to another of your
+  computers, and archives and restores Fonsos.
+- Shares projects, workspaces, Fonsos and computer names between your computers
   through your hub, signed and encrypted.
-- Gives agents tools to create workspaces, projects and hires, with your
+- Gives Fonsos tools to create workspaces, projects and hires, with your
   consent.
 - Keeps the package catalog on this computer: the registries you trust, the
-  verified package files, and the packages each agent has installed.
+  verified package files, and the packages each Fonso has installed.
 - Keeps your profile (your name, how you like to be addressed, and your
   expertise) and shares it with your other computers.
 
 Other modules rely on it:
 
-- **Agent Coordination** starts and ends agent sessions, keeps a copy of agent
-  identity, attaches worker folders to projects, and activates the packages an
-  agent installs.
+- **Agent Coordination** starts and ends Fonso sessions, keeps a copy of Fonso
+  identity, attaches worker folders to projects, and activates the packages a
+  Fonso installs.
 - **Context and Memory Manager** keys project memories on project ids, reads
-  project context, and finds chats that belonged to agents that were retired or
+  project context, and finds chats that belonged to Fonsos that were retired or
   merged.
-- **Model Runner**, **Chat Views** and **Automations** keep data for each agent.
-  That data travels with the agent when it moves or is archived.
+- **Model Runner**, **Chat Views** and **Automations** keep data for each Fonso.
+  That data travels with the Fonso when it moves or is archived.
 - **Third-Party Harnesses** register their sessions, so each session is linked
-  to its agent.
-- **Connected Devices** lets your apps see your agents and where they are, read
-  and change your profile, and read the record of agent tool actions.
-- **Approvals** shows the confirmation cards for agent tool actions and package
+  to its Fonso.
+- **Connected Devices** lets your apps see your Fonsos and where they are, read
+  and change your profile, and read the record of Fonso tool actions.
+- **Approvals** shows the confirmation cards for Fonso tool actions and package
   installs on your phone, and lists and revokes standing permissions.
 - **Credential Vault** signs the packages you publish and holds the keys used
   when this computer joins another hub.
-- **Backup and Restore** carries an agent's data during moves and archives, and
-  backs up the Agents and Projects database.
+- **Backup and Restore** carries a Fonso's data during moves and archives, and
+  backs up the Fonsos and Projects database.
 - **Service Connections** reads which computer holds a role, and which git
   remotes each project folder owns.
 
@@ -64,7 +66,7 @@ ck projects register my-app ~/src/my-app
 ```
 
 Confirm the prompt. The project gets its id. If the folder is a Git checkout,
-it is approved for agents on this computer at the same time. A folder that
+it is approved for Fonsos on this computer at the same time. A folder that
 can't be bound (for example, one that isn't a Git checkout) is still
 registered, but left unapproved, and the reply says why.
 
@@ -103,10 +105,10 @@ ck projects resolve ~/src/my-app
 ```
 
 The reply names the project id, its name and its workspace. A folder that isn't
-inside any registered project is marked `NOT REGISTERED`, and agents get no
+inside any registered project is marked `NOT REGISTERED`, and Fonsos get no
 permissions from it.
 
-### List and rename agents
+### List and rename Fonsos
 
 ```sh
 ck agents list
@@ -115,29 +117,29 @@ ck agents show Ada
 ck agents rename Ada Ada-2
 ```
 
-You can name an agent by its id or by its name (optionally `workspace/name`).
-Every change to an agent shows a confirmation prompt first. To change an agent's
+You can name a Fonso by its id or by its name (optionally `workspace/name`).
+Every change to a Fonso shows a confirmation prompt first. To change a Fonso's
 tag or labels, use `ck agents tag` and `ck agents labels`.
 
-### See where an agent runs
+### See where a Fonso runs
 
 ```sh
 ck agents where Ada
 ```
 
 The answer says whether the location is known and which computer holds the
-agent. This computer keeps agent locations up to date by watching your hub, so
+Fonso. This computer keeps Fonso locations up to date by watching your hub, so
 the answer never waits for the network.
 
-### Move an agent to another computer
+### Move a Fonso to another computer
 
 Before you start:
 
 - Sharing is on for both computers (see [Join another hub](#join-another-hub)).
 - The other computer has a name. Name each computer on that computer with
   `ck projects log name "Studio"`.
-- This computer holds the agent (`ck agents where` names it).
-- The agent is idle: none of its sessions is running.
+- This computer holds the Fonso (`ck agents where` names it).
+- The Fonso is idle: none of its sessions is running.
 
 ```sh
 ck agents move Ada --to Studio
@@ -146,25 +148,25 @@ ck agents moves
 
 Confirm the prompt. The move then runs in the background on both computers.
 `ck agents moves` lists open moves and the last 32 finished ones. To cancel a
-move before the agent starts arriving on the other computer, run
+move before the Fonso starts arriving on the other computer, run
 `ck agents move-abort <cut_id>` with the id that `ck agents moves` shows.
 When the move is done, `ck agents where Ada` names the new computer.
 
-### Archive and bring back an agent
+### Archive and bring back a Fonso
 
-Archiving keeps the agent's identity, but stores its data in an archive file
+Archiving keeps the Fonso's identity, but stores its data in an archive file
 instead of on a computer. Restoring brings that archive back onto a computer.
-Both wait until the agent is idle. There is no `ck agents` command for archiving
+Both wait until the Fonso is idle. There is no `ck agents` command for archiving
 or restoring. Agent Coordination can start them, and a request made directly on
 this computer needs your confirmation. An archive or restore can be cancelled
-until the agent's location starts to change.
+until the Fonso's location starts to change.
 
-Retiring an agent is different: `ck agents retire Ada` is permanent, and a
-retired agent can't be brought back.
+Retiring a Fonso is different: `ck agents retire Ada` is permanent, and a
+retired Fonso can't be brought back.
 
 ### Install a package
 
-Agents install packages for themselves with their package tools. Agents and
+Fonsos install packages for themselves with their package tools. Fonsos and
 Projects finds the package and the packages it needs, checks their signatures,
 and asks the modules that use them to check them too. You then get one
 confirmation card on your phone through Approvals. You can approve once, deny,
@@ -188,7 +190,7 @@ ck projects log enable
 ck projects log status
 ```
 
-Confirm the prompt. A computer with no projects, workspaces or agents of its own
+Confirm the prompt. A computer with no projects, workspaces or Fonsos of its own
 joins a hub that already has records, either by itself or at once when you run
 `ck projects log enable`. Then give each shared project a folder on that
 computer:
@@ -200,10 +202,10 @@ ck projects attach ~/src/my-app --yes    # attach after confirmation
 
 To join another hub, run `ck hub join <computer>` on the computer that gives up
 its own hub, naming a computer of the group you join (its name or fingerprint).
-When that hub already belongs to a different group of computers, Agents and
-Projects prepares a review first. The review shows how projects and agents will
-merge. Only the agents this computer holds, or has archived, come along; every
-other agent stays with the old group. Nothing changes until you confirm the
+When that hub already belongs to a different group of computers, Fonsos and
+Projects prepares a review first. The review shows how projects and Fonsos will
+merge. Only the Fonsos this computer holds, or has archived, come along; every
+other Fonso stays with the old group. Nothing changes until you confirm the
 review. Declining keeps your current records as they were. After you confirm,
 and until any key changes, `ck hub join --cancel` stops the join and leaves your
 records as they were.
@@ -219,15 +221,15 @@ records as they were.
 - **Linked worktrees.** A linked Git worktree outside your registered folders
   resolves to its main checkout's project, but it is not approved just because
   the main checkout is.
-- **Workspaces.** Agent names are unique within a workspace.
-- **Agent roles.** An agent is an `assistant`, a `workspace-head`, a `head` (at
+- **Workspaces.** Fonso names are unique within a workspace.
+- **Fonso roles.** A Fonso is an `assistant`, a `workspace-head`, a `head` (at
   most one per project) or a `hiree` working under a head.
 - **Hiring by approval.** Heads can propose hires for their project. Prefrontal
   shows you an approval card and creates the hiree only after you approve.
-- **Moves that carry the agent's data.** Each module that keeps data for the
-  agent hands it over, and the agent only becomes active on the new computer
+- **Moves that carry the Fonso's data.** Each module that keeps data for the
+  Fonso hands it over, and the Fonso only becomes active on the new computer
   once its data has arrived.
-- **Lid-close moves.** Backup and Restore can move an idle agent off a computer
+- **Lid-close moves.** Backup and Restore can move an idle Fonso off a computer
   when its lid closes, only if you turn this on for that computer with
   `ck agents lid-close-moves on`. It is off by default.
 - **Roles.** Some jobs run on only one of your computers at a time.
@@ -241,7 +243,7 @@ records as they were.
 - **Workspace policy.** Magic Context reads `.cortexkit/WORKSPACE.md` from the
   workspace's approved folder.
 - **Publishing packages.** `ck packages publish` signs a package with a key held
-  by Credential Vault. Agents and Projects never holds the signing key.
+  by Credential Vault. Fonsos and Projects never holds the signing key.
 - **The confirmation prompt.** The CortexKit daemon shows the prompt, and it
   differs by platform:
   - macOS: Touch ID, or your account password when Touch ID isn't available.
@@ -252,7 +254,7 @@ records as they were.
   If the computer can't show a prompt, the change is refused with
   `operator_presence_unavailable`.
 - **Protected folders on macOS.** A project folder under Desktop, Documents,
-  Downloads or iCloud Drive needs Files & Folders access for Agents and Projects
+  Downloads or iCloud Drive needs Files & Folders access for Fonsos and Projects
   before it can read the folder's Git remotes.
 
 ## Security
@@ -288,13 +290,13 @@ When sharing is on, these are shared through your hub: projects,
 workspaces and their documents, which workspace each project is in, repository
 keys (a name for each project folder
 that is the same on every computer, such as `owner/repo` from its GitHub
-remote), project memory packs, agents and their names,
-computer names, the packages each agent has installed, and your profile. Each
+remote), project memory packs, Fonsos and their names,
+computer names, the packages each Fonso has installed, and your profile. Each
 record is signed and encrypted. Every computer checks a record before it uses
 it. Nothing received from another computer can approve a folder or grant a
 permission on this one.
 
-When an agent moves or is archived, its data travels through Backup and
+When a Fonso moves or is archived, its data travels through Backup and
 Restore, separately from the shared records.
 
 ### What asks for your confirmation
@@ -304,7 +306,7 @@ time, and it gives up after about four and a half minutes. These ask first:
 
 - registering a project, adding or attaching a folder, and approving folders;
 - setting or approving a workspace folder;
-- every change to an agent from `ck agents`, including moves, cancelling a
+- every change to a Fonso from `ck agents`, including moves, cancelling a
   move and the lid-close setting;
 - turning on sharing, adopting a copied database, taking a role, and joining
   another hub;
@@ -316,7 +318,7 @@ time, and it gives up after about four and a half minutes. These ask first:
 
 Withdrawing a folder approval or clearing a workspace folder doesn't ask.
 
-Agent tool actions, such as creating a project or hiring an agent, show a card
+Fonso tool actions, such as creating a project or hiring a Fonso, show a card
 on your phone through Approvals instead, unless a standing permission already
 covers them.
 
@@ -331,11 +333,11 @@ covers them.
 - It can't tell when the daemon's machine id file was copied together with the
   database.
 - Once sharing is on, there is no way to turn it off.
-- A retired agent can't be brought back.
+- A retired Fonso can't be brought back.
 
 ## Settings
 
-Agents and Projects has no settings file. You change its behaviour with
+Fonsos and Projects has no settings file. You change its behaviour with
 commands: `ck agents lid-close-moves`,
 `ck projects owned-remotes`, `ck projects log name` and
 `ck packages registry`.
@@ -396,23 +398,23 @@ text). `--help` explains a command without running it.
 
 ### `ck agents`
 
-`<agent>` is an agent id or a live name, optionally `workspace/name`.
+`<agent>` is a Fonso id or a live name, optionally `workspace/name`.
 
 | Command | What it does |
 |---|---|
-| `create <name> --role <assistant\|workspace-head\|head\|hiree> --tag <text> [--project <id>] [--workspace <id>] [--supervisor <agent>]` | Create an agent. |
-| `rename <agent> <new-name>` | Rename an agent. |
-| `retire <agent> [<agent> …]` | Retire one or more agents, permanently. |
-| `tag <agent> <text>` | Change an agent's tag. |
-| `labels <agent> <label>...` | Replace the agent's whole label set. |
-| `labels <agent> --none` | Clear the agent's labels. |
-| `list [--project <id>] [--workspace <id>]` | List agents. |
-| `show <agent>` | Show a live agent, or a retired or merged one. |
-| `repair-workspaces [--yes]` | Preview fixes to agents' stored workspaces; `--yes` applies them after confirmation. |
+| `create <name> --role <assistant\|workspace-head\|head\|hiree> --tag <text> [--project <id>] [--workspace <id>] [--supervisor <agent>]` | Create a Fonso. |
+| `rename <agent> <new-name>` | Rename a Fonso. |
+| `retire <agent> [<agent> …]` | Retire one or more Fonsos, permanently. |
+| `tag <agent> <text>` | Change a Fonso's tag. |
+| `labels <agent> <label>...` | Replace the Fonso's whole label set. |
+| `labels <agent> --none` | Clear the Fonso's labels. |
+| `list [--project <id>] [--workspace <id>]` | List Fonsos. |
+| `show <agent>` | Show a live Fonso, or a retired or merged one. |
+| `repair-workspaces [--yes]` | Preview fixes to Fonsos' stored workspaces; `--yes` applies them after confirmation. |
 | `avatars --manifest <file> [--replace] [--yes]` | Preview avatars from a manifest file; `--yes` applies them after confirmation. |
-| `where <agent> [--refresh]` | Show which computer holds the agent. |
-| `take <agent>` | Take over an agent from a computer that was removed, after confirmation. |
-| `move <agent> --to <machine>` | Move an idle agent to another named computer. |
+| `where <agent> [--refresh]` | Show which computer holds the Fonso. |
+| `take <agent>` | Take over a Fonso from a computer that was removed, after confirmation. |
+| `move <agent> --to <machine>` | Move an idle Fonso to another named computer. |
 | `moves` | List open moves and the last 32 finished ones. |
 | `move-abort <cut_id>` | Cancel a move before it can no longer be stopped. |
 | `lid-close-moves on\|off` | Allow or deny moves when this computer's lid closes. |
@@ -439,7 +441,7 @@ parts separated by dots (for example `dreamer.global`).
 | `registry remove <url>` | Remove a registry and what it was used for. |
 | `registry list` | List the registries you trust. |
 | `seed <bundle file>` | Check and load starter content from a file, with no network. |
-| `publisher trust <fingerprint> --agent <agent_id>` | Let an agent install a publisher's packages without asking each time. |
+| `publisher trust <fingerprint> --agent <agent_id>` | Let a Fonso install a publisher's packages without asking each time. |
 | `publish <package dir> --registry <url> --scope <scope>` | Sign and publish a package. |
 
 Registry changes, publisher trust and publishing need your confirmation.
@@ -447,7 +449,7 @@ Registry changes, publisher trust and publishing need your confirmation.
 
 ## Troubleshooting
 
-Agents and Projects has no `ck doctor` checks of its own, so `ck doctor` lists
+Fonsos and Projects has no `ck doctor` checks of its own, so `ck doctor` lists
 it among modules without checks. Its general checks still apply: that the
 program is installed, and that the module is running and healthy.
 
@@ -462,13 +464,13 @@ sentence names the cause:
 
 | Sentence | What to do |
 |---|---|
-| Waiting for the previous run to release the agents and projects store. | Wait. The module retries by itself. |
-| The agents and projects store isn't open. | The database could not be opened. The health details name the reason. |
+| Waiting for the previous run to release the Fonsos and Projects store. | Wait. The module retries by itself. |
+| The Fonsos and Projects store isn't open. | The database could not be opened. The health details name the reason. |
 | This store was copied from another computer; run `ck projects adopt-store` to use it here. | See "A database copied from another computer" below. |
-| Shared agent and project records aren't syncing with the hub. | Check `ck projects log status` and your hub connection. Reads keep working from the last records. |
-| An agent move between computers hit an error. | Run `ck agents moves` to see which move and why. |
+| Shared Fonso and project records aren't syncing with the hub. | Check `ck projects log status` and your hub connection. Reads keep working from the last records. |
+| A Fonso move between computers hit an error. | Run `ck agents moves` to see which move and why. |
 | This computer can't reach the local message bus. | The module keeps retrying. Check the health of the local message bus. |
-| The hub's agent locations were reset; an operator needs to re-seed the hub. | Your hub lost its record of where agents live and needs to be filled again. |
+| The hub's Fonso locations were reset; an operator needs to re-seed the hub. | Your hub lost its record of where Fonsos live and needs to be filled again. |
 | Copying shared records to a new hub. | Wait until copying finishes. |
 
 ### Common refusals
@@ -482,16 +484,16 @@ unknown, and 64 when the command itself was malformed.
 | `binding_unapproved` | The folder isn't approved. Run `ck projects trust <folder>`, then `ck projects approve <folder>`. |
 | `root_not_bound` | A folder can't be approved yet. If `trust` shows `replaced` or `unbound`, run `ck projects rebind <folder>`, then approve it. |
 | `store_from_another_machine` | See "A database copied from another computer" below. |
-| `operator_presence_unavailable` | This computer can't show the confirmation prompt, so the change was refused. On Linux, the reason `operator_prompt_setup_required` means the polkit action is missing: run `ck setup`. Otherwise check that a polkit agent is running. |
+| `operator_presence_unavailable` | This computer can't show the confirmation prompt, so the change was refused. On Linux, the reason `operator_prompt_setup_required` means the polkit action is missing: run `ck setup`. Otherwise check that a polkit agent is running to show the prompt. |
 | `operator_declined` | The prompt was declined or timed out. Run the command again. |
 | `operator_confirmation_busy` | Another prompt is already open. Answer it, then try again. |
 | `operator_approval_stale` | Something changed while the prompt was open. Run the command again. |
 | `operator_summary_too_long` | The prompt text would be too long. Shorten the name, tag or labels. |
-| `agent_busy` | The agent isn't idle. The details list each busy session and why. End those sessions and try the move again. |
-| `not_holder` | This computer doesn't hold the agent. Run `ck agents where <agent>` and start the move on the computer that holds it. |
+| `agent_busy` | The Fonso isn't idle. The details list each busy session and why. End those sessions and try the move again. |
+| `not_holder` | This computer doesn't hold the Fonso. Run `ck agents where <agent>` and start the move on the computer that holds it. |
 | `unknown_member` | No computer has that name. Name it with `ck projects log name` on that computer. |
 | `identity_log_disabled` | Sharing is off. Run `ck projects log enable`. |
-| `join_requires_empty_registry` | This computer already has its own projects, workspaces or agents, so it can't join a hub that has records. |
+| `join_requires_empty_registry` | This computer already has its own projects, workspaces or Fonsos, so it can't join a hub that has records. |
 | `hub_not_ready` | The hub connection isn't ready yet. Wait and try again. |
 
 If a command reports an unknown outcome, it prints a retry command with the
@@ -500,7 +502,7 @@ returns its earlier reply without asking again.
 
 ### A database copied from another computer
 
-If you restore the database from another computer, Agents and Projects still
+If you restore the database from another computer, Fonsos and Projects still
 answers questions, but it refuses every change and pauses sharing, moves and
 package updates. To use the database here:
 

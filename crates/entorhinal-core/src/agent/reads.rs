@@ -235,7 +235,7 @@ impl RegistryStore {
                 })?;
                 self.read_agent(|conn| {
                     if !activated(conn)? {
-                        return Err(AgentMutationError::new("registry_not_activated", "agent registry identity is not activated"));
+                        return Err(AgentMutationError::new("registry_not_activated", "Fonso registry identity is not activated"));
                     }
                     let projects = conn.prepare("SELECT project_id FROM project_workspace WHERE workspace_id=?1")?
                         .query_map([&request.workspace_id], |r| r.get::<_, String>(0))?
@@ -289,9 +289,9 @@ impl RegistryStore {
             "agent.github_identity" => {
                 let request: IdRequest = decode(params)?;
                 self.read_agent(|conn| {
-                    let row = load_row(conn, &request.agent_id)?.ok_or_else(|| AgentMutationError::new("unknown_agent", format!("unknown agent {}", request.agent_id)))?;
+                    let row = load_row(conn, &request.agent_id)?.ok_or_else(|| AgentMutationError::new("unknown_agent", format!("unknown Fonso {}", request.agent_id)))?;
                     if let Some(gone) = row.gone() {
-                        return Err(AgentMutationError { code:"gone".into(), message:"agent is gone".into(), detail:Some(gone) });
+                        return Err(AgentMutationError { code:"gone".into(), message:"Fonso is gone".into(), detail:Some(gone) });
                     }
                     let mut reply = json!({"github_identity":row.github_identity,"agent_generation":row.agent_generation,"generation":self.generation_from_connection(conn)?});
                     if let Some(id) = row.project_id { reply["projectId"] = json!(id); }

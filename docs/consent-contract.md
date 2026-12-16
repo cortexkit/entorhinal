@@ -1,10 +1,12 @@
 # Consent contract
 
+A Fonso is your long-lived AI partner.
+
 Assistants can ask entorhinal to create workspaces and register projects. These
 tools are separate from management operations such as `agent.create`, which
 the operator or Prefrontal can call directly.
 The local `/agent_requests` setting controls approval for creating a workspace,
-registering a project and installing a catalog package. Agents that lead a
+registering a project and installing a catalog package. Fonsos that lead a
 project or workspace use Prefrontal to list hires and propose hiring or
 retirement. Creation requires the person's approval before `agent.create`;
 retirement requires approval through the operator's `ck agents retire` path.
@@ -25,7 +27,7 @@ entorhinal provides `tool-provider/v1`. The tool set is closed:
 |---|---|---|---|
 | `projects_create_workspace` | `assistant` | yes | Follows `/agent_requests`; no standing grant exists for it. |
 | `projects_register` | `assistant` | yes | Follows `/agent_requests`; can use a `workspace_projects` grant for the workspace. |
-| `catalog_install` | Any live agent role | yes | Follows `/agent_requests`; an outside publisher always requires a card. |
+| `catalog_install` | Any live Fonso role | yes | Follows `/agent_requests`; an outside publisher always requires a card. |
 
 | `/agent_requests` | Approval for a new request |
 |---|---|
@@ -42,25 +44,25 @@ does not gain folder approval.
 
 ## 2. Caller admission
 
-The caller is the agent named in the daemon's scope stamp for the route; a
+The caller is the Fonso named in the daemon's scope stamp for the route; a
 tool argument never names the caller. On every call, including retries:
 
 1. The route must carry a scope stamp, authorized by its owner, that is not a
    worker scope, not a flow scope, and not a run that does not delegate.
    Otherwise `caller_forbidden`.
-2. The stamped agent must exist (`unknown_agent`), be live (`gone`), and have
+2. The stamped Fonso must exist (`unknown_agent`), be live (`gone`), and have
    the tool's role (`role_forbidden`).
-3. If the agent's hub location record failed verification,
+3. If the Fonso's hub location record failed verification,
    `claim_integrity_failed`; if the hub has confirmed that another machine
-   holds the agent at epoch 1 or higher, `held_elsewhere`. A location this
+   holds the Fonso at epoch 1 or higher, `held_elsewhere`. A location this
    machine has not yet confirmed (for example during startup) does not refuse.
    A standing grant does not override either refusal.
 4. A write tool requires `request_key`: 1–128 bytes, each printable ASCII
    (`0x20`–`0x7e`); otherwise `invalid_request_key`. This is checked before
    any other argument.
 
-The [catalog install tool](catalog.md#agent-tools-and-consumer-protocol) reuses these stamp,
-claim and consent checks but admits every live agent role for self-installation.
+The [catalog install tool](catalog.md#fonso-tools-and-consumer-protocol) reuses these stamp,
+claim and consent checks but admits every live Fonso role for self-installation.
 `catalog_install {package, version?}` derives its persisted consent and replay
 key from the caller and arguments; it accepts no `request_key`.
 
@@ -95,8 +97,8 @@ Tests: `request_keys_are_ascii_namespaced_and_conflicts_survive_terminal_state`,
 ## 4. Cards
 
 A card is sent to Cingulate (the module that shows consent cards on the phone)
-on a route opened under the requesting agent's own scope stamp. The card names
-the requesting agent, the action and the target, defaults to `deny`, denies on
+on a route opened under the requesting Fonso's own scope stamp. The card names
+the requesting Fonso, the action and the target, defaults to `deny`, denies on
 expiry, and expires after 10 minutes.
 
 An install proposal applies to every computer. Its `catalog_install` card sends
@@ -143,7 +145,7 @@ Tests: `every_card_matches_frozen_cingulate_decoder_and_external_key_vector`,
 
 ## 5. Grants
 
-A grant is held by one agent and has a class and a scope. Classes are closed:
+A grant is held by one Fonso and has a class and a scope. Classes are closed:
 
 | Class (stored) | Inventory scope | Covers |
 |---|---|---|
@@ -164,13 +166,13 @@ A grant is held by one agent and has a class and a scope. Classes are closed:
 workspace names for project registration grants. `permissions.revoke {id}`
 revokes a grant without prompting and returns `revoked`, or `not_found` for an unknown or already
 ended grant. Both admit only `Direct` and `reserved:cingulate`; everyone else,
-agents included, gets `permissions_operator_required`. entorhinal is a
+Fonsos included, gets `permissions_operator_required`. entorhinal is a
 provider of `permissions/v1`; aggregating providers for the phone is
 Cingulate's job.
 
-The computer-wide install flow neither creates nor uses the per-agent publisher
-grants that the earlier per-agent install flow recorded.
-Live legacy rows remain listed as `catalog_publisher`, with the placement agent
+The computer-wide install flow neither creates nor uses the per-Fonso publisher
+grants that the earlier per-Fonso install flow recorded.
+Live legacy rows remain listed as `catalog_publisher`, with the placement Fonso
 as holder and the publisher fingerprint as subject. Revoking a row stamps
 `revoked_at_ms` and appends `grant_revoke` to the local catalog audit, separate
 from `agent.audit_list`.
@@ -200,7 +202,7 @@ Tests: `grants_refresh_in_place_and_revocation_blocks_a_new_write`,
 An answer is evidence that the operator approved a specific action at a
 specific moment. Before the write commits, inside the same transaction:
 
-1. The requesting agent must still exist and be live, with the same role.
+1. The requesting Fonso must still exist and be live, with the same role.
 2. The action is prepared again and compared with the saved, approved plan. A
    changed target or placement refuses `consent_stale`.
 3. A grant used for authorization must still be live and have the plan's
@@ -217,7 +219,7 @@ any other ([hub-log-contract.md](hub-log-contract.md)). Its entry
 carries the authorization (such as a card id and answer or grant id), so
 `verify` and `rebuild` on any machine need no live card or grant.
 An authorization by the local setting stays in the local journal and audit;
-the shared project or workspace entry still names the requesting agent.
+the shared project or workspace entry still names the requesting Fonso.
 
 Tests: `assistant_role_and_grant_scope_are_rechecked_inside_commit`,
 `audit_failure_rolls_back_mutation_journal_grant_and_terminal_then_retry_applies`,

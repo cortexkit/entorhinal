@@ -355,7 +355,7 @@ impl AgentMove {
             if let Some(detail) = self.hold.as_ref().filter(|_| self.abort_stuck()) {
                 let module = detail["module_id"].as_str().unwrap_or("the participant");
                 let message = if self.side == MoveSide::Source {
-                    format!("abort stuck, agent frozen on this machine until {module} is repaired")
+                    format!("abort stuck, Fonso frozen on this machine until {module} is repaired")
                 } else {
                     format!("abort stuck, cleanup cannot finish until {module} is repaired")
                 };
@@ -850,7 +850,7 @@ impl RegistryStore {
                 if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                     return Err(crate::session_refusal(
                         "move_in_progress",
-                        "agent has an open move",
+                        "Fonso has an open move",
                         Some(move_detail(existing)),
                     ));
                 }
@@ -951,7 +951,7 @@ impl RegistryStore {
                     if let Some(existing) = open.iter().find(|m| m.agent_id == row.agent_id) {
                         return Err(crate::session_refusal(
                             "move_in_progress",
-                            "agent has an open move",
+                            "Fonso has an open move",
                             Some(move_detail(existing)),
                         ));
                     }
@@ -1012,7 +1012,7 @@ impl RegistryStore {
                 if let Some(detail) = gone {
                     return Ok(Err(RegistryError::Domain {
                         code: "gone".into(),
-                        message: "agent is gone".into(),
+                        message: "Fonso is gone".into(),
                         detail: Some(detail),
                     }));
                 }
@@ -1938,7 +1938,7 @@ mod tests {
         assert_eq!(status["status"], "abort_stuck");
         assert_eq!(
             status["message"],
-            "abort stuck, agent frozen on this machine until data is repaired"
+            "abort stuck, Fonso frozen on this machine until data is repaired"
         );
         assert_eq!(
             serde_json::to_value(f.store.agent_where("agent_00000001").unwrap()).unwrap()["moving"]

@@ -1,5 +1,7 @@
 # Served move session references v1
 
+A Fonso is your long-lived AI partner.
+
 These records come from `agent.move_refs` through the real module handler,
 using the two-machine move acceptance fixture. They are synthetic data, not
 captured user sessions. The reader is `reserved:occipital`, an ordinary
@@ -15,7 +17,7 @@ The source and receiver replies are identical: `{cutId, agentId, refs}` inside
 the module's `result` envelope. The refs are the frozen plan's distinct session
 refs, sorted by `(ref_kind, ref)`, not the current bindings on either machine.
 Two participants share the `session` kind, so duplicate routed refs appear only
-once. A whole-agent participant receives the synthetic `agent` ref during the
+once. A whole-Fonso participant receives the synthetic `agent` ref during the
 move, but that ref is absent from these replies. Entorhinal's synthetic
 `package-closure` and `session-bindings` kinds are also excluded by the handler
 and covered by its unit tests.

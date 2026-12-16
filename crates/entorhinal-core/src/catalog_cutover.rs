@@ -35,7 +35,7 @@ WHERE g.target='agent' AND p.type='object' AND f.type='object' AND p.value->>'ki
   AND f.value->>'name'=p.value->>'name' AND f.value->>'fingerprint'=p.value->>'publisher_fingerprint';
 DELETE FROM catalog_generation WHERE target='agent';
 UPDATE consent_request
-SET state='refused', outcome_json='{"error":{"code":"operation_retired","message":"per-agent catalog installs are retired","detail":{"replacement":"catalog.install_target_set"}}}'
+SET state='refused', outcome_json='{"error":{"code":"operation_retired","message":"per-Fonso catalog installs are retired","detail":{"replacement":"catalog.install_target_set"}}}'
 WHERE state='awaiting' AND (tool='catalog.app_install'
     OR (tool='catalog_install' AND request_key NOT LIKE 'propose:%'));
 ALTER TABLE project_pack RENAME COLUMN version TO legacy_version;

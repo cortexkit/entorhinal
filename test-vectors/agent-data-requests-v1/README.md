@@ -1,8 +1,10 @@
 # agent-data/v1 request samples
 
-These samples show the requests entorhinal sends when moving one made-up agent
+A Fonso is your long-lived AI partner.
+
+These samples show the requests entorhinal sends when moving one made-up Fonso
 with one `opencode-session` reference. Each format is registered in a fresh
-registry; the agent never has both references at once.
+registry; the Fonso never has both references at once.
 
 ## Reference generation
 
@@ -43,7 +45,7 @@ Each JSON file is an array of sixteen records:
 - Five `side: "source-abort"` records capture `describe`, `busy`, `prepare`,
   `export`, and `abort` from an alternative run stopped after export. An aborted
   move cannot also release its source; these are separate fresh fixtures with
-  the same single agent and reference.
+  the same single Fonso and reference.
 
 Participant requests come from the real admission, `Source` and `Receiver` move
 drivers through `ParticipantClient`, `SubcParticipantDiscovery`, and the real
@@ -54,10 +56,10 @@ than reconstructing requests from expected fields or re-encoding parsed JSON.
 Participant replies are fixture responses, not published interoperability
 samples.
 
-The agent ID is `agent_0123456789abcdef`; source and receiver member IDs are
+The Fonso ID is `agent_0123456789abcdef`; source and receiver member IDs are
 `01010101010101010101010101010101` and `02020202020202020202020202020202`.
 Handlers use fixed incarnation `0123456789abcdef`; registration clock is `1000`.
-The sample agent and session identifiers are made up; `opencode` and
+The sample Fonso and session identifiers are made up; `opencode` and
 `thalamus-harness` name the real harness and runner. The project root is the
 platform-independent spelling `/workspace/agent-data-example`. The only
 post-capture normalization is a literal

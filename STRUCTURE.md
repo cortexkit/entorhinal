@@ -1,5 +1,7 @@
 # Codebase Structure
 
+A Fonso is your long-lived AI partner.
+
 A Cargo workspace of three crates. This file is a map; to find a specific symbol, search the code rather than this document. `ARCHITECTURE.md` explains how the parts work together.
 
 ## Workspace
@@ -27,7 +29,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - `lib.rs`: `RegistryStore` (open, lease, the `MIGRATIONS` chain, the read connection) and the project reads: `resolve`, `enumerate`, `journal_tail`, implicit ids.
 - `mutations.rs`: project, workspace and root writes, the journal, request-key replies, `verify`, `rebuild` and `DERIVED_TABLES`.
 - `binding.rs`, `root_keys.rs`, `ownership.rs`: checkout bindings and approval, machine-neutral root keys, owned remotes.
-- `agent/`: agent identity. `schema.rs` (migration 4), `validate.rs` and `limits.rs` (field rules), `names.rs` (name claims), `store.rs` (writes), `reads.rs` and `fleet.rs` (reads), `feed.rs` (`agent.changes`), `carry.rs` (workspace placement of heads and hirees), `avatars.rs`, `import.rs` (the one-time import from core), `consent.rs` (machine-local consent state, migration 10).
+- `agent/`: Fonso identity. `schema.rs` (migration 4), `validate.rs` and `limits.rs` (field rules), `names.rs` (name claims), `store.rs` (writes), `reads.rs` and `fleet.rs` (reads), `feed.rs` (`agent.changes`), `carry.rs` (workspace placement of heads and hirees), `avatars.rs`, `import.rs` (the one-time import from core), `consent.rs` (machine-local consent state, migration 10).
 - `shared_entry.rs`, `remote_apply.rs`: building shared entries from after-images and applying entries from the hub identity log. `log_schema.rs`, `enable_state.rs`, `pending.rs`: local log state, snapshot install and the hub write ledger.
 - `session_lifecycle.rs`, `session_network.rs`, `session_carry.rs`, `session_residence.rs`: session bindings, their network history, carrying them in a move, and the residence answer used on restore.
 - `claim_cache.rs`, `role_cache.rs`, `where_notify.rs`: residence read shapes, local role enrollment and generation floors, and location-watch invalidation.
@@ -36,7 +38,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - `memory.rs`, `context.rs`: project domains and the `context.*` reads.
 - `user_profile.rs`, `store_origin.rs`: the user profile, and which machine made the store.
 - `read_connection.rs`: the WAL reader every query uses.
-- `*_tests.rs`, `*/tests.rs`: unit tests next to the code they cover. `tests/` holds integration tests (agent import, journal replay and golden files, git metadata, rebinding, the SQLite build, Windows ACLs, dependency sources) and their fixtures. `examples/rehearse_import.rs` rehearses the identity import on store copies.
+- `*_tests.rs`, `*/tests.rs`: unit tests next to the code they cover. `tests/` holds integration tests (Fonso import, journal replay and golden files, git metadata, rebinding, the SQLite build, Windows ACLs, dependency sources) and their fixtures. `examples/rehearse_import.rs` rehearses the identity import on store copies.
 
 ## `crates/entorhinal-module/src`
 
@@ -44,10 +46,10 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - `cli.rs`: the `ck projects`, `ck workspaces`, `ck agents`, `ck roles` and `ck packages` faces. `catalog_cli.rs` is its submodule for `ck packages` verbs.
 - Hub identity log: `shared_write.rs` (write routing), `hub_identity_log.rs` and `hub_write.rs` (tail and writer), `catch_up.rs`, `enable.rs` and `hub_switch/snapshot.rs` (startup, enable and join), `member.rs` (machine display names).
 - Residence and roles: `hub_residence.rs` (KV watch), `claims.rs` and `roles.rs` (served operations), `role_leases.rs` (lease service), `claim_codec.rs` (claim wire types).
-- Agents: `agent_ops.rs` (writes), `agent_reads.rs` (reads and the `agent.changes` long-poll), `watches.rs` (the two watches).
+- Fonsos: `agent_ops.rs` (writes), `agent_reads.rs` (reads and the `agent.changes` long-poll), `watches.rs` (the two watches).
 - Sessions: `sessions.rs` (registration, end, network, reads and the liveness mirror), `session_upkeep.rs` (end times and pruning).
 - Moves: `move_admission.rs`, `move_driver.rs`, `move_source.rs`, `move_receiver.rs`, `hub_moves.rs` (hub record), `move_ops.rs` (status and operator controls), `cut_release.rs`, `participant_discovery.rs` and `participant_client.rs` (agent-data participants), `door_client.rs` (engram's session door). entorhinal's own participant data lives in `catalog_move/` (package files) and `session_move/` (session bindings).
-- Agent tools and consent: `tool_provider.rs` (catalog and caller admission), `tool_writes.rs`, `consent.rs`, `consent_client.rs` (Cingulate), `permissions.rs` (`permissions/v1`, audit).
+- Fonso tools and consent: `tool_provider.rs` (catalog and caller admission), `tool_writes.rs`, `consent.rs`, `consent_client.rs` (Cingulate), `permissions.rs` (`permissions/v1`, audit).
 - Catalog: `catalog_ops.rs` (registries and blob reads), `catalog_network.rs` (HTTPS client), `catalog_trust.rs` (registry verification and the pinned `CORTEXKIT_ROOT`), `catalog_blob.rs` (content-addressed files), `catalog_agent.rs` (prepare, install, activation), `catalog_consumer.rs`, `catalog_grants.rs`, `catalog_poll.rs`, `catalog_seed.rs`, `catalog_sql.rs` (blocking-pool SQL with deadlines), `catalog_publish/`.
 - Other operations: `memory_context.rs`, `user_profile.rs`, `store_origin.rs`.
 - Test-only (compiled under `cfg(test)`): `fake_*.rs` (in-process daemon, session door, Cingulate, participants, registry), `served_vectors.rs` (generates and checks `test-vectors/`), `hub_transport/tests/live/` (live hub tests), `two_machine_acceptance.rs` and `two_machine_acceptance/` (two stores talking through stand-ins), `cut_barrier_rehearsal.rs`, `consent_decoder.rs` (Cingulate's decoder ported as an oracle, included by `fake_cingulate.rs`), and the `*_tests.rs` files.
@@ -60,7 +62,7 @@ Pure functions over bytes: every byte, trust input and time is an argument. `jcs
 - **A module operation:** the handler in the module file for its area, a dispatch arm in `execute` or `handle_served_request`, its admission in `main.rs` (`MUTATING_METHODS`, or its own rule), its manifest entry with a description, and its row in `docs/module-surface.md`. A reply other modules decode gets a sample under `test-vectors/`, generated in `served_vectors.rs`.
 - **A new value core decodes** (an identity op, a `resolve` field): publish the sample and have core accept it before entorhinal emits it.
 - **A CLI verb:** parse and usage text in `cli.rs` for its face; it sends an existing module operation.
-- **An agent tool:** its catalog entry and capability tag in `tool_provider.rs`, its write in `tool_writes.rs`.
+- **A Fonso tool:** its catalog entry and capability tag in `tool_provider.rs`, its write in `tool_writes.rs`.
 - **A call to another module:** a client file in the module crate, over a `SubcConsumer` connection, never the module's own registered connection. Log transport failures with the target and method. Never hold a store handle across the call.
 - **A background task:** a `start_*` function called from `on_hello_ack`, holding the store slot weakly, doing SQL only on the blocking pool, skipped for a store from another machine, with a stop that tests can await.
 - **A test stand-in for another module:** a `fake_*.rs` file in the module crate.

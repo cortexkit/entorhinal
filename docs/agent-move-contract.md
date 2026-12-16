@@ -1,12 +1,14 @@
-# Agent move contract
+# Fonso move contract
 
-A move hands an idle agent, with its sessions and their data, from the machine
+A Fonso is your long-lived AI partner.
+
+A move hands an idle Fonso, with its sessions and their data, from the machine
 that holds it (the **source**) to another of the operator's machines (the
 **receiver**). Both machines run entorhinal; each drives its own half. They
 coordinate through the hub's `KV_residence` bucket: a move record tracks the
-handoff and an agent residence claim identifies the holder. The data itself
+handoff and a Fonso residence claim identifies the holder. The data itself
 goes through engram's session door as a sealed cut. Every module that keeps
-agent data takes part through the `agent-data/v1` participant contract.
+Fonso data takes part through the `agent-data/v1` participant contract.
 [moves.md](moves.md) is the operator guide.
 
 Code: `crates/entorhinal-module/src/move_admission.rs` (starting a move),
@@ -29,7 +31,7 @@ Code: `crates/entorhinal-module/src/move_admission.rs` (starting a move),
 | participant | A module that provides `agent-data/v1` and declares the session reference kinds it holds data for. |
 | boundary | The point after which a side can no longer abort: the receiver starting activation. |
 | hold | A durable note on the checkpoint that stops the driver from retrying until something changes. |
-| fork | Both machines changed the agent; the receiver holds instead of choosing a side. |
+| fork | Both machines changed the Fonso; the receiver holds instead of choosing a side. |
 
 ## 2. The move record
 
@@ -54,13 +56,13 @@ state and checks the transition against the pinned move plan. A watch may skip
 intermediate revisions, so the reader checks reachability as well. A malformed
 record or one written by the wrong machine is not acted on.
 
-For an agent with catalog package pins, the immutable plan also includes
+For a Fonso with catalog package pins, the immutable plan also includes
 `pin_digest`, the digest reported by `catalog.agent_generation`. The source
 captures it at admission and checks that the selection did not change before
 committing the checkpoint. An empty pin set omits the field entirely, retaining
 the original record bytes for older machines. Updated entorhinal decoders accept
 records both with and without `pin_digest`.
-Moving an agent with catalog pins requires **both machines to support catalog
+Moving a Fonso with catalog pins requires **both machines to support catalog
 moves**. The source checks the target's participant advertisement before
 sealing. An older receiver with a strict record decoder may also fail to
 recognize `pin_digest`. A lack of progress does not prove rejection. The
@@ -125,7 +127,7 @@ Steps are closed. Source: `preparing` → `exported` → `sealed` → `published
 | receiver | `activating` | Accept the cut at the session door, call `agent_data.activate` on the non-skipped participants, then write `activated`. |
 | receiver | `activated` | Finish when the record reads `released` (`done`) or the door reports takeover (`taken_over`). |
 
-Each machine allows at most one open move per agent, whichever side it is on, and
+Each machine allows at most one open move per Fonso, whichever side it is on, and
 at most four open moves in total.
 
 Test: `hub_move_restarts_through_the_full_handoff`.
@@ -154,11 +156,11 @@ on refusal:
 4. `hub_not_ready` if the hub backend is not selected or the residence watch
    is not installed. This is before reading the claim, prompting or saving a
    checkpoint, including for lid-close moves.
-5. The agent's claim must be current, intact and held by this machine
+5. The Fonso's claim must be current, intact and held by this machine
    (`hub_not_ready`, `claim_integrity_failed`, `not_holder`).
 6. `to` must identify a current member by display name or box id
    (`unknown_member`; `invalid_request` when the target is this machine).
-7. `move_in_progress` when the agent already has an open move; `move_cap` at
+7. `move_in_progress` when the Fonso already has an open move; `move_cap` at
    four open moves.
 8. Participant discovery: every required participant must be available, and
    every carried session reference kind must be covered by a participant
@@ -176,7 +178,7 @@ on refusal:
    holding that reference (its `prepare` refuses while a turn runs and freezes
    the session before answering). A host that is not a participant, such as an
    OpenCode or Pi process, could keep writing during the move, so its sessions
-   must be closed. Every participant must also report the agent idle.
+   must be closed. Every participant must also report the Fonso idle.
    Otherwise `agent_busy`, with `detail.refs` listing each reference and
    reason (`session_active`, `liveness_unknown`, a participant's reason code,
    or `busy_unknown`). If a participant includes a `detail` object in its
@@ -184,7 +186,7 @@ on refusal:
    reference's entry under `detail`. The key is omitted when the participant
    does not send it.
 11. The checkpoint is inserted at `preparing` in one transaction that re-checks
-   the slot and cap and fences new session registrations for the agent
+   the slot and cap and fences new session registrations for the Fonso
    (`agent_moving` in [session-liveness-contract.md](session-liveness-contract.md)).
 
 The reply is `{cut_id, step}`.
@@ -267,11 +269,11 @@ stop and undo its work. Either machine can ask, within the limits below.
 3. **Source limits.** The source can abort before publication, or while the
    hub record is `published` or `staged`. Once handoff starts at `handing`,
    the source's request is cleared with detail `invalid_state` ("the receiver
-   must abort"), and the source keeps the agent frozen.
+   must abort"), and the source keeps the Fonso frozen.
 4. **Cleanup.** Aborting writes `aborted` to the record where one exists,
    returns residence if it was transferred to the receiver, aborts a sealed
    door cut, and calls `agent_data.abort` on the participants that took part.
-   This unfreezes the agent on the source.
+   This unfreezes the Fonso on the source.
    When a cleanup call is refused, the next attempt waits 1 second, doubling
    to 5 minutes; the wait is saved in the checkpoint, so a restart keeps it,
    and reaching a new step clears it.
@@ -295,7 +297,7 @@ malformed reason remains a participant contract violation.
 
 | Status | When | What clears it |
 |---|---|---|
-| `abort_stuck` | A participant refused `agent_data.abort` with an operator-retry action. The source agent stays frozen. | An operator retry (`ck agents move-abort <cut_id>` again, `Direct` only, with operator confirmation), which retries once; or one fresh attempt after the driver restarts. A second refusal holds again. |
+| `abort_stuck` | A participant refused `agent_data.abort` with an operator-retry action. The source Fonso stays frozen. | An operator retry (`ck agents move-abort <cut_id>` again, `Direct` only, with operator confirmation), which retries once; or one fresh attempt after the driver restarts. A second refusal holds again. |
 | `held_as_fork` | At the receiver, a participant refused activation terminally, or broke its contract during activation. The receiver stays at `activating` and keeps the claim. | Operator repair. entorhinal does not retry and does not return the claim. |
 | `contract_violation` | A participant replied outside its contract at another step. | Operator repair. |
 
@@ -384,12 +386,12 @@ Tests: `moves_view_orders_open_first_and_limits_finished_to_latest_32`,
 
 Catalog pins are shared `catalog.pin` identity-log entries; a move does not copy
 them. For a nonempty selection the saved participant plan contains one synthetic
-`package-closure` ref, whose `ref` is the agent ID. Entorhinal handles the package
+`package-closure` ref, whose `ref` is the Fonso ID. Entorhinal handles the package
 blob export and import for this ref. It is not
-a session binding and never enters session liveness. An unpinned agent with no
+a session binding and never enters session liveness. An unpinned Fonso with no
 session bindings does not include this participant, even if daemon discovery
 finds entorhinal advertising `agent-data/v1`: there is nothing for it to carry.
-An unpinned agent with session bindings includes it for its `session-bindings`
+An unpinned Fonso with session bindings includes it for its `session-bindings`
 ref only (section 11).
 
 Before divergence checks or import, the receiver compares its own pin digest
@@ -404,9 +406,9 @@ rather than parking them until trust changes. Trust keys on the target with
 These are move abort reasons, not new participant refusal codes.
 
 Publisher grants and source approvals never travel. Non-CortexKit publishers
-need a live target-local install grant for that agent whose capability ceiling
+need a live target-local install grant for that Fonso whose capability ceiling
 covers the package. The receiver calls the normal install `coverage()` policy
-on the staged manifests, including its scripts and live-agent rules, and checks
+on the staged manifests, including its scripts and live-Fonso rules, and checks
 again from verified local blobs before taking the claim. Refusals name each
 publisher, package and missing permission. CortexKit certification is verified
 against `catalog_trust::CORTEXKIT_ROOT`, and its key window must cover the
@@ -422,7 +424,7 @@ move for retry (`trust_unavailable`), never aborts it or authorizes activation.
 
 Entorhinal exports an immutable snapshot of the pinned content-store blobs on
 its `reserved:entorhinal` session-door stream. Each cut has a new, deterministic
-session container derived from the agent ID and cut ID, so a later move cannot
+session container derived from the Fonso ID and cut ID, so a later move cannot
 reuse a container fenced by an earlier handoff. Prepare durably saves the
 snapshot, admits it, and checks cloud coverage; export confirms coverage before
 the driver seals the cut. Lease and offline errors are retryable participant
@@ -477,33 +479,33 @@ bindings never enter participant prepare, export, import, activate, release
 or abort calls; only their metadata travels in entorhinal's own stream.
 Admission refuses more than 256 live session refs as `live_ref_cap`, with detail
 `{live_refs, cap: 256}`, before recording a move or contacting participants.
-Admission-generated refs, including the agent ref described below, do not count toward
+Admission-generated refs, including the Fonso ref described below, do not count toward
 this session limit.
 The agent-data wire contract also limits each participant's routed ref set to
 256 refs. Admission checks the largest routed set after describe and before
 busy or state-changing participant calls. Exceeding it refuses `live_ref_cap`
 with `{live_refs, cap: 256, module_id, participant_refs}`. Thus a participant
 declaring both `agent` and a session kind can carry at most 255 session refs
-alongside the agent ref; separate agent-only and session-only participants can
-carry the agent ref and all 256 live session refs.
-When the agent has at
+alongside the Fonso ref; separate agent-only and session-only participants can
+carry the Fonso ref and all 256 live session refs.
+When the Fonso has at
 least one binding and discovery lists entorhinal, the saved participant plan
 gives entorhinal one more synthetic ref, `session-bindings`, whose `ref` is the
-agent ID, beside `package-closure` when the agent also has pins. Entorhinal's
+Fonso ID, beside `package-closure` when the Fonso also has pins. Entorhinal's
 `agent_data.describe` lists both ref kinds and both stores
 (`package-closure/v1`, `session-bindings/v1`). A request naming only the
 package closure is answered exactly as before; one naming both is split and
-the two answers joined in ref order. An agent with no bindings and no pins
+the two answers joined in ref order. A Fonso with no bindings and no pins
 moves with the same participants as before and opens no stream of its own.
 
 Admission describes each available participant once. If at least one declares
 `agent` in `ref_kinds`, the move also includes exactly one
-`{"ref_kind":"agent","ref":"<agent_id>"}` for the moving agent. Normal
+`{"ref_kind":"agent","ref":"<agent_id>"}` for the moving Fonso. Normal
 routing sends it to every participant declaring that kind, alongside any
-session refs that participant declares. No declarer means no agent ref: the
+session refs that participant declares. No declarer means no Fonso ref: the
 ref sets, saved plan, move record and wire requests remain unchanged.
 Entorhinal's own participant does not declare `agent`; it continues to carry
-only package closures and session bindings. The agent ref is frozen with the
+only package closures and session bindings. The Fonso ref is frozen with the
 other refs for every step, including a move back. It obeys the same receiver
 set-matching and absent-participant rules. A participant is absent only when it
 is neither configured in the receiver's supervisor nor registered in its
@@ -511,7 +513,7 @@ catalog; a configured-but-disabled or warming module is not absent and still
 holds the move until it is ready. An absent optional participant is skipped
 even if it has items. An absent required participant is skipped if it has no
 planned refs, or if the sealed cut manifest contains no item with its
-`reserved:<module_id>` stream, even when it was routed the agent ref. The
+`reserved:<module_id>` stream, even when it was routed the Fonso ref. The
 receiver reads engram's authenticated `cut.read` manifest for these stream
 checks and requires its author to match the move's source; an unreadable
 manifest or author mismatch holds without deciding a skip. An absent required
@@ -525,8 +527,8 @@ activation, abort cleanup and restarts, including when an abort arrives before
 preconditions run.
 
 **Source.** Admission inserts the source checkpoint in the transaction that
-fences new registrations for the agent (section 4). `prepare` then reads every
-binding of the agent, ended ones included, with its whole history, in one
+fences new registrations for the Fonso (section 4). `prepare` then reads every
+binding of the Fonso, ended ones included, with its whole history, in one
 read snapshot that must still show that open source move and whose bindings
 must contain every frozen binding ref and no additional live binding
 (`invalid_state` otherwise). Finished rows outside that set are marked with
@@ -594,11 +596,11 @@ The receiver stores a finished row's incoming `held_on`, clearing it to null
 when it equals the receiver's store-origin machine ID. A→B→C therefore keeps
 the original holder A; returning to A clears the marker. Locally registered
 rows always start with null. When a delegated binding has been ended for more
-than 365 days and its agent has no open move, pruning also removes
+than 365 days and its Fonso has no open move, pruning also removes
 held-elsewhere metadata and its network-history rows, never participant data
 and never by calling a participant. Head bindings do not expire.
 
-A moved agent's finished sessions are listed on the new machine, marked as held
+A moved Fonso's finished sessions are listed on the new machine, marked as held
 on the source machine (or the earlier machine that still holds their data), and cannot
 be opened on the new machine until a backfill. `agent.sessions`,
 `agent.session_for_runner` and `agent.session_for_ref` include `heldOn` only
@@ -623,9 +625,9 @@ Tests: `export_reads_every_binding_with_its_history_under_the_open_source_move`,
 
 ## 12. Archive and restore
 
-An archive keeps the agent's identity but replaces its computer residence with
+An archive keeps the Fonso's identity but replaces its computer residence with
 an engram archive file. `agent.archive` runs on the current holder. It waits
-for the agent to be idle, freezes and exports its participants, and seals the
+for the Fonso to be idle, freezes and exports its participants, and seals the
 cut with a restore plan. The plan records the frozen refs and the write formats
 from live participant descriptions. A prepared item that does not match its
 declared format fails the archive with `archive_format_unconfirmed`. Entorhinal
@@ -636,11 +638,11 @@ confirms the file is written, the source compares and swaps the residence to
 the archived holder and only then releases the source participants.
 
 `agent.restore` runs on the intended holder and requires that the requested
-file is still the agent's archived residence. It opens a distinct restore cut,
+file is still the Fonso's archived residence. It opens a distinct restore cut,
 verifies the sealed plan, and checks live participant support for the plan's
 ref kinds and formats before importing. A missing or incompatible required
 participant stops the restore; an incompatible optional participant is skipped.
-Once imports are staged, the receiver checks the local agent row again in the
+Once imports are staged, the receiver checks the local Fonso row again in the
 transaction that saves the first residence write intent. If a retirement has
 already been applied, the restore aborts with the same `gone` detail as at
 admission and sends `abort` to clean up the staged imports. Otherwise the
@@ -674,17 +676,17 @@ archive or restore claim on a mixed-version fleet.
 
 In the move-carry design (§7.2, “While a module waits”), waiting means data
 is already on the receiver but has not been imported and activated by its
-module. While waiting, the module must not treat that agent as having no data.
+module. While waiting, the module must not treat that Fonso as having no data.
 Only `waiting: false` clears this gate; a refusal or unavailable read counts
 as waiting. For a late import, check for `waiting: true`
 and the exact `cut_id` in the import request. Cut IDs are opaque and unordered.
 
 `agent.waiting_for` reads the calling module's own committed row without
-waiting for the move slot or writer. Entorhinal itself never waits. For agents
+waiting for the move slot or writer. Entorhinal itself never waits. For Fonsos
 held here, `agent.where` and `agent.where_many` include `waiting_modules` only
-when at least one module is waiting. The list does not change the agent's
+when at least one module is waiting. The list does not change the Fonso's
 holder or epoch. Watch `agent.waiting` in `entorhinal.changes` and re-read for
-the current answer; the marker includes no agent or module data.
+the current answer; the marker includes no Fonso or module data.
 
 The waiting table and reads do not yet change the move driver or perform late
 imports. See [served examples](../test-vectors/agent-waiting-v1/README.md).

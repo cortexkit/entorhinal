@@ -2047,7 +2047,7 @@ fn github_identity_published_records_decode() {
     assert_eq!(records[4]["request"]["agent_id"], UNKNOWN);
     assert_eq!(
         records[4]["reply"],
-        json!({"code":"unknown_agent","message":format!("unknown agent {UNKNOWN}"),"detail":null})
+        json!({"code":"unknown_agent","message":format!("unknown Fonso {UNKNOWN}"),"detail":null})
     );
     for (index, detail) in [
         (5, json!({"reason":"deleted","at":700})),
@@ -2058,7 +2058,7 @@ fn github_identity_published_records_decode() {
     ] {
         assert_eq!(
             records[index]["reply"],
-            json!({"code":"gone","message":"agent is gone","detail":detail})
+            json!({"code":"gone","message":"Fonso is gone","detail":detail})
         );
     }
 }
@@ -5629,19 +5629,21 @@ async fn session_for_harness_records_match_published_file() {
 /// the hub box ID in the `held_elsewhere` refusal. All other replies kept
 /// their bytes.
 /// `where.json` was re-pinned when the legacy claim-cache records were removed.
-/// Its unclaimed and unknown-agent records kept their bytes.
+/// Its unclaimed and unknown-agent records kept their bytes. The session
+/// refusal samples were re-pinned when their messages started calling the
+/// long-lived AI partner a Fonso instead of an agent.
 const PINNED_SESSION_SAMPLES: [(&str, &str); 7] = [
     (
         "for-session.json",
-        "dd41914934a9b85b35670a815bef17de84752d8da7d05a1bf8833f3edbd1996b",
+        "5f55d58a876474bf99379ad5c7702347bd5a96b474e1796793b287251532ba5f",
     ),
     (
         "register-session.json",
-        "b1eb60af93d2252c30545aa23a5d4570c79de995ac6523a4cf97b1ac3d94558f",
+        "0531c3293f8e8c839333fd4395e08c3a5e8204e10720310e93877b410b8323ad",
     ),
     (
         "session-for-ref.json",
-        "3e9e99950c167a2b2c5b3315fca35d353f50bc29e8ad93afe616c15e7cb703f6",
+        "0518d6680019ab38216615a07f976512101625bcdd303f78140e0be35ce50859",
     ),
     (
         "where.json",
@@ -5962,7 +5964,7 @@ async fn served_changes_match_published_file() {
     assert_eq!(
         *confirmer.summaries.lock().unwrap(),
         vec![
-            "repair agent workspaces: clear 2 stored workspaces, move 1 name claims",
+            "repair Fonso workspaces: clear 2 stored workspaces, move 1 name claims",
             "move \"pj-vector-hiree-project\" to \"destination\": \"Live hiree\""
         ]
     );

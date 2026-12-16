@@ -1,11 +1,13 @@
 # Sharing between machines
 
-How to share projects, workspaces and agents across your machines through the
+A Fonso is your long-lived AI partner.
+
+How to share projects, workspaces and Fonsos across your machines through the
 identity log on your NATS hub, and how to name each machine. The rules behind
 these commands are in [hub-log-contract.md](hub-log-contract.md).
 
 What is shared: projects, workspaces, project placement, root keys, which
-computers have folders, agents and their names, and machine display names.
+computers have folders, Fonsos and their names, and machine display names.
 What is not: folder paths, bindings, approvals, owned-remote choices,
 sessions, consent grants and local move checkpoints. Each machine keeps its own.
 
@@ -16,7 +18,7 @@ An aggregated bootstrap or join snapshot never carries these facts: each
 computer reports its folders again after installing the new fleet log, so a
 computer that is offline during that change is absent until it reconnects.
 
-The hub also coordinates agent residence, role leases and agent moves. Those
+The hub also coordinates Fonso residence, role leases and Fonso moves. Those
 records are separate from the identity log.
 
 ## Check the current state
@@ -31,20 +33,20 @@ Reads local state only: the sharing state, `lastAppliedPosition`,
 
 ## Enable on the first machine
 
-1. Make sure agent identity has been imported from the executive (the
-   `prefrontal-core` module, which held agent identity before entorhinal). If this
-   fleet has no agents at all, you will pass `--without-agents` instead.
+1. Make sure Fonso identity has been imported from the executive (the
+   `prefrontal-core` module, which held Fonso identity before entorhinal). If this
+   fleet has no Fonsos at all, you will pass `--without-agents` instead.
 2. Enable:
 
    ```sh
    ck projects log enable
-   # or, only when there are no agents to import:
+   # or, only when there are no Fonsos to import:
    ck projects log enable --without-agents
    ```
 
    Confirm the presence prompt. On an empty hub, this writes a snapshot of this
    machine's shared registry. Declining leaves sharing off and publishes nothing.
-   A brand-new machine (no projects, workspaces or agents, and an empty hub)
+   A brand-new machine (no projects, workspaces or Fonsos, and an empty hub)
    starts its registry without the prompt, because setup's own confirmation
    covers it; `ck setup` runs this step itself.
 
@@ -52,9 +54,9 @@ Refusals, all before anything changes:
 
 | Code | Meaning |
 |---|---|
-| `agents_not_imported` | No agents and no import yet. Import first, or pass `--without-agents` if there are truly none. |
-| `invalid_request` | `--without-agents` was passed but agents or an import exist. |
-| `authority_not_cut_over` | Agents exist but the import was never completed. |
+| `agents_not_imported` | No Fonsos and no import yet. Import first, or pass `--without-agents` if there are truly none. |
+| `invalid_request` | `--without-agents` was passed but Fonsos or an import exist. |
+| `authority_not_cut_over` | Fonsos exist but the import was never completed. |
 | `join_requires_empty_registry` | The log already has entries from another machine and this registry is not empty (see below). |
 | `hub_not_ready` | The hub backend is not ready to enable sharing. |
 
@@ -64,7 +66,7 @@ Verify: `ck projects log status` shows `enabled`, with
 
 ## Join from another machine
 
-A machine joins with an **empty** registry: no projects, workspaces or agents.
+A machine joins with an **empty** registry: no projects, workspaces or Fonsos.
 
 ```sh
 ck projects log enable
@@ -122,7 +124,7 @@ There is no operation that disables the log once it is enabled.
   store. Move its folder aside and keep it; do not delete it. Start with a new,
   empty registry. If this account's registry already lives on the hub, the
   computer joins it automatically; run `ck projects log enable` to join at once.
-  Otherwise, to start a new shared registry, import agents first and run
+  Otherwise, to start a new shared registry, import Fonsos first and run
   `ck projects log enable`, or run `ck projects log enable --without-agents`,
   then confirm the prompt.
 - If the hub log is not ready or has stopped advancing, local reads still

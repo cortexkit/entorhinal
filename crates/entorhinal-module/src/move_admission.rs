@@ -86,7 +86,7 @@ impl ProjectsHandler {
         } else if !direct && !paired_app && !self.move_orchestrator(&admission).await {
             return Err(HandlerError::new(
                 "caller_forbidden",
-                "caller cannot move agents",
+                "caller cannot move Fonsos",
             ));
         }
         let request: MoveRequest = serde_json::from_value(params)
@@ -121,7 +121,7 @@ impl ProjectsHandler {
                 if !handler.with_store(RegistryStore::move_authority_cut_over)? {
                     return Err(HandlerError::new(
                         "authority_not_cut_over",
-                        "agent identity authority is not cut over",
+                        "Fonso identity authority is not cut over",
                     ));
                 }
                 if handler
@@ -136,13 +136,13 @@ impl ProjectsHandler {
                 }
                 handler
                     .with_store(|s| s.agent_row(&agent_id))?
-                    .ok_or_else(|| HandlerError::new("unknown_agent", "unknown agent"))
+                    .ok_or_else(|| HandlerError::new("unknown_agent", "unknown Fonso"))
             })
             .await?;
         if let Some(gone) = agent.gone() {
             return Err(HandlerError {
                 code: "gone".into(),
-                message: "agent is gone".into(),
+                message: "Fonso is gone".into(),
                 detail: Some(gone),
             });
         }
@@ -249,7 +249,7 @@ impl ProjectsHandler {
         let mut confirmation = None;
         if direct || paired_app {
             let mut summary = format!(
-                "move agent \"{}\" (\"{}\") to \"{}\"",
+                "move Fonso \"{}\" (\"{}\") to \"{}\"",
                 agent.name, agent.agent_id, peer_name
             );
             if let Some(target) = &target {
@@ -395,7 +395,7 @@ impl ProjectsHandler {
         if let Some(row) = rows.iter().find(|row| row.agent_id == agent_id) {
             return Err(HandlerError {
                 code: "move_in_progress".into(),
-                message: "agent has an open move".into(),
+                message: "Fonso has an open move".into(),
                 detail: Some(json!({"cut_id":row.cut_id,"step":row.step})),
             });
         }
@@ -577,7 +577,7 @@ pub(super) struct BusyProbe<'a> {
 pub(super) fn busy_refusal(code: &str, busy: Vec<Value>) -> HandlerError {
     HandlerError {
         code: code.into(),
-        message: "agent is not idle".into(),
+        message: "Fonso is not idle".into(),
         detail: Some(json!({"refs":busy})),
     }
 }

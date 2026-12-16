@@ -1,12 +1,14 @@
 # Catalog removal wire samples
 
+A Fonso is your long-lived AI partner.
+
 `fleet.json` records preview and confirmation against two computers. The write
 is blocked while a computer runs a build that cannot apply fleet removals. A use
 report racing removal makes confirmation stale; fresh confirmation removes the
 persona and its use on both computers.
 
 `project-resets.json` records a project memory profile's install review, the
-refusals for base and agent roots, and removal previews that either reset to the
+refusals for base and Fonso roots, and removal previews that either reset to the
 domain's signed default pack or leave the project unset. A pack used as a
 domain default blocks preview and makes earlier confirmation stale. An installed
 base profile used by the replacement default keeps its version and installation

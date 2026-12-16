@@ -1,5 +1,7 @@
 # Data model
 
+A Fonso is your long-lived AI partner.
+
 entorhinal keeps everything in one SQLite database per machine: the registry
 journal, the tables derived from it, and machine-local operational state. This
 document lists the tables, says which are shared through the hub's identity log and
@@ -56,7 +58,7 @@ Rules:
 1. A mutation appends its journal row and updates the derived tables in one
    transaction. A refused request appends nothing.
 2. A journal row carries the values the mutation wrote (minted ids, binding
-   tokens, epochs, agent after-images, the authorization of a tool write), so
+   tokens, epochs, Fonso after-images, the authorization of a tool write), so
    replay never re-reads the disk, re-validates, or mints new values.
 3. Writes that do not change the derived tables never touch the journal:
    session bindings, local role enrollment, move checkpoints, consent state and
@@ -85,16 +87,16 @@ journal:
 | `project_root_key` | Machine-neutral root keys (`remote` as `owner/repo`, or `label`) per project. |
 | `folder_presence` | A computer has at least one registered folder for a project (one row per root key, including a null key) or a workspace (no key). Contains no paths, approvals, counts or timestamps. |
 | `placement_state`, `placement_fact` | Shared placement state and facts. |
-| `agent` | Agent identity: name, tag, labels, role, placement, avatar, GitHub identity, supervisor, and retirement or merge. |
-| `agent_name_claim` | Active and released name claims, one active claim per agent and per name in a namespace. |
+| `agent` | Fonso identity: name, tag, labels, role, placement, avatar, GitHub identity, supervisor, and retirement or merge. |
+| `agent_name_claim` | Active and released name claims, one active claim per Fonso and per name in a namespace. |
 | `member_name`, `member_box` | Machine display names and box ids, keyed by author. |
-| `catalog_pin_set`, `catalog_pin` | An agent's shared package pins, root ranges and canonical pin digest. `catalog.pin` is never an identity-feed op. |
-| `user_profile`, `user_expertise` | The optional fleet-wide user fields and workspace/project expertise. Changes use `user.set`, never the agent or project history feeds. Scope deletion cascades to expertise in the same transaction. |
+| `catalog_pin_set`, `catalog_pin` | A Fonso's shared package pins, root ranges and canonical pin digest. `catalog.pin` is never an identity-feed op. |
+| `user_profile`, `user_expertise` | The optional fleet-wide user fields and workspace/project expertise. Changes use `user.set`, never the Fonso or project history feeds. Scope deletion cascades to expertise in the same transaction. |
 
-`agent.supervisor_agent_id` is an optional agent ID. A hiree can point to its
+`agent.supervisor_agent_id` is an optional Fonso ID. A hiree can point to its
 project's live head. Project and workspace heads can point to a live workspace
 head in the same workspace, without cycles. A project head's workspace comes
-from `project_workspace`, not the agent row's `workspace_id`. Changing the link
+from `project_workspace`, not the Fonso row's `workspace_id`. Changing the link
 writes a shared `agent.set_supervisor` after-image visible in `agent.changes`.
 
 `project_pack` is a shared, journal-derived table that holds one optional pack
@@ -139,14 +141,14 @@ journal instead.
 | `agent_move`, `move_setting` | Move checkpoints and the lid-close setting. |
 | `project_folder_job` | Project folder job checkpoints and request-key receipts, including any registration still settling on the hub. No credentials. |
 | `consent_grant`, `consent_request`, `consent_write_plan`, `consent_feed_cursor` | Consent state. |
-| `agent_audit` | The agent tool audit. |
+| `agent_audit` | The Fonso tool audit. |
 | `catalog_registry`, `catalog_scope_map`, `catalog_registry_key`, `catalog_feed`, `catalog_status`, `catalog_defaults`, `catalog_publisher_grant`, `catalog_audit` | Local catalog trust, authenticated status and signed defaults, and publisher authority. |
 | `catalog_plan`, `catalog_generation`, `catalog_transition` | Local catalog preparation, activation and transition receipts (each applied plan or generation transition's argument digest and original result, so a repeat returns the same result); never journaled or exported. |
 | `catalog_review_v2`, `catalog_review_v2_attempt` | Install reviews from `catalog.review_prepare` (and v2 hire and agent-tool reviews), with the archive member behind each `source_ref`, and each `catalog.review_apply` request key's outcome. Reviews are dropped 30 days after they expire; attempts 30 days after their last change. Never journaled or exported. |
 
 Session upkeep keeps head chat bindings (the default when no role is sent)
 indefinitely. It prunes delegated bindings more than 365 days after they end,
-along with their network history, unless the agent has an open move.
+along with their network history, unless the Fonso has an open move.
 
 Tests: `consent_state_is_local_persistent_and_not_rebuilt_or_exported`,
 `hub_remote_project_removal_cascades_and_retires_bindings`.
@@ -155,7 +157,7 @@ Tests: `consent_state_is_local_persistent_and_not_rebuilt_or_exported`,
 
 `verify` copies one committed snapshot to a private connection and checks it
 without touching the live file: local workspace membership must match
-placements, root keys must match the disk, agent placement must be consistent,
+placements, root keys must match the disk, Fonso placement must be consistent,
 and replaying the whole journal into empty derived tables must reproduce every
 derived table exactly. It reports each table's missing and unexpected rows,
 and `ok` is true only if all of it holds.
@@ -178,7 +180,7 @@ before the module was named entorhinal; changing it would re-run migration 1).
 | 1 | The journal and the project, workspace, root and alias tables. |
 | 2 | A workspace root column. |
 | 3 | Root bindings, retired bindings and approvals. |
-| 4 | Agents and name claims. |
+| 4 | Fonsos and name claims. |
 | 5 | The journal's `principal` column. |
 | 6 | Owned-remote overrides. |
 | 7 | The identity log: journal stream and entry columns, `identity_log_state`, `pending_entry`, root keys, and `workspace_root` (root paths move out of `workspace`). |

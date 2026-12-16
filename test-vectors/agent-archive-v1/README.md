@@ -1,4 +1,6 @@
-# Served agent archive v1
+# Served Fonso archive v1
+
+A Fonso is your long-lived AI partner.
 
 These records exercise Entorhinal's archive and restore operations. Each entry
 names the answering computer, operation, request params and bound principal.

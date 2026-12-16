@@ -245,7 +245,7 @@ impl ProjectsHandler {
             Some(
                 self.confirm_move_control(
                     &format!(
-                        "{verb} move \"{}\" for agent \"{}\"",
+                        "{verb} move \"{}\" for Fonso \"{}\"",
                         row.cut_id, row.agent_id
                     ),
                     key,
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(
             f.prompt.summaries.lock().unwrap().as_slice(),
             &[
-                "abort move \"direct\" for agent \"direct\"",
+                "abort move \"direct\" for Fonso \"direct\"",
                 "turn lid-close moves on on this machine"
             ]
         );
@@ -825,7 +825,7 @@ mod tests {
         );
         assert_eq!(
             f.prompt.summaries.lock().unwrap().as_slice(),
-            &["retry stuck abort of move \"stuck\" for agent \"stuck\""]
+            &["retry stuck abort of move \"stuck\" for Fonso \"stuck\""]
         );
         f.handler.stop_move_driver().await;
     }

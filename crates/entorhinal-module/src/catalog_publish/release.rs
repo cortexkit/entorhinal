@@ -29,7 +29,7 @@ pub(crate) fn admit_release(method: &str, admission: &RouteAdmission) -> Result<
     if direct || paired {
         return Err(error(
             "caller_forbidden",
-            format!("{method} requires a route without an agent or flow claim"),
+            format!("{method} requires a route without a Fonso or flow claim"),
         ));
     }
     Err(error(

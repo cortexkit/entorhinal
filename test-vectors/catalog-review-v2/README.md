@@ -1,5 +1,7 @@
 # Install review v2
 
+A Fonso is your long-lived AI partner.
+
 These files are exchanges with the real catalog review and hire handlers, recorded
 by `crates/entorhinal-module/src/catalog_install_target/review_v2_tests.rs`
 through `ProjectsHandler` on the local operator route (`Direct`), a paired
@@ -63,8 +65,8 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   archive_sha256}` rows and `catalog.review_compare` over those archives.
 - `in-use.json`: paired desktop and phone update reviews of the same
   board-tidy flow as `phone.json`, with use reported by Automations through
-  `catalog.use_sync`. First both Alfonsos are listed (`used_by_total: 2`).
-  Then 257 Alfonsos use the flow: prepare and `catalog.review_compare` show
+  `catalog.use_sync`. First both Fonsos are listed (`used_by_total: 2`).
+  Then 257 Fonsos use the flow: prepare and `catalog.review_compare` show
   the first 256, the real list cap, with `used_by_total: 257` and
   `truncated: true`.
 - `hire.json`: `catalog.hire_prepare {review: "v2", requested_by}` from
@@ -78,7 +80,7 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   requester from a proposed hire, refuses `invalid_request`. A root-certified
   persona without picks installs without another prompt. For a review with
   picks, declining the computer confirmation writes nothing; approving the
-  same create installs the persona and creates the Alfonso.
+  same create installs the persona and creates the Fonso.
 - `hire-person-workspace.json`: the same person hire for a workspace head.
   Prepare sends `workspace_id` without `requested_by` for a persona that is not
   installed yet; `agent.create` with role `workspace_head` and the review's id
@@ -114,10 +116,14 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   and their SHA-256s:
   - Service Connections plain, `plugin-check-api-key.json`: `771badd05fba9e44cc389f87a3ccbf6eb63513f26650de8bdda8477b8068fc24`
   - Service Connections compact, `plugin-review-v2-api-key.json`: `55d18a1f017191bafd6b877ec930cbc2027c2b4e9895dea49492c9904a872153`
-  - Automations compact, `compact-v2-check.json`: `6039a2a88bc7b6081acb11841e61def4b5ac83435746b2a0339de517b40ce08d`
-  - Automations plain, `plain-check.json`: `342a6a92182c1b36f52cdb29d6cd245d0deb15b615d358fefadf5e6932d93686`
-  - Automations compact, `added-two-keyed-flows.json`, from the Automations
-    `catalog-flow-view-v2.2` fixture directory: `681626b283489cf54170f02ccd57cefe01ec774dcf88351fe4be39c6477bf1c3`
+  - Automations compact, `compact-v2-check.json`, from `added-provider-need.json`
+    at Basal tag `catalog-flow-view-v2.3`: `95f9f29c39330c9abb5b493b3b950c30f92b8d51e7549077a97c3ec3723b52e1`
+    The stand-in omits the package and version from its single-flow reply to
+    exercise the fallback for older Automations replies.
+  - Automations plain, `plain-check.json`, from `check-needs.json` at Basal tag
+    `catalog-connect-v1.2`: `d4867098cb47f500ac646d3fa086e0a75e68d00310cf922cf49a109af9f11f4f`
+  - Automations compact, `added-two-keyed-flows.json`, at Basal tag
+    `catalog-flow-view-v2.3`: `a7cff7153469e398fd1565bb4cb4cd8bce724b4916b63813ee06e36f7609aca5`
 - `plugin-connectorless.json`: a paired phone prepares a plugin without a
   connector using Service Connections' recorded reply. The review carries its
   fact with `connector: null` and offers no picks. Applying with `selections: {}`
@@ -130,12 +136,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
 - `plugin-picks.json`: paired-desktop `catalog.review_prepare` and
   `catalog.review_apply` for the published and reviewed Linear connectors.
   The [recorded Service Connections replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/)
-  supply the agent options under `picks.sections` and the connection needs.
+  supply the Fonso options under `picks.sections` and the connection needs.
   The published connector needs MCP OAuth for its exact resource URL; the
   reviewed connector needs Linear OAuth without a `resource` member. The
-  published review offers two agents named Ada, with different IDs and the
+  published review offers two Fonsos named Ada, with different IDs and the
   labels `Ada (Engineering)` and `Ada (Planning)`. The review preserves the
-  plugin facts, including `choices: []`. Applying with an unoffered agent is
+  plugin facts, including `choices: []`. Applying with an unoffered Fonso is
   refused with `pick_invalid`. Each approved apply has a matching
   `catalog.card_status` read by `reserved:plexus` using the approval proof's
   `card_id`, not the v2 `review_id`. Its reply contains the approved selections

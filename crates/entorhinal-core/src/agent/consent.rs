@@ -557,9 +557,9 @@ pub(crate) fn admit_commit(
 ) -> Result<Option<Value>, AgentMutationError> {
     commit.request.identity.validate()?;
     let caller = load_row(conn, &commit.request.identity.agent_id)?
-        .ok_or_else(|| AgentMutationError::new("unknown_agent", "unknown requesting agent"))?;
+        .ok_or_else(|| AgentMutationError::new("unknown_agent", "unknown requesting Fonso"))?;
     if caller.status != "live" {
-        return Err(AgentMutationError::new("gone", "requesting agent is gone"));
+        return Err(AgentMutationError::new("gone", "requesting Fonso is gone"));
     }
     if let Some(request) = load_request(conn, &commit.request.identity)? {
         if request.args_digest != commit.request.args_digest {
@@ -688,9 +688,9 @@ fn prepare_write(
 ) -> Result<ConsentWrite, AgentMutationError> {
     super::store::require_cutover(conn)?;
     let caller = load_row(conn, caller_id)?
-        .ok_or_else(|| AgentMutationError::new("unknown_agent", "unknown requesting agent"))?;
+        .ok_or_else(|| AgentMutationError::new("unknown_agent", "unknown requesting Fonso"))?;
     if caller.status != "live" {
-        return Err(AgentMutationError::new("gone", "requesting agent is gone"));
+        return Err(AgentMutationError::new("gone", "requesting Fonso is gone"));
     }
     if !matches!(tool, "projects_create_workspace" | "projects_register") {
         return Err(AgentMutationError::new("unknown_tool", tool));

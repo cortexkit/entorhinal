@@ -444,7 +444,7 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
                 let held = || {
                     HandlerError::new(
                         "join_agent_held_in_fleet",
-                        format!("agent {agent} is held by another computer in the selected fleet"),
+                        format!("Fonso {agent} is held by another computer in the selected fleet"),
                     )
                 };
                 let bytes = entry.value.ok_or_else(held)?;

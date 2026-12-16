@@ -1,5 +1,7 @@
 # Hub join v1
 
+A Fonso is your long-lived AI partner.
+
 These are management-operation request and reply samples from the real
 entorhinal handlers. The join fixtures use live NATS hubs and a scoped key
 provider with separate epoch-1 keys for each fleet. The target fleet serves
@@ -26,17 +28,17 @@ alongside the current fleet's keys, the join replies `join_keys_pending`.
   in the account-local `entorhinal.changes` KV bucket and re-read join status;
   when it is `done`, consume `id_changes`.
 - `join-history.json` shows no completed joins, an arrival with no id changes,
-  a join with project and agent id changes, and two joins that rename the same
+  a join with project and Fonso id changes, and two joins that rename the same
   project in succession, read before and after a module restart. Use join
   history to catch up on every completed join, and join status to see a join in
   progress.
 - `join-status-agent-names.json` shows two completed joins. The first has a
-  project ID remap, an agent ID remap, and an `agent_name` change. The second
+  project ID remap, a Fonso ID remap, and an `agent_name` change. The second
   has only an `agent_name` change. In each join the target fleet claimed the
-  carried agent's name after review, so apply renamed the agent without changing
+  carried Fonso's name after review, so apply renamed the Fonso without changing
   its ID. The `agent_name` entry gives `agent_id`, `old_name`, and `new_name`.
 - `join-history-agent-names.json` shows the same two joins in sequence order
-  (`seq`). Both rename the same agent, so the first `new_name` is the second
+  (`seq`). Both rename the same Fonso, so the first `new_name` is the second
   `old_name`.
 
 **Key and divergence.** Key each applied join by `(seq, hub_id, done_at_ms)`
@@ -59,8 +61,8 @@ The first `summary` line is the confirmation question; print all lines
 verbatim. The digest is the lowercase SHA-256 of the structured report with
 recursively sorted object keys and no insignificant whitespace. It excludes
 `state`, `summary`, and `report_digest` itself. Supply it unchanged to apply.
-The saved report's project and agent ids are preserved across retries; only a
-head merged into another agent appears as an agent id change.
+The saved report's project and Fonso ids are preserved across retries; only a
+head merged into another Fonso appears as a Fonso id change.
 
 To regenerate these samples from live NATS hubs, install `nats-server` and make
 it available on `PATH`:

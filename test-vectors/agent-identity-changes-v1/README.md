@@ -1,4 +1,6 @@
-# Served agent identity changes v1
+# Served Fonso identity changes v1
+
+A Fonso is your long-lived AI partner.
 
 `agent-changes.json` is one `agent.changes` reply captured from the real
 `ProjectsHandler`, through admitted routes and the serving request path. It

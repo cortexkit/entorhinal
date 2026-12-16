@@ -1,5 +1,7 @@
 # Served fleet watches v1
 
+A Fonso is your long-lived AI partner.
+
 These records capture the real `ProjectsHandler` through the SUBC SDK's
 in-process `ModuleHarness`. Each request is a management-surface call from
 `reserved:callosum`. The stand-in does not grant production router access.
@@ -9,8 +11,8 @@ of `{op, request, principal, frames}`; `request` is the params object. The relay
 sends `{"method":op,"params":request}` in one ordinary SUBC Request.
 
 - `identity-resync.json`: missing token requires a full identity read.
-- `identity-changes.json`: a resumed watch returns one renamed agent and one
-  retired agent. The avatar is a fingerprint, never the genome. Each version is
+- `identity-changes.json`: a resumed watch returns one renamed Fonso and one
+  retired Fonso. The avatar is a fingerprint, never the genome. Each version is
   the local journal generation at which that row changed.
 - `identity-resumed.json`: two observations of **one** subscription, not two
   requests. The first has no frames, causally checked after the handler enters
@@ -43,9 +45,9 @@ including route cancellation or module draining, is `StreamEnd`, never Response.
 
 Notices are debounced for 200 ms of quiet with a 1 s ceiling. Any changes body
 over 192 KiB becomes a single small `resync`; notices are never split. Identity
-resume is conservative: every journal entry in the bounded range must be an
-agent identity after-image; project/workspace/root entries force resync because
-they can change joined fleet fields without listing the affected agent ids.
+resume is conservative: every journal entry in the bounded range must be a
+Fonso identity after-image; project/workspace/root entries force resync because
+they can change joined fleet fields without listing the affected Fonso ids.
 Whereabouts changes invalidate the cursor and produce `resync` notices. A
 cursor for the current process and sequence waits for the next invalidation.
 The core’s post-commit listener reports derived-view changes without polling.

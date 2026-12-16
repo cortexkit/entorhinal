@@ -1,5 +1,7 @@
 # Projects and roots
 
+A Fonso is your long-lived AI partner.
+
 How to register projects, approve their checkouts, attach a checkout on a
 second machine, repair a replaced checkout and choose which git remotes a root
 owns. Every command here talks to the running module through the subc daemon.
@@ -71,11 +73,11 @@ ck projects register my-app ~/src/my-app
 When you register from `ck`, the registry validates the registration before the
 daemon shows a presence prompt naming the project and folder. On confirmation
 the project gets its id, and the registry binds and approves the folder for
-agents on this computer in the same transaction. A Git checkout binds to its
+Fonsos on this computer in the same transaction. A Git checkout binds to its
 Git token; a plain folder outside a Git repository binds to its canonical path
 and filesystem identity. If registration can proceed but binding cannot, the
 reply reports `left unapproved` and why.
-An agent's registration tool also approves a bindable folder when the person
+A Fonso's registration tool also approves a bindable folder when the person
 answers this call's consent card. A standing grant does not approve the folder.
 
 Callers of the module's `register` operation can supply a hand-chosen
@@ -91,9 +93,9 @@ ck projects register Personal --no-folder --workspace wk-personal
 
 `--workspace` takes a workspace ID, not a display name. You can omit it and
 place the project later with `ck workspaces assign <project-id> <workspace-id>`.
-A project must be placed before it can have a head agent. Registration still
+A project must be placed before it can have a head Fonso. Registration still
 asks for confirmation from `ck`, but there is no checkout to bind or approve.
-The agent tool `projects_register` still requires a folder.
+The Fonso tool `projects_register` still requires a folder.
 
 A rootless project is marked `rootless: true` in JSON listings. An empty list
 of local folders alone does not mean a project is rootless. Adding or attaching
@@ -161,7 +163,7 @@ in order, omitting ones that do not apply:
   `workspace_folder_kept`, `workspace_folder_approval_removed`,
   `workspace_expertise_cleared`.
 
-A live Alfonso blocks removal (`bound_by_live_agent`, with `detail.agent_ids`).
+A live Fonso blocks removal (`bound_by_live_agent`, with `detail.agent_ids`).
 An in-progress folder job for the target also blocks it (`folder_job_running`,
 with `detail.job_ids`). The registry checks the plan before asking and again
 after confirmation. If it returns `operator_approval_stale`, read a new preview

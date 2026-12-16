@@ -11,7 +11,7 @@ pub(crate) fn retain_after_removal(
     if !by_name.contains_key(package) {
         return Err(crate::mutations::domain(
             "package_not_installed",
-            "package is not pinned for this agent",
+            "package is not pinned for this Fonso",
         ));
     }
 

@@ -1209,7 +1209,7 @@ impl ProjectsHandler {
             .ok_or_else(|| {
                 HandlerError::new(
                     "not_found",
-                    "no agent session is registered under this harness and session id",
+                    "no Fonso session is registered under this harness and session id",
                 )
             })?;
         self.encode_read_result(json!({
@@ -1252,7 +1252,7 @@ impl ProjectsHandler {
             .ok_or_else(|| {
                 HandlerError::new(
                     "not_found",
-                    "no agent session is registered under this runner and session",
+                    "no Fonso session is registered under this runner and session",
                 )
             })?;
         self.encode_read_result(binding)
@@ -1269,7 +1269,7 @@ impl ProjectsHandler {
             .ok_or_else(|| {
                 HandlerError::new(
                     "not_found",
-                    "no agent session is registered under this harness and session",
+                    "no Fonso session is registered under this harness and session",
                 )
             })?;
         self.encode_read_result(binding)
@@ -1287,7 +1287,7 @@ impl ProjectsHandler {
             .ok_or_else(|| {
                 HandlerError::new(
                     "not_found",
-                    "no agent session is registered under this reference",
+                    "no Fonso session is registered under this reference",
                 )
             })?;
         let mut reply = json!({

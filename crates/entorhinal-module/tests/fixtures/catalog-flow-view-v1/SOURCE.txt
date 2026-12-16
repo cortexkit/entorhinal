@@ -1,1 +1,6 @@
-Copy of Basal's catalog-flow-view-v1 sample folder (tag catalog-flow-view-v1) at basal commit 8dee1fd2, byte-identical except this file: README.md, extra-access.json, keeper-v1-initial.json, keeper-v2-changed.json, oversize-omitted.json, template-parameter.json and two-flows.json, with its SHA256SUMS. The basal test named in README.md produces and pins them. Replace the folder only with a newer published copy; never edit a sample here.
+The README and six catalog_consumer.check replies in this directory are unmodified
+copies from Basal's test-vectors/catalog-flow-view-v1 at tag catalog-flow-view-v2.3
+(tag object 1ddb14bf, commit 448141f71f330728f60fabf2b356b6d51a0c3889).
+The local SHA256SUMS retains the upstream rows for these files only. The full
+upstream SHA256SUMS has SHA-256 a7866b3d280a1fbf3b32dc59dadf9ad5d0e9a1b810905044e885f3264bfb7468.
+Refresh the replies from a published Basal tag; do not edit the recordings here.

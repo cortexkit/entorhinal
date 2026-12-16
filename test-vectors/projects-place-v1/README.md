@@ -1,7 +1,9 @@
-# Projects & Workspaces and Alfonso details v1
+# Projects & Workspaces and Fonso details v1
+
+A Fonso is your long-lived AI partner.
 
 These records come from entorhinal's real served `ProjectsHandler`, using
-scratch stores. The desktop calls its agents Alfonsos. It opens module
+scratch stores. The desktop opens module
 **`entorhinal`**, on the **management surface**, and sends
 `{ "method": ..., "params": ... }`. Each file contains
 records with a `case` label, the full `request`, the bound `principal`, and the
@@ -55,7 +57,7 @@ still require a presence prompt before it can commit. The list reads and
 Paired callers confirm on the asking device. For paired folder approvals and
 phone changes to domain or pack, the daemon must identify the route as coming
 from Connected Devices (`reserved:callosum`) for a paired desktop or phone. The
-route cannot act on behalf of an agent or flow. When a row notes a trusted
+route cannot act on behalf of a Fonso or flow. When a row notes a trusted
 local Desktop exception, other Direct callers confirm on the computer that
 serves the request.
 
@@ -73,15 +75,15 @@ serves the request.
 | Approve plain folders | `approve_root`, `approve_project`, `approve_projects` | Same admission and presence as Git folders | [Startup-bound plain folders approved one at a time, by project, and in a batch](plain-folder-approval.json); missing-folder refusals, and explicit rebind after removing Git metadata |
 | Approve one project folder with expected epoch | `approve_root_checked` | Same admission and confirmation as `approve_root` | [Checked approvals](approve-checked.json) |
 | Approve workspace root with expected file ID | `approve_workspace_root_checked` | Same admission and confirmation as `approve_workspace_root` | [Checked approvals](approve-checked.json) |
-| Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live agents' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting agent name, stale approval, and an unrelated reserved principal refused |
-| Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project agents), `unassign-fleet-not-ready` |
+| Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused |
+| Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project Fonsos), `unassign-fleet-not-ready` |
 | Set or clear a workspace folder | `set_workspace_root` | Direct confirms a set except on trusted local Desktop; Direct clears without a prompt. Paired Alfonso Desktop confirms both. | Set and clear (`root: null`); unauthorized caller, unknown workspace, relative/missing path, path naming a file, and stale approval |
 | Change domain | `project.set_domain` | Direct with presence, paired phone with confirmation on the phone, or reserved executive without presence | [Set, change, clear (`domain: null`), unknown project, invalid domain, stale approval, and cancellation](domain-writes.json). A non-null domain must be a canonical catalog package name (`@scope/name`). |
 | Change pack (set) | `project.set_pack` | Direct or paired phone; changes prompt, verified no-ops do not | Existing [confirmed set reply](../memory-pack-v1/set-pack-reply.json) and [pre-confirmation refusals](../memory-pack-v1/README.md). [Request-key refusals](pack-request-keys.json) cover changed arguments (`request_key_conflict`) and a key already used by another operation (`request_key_reused_across_ops`). |
 | Change pack (clear) | `project.clear_pack` | Same admission and confirmation as `project.set_pack` | Existing [confirmed clear reply](../memory-pack-v1/clear-pack-reply.json). An already-unset pack is a no-op. |
-| Rename an Alfonso | `agent.rename` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed rename; unknown or retired agent, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
-| Retire an Alfonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired agent succeeds with the same `gone` value and a new generation. Unknown agent, stale approval, and unrelated reserved principal refused. |
-| Set an Alfonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired agent, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
+| Rename a Fonso | `agent.rename` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed rename; unknown or retired Fonso, workspace name taken, invalid name, stale approval, and unrelated reserved principal; prompt outcomes below |
+| Retire a Fonso | `agent.dispose` | Direct with presence, or reserved executive without presence | Confirmed retirement. A new request for an already-retired Fonso succeeds with the same `gone` value and a new generation. Unknown Fonso, stale approval, and unrelated reserved principal refused. |
+| Set a Fonso's avatar (`creature.wild`) | `agent.set_avatar` | Direct; trusted local Desktop can skip the prompt. The reserved executive does not prompt. | Confirmed avatar change; stale approval, declined or unavailable prompt, unknown or retired Fonso, and invalid genome refused. A fresh write without `version` is refused before prompting ([missing-version refusal](avatar-version-refusal.json)). |
 
 `approve_root_checked` takes exactly `{root, expected_registration_epoch}` and
 `approve_workspace_root_checked` takes exactly `{workspaceId, expected_file_id}`.
@@ -96,14 +98,15 @@ rejecting an `agent:` ID with `reserved_project_id_namespace` before prompting.
 There is no standalone project rename method. `register` is an upsert, not an
 existence check: a new explicit project ID can register a new project rather
 than return an unknown-project refusal. There is no unique project-name
-constraint; the name conflict on `assign_workspace` is about an agent's
+constraint; the name conflict on `assign_workspace` is about a Fonso's
 name claim in the destination workspace.
 
 Clearing a placement keeps the project's folders, approvals, kind and pack.
 Omitting `workspaceId` is still `invalid_params`; an empty string is not a clear
 operation. The `assign-null` sample previously returned `invalid_params` and
 now returns `workspace_required` because Atlas has a live head. The refusal
-lists up to 20 live heads and hirees in agent ID order. A shared clear also
+lists up to 20 live project heads and Fonsos working under them, ordered by
+Fonso ID. A shared clear also
 refuses `fleet_not_ready` until every computer advertises support.
 
 To create a named workspace, mint an ID in the app and check `enumerate` to
@@ -186,13 +189,13 @@ is admitted from Direct and the reserved executive without prompting.
 ## Reproduce and verify
 
 The test fixes the clock and the per-process `incarnation` token, seeds
-project and agent IDs, and writes fixed checkout markers. To make records
+project and Fonso IDs, and writes fixed checkout markers. To make records
 portable, it substitutes
 `/fixture/...` paths, fixed filesystem IDs, and fixed registration epochs for
 the corresponding scratch values without reserializing the served reply.
 The placeholder epochs are numbered per reply; do not compare them across
 records to determine whether a binding changed. The `agent.create` record
-in `rootless-projects.json` substitutes a fixed ID for the allocated agent ID
+in `rootless-projects.json` substitutes a fixed ID for the allocated Fonso ID
 and draws a fixed test avatar.
 Each recorder test uses a separate scratch store; `list.json` and
 `field-notes.json` come from the same test. `SHA256SUMS` lists the digests

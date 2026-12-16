@@ -95,7 +95,7 @@ pub(crate) fn check_unbound(
     } else {
         Err(RegistryError::Domain {
             code: "bound_by_live_agent".into(),
-            message: format!("{kind} {id} is bound by a live agent"),
+            message: format!("{kind} {id} is bound by a live Fonso"),
             detail: with_detail.then(|| serde_json::json!({"agent_ids":ids})),
         })
     }

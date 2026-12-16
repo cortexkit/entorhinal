@@ -107,7 +107,15 @@ fn answer_single_keyed_flow(modules: &Modules) {
         assert_eq!(params["packages"][0]["name"], FLOW);
         assert_eq!(params["packages"][0]["version"], FLOW_VERSION);
         assert_eq!(params["review"], "compact/v2");
-        serde_json::from_str(BASAL_V2).unwrap()
+        let mut reply: Value = serde_json::from_str(BASAL_V2).unwrap();
+        // Older Automations single-flow replies named only the provider. Keep
+        // exercising the fallback that infers the package and version.
+        for need in reply["needs"].as_array_mut().unwrap() {
+            let need = need.as_object_mut().unwrap();
+            need.remove("package");
+            need.remove("version");
+        }
+        reply
     });
 }
 

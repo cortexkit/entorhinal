@@ -49,7 +49,7 @@ impl Effect {
             }
             ("project_expertise_cleared", None) => "Clear expertise saved for this project.".into(),
             ("retired_alfonsos_kept", Some(n)) => {
-                format!("Keep records and history for retired Alfonsos: {n}.")
+                format!("Keep records and history for retired Fonsos: {n}.")
             }
             ("workspace_removed", None) => "Remove the workspace registration.".into(),
             ("projects_unplaced", Some(n)) => {

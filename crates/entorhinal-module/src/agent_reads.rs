@@ -228,7 +228,7 @@ impl ProjectsHandler {
         read: impl FnOnce(&RegistryStore) -> Result<T, entorhinal_core::agent::AgentMutationError>,
     ) -> Result<T, HandlerError> {
         let store = self.health.store_refusal.lookup(&self.store, || {
-            HandlerError::new("storage_unavailable", "agent identity storage is not ready")
+            HandlerError::new("storage_unavailable", "Fonso identity storage is not ready")
         })?;
         read(&store).map_err(HandlerError::from)
     }
@@ -1857,7 +1857,7 @@ mod tests {
         assert_eq!(
             surfaces.len(),
             3,
-            "management, agent tools and package move participant"
+            "management, Fonso tools and package move participant"
         );
         assert_eq!(surfaces[0]["role"], "management_surface");
         assert_eq!(surfaces[1]["role"], "tool_provider");
@@ -2095,7 +2095,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             avatar["description"],
-            "Set an agent's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt."
+            "Set a Fonso's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt."
         );
         assert_eq!(
             manifest["capabilities"]["provides"],

@@ -8,7 +8,7 @@
     },
     "reply": {
       "code": "caller_forbidden",
-      "message": "caller cannot archive agents"
+      "message": "caller cannot archive Fonsos"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -27,7 +27,7 @@
     },
     "reply": {
       "code": "caller_forbidden",
-      "message": "caller cannot archive agents"
+      "message": "caller cannot archive Fonsos"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -134,7 +134,7 @@
     },
     "reply": {
       "code": "unknown_agent",
-      "message": "unknown agent"
+      "message": "unknown Fonso"
     },
     "request": {
       "agent_id": "agent_0000000000000043",
@@ -155,7 +155,7 @@
         "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "holder_name": "Computer A"
       },
-      "message": "the agent is held by another computer"
+      "message": "the Fonso is held by another computer"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -326,7 +326,7 @@
           }
         ]
       },
-      "message": "agent is not idle"
+      "message": "Fonso is not idle"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -356,7 +356,7 @@
           }
         ]
       },
-      "message": "agent is not idle"
+      "message": "Fonso is not idle"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -442,7 +442,7 @@
         "cut_id": "33333333333333333333333333333333",
         "step": "waiting_for_turn"
       },
-      "message": "agent has an open move"
+      "message": "Fonso has an open move"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -734,7 +734,7 @@
     },
     "reply": {
       "code": "claim_unavailable",
-      "message": "the agent's claim is not current"
+      "message": "the Fonso's claim is not current"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -756,7 +756,7 @@
         "at": 700,
         "reason": "deleted"
       },
-      "message": "agent is gone"
+      "message": "Fonso is gone"
     },
     "request": {
       "agent_id": "agent_0000000000000042",

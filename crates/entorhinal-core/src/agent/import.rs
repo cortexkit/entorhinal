@@ -280,7 +280,7 @@ impl JournalWriter<'_> {
         // and cross-operation key reuse without an extra identity journal entry.
         self.mutation_with_error("agent.cutover", Some(key), |tx| {
             if tx.query_row("SELECT 1 FROM registry_journal WHERE op='agent.cutover' LIMIT 1", [], |_| Ok(())).optional()?.is_some() {
-                return Err(AgentMutationError::new("import_already_done", "agent identity import is already complete"));
+                return Err(AgentMutationError::new("import_already_done", "Fonso identity import is already complete"));
             }
             let snapshot = read_snapshot(&request.snapshot_path)?;
             snapshot.validate(tx)?;

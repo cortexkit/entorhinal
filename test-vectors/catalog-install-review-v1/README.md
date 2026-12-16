@@ -6,8 +6,8 @@ an initial keeper review, Approve returning `review_changed` after keeper
 checked flows, and an oversize flow whose structured entry is omitted. The
 consumer replies are Basal's recorded `catalog_consumer.check` answers,
 vendored byte-identical under
-`crates/entorhinal-module/tests/fixtures/catalog-flow-view-v1/` from basal
-tag `catalog-flow-view-v1` at commit `8dee1fd2` (provenance in `SOURCE.txt`
+`crates/entorhinal-module/tests/fixtures/catalog-flow-view-v1/` from Basal
+tag `catalog-flow-view-v2.3` at commit `448141f7` (provenance in `SOURCE.txt`
 there); the test feeds each reply verbatim as the fake consumer's reply and
 pins every section `value` to the recorded `card_section`.
 
@@ -28,8 +28,8 @@ present flows, and Automations refusing a present flow whose bytes differ.
 The two-flow check uses the vendored v1 Basal answer verbatim when both flows
 are added. The mixed and present-only checks use the vendored v1.1 Basal
 answers verbatim (`persona-mixed.json` and `all-present.json` under
-`crates/entorhinal-module/tests/fixtures/catalog-flow-view-v1.1/` from basal
-tag `catalog-flow-view-v1.1` at commit `7194fcd6`); the mixed section `value`
+`crates/entorhinal-module/tests/fixtures/catalog-flow-view-v1.1/` from Basal
+tag `catalog-flow-view-v2.3` at commit `448141f7`); the mixed section `value`
 is Automations' real `card_section`, pinned byte for byte. The refusal case
 feeds `present-bytes-refused.json` verbatim and surfaces the existing
 `consumer_refused` path. For cases with no recorded counterpart (the chain,

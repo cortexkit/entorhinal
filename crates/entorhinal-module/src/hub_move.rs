@@ -257,7 +257,7 @@ impl ProjectsHandler {
             }
             HubMoveAdmission::AgentMoveOpen(moves) => Err(HandlerError {
                 code: "agent_move_open".into(),
-                message: "an agent move is open".into(),
+                message: "a Fonso move is open".into(),
                 detail: Some(json!({"moves": moves})),
             }),
             HubMoveAdmission::BackfillIncomplete => Err(HandlerError::new(

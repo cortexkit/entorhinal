@@ -195,7 +195,7 @@ impl RegistryStore {
             }) else {
                 return Ok(Err(session_refusal(
                     "invalid_state",
-                    "no open source move freezes this agent",
+                    "no open source move freezes this Fonso",
                     None,
                 )));
             };
@@ -219,7 +219,7 @@ impl RegistryStore {
             {
                 return Ok(Err(session_refusal(
                     "invalid_state",
-                    "the agent's bindings differ from the admitted move",
+                    "the Fonso's bindings differ from the admitted move",
                     None,
                 )));
             }

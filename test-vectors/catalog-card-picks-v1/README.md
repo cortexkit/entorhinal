@@ -1,5 +1,7 @@
 # Catalog install-card picks v1 served samples
 
+A Fonso is your long-lived AI partner.
+
 `records.json` is recorded by `catalog_card_picks_served_vectors_match_published_files`
 using the real catalog install tool and `catalog.card_status` handler with a scratch
 store and an in-tree Cingulate. The test uses Prefrontal's vendored `card-picks.json`
@@ -7,10 +9,10 @@ for the picks, digest, valid and invalid selections, and approved status before
 The scratch registry uses a fixed signed fixture package instead of the pack's
 real name and its consumer facts pass through unchanged.
 
-`records.json` is historical: it captures the retired per-Alfonso install path,
+`records.json` is historical: it captures the retired per-Fonso install path,
 whose card target label, title and prompt carried a raw `plan:…` id. No live
 test records that path any more, so this file is pinned as-is and is never
-regenerated. The live Alfonso `catalog_install` card names its target
+regenerated. The live Fonso `catalog_install` card names its target
 `<name>@<version>`; current captures live in `applies-to.json` and
 `install-card-with-picks.json` below.
 
@@ -46,7 +48,7 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- cat
 ## Live install card with picks
 
 `install-card-with-picks.json` captures the `consent.request` bytes for the
-live Alfonso `catalog_install` card as Cingulate receives it, with install-card
+live Fonso `catalog_install` card as Cingulate receives it, with install-card
 picks offered by the consumer and answered with presence. The fixture zeroes
 the random `connect_ref` for reproducibility, as with `applies-to.json`.
 Recorded by `catalog_install_consent_card_names_package_and_consumers`, which

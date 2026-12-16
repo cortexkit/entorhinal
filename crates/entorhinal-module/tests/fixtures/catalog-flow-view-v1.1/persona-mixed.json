@@ -6,7 +6,7 @@
       "version": 1
     }
   },
-  "card_section": "New flow\nInstall “Child persona notes”?\nPackage: example--persona-notes\nVersion: 1\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: Nothing\nCan change: Nothing\nNotifies: Nothing\nSource (JavaScript)\n```javascript\nreturn 'notes';\n```",
+  "card_section": "New flow\nInstall “Child persona notes”?\nPackage: example--persona-notes\nVersion: 1\nRuns as: nothing runs until you turn it on for a Fonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: Nothing\nCan change: Nothing\nNotifies: Nothing\nSource (JavaScript)\n```javascript\nreturn 'notes';\n```",
   "flows": [
     {
       "flow": {

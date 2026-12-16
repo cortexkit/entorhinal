@@ -262,7 +262,7 @@ fn plan(
     if !conflicts.is_empty() {
         return Err(refusal(
             "use_conflict",
-            "some agents name more than one persona",
+            "some Fonsos name more than one persona",
             json!({"users": conflicts}),
         ));
     }

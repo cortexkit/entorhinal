@@ -1,4 +1,6 @@
-# Served agent identity reads v1
+# Served Fonso identity reads v1
+
+A Fonso is your long-lived AI partner.
 
 These records come from entorhinal's real `ProjectsHandler`, through admitted
 routes and the serving request path. Project/workspace registration and the
@@ -43,7 +45,7 @@ detail was supplied).
     `gone: {"at":700,"reason":"merged","into_agent_id":"agent_0000000000000602"}`;
   - surviving assistant Sora (`agent_0000000000000602`), with `status: "live"`,
     `merged_into: null`, and `gone: null`.
-  Both agents are created with invented names and fixed ids through the store's
+  Both Fonsos are created with invented names and fixed ids through the store's
   real `agent.create` mutation, then merged through its real `agent.merge`
   mutation, all as `reserved:prefrontal`. Reads go through the handler as
   `Reserved(phone)`. No terminal state is seeded with SQL. The separate file
@@ -52,7 +54,7 @@ detail was supplied).
   `include_gone: true`, then the first request repeated without `include_gone`.
   The first page contains two live identities and two gone identities (one
   deleted and one merged); all four count toward `limit`. This list describes
-  fleet-wide identity, not which computer an agent is on. Tavi
+  fleet-wide identity, not which computer a Fonso is on. Tavi
   (`agent_0000000000000702`) has an archived location but is still `live` here
   and appears in `agents` without any location fields. The fixture confirms
   Tavi's archived location with `agent.where` before it records the list.
@@ -65,7 +67,7 @@ detail was supplied).
   returned token, and an unknown-field `invalid_request` refusal. The fixture
   has a head with a versioned avatar, an assistant with an unversioned avatar,
   an assistant without an avatar, and a retired assistant with an avatar.
-  Only the three live agents appear in fleet identity. Every reply carries
+  Only the three live Fonsos appear in fleet identity. Every reply carries
   `logPosition`: the last shared identity-log position this machine applied,
   `0` here because sharing is off. A client merging several machines' replies
   keeps the one with the highest `logPosition`; `generation` and `token` count
@@ -159,13 +161,13 @@ through the real `agent.import` operation:
   16 lowercase hex digits (for example, `agent-avatar-29` maps to
   `agent_000000000000001d`).
 - `agent-avatar-absent` maps to `agent_fffffffffffffffe` and is imported as a
-  known agent without an avatar.
+  known Fonso without an avatar.
 - `agent-avatar-unknown` maps to `agent_ffffffffffffffff` and remains unseeded.
 
 The test rejects mapping collisions and unsupported ids with explicit errors.
 Every vector runs through the real handler with mapped request ids. The test
 maps each echoed `agentId` back and requires `fingerprint` as the only extra
-member in each entry: core no longer serves agent identity, and the fixture
+member in each entry: core no longer serves Fonso identity, and the fixture
 predates fingerprints on avatar reads. The remaining avatar members, omissions,
 duplicates, and order must match core exactly, with only `generation` and
 `incarnation` allowed as extra top-level keys. The served-record test checks

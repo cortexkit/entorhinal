@@ -36,7 +36,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"move_in_progress\",\"detail\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"},\"message\":\"agent has an open move\"}",
+    "reply_bytes": "{\"code\":\"move_in_progress\",\"detail\":{\"cut_id\":\"00000000000000000000000000000001\",\"step\":\"preparing\"},\"message\":\"Fonso has an open move\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"another-move\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {

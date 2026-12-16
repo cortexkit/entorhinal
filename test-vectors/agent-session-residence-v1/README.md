@@ -1,9 +1,11 @@
-# Agent session residence samples, version 1
+# Fonso session residence samples, version 1
+
+A Fonso is your long-lived AI partner.
 
 These are real `agent.session_residence` served-handler replies, captured by
 `served_vectors::session_residence_tests::session_residence_records_match_published_files`.
 The fixed incarnation is `0123456789abcdef`; this read does not add incarnation
-or generation to its result. Agent Fern and the archive machine ID are made up.
+or generation to its result. Fonso Fern and the archive machine ID are made up.
 The reader is the daemon-stamped reserved principal `phone`; the read is open
 to every principal.
 

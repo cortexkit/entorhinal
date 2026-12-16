@@ -10,7 +10,7 @@
         "agent_id": "agent_0123456789abcdef",
         "archive_id": "fedcba9876543210fedcba9876543210"
       },
-      "message": "agent agent_0123456789abcdef is archived (fedcba9876543210fedcba9876543210); bring the Alfonso back to change its flows"
+      "message": "agent agent_0123456789abcdef is archived (fedcba9876543210fedcba9876543210); bring the Fonso back to change its flows"
     },
     "name": "reinstall-while-archived",
     "request": {

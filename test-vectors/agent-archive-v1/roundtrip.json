@@ -413,7 +413,7 @@
     },
     "reply": {
       "code": "agent_archived",
-      "message": "the agent is archived"
+      "message": "the Fonso is archived"
     },
     "request": {
       "agent_id": "agent_0000000000000042",
@@ -809,7 +809,7 @@
         "holder": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "status": "held_elsewhere"
       },
-      "message": "the requested archive is not the agent's current residence"
+      "message": "the requested archive is not the Fonso's current residence"
     },
     "request": {
       "agent_id": "agent_0000000000000042",

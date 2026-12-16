@@ -45,7 +45,7 @@ const PERSONA_SAY: &str = "@example/persona-say";
 const PERSONA_NOTES: &str = "@example/persona-notes";
 
 /// Vendored Basal `catalog_consumer.check` replies, byte-identical to basal
-/// tag `catalog-flow-view-v1` (provenance in `SOURCE.txt`). The handler test
+/// tag `catalog-flow-view-v2.3` (provenance in `SOURCE.txt`). The handler test
 /// below feeds each reply verbatim as the fake consumer's answer.
 const RECORDED_DIR: &str = "tests/fixtures/catalog-flow-view-v1";
 /// Every file `SHA256SUMS` lists, in its order.
@@ -61,10 +61,10 @@ const RECORDED_FILES: [&str; 7] = [
 // SHA-256 of the committed SHA256SUMS, so editing both a sample and its
 // checksum still fails.
 const RECORDED_SUMS_SHA256: &str =
-    "729311e45895643f73706698280c3927505722cf934c728148c0133965d299aa";
+    "f8b390f88d2a56fdefaabcdf2241d989ac341e64f896f148037c70c2c5c00a80";
 
 /// Vendored Basal `catalog_consumer.check` replies for present persona flows,
-/// byte-identical to basal tag `catalog-flow-view-v1.1` (provenance in
+/// byte-identical to basal tag `catalog-flow-view-v2.3` (provenance in
 /// `SOURCE.txt`). The persona review test feeds the successful replies verbatim
 /// as the fake consumer's answer and surfaces the refusal through the existing
 /// consumer-refusal path.
@@ -79,7 +79,7 @@ const RECORDED_FILES_V1_1: [&str; 4] = [
 // SHA-256 of the committed SHA256SUMS, so editing both a sample and its
 // checksum still fails.
 const RECORDED_SUMS_SHA256_V1_1: &str =
-    "b3f33144bf09e91de4f6dc0580d7b3fcd8299034aa2772bdf22b67b29f71f6a5";
+    "f0c5ed6928c8d800a3dfe9103e2b7c7f33372085932bc7df9d695121e1f1038d";
 
 fn recorded_dir_v1_1() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(RECORDED_DIR_V1_1)
@@ -103,7 +103,7 @@ fn load_recorded_v1_1() -> std::collections::BTreeMap<&'static str, Value> {
     let source_bytes = read("SOURCE.txt");
     let source = std::str::from_utf8(&source_bytes).expect("SOURCE.txt is UTF-8");
     assert!(
-        source.contains("catalog-flow-view-v1.1") && source.contains("7194fcd6"),
+        source.contains("catalog-flow-view-v2.3") && source.contains("448141f7"),
         "SOURCE.txt must name the Basal tag and commit"
     );
     let present: std::collections::BTreeSet<String> = std::fs::read_dir(&root)
@@ -170,7 +170,7 @@ fn load_recorded() -> std::collections::BTreeMap<&'static str, Value> {
     let source_bytes = read("SOURCE.txt");
     let source = std::str::from_utf8(&source_bytes).expect("SOURCE.txt is UTF-8");
     assert!(
-        source.contains("catalog-flow-view-v1") && source.contains("8dee1fd2"),
+        source.contains("catalog-flow-view-v2.3") && source.contains("448141f7"),
         "SOURCE.txt must name the Basal tag and commit"
     );
     let present: std::collections::BTreeSet<String> = std::fs::read_dir(&root)
