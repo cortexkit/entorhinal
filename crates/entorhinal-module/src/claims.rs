@@ -8,6 +8,7 @@ use serde_json::Value;
 pub(crate) const REFRESH: &str = "agent.refresh_claims";
 pub(crate) const WHERE: &str = "agent.where";
 pub(crate) const WHERE_MANY: &str = "agent.where_many";
+pub(crate) const WAITING_FOR: &str = "agent.waiting_for";
 /// Most agent ids `agent.where_many` answers in one call. This is the phone's
 /// contract, independent of engram's own `read_many` batch size.
 const WHERE_MANY_MAX: usize = 64;
@@ -35,6 +36,21 @@ pub(super) fn validate_where_ids(ids: &[String]) -> Result<(), HandlerError> {
 pub(crate) struct RefreshCounts {
     pub refreshed: usize,
     pub failed: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentIdRequest {
+    agent_id: String,
+}
+
+fn read_agent_id(params: Value) -> Result<String, HandlerError> {
+    let request: AgentIdRequest = serde_json::from_value(params)
+        .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
+    if !entorhinal_core::agent::valid_agent_id(&request.agent_id) {
+        return Err(HandlerError::new("invalid_request", "invalid agent_id"));
+    }
+    Ok(request.agent_id)
 }
 
 impl ProjectsHandler {
@@ -77,17 +93,30 @@ impl ProjectsHandler {
     }
 
     pub(super) fn agent_where(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Request {
-            agent_id: String,
+        encode_result(self.agent_where_value(&read_agent_id(params)?)?)
+    }
+
+    pub(super) fn agent_waiting_for(
+        &self,
+        params: Value,
+        principal: Option<&subc_protocol::Principal>,
+    ) -> Result<Vec<u8>, HandlerError> {
+        let Some(subc_protocol::Principal::Reserved { module_id }) = principal else {
+            return Err(HandlerError::new(
+                "caller_forbidden",
+                "agent.waiting_for requires a reserved module route",
+            ));
+        };
+        let agent_id = read_agent_id(params)?;
+        // Waiting rows in a copied store describe the previous receiver, not this one.
+        self.admit_store_write()?;
+        match self.with_store(|store| store.agent_waiting_for(&agent_id, module_id))? {
+            Some(row) => encode_result(serde_json::json!({
+                "agent_id": agent_id, "waiting": true,
+                "since_ms": row.since_ms, "cut_id": row.cut_id,
+            })),
+            None => encode_result(serde_json::json!({"agent_id": agent_id, "waiting": false})),
         }
-        let request: Request = serde_json::from_value(params)
-            .map_err(|e| HandlerError::new("invalid_request", e.to_string()))?;
-        if !entorhinal_core::agent::valid_agent_id(&request.agent_id) {
-            return Err(HandlerError::new("invalid_request", "invalid agent_id"));
-        }
-        encode_result(self.agent_where_value(&request.agent_id)?)
     }
 
     pub(super) fn agent_where_many(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
@@ -235,6 +264,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[tokio::test]
+    async fn waiting_for_unknown_agent_is_not_waiting() {
+        let f = Fixture::new();
+        let id = "agent_0123456789abcdef";
+        assert_eq!(
+            result(
+                f.call(OTHER, "agent.waiting_for", json!({"agent_id":id}))
+                    .await
+            ),
+            json!({"agent_id":id,"waiting":false})
+        );
     }
 
     #[tokio::test]

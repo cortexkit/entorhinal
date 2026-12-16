@@ -46,6 +46,8 @@ pub struct AgentWhere {
     pub move_warnings: Vec<Value>,
     #[serde(rename = "moveDiagnostics", skip_serializing_if = "Vec::is_empty")]
     pub move_diagnostics: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting_modules: Vec<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -392,6 +394,11 @@ fn agent_where_with(
         move_errors,
         move_warnings,
         move_diagnostics,
+        waiting_modules: if status == "held_here" {
+            crate::agent_waiting::waiting_modules(conn, id)?
+        } else {
+            Vec::new()
+        },
     })
 }
 

@@ -11,6 +11,7 @@ use async_trait::async_trait;
 use entorhinal_core::move_store::MoveStep;
 use tokio::sync::{mpsc, oneshot};
 
+mod agent_waiting;
 mod catalog_connect_ref;
 mod catalog_cutover;
 mod catalog_github;

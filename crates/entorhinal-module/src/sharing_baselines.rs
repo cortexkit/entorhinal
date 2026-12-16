@@ -1120,6 +1120,35 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             "CREATE TABLE catalog_update_poll (\n    id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL\n)"
         ),
     ]);
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("agent_waiting"),
+            json!("agent_waiting"),
+            json!("CREATE TABLE agent_waiting (\n    agent_id TEXT NOT NULL,\n    module TEXT NOT NULL CHECK(module <> 'entorhinal'),\n    cut_id TEXT NOT NULL,\n    since_ms INTEGER NOT NULL,\n    streams_json TEXT NOT NULL,\n    PRIMARY KEY (agent_id, module)\n)"),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_agent_waiting_1"),
+            json!("agent_waiting"),
+            Value::Null,
+        ],
+        vec![
+            json!("table"),
+            json!("agent_waiting_marker"),
+            json!("agent_waiting_marker"),
+            json!("CREATE TABLE agent_waiting_marker (\n    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL\n)"),
+        ],
+    ]);
+    for (name, action) in [("added", "INSERT"), ("removed", "DELETE")] {
+        let name = format!("agent_waiting_{name}");
+        expected_schema.push(vec![
+            json!("trigger"),
+            json!(name),
+            json!("agent_waiting"),
+            json!(format!("CREATE TRIGGER {name} AFTER {action} ON agent_waiting BEGIN\n    UPDATE agent_waiting_marker SET revision=revision+1 WHERE id=1;\nEND")),
+        ]);
+    }
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -1143,9 +1172,15 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_default_install_genesis",
         "catalog_default_install_failure",
         "catalog_update_poll",
+        "agent_waiting",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
+    assert_eq!(
+        rows(&conn, "SELECT * FROM agent_waiting_marker"),
+        vec![vec![json!(1), json!(0)]],
+        "{name}: initial waiting revision"
+    );
     // SQLite rewrites these CREATE TABLE texts. Compare their retained
     // columns below, but compare every other schema object byte-for-byte.
     for items in [&mut expected_schema, &mut after_schema] {

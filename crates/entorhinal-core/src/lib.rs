@@ -22,6 +22,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 pub mod agent;
+pub mod agent_waiting;
 mod binding;
 pub mod catalog;
 pub mod catalog_agent;
@@ -310,7 +311,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 63] = [
+const MIGRATIONS: [Migration; 64] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -563,6 +564,10 @@ const MIGRATIONS: [Migration; 63] = [
         version: 63,
         statements: catalog_updates::V63_CATALOG_UPDATES,
     },
+    Migration {
+        version: 64,
+        statements: agent_waiting::V64_AGENT_WAITING,
+    },
 ];
 
 /// Latest registry schema version in this build.
@@ -581,6 +586,7 @@ pub struct RegistryStore {
     root_records: bool,
     ids: Arc<binding::IdSource>,
     where_notifications: where_notify::WhereNotifications,
+    waiting_notifications: agent_waiting::Notifications,
     session_notifications: session_notify::SessionNotifications,
     catalog_notifications: catalog_freshness::Notifications,
     foreign: Arc<std::sync::atomic::AtomicBool>,
@@ -756,6 +762,7 @@ impl RegistryStore {
             root_records: false,
             ids: Arc::new(binding::IdSource::Random),
             where_notifications: where_notify::WhereNotifications::default(),
+            waiting_notifications: agent_waiting::Notifications::default(),
             session_notifications: session_notify::SessionNotifications::default(),
             catalog_notifications: catalog_freshness::Notifications::default(),
             foreign: Arc::default(),

@@ -669,3 +669,22 @@ or a substitute for restore's live checks.
 
 Read the [hub contract](hub-log-contract.md#what-is-shared) before writing an
 archive or restore claim on a mixed-version fleet.
+
+## 13. Waiting modules
+
+In the move-carry design (§7.2, “While a module waits”), waiting means data
+is already on the receiver but has not been imported and activated by its
+module. While waiting, the module must not treat that agent as having no data.
+Only `waiting: false` clears this gate; a refusal or unavailable read counts
+as waiting. For a late import, check for `waiting: true`
+and the exact `cut_id` in the import request. Cut IDs are opaque and unordered.
+
+`agent.waiting_for` reads the calling module's own committed row without
+waiting for the move slot or writer. Entorhinal itself never waits. For agents
+held here, `agent.where` and `agent.where_many` include `waiting_modules` only
+when at least one module is waiting. The list does not change the agent's
+holder or epoch. Watch `agent.waiting` in `entorhinal.changes` and re-read for
+the current answer; the marker includes no agent or module data.
+
+The waiting table and reads do not yet change the move driver or perform late
+imports. See [served examples](../test-vectors/agent-waiting-v1/README.md).

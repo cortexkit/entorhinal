@@ -1,0 +1,96 @@
+[
+  {
+    "computer": "A",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": null,
+        "epoch": 1,
+        "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_name": "Computer A",
+        "known": true,
+        "moveErrors": [
+          {
+            "code": "cut_accept_pending",
+            "cut_id": "11223344556677889900aabbccddeeff"
+          }
+        ],
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_here",
+        "waiting_modules": [
+          "automations",
+          "browser"
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": null,
+        "epoch": 1,
+        "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_name": "Computer A",
+        "known": true,
+        "moveErrors": [
+          {
+            "code": "cut_accept_pending",
+            "cut_id": "11223344556677889900aabbccddeeff"
+          }
+        ],
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_here",
+        "waiting_modules": [
+          "automations"
+        ]
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  },
+  {
+    "computer": "A",
+    "op": "agent.where",
+    "principal": {
+      "kind": "direct"
+    },
+    "reply": {
+      "result": {
+        "cut_id": null,
+        "epoch": 1,
+        "holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_box": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "holder_name": "Computer A",
+        "known": true,
+        "moveErrors": [
+          {
+            "code": "cut_accept_pending",
+            "cut_id": "11223344556677889900aabbccddeeff"
+          }
+        ],
+        "read_at_ms": 700,
+        "stale": false,
+        "status": "held_here"
+      }
+    },
+    "request": {
+      "agent_id": "agent_0000000000000042"
+    }
+  }
+]

@@ -1138,21 +1138,33 @@ impl RegistryStore {
         refs: &[MoveRef],
         carried: &[crate::session_carry::CarriedBinding],
     ) -> Result<(AgentMove, crate::session_carry::CarriedInstall), AgentMutationError> {
+        self.activate_agent_move_with_waiting(row, refs, carried, &[])
+    }
+
+    /// Record any unavailable modules' carried streams in the same commit as
+    /// the received move, so a failed activation leaves no waiting rows behind.
+    pub fn activate_agent_move_with_waiting(
+        &self,
+        row: &AgentMove,
+        refs: &[MoveRef],
+        carried: &[crate::session_carry::CarriedBinding],
+        waiting: &[crate::agent_waiting::WaitingModule],
+    ) -> Result<(AgentMove, crate::session_carry::CarriedInstall), AgentMutationError> {
         let mut keys = Vec::new();
         let result = self
             .with_where_move_changes(|tx| {
                 let current = load_move(tx, &row.cut_id)?;
-                if current.side != MoveSide::Receiver
-                    || current.step != MoveStep::Activating
-                    || row.step != MoveStep::Activated
-                    || row.activated_at_ms.is_none()
-                {
+                let Some(activated_at_ms) = row.activated_at_ms.filter(|_| {
+                    current.side == MoveSide::Receiver
+                        && current.step == MoveStep::Activating
+                        && row.step == MoveStep::Activated
+                }) else {
                     return Ok(Err(crate::session_refusal(
                         "invalid_state",
                         "invalid activation checkpoint",
                         Some(move_detail(&current)),
                     )));
-                }
+                };
                 // Check all owners before inserting anything: a refusal must not
                 // leave a partial set of moved-in bindings.
                 for r in refs {
@@ -1186,11 +1198,21 @@ impl RegistryStore {
                 next.plan["_cut_release"] =
                     serde_json::json!({"state":"pending","attempts":0,"retry_at_ms":0});
                 next.write(tx, false)?;
+                crate::agent_waiting::insert_waiting_modules(
+                    tx,
+                    &row.agent_id,
+                    &row.cut_id,
+                    activated_at_ms,
+                    waiting,
+                )?;
                 Ok(Ok((next, installed, resync)))
             })
             .map_err(|e| crate::session_refusal("storage_error", e.to_string(), None))?;
         result.map(|(next, installed, resync)| {
             self.notify_session_batch(keys, resync.then(|| next.agent_id.clone()));
+            if !waiting.is_empty() {
+                self.notify_waiting_change();
+            }
             (next, installed)
         })
     }
@@ -1704,6 +1726,103 @@ mod tests {
         assert_eq!(f.store.list_open_agent_moves().unwrap(), [row]);
         assert!(!f.store.move_setting().unwrap().lid_close_moves);
         writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn agent_waiting_rows_commit_with_activation_and_read_under_a_writer() {
+        use crate::agent_waiting::{CarriedStream, WaitingModule, WaitingSince};
+
+        let f = Fixture::new();
+        view_agent(&f);
+        let mut row = view_row();
+        row.step = MoveStep::Activating;
+        f.store.insert_agent_move(&row).unwrap();
+        let before = f.store.generation().unwrap();
+        row.step = MoveStep::Activated;
+        let module = |name: &str| WaitingModule {
+            module: name.into(),
+            streams: vec![CarriedStream {
+                session_ref: "verbatim-stream-name".into(),
+                floor: 12,
+                end: 42,
+                digest: "b".repeat(64),
+            }],
+        };
+
+        // A duplicate or a row for Entorhinal must roll back the whole activation.
+        for invalid in ["browser", "entorhinal"] {
+            assert!(f
+                .store
+                .activate_agent_move_with_waiting(
+                    &row,
+                    &[],
+                    &[],
+                    &[module("browser"), module(invalid)]
+                )
+                .is_err());
+            assert_eq!(f.store.agent_waiting_revision().unwrap(), 0);
+            assert_eq!(
+                f.store.agent_waiting_for(&row.agent_id, "browser").unwrap(),
+                None
+            );
+            assert_eq!(
+                f.store.agent_move("cut").unwrap().unwrap().step,
+                MoveStep::Activating
+            );
+        }
+
+        f.store
+            .activate_agent_move_with_waiting(&row, &[], &[], &[module("browser")])
+            .unwrap();
+        assert_eq!(
+            f.store.agent_move("cut").unwrap().unwrap().step,
+            MoveStep::Activated
+        );
+        assert_eq!(f.store.agent_waiting_revision().unwrap(), 1);
+        assert_eq!(f.store.generation().unwrap(), before);
+        let descriptors: String = f
+            .store
+            .read(|conn| conn.query_row("SELECT streams_json FROM agent_waiting", [], |r| r.get(0)))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&descriptors).unwrap(),
+            json!([{
+                "sessionRef":"verbatim-stream-name","floor":12,"end":42,"digest":"b".repeat(64)
+            }])
+        );
+
+        let StorageBackend::Sqlite { path } = &f.descriptor.backend else {
+            unreachable!()
+        };
+        let writer = rusqlite::Connection::open(path).unwrap();
+        writer
+            .execute_batch("BEGIN IMMEDIATE; DELETE FROM agent_waiting;")
+            .unwrap();
+        assert_eq!(
+            f.store.agent_waiting_for(&row.agent_id, "browser").unwrap(),
+            Some(WaitingSince {
+                since_ms: 99,
+                cut_id: "cut".into()
+            })
+        );
+        assert_eq!(f.store.agent_waiting_revision().unwrap(), 1);
+        writer.execute_batch("ROLLBACK").unwrap();
+
+        assert!(!f
+            .store
+            .remove_agent_waiting(&row.agent_id, "browser", "other-cut")
+            .unwrap());
+        assert_eq!(f.store.agent_waiting_revision().unwrap(), 1);
+        assert!(f
+            .store
+            .remove_agent_waiting(&row.agent_id, "browser", "cut")
+            .unwrap());
+        assert_eq!(
+            f.store.agent_waiting_for(&row.agent_id, "browser").unwrap(),
+            None
+        );
+        assert_eq!(f.store.agent_waiting_revision().unwrap(), 2);
+        assert_eq!(f.store.generation().unwrap(), before);
     }
 
     #[test]

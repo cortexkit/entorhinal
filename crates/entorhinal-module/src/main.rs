@@ -2513,6 +2513,7 @@ impl ProjectsHandler {
             )),
             claims::WHERE => self.agent_where(request.params),
             claims::WHERE_MANY => self.agent_where_many(request.params),
+            claims::WAITING_FOR => self.agent_waiting_for(request.params, admission.principal.as_ref()),
             claims::REFRESH => Err(HandlerError::new(
                 "served_path_required",
                 "claim refresh requires the asynchronous served path",
@@ -3495,7 +3496,7 @@ fn manifest() -> ModuleManifest {
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
             ].into_iter().map(|(method, description)| {
                 management_operation(method, ManagementOperationKind::Query, description)
-            })).chain([claims::WHERE, claims::WHERE_MANY].into_iter().map(|method| {
+            })).chain([claims::WHERE, claims::WHERE_MANY, claims::WAITING_FOR].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
             })).chain(std::iter::once(claims::REFRESH).map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
@@ -3763,6 +3764,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.session_liveness" => "Answer active, gone or unknown for up to 256 session references, in request order.",
         "agent.where" => "Answer an agent's cached claim, including whether it is known and which device holds it.",
         "agent.where_many" => "Answer cached claims for up to 64 agents in request order, omitting unknown ids.",
+        "agent.waiting_for" => "Check whether the calling participant's move data for an agent is waiting on this computer.",
         "node.self" => "Read this machine's identity-log author, member name and sharing state.",
         "agent.refresh_claims" => "Refresh live agents' claim records from engram without waiting for the shared-log writer.",
         "agent.move" => "Admit an idle agent move to a named member, with Direct confirmation, an orchestrator relay or enabled lid-close moves.",
@@ -4594,7 +4596,12 @@ mod tests {
                 &sessions::END_SESSION,
                 &sessions::SET_SESSION_NETWORK,
             ])
-            .chain([&claims::WHERE, &claims::WHERE_MANY, &claims::REFRESH])
+            .chain([
+                &claims::WHERE,
+                &claims::WHERE_MANY,
+                &claims::WAITING_FOR,
+                &claims::REFRESH,
+            ])
         {
             let description = agent_operation_description(method);
             assert!(!description.is_empty(), "{method} has no description");

@@ -1002,6 +1002,8 @@ mod tests {
                     "cortexkit_fence",
                     "cortexkit_owner",
                     "agent_move",
+                    "agent_waiting",
+                    "agent_waiting_marker",
                     "move_setting",
                     "project_folder_job",
                     "sqlite_sequence",
