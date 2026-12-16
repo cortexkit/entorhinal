@@ -17,6 +17,8 @@ mod readiness;
 mod structure;
 #[path = "catalog_installed/titles.rs"]
 mod titles;
+#[path = "catalog_installed/updates.rs"]
+mod updates;
 
 const DIRECTORY: &str = "catalog-installed-v1";
 const PROJECT: &str = "pj-vector-served-project";
@@ -152,6 +154,7 @@ fn write_sums() {
         "readiness.json",
         "structure.json",
         "titles.json",
+        "update-available.json",
         "watch.json",
     ]
     .map(|name| {
@@ -294,6 +297,7 @@ async fn catalog_installed_records_match_published_files() {
     readiness::record_prefrontal().await;
     readiness::record_watch().await;
     structure::record_structure().await;
+    updates::record_update_available().await;
     write_sums();
 }
 

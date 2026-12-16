@@ -1112,6 +1112,14 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
     add_v56_registry_root_state(&mut expected_schema);
     add_v58_review_tables(&mut expected_schema);
     add_v59_default_install_tables(&mut expected_schema);
+    expected_schema.push(vec![
+        json!("table"),
+        json!("catalog_update_poll"),
+        json!("catalog_update_poll"),
+        json!(
+            "CREATE TABLE catalog_update_poll (\n    id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL\n)"
+        ),
+    ]);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -1134,6 +1142,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_default_install_record",
         "catalog_default_install_genesis",
         "catalog_default_install_failure",
+        "catalog_update_poll",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }

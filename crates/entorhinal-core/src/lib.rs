@@ -40,6 +40,7 @@ mod catalog_replay;
 pub mod catalog_resolution;
 pub mod catalog_review_v2;
 pub mod catalog_trust;
+pub mod catalog_updates;
 pub mod catalog_use;
 pub mod claim_cache;
 pub mod context;
@@ -309,7 +310,7 @@ CREATE TABLE pack_seed_progress (
 "#,
     session_lifecycle::delegated_session_prefix_backfill!(),
 );
-const MIGRATIONS: [Migration; 62] = [
+const MIGRATIONS: [Migration; 63] = [
     Migration {
         version: 1,
         statements: V1_SCHEMA,
@@ -557,6 +558,10 @@ const MIGRATIONS: [Migration; 62] = [
     Migration {
         version: 62,
         statements: project_folder::V62_PROJECT_FOLDER_TARGET,
+    },
+    Migration {
+        version: 63,
+        statements: catalog_updates::V63_CATALOG_UPDATES,
     },
 ];
 

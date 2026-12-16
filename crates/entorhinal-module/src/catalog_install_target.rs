@@ -474,7 +474,10 @@ impl Work {
     }
 }
 
-fn package_pin(candidate: &VerifiedPackage, root: bool) -> Result<CatalogPin, HandlerError> {
+pub(super) fn package_pin(
+    candidate: &VerifiedPackage,
+    root: bool,
+) -> Result<CatalogPin, HandlerError> {
     let record = &candidate.record;
     let manifest = &candidate.manifest;
     let role = manifest
@@ -687,63 +690,7 @@ fn resolve(
         .collect()
 }
 
-fn resolve_install_roots(
-    mut registry: BTreeMap<String, Vec<resolver::RegistryVersion>>,
-    roots: &BTreeMap<String, String>,
-    subjects: &[String],
-    held: &BTreeMap<String, String>,
-    caps: &[String],
-) -> Result<BTreeMap<String, String>, resolver::ResolveError> {
-    // Resolve the packages together without treating the fleet as a single
-    // agent. Individual persona references still have their role checked.
-    const SET: &str = "\0catalog-install";
-    let ranges = resolver::synthetic_root_ranges(&registry, roots, subjects, held)?;
-    registry.insert(
-        SET.into(),
-        vec![resolver::RegistryVersion {
-            version: "0.0.0".into(),
-            kind: Kind::Skill,
-            role: None,
-            status: State::Available,
-            requires: entorhinal_catalog::record::Requires {
-                capabilities: vec![],
-                packages: ranges,
-            },
-            refs: vec![],
-        }],
-    );
-    let mut resolution = resolver::resolve(
-        &registry,
-        &resolver::Root {
-            package: SET.into(),
-            range: "*".into(),
-        },
-        caps,
-        None,
-    )
-    .map_err(|mut error| {
-        let source = format!("{SET}@0.0.0");
-        match &mut error {
-            resolver::ResolveError::RangeConflict { ranges, .. }
-            | resolver::ResolveError::NoMatchingVersion { ranges, .. } => {
-                for constraint in ranges {
-                    if constraint.requested_by == source {
-                        constraint.requested_by = "(root)".into();
-                    }
-                }
-            }
-            resolver::ResolveError::RangeInvalid { requested_by, .. }
-                if *requested_by == source =>
-            {
-                *requested_by = "(root)".into();
-            }
-            _ => {}
-        }
-        error
-    })?;
-    resolution.picks.remove(SET);
-    Ok(resolution.picks)
-}
+use entorhinal_core::catalog_resolution::resolve_install_roots;
 
 pub(super) fn pin_conflict(
     package: &str,
@@ -1071,6 +1018,12 @@ impl ApprovedReview {
 }
 
 impl Work {
+    pub(super) async fn update_settings(
+        &self,
+    ) -> Result<(Vec<String>, &'static str), HandlerError> {
+        Ok((self.caps().await?, self.platform))
+    }
+
     async fn caps(&self) -> Result<Vec<String>, HandlerError> {
         let catalog =
             self.daemon.catalog_list().await.map_err(|_| {

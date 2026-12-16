@@ -1,0 +1,377 @@
+//! Machine-local inputs for resolving installed package updates without network I/O.
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    path::Path,
+};
+
+use entorhinal_catalog::{
+    record::{self, Manifest},
+    resolver::RegistryVersion,
+    semver::Version,
+    status::State,
+    Kind,
+};
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    catalog::{self, CatalogWriteError},
+    catalog_agent::{status_blocks, CatalogPin},
+    catalog_install_target::{approval::local_approval_needed, is_root_kind, InstallSelection},
+    catalog_resolution::{github_leaves, persona_refs, resolve_install_roots},
+    project_pack::PackIdentity,
+    RegistryError, RegistryStore,
+};
+
+pub(crate) const V63_CATALOG_UPDATES: &str = "
+CREATE TABLE catalog_update_poll (
+    id INTEGER PRIMARY KEY CHECK(id=1), snapshot TEXT NOT NULL
+);";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UpdateCandidate {
+    pub pin: CatalogPin,
+    pub manifest: Manifest,
+    pub first_party: bool,
+    pub registry_url: String,
+    pub registry_incarnation: String,
+    pub registry_roots: Vec<entorhinal_catalog::registry::RegistryRoot>,
+}
+
+pub type Release = (String, String);
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct UpdateAttempt {
+    pub version: String,
+    pub dependencies: BTreeSet<Release>,
+    /// If there are unexamined dependency versions, a failed solve cannot
+    /// establish that this release is incompatible.
+    pub truncated: bool,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub struct UpdatePoll {
+    pub caps: Vec<String>,
+    pub platform: String,
+    pub candidates: Vec<UpdateCandidate>,
+    pub roots: BTreeMap<String, Vec<UpdateAttempt>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct InstalledUpdate {
+    version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_here: Option<crate::catalog_installed::ApprovalHere>,
+}
+
+pub fn newer_release(installed: &Version, version: &Version) -> bool {
+    version > installed
+        && (version.pre.is_empty()
+            || (!installed.pre.is_empty()
+                && (version.major, version.minor, version.patch)
+                    == (installed.major, installed.minor, installed.patch)))
+}
+
+pub struct HeldLock {
+    pub selection: InstallSelection,
+    manifests: BTreeMap<String, Manifest>,
+}
+
+impl HeldLock {
+    pub fn load(selection: InstallSelection, folder: &Path) -> Self {
+        let manifests = selection
+            .closure
+            .iter()
+            .filter_map(|pin| {
+                let source = pin.source.catalog()?;
+                let bytes =
+                    crate::catalog_blob::read_verified(folder, &source.manifest_sha256).ok()?;
+                if bytes.len() > entorhinal_catalog::archive::MANIFEST_MAX {
+                    return None;
+                }
+                let manifest = record::parse_manifest(&bytes).ok()?;
+                (manifest.name == pin.name
+                    && manifest.version == pin.version
+                    && manifest.kind == pin.kind
+                    && manifest.memory_profile().ok()?.map(|profile| profile.role) == pin.role)
+                    .then(|| (pin.name.clone(), manifest))
+            })
+            .collect();
+        Self {
+            selection,
+            manifests,
+        }
+    }
+
+    fn other_roots(&self, updated: &str) -> Option<BTreeSet<String>> {
+        let mut kept = BTreeSet::new();
+        let mut queue: VecDeque<_> = self
+            .selection
+            .pins
+            .iter()
+            .filter(|root| root.source.catalog().is_some())
+            .map(|root| root.name.clone())
+            .collect();
+        while let Some(name) = queue.pop_front() {
+            // An update review does not pin the old version or follow its old
+            // dependency edges, even if another root depends on the subject.
+            if name != updated && kept.insert(name.clone()) {
+                queue.extend(self.manifests.get(&name)?.requires.packages.keys().cloned());
+            }
+        }
+        Some(kept)
+    }
+}
+
+impl RegistryStore {
+    pub fn catalog_save_update_poll(&self, poll: &UpdatePoll) -> Result<(), CatalogWriteError> {
+        let text = serde_json::to_string(poll).map_err(|error| {
+            CatalogWriteError::Store(crate::shared_entry::decode_error(error).into())
+        })?;
+        self.catalog_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO catalog_update_poll VALUES (1,?1) ON CONFLICT(id) DO UPDATE
+                 SET snapshot=excluded.snapshot WHERE snapshot<>excluded.snapshot",
+                [text],
+            )
+            .map_err(|error| CatalogWriteError::Store(error.into()))?;
+            Ok(())
+        })
+    }
+
+    pub fn catalog_update_fits(
+        &self,
+        lock: &HeldLock,
+        caps: &[String],
+        platform: &str,
+        offer: &UpdateCandidate,
+        dependencies: impl IntoIterator<Item = impl std::borrow::Borrow<UpdateCandidate>>,
+    ) -> Result<bool, RegistryError> {
+        let dependencies: Vec<_> = dependencies.into_iter().collect();
+        self.read(|conn| {
+            let fit = Fit::new(conn, lock, caps, platform)?;
+            fit.accepts(
+                offer,
+                dependencies.iter().map(|candidate| candidate.borrow()),
+            )
+        })
+    }
+}
+
+struct Fit<'a> {
+    conn: &'a Connection,
+    lock: &'a HeldLock,
+    caps: &'a [String],
+    platform: &'a str,
+    registries: Vec<catalog::CatalogRegistry>,
+}
+
+impl<'a> Fit<'a> {
+    fn new(
+        conn: &'a Connection,
+        lock: &'a HeldLock,
+        caps: &'a [String],
+        platform: &'a str,
+    ) -> rusqlite::Result<Self> {
+        Ok(Self {
+            conn,
+            lock,
+            caps,
+            platform,
+            registries: catalog::read_registries(conn)?,
+        })
+    }
+
+    fn eligible(
+        &self,
+        pin: &CatalogPin,
+        candidate: Option<&UpdateCandidate>,
+    ) -> rusqlite::Result<bool> {
+        let Some((scope, _)) = pin.name.split_once('/') else {
+            return Ok(false);
+        };
+        if let Some(candidate) = candidate {
+            let url = catalog::registry_for_scope(self.conn, scope)?;
+            if url.as_ref() != Some(&candidate.registry_url)
+                || !self.registries.iter().any(|registry| {
+                    registry.url == candidate.registry_url
+                        && registry.incarnation == candidate.registry_incarnation
+                        && registry.roots == candidate.registry_roots
+                })
+            {
+                return Ok(false);
+            }
+        }
+        let id = PackIdentity::from_pin(pin);
+        Ok(
+            crate::catalog_trust::effective_status(self.conn, &id)?.is_some_and(|status| {
+                !status_blocks(&status)
+                    && status["state"] != "withdrawn"
+                    && status["archive_sha256"] == id.archive_sha256
+                    && status["publisher_key"] == id.publisher_fingerprint
+            }),
+        )
+    }
+
+    fn accepts<'b>(
+        &self,
+        offer: &'b UpdateCandidate,
+        dependencies: impl IntoIterator<Item = &'b UpdateCandidate>,
+    ) -> rusqlite::Result<bool> {
+        let subject = &offer.pin.name;
+        let Some(kept) = self.lock.other_roots(subject) else {
+            return Ok(false);
+        };
+        let mut roots: BTreeMap<_, _> = self
+            .lock
+            .selection
+            .pins
+            .iter()
+            .filter(|root| root.source.catalog().is_some())
+            .map(|root| (root.name.clone(), format!("={}", root.version)))
+            .collect();
+        if roots
+            .insert(subject.clone(), format!("={}", offer.pin.version))
+            .is_none()
+            || !self.eligible(&offer.pin, Some(offer))?
+        {
+            return Ok(false);
+        }
+
+        let mut inputs = BTreeMap::new();
+        for pin in &self.lock.selection.closure {
+            if kept.contains(&pin.name) {
+                if !self.eligible(pin, None)? {
+                    return Ok(false);
+                }
+                inputs.insert(
+                    (&pin.name, &pin.version),
+                    (pin, &self.lock.manifests[&pin.name]),
+                );
+            }
+        }
+        inputs.insert((subject, &offer.pin.version), (&offer.pin, &offer.manifest));
+        for candidate in dependencies {
+            let pin = &candidate.pin;
+            if &pin.name != subject
+                && !kept.contains(&pin.name)
+                && self.eligible(pin, Some(candidate))?
+            {
+                inputs.insert((&pin.name, &pin.version), (pin, &candidate.manifest));
+            }
+        }
+        let mut registry = BTreeMap::<_, Vec<_>>::new();
+        for ((name, version), (pin, manifest)) in &inputs {
+            registry
+                .entry((*name).clone())
+                .or_default()
+                .push(RegistryVersion {
+                    version: (*version).clone(),
+                    kind: pin.kind,
+                    role: pin.role,
+                    status: State::Available,
+                    requires: manifest.requires.clone(),
+                    refs: persona_refs(manifest),
+                });
+        }
+        // As in an update review, other roots and their dependencies are exact
+        // by construction: only their held identity entered the candidate set.
+        let subjects = roots.keys().cloned().collect::<Vec<_>>();
+        let Ok(picks) =
+            resolve_install_roots(registry, &roots, &subjects, &BTreeMap::new(), self.caps)
+        else {
+            return Ok(false);
+        };
+        let manifests = picks.iter().map(|(name, version)| inputs[&(name, version)]);
+        for (pin, manifest) in manifests.clone() {
+            if (roots.contains_key(&pin.name) && !is_root_kind(pin.kind, pin.role))
+                || (pin.kind == Kind::Ability
+                    && !manifest.body["ability"]["platforms"]
+                        .as_array()
+                        .is_some_and(|items| {
+                            items
+                                .iter()
+                                .any(|item| item.as_str() == Some(self.platform))
+                        }))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(github_leaves(
+            manifests.map(|(_, manifest)| manifest),
+            &self.lock.selection.closure,
+        )
+        .is_ok())
+    }
+}
+
+pub(crate) fn read_updates(
+    conn: &Connection,
+    folder: &Path,
+    selection: &InstallSelection,
+) -> rusqlite::Result<BTreeMap<String, InstalledUpdate>> {
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT snapshot FROM catalog_update_poll WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut updates = BTreeMap::new();
+    let Some(poll) = text
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<UpdatePoll>(text).ok())
+    else {
+        return Ok(updates);
+    };
+    if poll.roots.is_empty() || selection.pins.is_empty() {
+        return Ok(updates);
+    }
+    let lock = HeldLock::load(selection.clone(), folder);
+    let fit = Fit::new(conn, &lock, &poll.caps, &poll.platform)?;
+    let candidates: BTreeMap<_, _> = poll
+        .candidates
+        .iter()
+        .map(|candidate| ((&candidate.pin.name, &candidate.pin.version), candidate))
+        .collect();
+    for root in &selection.pins {
+        let Some(attempts) = poll.roots.get(&root.name) else {
+            continue;
+        };
+        let Ok(installed) = root.version.parse() else {
+            continue;
+        };
+        for attempt in attempts {
+            let Some(offer) = candidates.get(&(&root.name, &attempt.version)) else {
+                continue;
+            };
+            if !attempt
+                .version
+                .parse()
+                .is_ok_and(|version| newer_release(&installed, &version))
+            {
+                continue;
+            }
+            let dependencies = attempt
+                .dependencies
+                .iter()
+                .filter_map(|(name, version)| candidates.get(&(name, version)).copied());
+            if offer.pin.kind == root.kind && fit.accepts(offer, dependencies)? {
+                let approval_here = local_approval_needed(conn, &offer.pin, offer.first_party)?
+                    .then_some(crate::catalog_installed::ApprovalHere::Needed);
+                updates.insert(
+                    root.name.clone(),
+                    InstalledUpdate {
+                        version: attempt.version.clone(),
+                        approval_here,
+                    },
+                );
+                break;
+            }
+            if attempt.truncated {
+                break;
+            }
+        }
+    }
+    Ok(updates)
+}

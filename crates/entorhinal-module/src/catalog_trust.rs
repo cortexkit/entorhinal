@@ -582,8 +582,15 @@ impl CatalogTrust {
                     return Ok(package);
                 }
             }
-            self.verify_version_with_root(name, version, root.as_deref(), listing, |_| Ok(()))
-                .await
+            self.verify_version_with_root(
+                name,
+                version,
+                root.as_deref(),
+                listing,
+                false,
+                |_| Ok(()),
+            )
+            .await
         };
         verified
             .await
@@ -599,6 +606,20 @@ impl CatalogTrust {
             .map(|verified| (verified, self.has_cortexkit_root()))
     }
 
+    pub(super) async fn verify_update_version(
+        &mut self,
+        name: &str,
+        version: &str,
+        listing: &Value,
+    ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
+        let root = self.cortexkit_root.clone();
+        self.verify_version_with_root(name, version, root.as_deref(), Some(listing), true, |_| {
+            Ok(())
+        })
+        .await
+        .map(|verified| (verified, self.has_cortexkit_root()))
+    }
+
     pub(crate) async fn verify_project_pack(
         &mut self,
         name: &str,
@@ -607,7 +628,7 @@ impl CatalogTrust {
     ) -> Result<(record::VerifiedPackage, bool), NetworkError> {
         let root = self.cortexkit_root.clone();
         let first_party = self.has_cortexkit_root();
-        self.verify_version_with_root(name, version, root.as_deref(), None, check)
+        self.verify_version_with_root(name, version, root.as_deref(), None, false, check)
             .await
             .map(|verified| (verified, first_party))
     }
@@ -651,7 +672,7 @@ impl CatalogTrust {
                     && self.registry.url == registry
             })
             .ok_or_else(no_default)?;
-        self.verify_version_with_root(name, version, Some(&root), None, |package| {
+        self.verify_version_with_root(name, version, Some(&root), None, false, |package| {
             // This callback runs only after the scoped publisher certificate and signed package verify.
             let candidate = PackCandidate {
                 manifest: &package.manifest,
@@ -669,6 +690,10 @@ impl CatalogTrust {
         self.versions_with_listing(name)
             .await
             .map(|(versions, _)| versions)
+    }
+
+    pub(super) fn registry(&self) -> &CatalogRegistry {
+        &self.registry
     }
     async fn package_listing(&self, name: &str) -> Result<Value, NetworkError> {
         let mapped = names::map_name(name)
@@ -709,6 +734,7 @@ impl CatalogTrust {
         version: &str,
         root: Option<&str>,
         listing: Option<&Value>,
+        update_only: bool,
         check: impl FnOnce(&record::VerifiedPackage) -> Result<(), CatalogError>,
     ) -> Result<record::VerifiedPackage, NetworkError> {
         let mapped = scoped(&self.scope, name, version)?;
@@ -798,6 +824,9 @@ impl CatalogTrust {
             }
         };
         check_blocked(applied.held.record())?;
+        if update_only && applied.held.record().state == status::State::Withdrawn {
+            return Err(CatalogError::new("version_withdrawn", "version was withdrawn").into());
+        }
         let served: record::Record = serde_json::from_value(entry["record"].clone())
             .map_err(|_| CatalogError::new("record_invalid", "invalid record"))?;
         if Some(applied.held.record().publisher_key.clone())
@@ -811,8 +840,16 @@ impl CatalogTrust {
             published_at: Some(&applied.held.record().published_at),
         };
         let signature = entry["signature"].as_str().unwrap_or("");
-        record::verify_record_trust(&record_text, signature, &trust)?;
-        let held = if self.install.is_some() {
+        record::verify_record_trust(&record_text, signature, &trust).map_err(|error| {
+            // A revoked publisher excludes this release. A revoked status key
+            // (checked above) instead makes this listing unverifiable.
+            if update_only && error.code == entorhinal_catalog::RefusalCode::KeyRevoked {
+                CatalogError::new("version_revoked", "publisher is revoked for this version")
+            } else {
+                error.into()
+            }
+        })?;
+        let held = if update_only || self.install.is_some() {
             self.held_blobs(&served).await?
         } else {
             HeldBlobs::default()

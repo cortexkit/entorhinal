@@ -731,7 +731,7 @@ pub(crate) fn published_file(directory: &str, name: &str, mut records: Vec<Strin
             | "catalog-default-install-v1"
             | "catalog-review-v2"
             | "catalog-github-skills-v1"
-    ) && name != "structure.json"
+    ) && !matches!(name, "structure.json" | "update-available.json")
     {
         for record in &mut records {
             catalog_installed::preserve_before_structure(record);

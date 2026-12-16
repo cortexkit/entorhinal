@@ -15,6 +15,7 @@ use crate::{
     catalog_blob::read_verified,
     catalog_install_target::approval::{local_approval_needed, selected_requires_root},
     catalog_install_target::{root_kind_name, InstallPin, InstallSelection, SkippedInstallPackage},
+    catalog_updates::{read_updates, InstalledUpdate},
     catalog_use::Membership,
     project_pack::PackIdentity,
     RegistryError, RegistryStore,
@@ -49,6 +50,8 @@ struct InstalledPackage {
     here: Here,
     #[serde(skip_serializing_if = "Option::is_none")]
     approval_here: Option<ApprovalHere>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Option<InstalledUpdate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_for: Option<Vec<String>>,
 }
@@ -126,9 +129,9 @@ enum Here {
     Unknown,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum ApprovalHere {
+pub(crate) enum ApprovalHere {
     Needed,
 }
 
@@ -393,7 +396,7 @@ impl RegistryStore {
         &self,
         membership: Membership<'_>,
     ) -> Result<CatalogInstalled, RegistryError> {
-        self.read(|conn| read_installed(conn, membership))
+        self.read(|conn| read_installed(conn, membership, self.store_folder()))
     }
 
     pub fn catalog_installed_snapshot(
@@ -402,7 +405,10 @@ impl RegistryStore {
     ) -> Result<(i64, CatalogInstalled), RegistryError> {
         self.read(|conn| {
             let revision = crate::catalog_install_target::read_install_revision(conn)?;
-            Ok((revision, read_installed(conn, membership)?))
+            Ok((
+                revision,
+                read_installed(conn, membership, self.store_folder())?,
+            ))
         })
     }
 }
@@ -410,6 +416,7 @@ impl RegistryStore {
 fn read_installed(
     conn: &Connection,
     membership: Membership<'_>,
+    folder: &Path,
 ) -> rusqlite::Result<CatalogInstalled> {
     let members = membership.at(conn)?;
     let mut uses = BTreeMap::<String, UsedBy>::new();
@@ -433,6 +440,7 @@ fn read_installed(
         }
     }
     let selection = crate::catalog_install_target::read(conn)?;
+    let mut updates = read_updates(conn, folder, &selection)?;
     let roots: BTreeSet<_> = selection.pins.iter().map(|pin| pin.name.as_str()).collect();
     let generations = Generation::read(conn)?;
     let readiness = Readiness::read(conn, &selection, &generations)?;
@@ -461,6 +469,7 @@ fn read_installed(
                     .is_some_and(|p| p.first_party == Some(true));
             let approval_here = (pinned && local_approval_needed(conn, pin, certified)?)
                 .then_some(ApprovalHere::Needed);
+            let selected = pinned && roots.contains(pin.name.as_str());
             Ok(InstalledPackage {
                 publisher,
                 manifest_sha256: source.map(|digests| digests.manifest_sha256.clone()),
@@ -472,7 +481,7 @@ fn read_installed(
                 version: pin.version.clone(),
                 kind: kind.into(),
                 pinned,
-                selected: (pinned && roots.contains(pin.name.as_str())).then_some(true),
+                selected: selected.then_some(true),
                 required_by: if pinned {
                     readiness.required_by.get(pin.name.as_str()).cloned()
                 } else {
@@ -480,6 +489,7 @@ fn read_installed(
                 },
                 here,
                 approval_here,
+                update: selected.then(|| updates.remove(&pin.name)).flatten(),
                 waiting_for,
             })
         })
