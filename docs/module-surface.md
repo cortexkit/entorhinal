@@ -189,9 +189,9 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 
 | Operation | Mode | Admission and result |
 |---|---|---|
-| `catalog.publishable_scopes {}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone. Checks the receiving computer's vault keys against its mapped registries. Returns `state: "ok"` with `scopes` and `other`, or `state: "unavailable"` with a `reason` and no lists. |
-| `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone. Checks the immediate package directories on the receiving computer and returns the package list and its `release_digest`. |
-| `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
+| `catalog.publishable_scopes {}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone; declared for Connected Devices `app` and `phone` grants. Checks the receiving computer's vault keys against its mapped registries. Returns `state: "ok"` with `scopes` and `other`, or `state: "unavailable"` with a `reason` and no lists. |
+| `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone; declared for Connected Devices `app` and `phone` grants. Checks the immediate package directories on the receiving computer and returns the package list and its `release_digest`. |
+| `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission and Connected Devices grants as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
 
 A paired route must be `reserved:callosum` with a daemon-stamped federated `app`
 or `phone` scope and no agent or flow claim. The publish prompt always includes
