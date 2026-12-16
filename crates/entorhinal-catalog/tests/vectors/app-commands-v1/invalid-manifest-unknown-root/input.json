@@ -1,0 +1,26 @@
+{
+  "corpus-private-marker\u0001~/": null,
+  "format": "ck-ability/1",
+  "name": "@acme/ability-demo-drafts",
+  "version": "1.0.0",
+  "title": "Demo drafts",
+  "operations": [
+    {
+      "name": "create",
+      "title": "Create a draft",
+      "summary": "Prepares a draft message.",
+      "acts": true,
+      "input": {"type":"object","properties":{},"required":[],"additionalProperties":false},
+      "output": {"type":"object","properties":{},"required":[],"additionalProperties":false}
+    }
+  ],
+  "reach": {
+    "apps": [],
+    "sites": [],
+    "stores": [],
+    "app_commands": [
+      {"platform":"macos","app":"com.apple.mail","command":"create_draft","operation":"create","outside":true}
+    ]
+  },
+  "platforms": ["macos"]
+}

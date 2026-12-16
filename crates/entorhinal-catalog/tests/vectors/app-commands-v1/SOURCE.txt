@@ -1,0 +1,7 @@
+Source: CortexKit/cerebellum (pre-tag contract)
+Commit: 5289076c08b27dd0716cc29efa58a38a8813d35d
+Path: crates/cerebellum-ability/tests/vectors/app-commands-v1/
+Tree: e48c27a2223676d6b226d12797345418af5ca5a2
+registry.json SHA-256: c57526bff469a93607119ee0a329dccec53b65234d63a560cb5e01f630a30aea
+
+All other files in this directory were copied verbatim from the pinned tree.

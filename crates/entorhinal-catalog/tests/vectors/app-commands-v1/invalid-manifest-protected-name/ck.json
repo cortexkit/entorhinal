@@ -1,0 +1,50 @@
+{
+  "schema": "ck-package/v1",
+  "name": "@cortexkit/ability-mail-drafts",
+  "version": "1.0.0",
+  "kind": "ability",
+  "summary": "Synthetic manifest review example.",
+  "license": "MIT",
+  "source": "https://example.com/abilities/demo_drafts",
+  "requires": {
+    "capabilities": [],
+    "packages": {}
+  },
+  "files": [
+    {
+      "path": "GUIDE.md",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "ability.json",
+      "sha256": "a05a418fa9aa45d7983241f101ed850cde833c71a3c4faadabf8c945043a5194",
+      "bytes": 701
+    },
+    {
+      "path": "module.wasm",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    }
+  ],
+  "body": {
+    "ability": {
+      "module": "module.wasm",
+      "manifest": "ability.json",
+      "namespace": "demo_drafts",
+      "actions": {
+        "reads": 0,
+        "acts": 1
+      },
+      "platforms": [
+        "macos"
+      ]
+    },
+    "capability": {
+      "tag": "ability:cortexkit.demo_drafts/v1",
+      "title": "Demo drafts",
+      "summary": "Synthetic manifest review example.",
+      "guide": "GUIDE.md"
+    }
+  }
+}

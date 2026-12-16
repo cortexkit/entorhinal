@@ -419,6 +419,88 @@ async fn catalog_publish_release_refuses_malformed_scope_before_vault() {
 }
 
 #[tokio::test]
+async fn catalog_publish_release_app_commands_refuses_malformed_before_signing() {
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    let package = path.join("drafts");
+    std::fs::create_dir(&package).unwrap();
+    let valid = include_bytes!(
+        "../../../entorhinal-catalog/tests/vectors/app-commands-v1/valid-manifest-create/input.json"
+    );
+    let malformed = include_bytes!(
+        "../../../entorhinal-catalog/tests/vectors/app-commands-v1/invalid-manifest-escaped-outside/input.json"
+    );
+    let preview_params = json!({"release_dir": path, "scope": "@acme"});
+    let detail = json!({
+        "document":"ability.json", "field":"/reach/app_commands/0", "reason":"duplicate_member"
+    });
+    write_command_package(&package, malformed);
+    let refusal = served(&f, PREVIEW_RELEASE, preview_params.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, "manifest_invalid");
+    assert_eq!(refusal.detail.as_ref(), Some(&detail));
+
+    write_command_package(&package, valid);
+    let preview = served(&f, PREVIEW_RELEASE, preview_params).await.unwrap();
+    assert_eq!(
+        preview["result"]["packages"][0]["ability"],
+        json!({"app_commands":[{
+            "platform":"macos", "app":"com.apple.mail", "command":"create_draft",
+            "operation":"create", "outside":true, "label":"Create a draft email in Mail"
+        }]})
+    );
+    let publish = json!({"release_dir": path, "scope": "@acme", "registry": REGISTRY,
+        "request_key": "release-1", "release_digest": preview["result"]["release_digest"]});
+    std::fs::write(package.join("ability.json"), malformed).unwrap();
+    let unpinned = served(&f, PUBLISH_RELEASE, publish.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(unpinned.code, "files_mismatch");
+
+    write_command_package(&package, malformed);
+    let changed = served(&f, PUBLISH_RELEASE, publish).await.unwrap_err();
+    assert_eq!(changed.code, "manifest_invalid");
+    assert_eq!(changed.detail.as_ref(), Some(&detail));
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    f.no_sign();
+
+    crate::served_vectors::published_file(
+        "catalog-release-v1",
+        "app-commands.json",
+        vec![
+            serde_json::to_string_pretty(&preview).unwrap(),
+            serde_json::to_string_pretty(&json!({"error":{
+                "code": refusal.code, "message": refusal.message, "detail": refusal.detail
+            }}))
+            .unwrap(),
+        ],
+    );
+}
+
+fn write_command_package(package: &Path, ability: &[u8]) {
+    let mut manifest: Value = serde_json::from_slice(include_bytes!(
+        "../../../entorhinal-catalog/tests/vectors/app-commands-v1/valid-manifest-create/ck.json"
+    ))
+    .unwrap();
+    let files = [
+        (
+            "GUIDE.md",
+            b"Run demo_drafts to prepare a draft.\n".as_slice(),
+        ),
+        ("ability.json", ability),
+        ("module.wasm", b"\0asm\x01\0\0\0"),
+    ];
+    manifest["files"] = json!(files.map(|(path, bytes)| json!({
+        "path": path, "sha256": catalog::sha256_hex(bytes), "bytes": bytes.len()
+    })));
+    for (name, bytes) in files {
+        std::fs::write(package.join(name), bytes).unwrap();
+    }
+    std::fs::write(package.join("ck.json"), manifest.to_string()).unwrap();
+}
+
+#[tokio::test]
 async fn catalog_publish_release_checks_ability_guide_and_namespace_before_vault() {
     let f = Fixture::new(FakeVault::new(), Ok(()));
     let path = release(&f);

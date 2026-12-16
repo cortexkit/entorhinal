@@ -61,6 +61,8 @@ struct Package {
     version: String,
     kind: catalog::Kind,
     archive_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ability: Option<catalog::publish::ReviewedAbility>,
 }
 
 #[derive(Serialize)]
@@ -146,13 +148,17 @@ fn scan_release<T>(
             .ok_or_else(|| error("path_refused", "non-Unicode package directory"))
             .and_then(|path| canonical_directory(path, "package_dir"))
             .map_err(|e| in_subfolder(&subfolder, e))?;
-        let (archive, checked) =
-            check_package(&canonical, scope).map_err(|e| in_subfolder(&subfolder, e))?;
+        let CheckedPackage {
+            archive,
+            checked,
+            ability,
+        } = check_package(&canonical, scope).map_err(|e| in_subfolder(&subfolder, e))?;
         let package = Package {
             name: checked.manifest.name.clone(),
             version: checked.manifest.version.clone(),
             kind: checked.manifest.kind,
             archive_sha256: checked.archive_sha256.clone(),
+            ability,
         };
         match sorted.entry(package.name.clone()) {
             std::collections::btree_map::Entry::Vacant(entry) => {

@@ -252,13 +252,28 @@ fn canonical_directory(path: &str, field: &str) -> Result<PathBuf, HandlerError>
     Ok(PathBuf::from(canonical))
 }
 
-fn check_package(
-    directory: &Path,
-    scope: &str,
-) -> Result<(Vec<u8>, catalog::publish::CheckedArchive), HandlerError> {
+struct CheckedPackage {
+    archive: Vec<u8>,
+    checked: catalog::publish::CheckedArchive,
+    ability: Option<catalog::publish::ReviewedAbility>,
+}
+
+fn check_package(directory: &Path, scope: &str) -> Result<CheckedPackage, HandlerError> {
     let archive = pack::pack(directory)?;
-    let checked = catalog::publish::check(&archive, scope).map_err(refused)?;
-    Ok((archive, checked))
+    let (checked, ability) =
+        catalog::publish::check_for_publisher(&archive, scope).map_err(|e| match e {
+            catalog::publish::PublisherRefusal::Catalog(e) => refused(e),
+            catalog::publish::PublisherRefusal::Ability(e) => HandlerError {
+                code: "manifest_invalid".into(),
+                message: "ability.json app command review failed".into(),
+                detail: serde_json::to_value(e).ok(),
+            },
+        })?;
+    Ok(CheckedPackage {
+        archive,
+        checked,
+        ability,
+    })
 }
 
 async fn authorization_step<T>(
@@ -310,7 +325,9 @@ impl ProjectsHandler {
             "catalog publish preparation",
             self.catalog_sql.tracked(move || {
                 let canonical = canonical_directory(&package_dir, "package_dir")?;
-                let (archive, checked) = check_package(&canonical, &scope)?;
+                let CheckedPackage {
+                    archive, checked, ..
+                } = check_package(&canonical, &scope)?;
                 let registries = store.catalog_registries()?;
                 Ok((
                     archive,

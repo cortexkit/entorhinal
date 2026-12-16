@@ -1,0 +1,50 @@
+{
+  "schema": "ck-package/v1",
+  "name": "@acme/ability-demo-drafts",
+  "version": "1.0.0",
+  "kind": "ability",
+  "summary": "Synthetic manifest review example.",
+  "license": "MIT",
+  "source": "https://example.com/abilities/demo_drafts",
+  "requires": {
+    "capabilities": [],
+    "packages": {}
+  },
+  "files": [
+    {
+      "path": "GUIDE.md",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "ability.json",
+      "sha256": "e218fdee380b9874839c61f3b029e22fdcd9f082dcc588aa0277ea41b54c6f8d",
+      "bytes": 696
+    },
+    {
+      "path": "module.wasm",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    }
+  ],
+  "body": {
+    "ability": {
+      "module": "module.wasm",
+      "manifest": "ability.json",
+      "namespace": "demo_drafts",
+      "actions": {
+        "reads": 0,
+        "acts": 0
+      },
+      "platforms": [
+        "macos"
+      ]
+    },
+    "capability": {
+      "tag": "ability:acme.demo_drafts/v1",
+      "title": "Demo drafts",
+      "summary": "Synthetic manifest review example.",
+      "guide": "GUIDE.md"
+    }
+  }
+}
