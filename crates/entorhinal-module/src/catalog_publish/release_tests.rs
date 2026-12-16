@@ -28,8 +28,17 @@ fn add_package(path: &Path, subfolder: &str, name: &str) -> PathBuf {
 }
 
 async fn served(fixture: &Fixture, method: &str, params: Value) -> Result<Value, HandlerError> {
+    served_on(fixture, ROUTE, method, params).await
+}
+
+async fn served_on(
+    fixture: &Fixture,
+    route: RouteKey,
+    method: &str,
+    params: Value,
+) -> Result<Value, HandlerError> {
     let body = serde_json::to_vec(&json!({"method": method, "params": params})).unwrap();
-    match fixture.handler.handle_served_request(&body, ROUTE).await {
+    match fixture.handler.handle_served_request(&body, route).await {
         crate::HandlerOutcome::Response(body) => Ok(serde_json::from_slice(&body).unwrap()),
         crate::HandlerOutcome::Error { code, message } => Err(HandlerError {
             code,
@@ -49,6 +58,29 @@ async fn served(fixture: &Fixture, method: &str, params: Value) -> Result<Value,
     }
 }
 
+async fn bind_device(
+    fixture: &Fixture,
+    route: RouteKey,
+    principal: Principal,
+    stamp: crate::ScopeStamp,
+) {
+    use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
+    fixture
+        .handler
+        .on_bind(
+            &RouteBindRequest::new(
+                RouteHandle::detached(route.0, route.1),
+                subc_protocol::RouteTarget::ToolProvider {
+                    module_id: crate::MODULE_ID.into(),
+                },
+                subc_protocol::BindIdentity::new("paired-device", "test"),
+            )
+            .with_principal(principal)
+            .with_scope(stamp),
+        )
+        .await;
+}
+
 fn preview_params(path: &Path) -> Value {
     json!({"release_dir": path, "scope": "@example"})
 }
@@ -65,6 +97,237 @@ fn statuses(reply: &Value) -> Vec<&str> {
         .iter()
         .map(|p| p["status"].as_str().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn publish_release_from_paired_phone() {
+    paired_publish("paired-phone", crate::tests::phone_stamp(None)).await;
+}
+
+#[tokio::test]
+async fn publish_release_from_paired_desktop() {
+    paired_publish("paired-desktop", crate::tests::app_stamp()).await;
+}
+
+const DEVICE: RouteKey = (1802, 1);
+const RELEASE_VECTORS: &str = "catalog-release-v1";
+
+fn release_record(
+    caller: &str,
+    case: &str,
+    method: &str,
+    mut request: Value,
+    reply: &Value,
+) -> String {
+    request["release_dir"] = json!("/path/on/receiving-computer/release");
+    serde_json::to_string_pretty(&json!({"caller":caller,"case":case,"method":method,
+        "request":request,"reply":reply}))
+    .unwrap()
+}
+
+async fn paired_publish(caller: &str, stamp: crate::ScopeStamp) {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Success; 2]).await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
+    bind_device(&f, DEVICE, crate::tests::reserved("callosum"), stamp).await;
+
+    let params = preview_params(&path);
+    let preview = served_on(&f, DEVICE, PREVIEW_RELEASE, params.clone())
+        .await
+        .unwrap();
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        served_on(&f, DEVICE, PUBLISH, f.params())
+            .await
+            .unwrap_err()
+            .code,
+        "write_not_permitted",
+    );
+    let mut records = vec![release_record(
+        caller,
+        "preview",
+        PREVIEW_RELEASE,
+        params,
+        &preview,
+    )];
+
+    let params = publish_params(&path, &preview);
+    let first = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
+        .await
+        .unwrap();
+    assert_eq!(statuses(&first), ["published"; 2]);
+    assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [(
+        DEVICE,
+        format!(
+            "Publish 2 packages to @example: skill-alpha 1.0.0, skill-bravo 1.0.0; release SHA256 {}; asked from ‹Paired device›",
+            preview["result"]["release_digest"].as_str().unwrap(),
+        ),
+    )]);
+    records.push(release_record(
+        caller,
+        "publish",
+        PUBLISH_RELEASE,
+        params.clone(),
+        &first,
+    ));
+
+    let repeat = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
+        .await
+        .unwrap();
+    assert_eq!(repeat, first);
+    assert_eq!(f.prompt.calls.lock().unwrap().len(), 1);
+    assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 2);
+    records.push(release_record(
+        caller,
+        "repeat-after-success",
+        PUBLISH_RELEASE,
+        params,
+        &repeat,
+    ));
+    crate::served_vectors::published_file(RELEASE_VECTORS, &format!("{caller}.json"), records);
+}
+
+#[tokio::test]
+async fn publish_release_from_paired_refusals() {
+    use subc_protocol::scope::RemoteClaim;
+
+    let mut records = Vec::new();
+    for (caller, case, stamp, vault, answer, expected) in [
+        (
+            "paired-phone",
+            "missing-publisher-key",
+            crate::tests::phone_stamp(None),
+            FakeVault {
+                credential_ids: vec![],
+                ..FakeVault::new()
+            },
+            Ok(()),
+            "publisher_key_missing",
+        ),
+        (
+            "paired-desktop",
+            "declined",
+            crate::tests::app_stamp(),
+            FakeVault::new(),
+            Err(OperatorConfirmError::Declined),
+            "operator_declined",
+        ),
+    ] {
+        let mut f = Fixture::new(vault, answer);
+        let registry = f.registry(vec![]).await;
+        let path = release(&f);
+        add_package(&path, "01", "@example/skill-alpha");
+        bind_device(&f, DEVICE, crate::tests::reserved("callosum"), stamp).await;
+        let preview = served_on(&f, DEVICE, PREVIEW_RELEASE, preview_params(&path))
+            .await
+            .unwrap();
+        let params = publish_params(&path, &preview);
+        let error = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        let prompts = f.prompt.calls.lock().unwrap();
+        if answer.is_err() {
+            assert_eq!(prompts.len(), 1);
+            assert_eq!(prompts[0].0, DEVICE);
+        } else {
+            assert!(prompts.is_empty());
+        }
+        assert!(registry.uploads.lock().unwrap().is_empty());
+        f.no_sign();
+        let reply = crate::served_vectors::refusal(error.into_outcome());
+        records.push(release_record(
+            caller,
+            case,
+            PUBLISH_RELEASE,
+            params,
+            &reply,
+        ));
+    }
+
+    let f = Fixture::new(FakeVault::new(), Ok(()));
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let mut claimed_app = crate::tests::app_stamp();
+    claimed_app
+        .attributes
+        .federated
+        .as_mut()
+        .unwrap()
+        .remote_claim = Some(RemoteClaim::flow(
+        "release-flow",
+        1,
+        "publish",
+        "a".repeat(64),
+    ));
+    for (caller, principal, stamp, expected) in [
+        (
+            "unpaired",
+            crate::tests::reserved("callosum"),
+            None,
+            "write_not_permitted",
+        ),
+        (
+            "claimed-desktop",
+            crate::tests::reserved("callosum"),
+            Some(claimed_app),
+            "caller_forbidden",
+        ),
+        (
+            "claimed-phone",
+            crate::tests::reserved("callosum"),
+            Some(crate::tests::phone_stamp(Some(RemoteClaim::agent(
+                "agent_0123456789abcdef",
+            )))),
+            "caller_forbidden",
+        ),
+        (
+            "local-agent",
+            Principal::Direct,
+            Some(flow_stamp(None)),
+            "caller_forbidden",
+        ),
+        (
+            "other-module",
+            crate::tests::reserved("prefrontal"),
+            Some(crate::tests::app_stamp()),
+            "write_not_permitted",
+        ),
+    ] {
+        f.handler.route_admissions().insert(
+            DEVICE,
+            RouteAdmission::from_bind(Some(principal), stamp.as_ref()),
+        );
+        for (method, params) in [
+            (PREVIEW_RELEASE, preview_params(&path)),
+            (PUBLISH_RELEASE, publish_params(&path, &preview)),
+        ] {
+            let error = served_on(&f, DEVICE, method, params.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, expected, "{method} from {caller}");
+            if matches!(caller, "unpaired" | "claimed-desktop" | "claimed-phone") {
+                let reply = crate::served_vectors::refusal(error.into_outcome());
+                records.push(release_record(
+                    caller,
+                    "route-refused",
+                    method,
+                    params,
+                    &reply,
+                ));
+            }
+        }
+    }
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(f.vault.calls.lock().unwrap().is_empty());
+    crate::served_vectors::published_file(RELEASE_VECTORS, "paired-refusals.json", records);
 }
 
 #[tokio::test]
@@ -322,9 +585,16 @@ async fn publish_release_partial_upload_resumes_and_records_served_vectors() {
             "code":"storage_limit", "field":"archive", "message":"registry storage limit; repeat the identical publish to retry"
         })
     );
-    assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [
-        "Publish 3 packages to @example: skill-alpha 1.0.0, skill-bravo 1.0.0, skill-zulu 1.0.0"
-    ]);
+    assert_eq!(
+        f.prompt.calls.lock().unwrap().as_slice(),
+        [(
+            ROUTE,
+            format!(
+                "Publish 3 packages to @example: skill-alpha 1.0.0, skill-bravo 1.0.0, skill-zulu 1.0.0; release SHA256 {}",
+                preview["result"]["release_digest"].as_str().unwrap(),
+            )
+        )]
+    );
     assert_eq!(f.vault.attempts.load(Ordering::SeqCst), 3);
     assert_eq!(registry.uploads.lock().unwrap().len(), 3);
     assert!(registry.lookups.lock().unwrap().is_empty());
@@ -400,32 +670,87 @@ async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn publish_release_truncates_prompt_between_whole_packages() {
+async fn publish_release_shortens_32_package_summary_and_keeps_digest_and_device() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
-    let _registry = f.registry(vec![Response::Success; 5]).await;
+    let registry = f.registry(vec![Response::Success; 32]).await;
     let path = release(&f);
-    let mut names = Vec::new();
-    for index in 0..5 {
-        let name = format!("skill-{index}-{}", "a".repeat(50));
-        add_package(&path, &index.to_string(), &format!("@example/{name}"));
-        names.push(name);
+    for index in 0..32 {
+        let name = format!("skill-{index:02}");
+        add_package(&path, &name, &format!("@example/{name}"));
     }
+    bind_device(
+        &f,
+        DEVICE,
+        crate::tests::reserved("callosum"),
+        crate::tests::app_stamp(),
+    )
+    .await;
+
+    let preview = served_on(&f, DEVICE, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let published = served_on(&f, DEVICE, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap();
+    assert_eq!(statuses(&published), ["published"; 32]);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 32);
+    let digest = preview["result"]["release_digest"].as_str().unwrap();
+    assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [(
+        DEVICE,
+        format!(
+            "Publish 32 packages to @example: skill-00 1.0.0, skill-01 1.0.0 … and 30 more; release SHA256 {digest}; asked from ‹Paired device›"
+        ),
+    )]);
+}
+
+#[tokio::test]
+async fn publish_release_only_refuses_if_heading_digest_and_suffix_do_not_fit() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Success; 2]).await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
     let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
         .await
         .unwrap();
-    let reply = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+    let digest = preview["result"]["release_digest"].as_str().unwrap();
+    let heading_with_digest = format!("Publish 2 packages to @example; release SHA256 {digest}");
+    let empty_label = format!("{heading_with_digest}; asked from ‹›");
+    let device_name = "x".repeat(200 - empty_label.chars().count());
+    let stamp = |peer_name| {
+        let mut stamp = crate::tests::app_stamp();
+        stamp.attributes.federated.as_mut().unwrap().peer_name = peer_name;
+        stamp
+    };
+    let principal = crate::tests::reserved("callosum");
+    bind_device(
+        &f,
+        DEVICE,
+        principal.clone(),
+        stamp(format!("{device_name}x")),
+    )
+    .await;
+    let params = publish_params(&path, &preview);
+    let error = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "operator_summary_too_long");
+    assert!(f.prompt.calls.lock().unwrap().is_empty());
+    assert!(registry.uploads.lock().unwrap().is_empty());
+    f.no_sign();
+
+    bind_device(&f, DEVICE, principal, stamp(device_name.clone())).await;
+    let published = served_on(&f, DEVICE, PUBLISH_RELEASE, params)
         .await
         .unwrap();
-    assert_eq!(statuses(&reply), ["published"; 5]);
-    let calls = f.prompt.calls.lock().unwrap();
+    assert_eq!(statuses(&published), ["published"; 2]);
     assert_eq!(
-        calls.as_slice(),
-        [format!(
-            "Publish 5 packages to @example: {} 1.0.0, {} 1.0.0 … and 3 more",
-            names[0], names[1]
+        f.prompt.calls.lock().unwrap().as_slice(),
+        [(
+            DEVICE,
+            format!("{heading_with_digest}; asked from ‹{device_name}›"),
         )]
     );
-    assert!(calls[0].chars().count() <= 200);
 }
 
 #[tokio::test]
@@ -610,7 +935,7 @@ async fn publish_release_refuses_request_key_with_different_directory() {
 }
 
 #[tokio::test]
-async fn publish_release_both_methods_require_unscoped_direct() {
+async fn publish_release_both_methods_refuse_unverified_and_flow_routes() {
     let f = Fixture::new(FakeVault::new(), Ok(()));
     for method in [PREVIEW_RELEASE, PUBLISH_RELEASE] {
         f.handler.route_admissions().insert(

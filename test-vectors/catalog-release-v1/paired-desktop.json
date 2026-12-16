@@ -1,0 +1,86 @@
+[
+{
+  "caller": "paired-desktop",
+  "case": "preview",
+  "method": "catalog.preview_release",
+  "reply": {
+    "result": {
+      "packages": [
+        {
+          "archive_sha256": "2f4680843c65c9819dd7d09b8efa0a8627ef8c048277a247d03f0816b6d287f4",
+          "kind": "skill",
+          "name": "@example/skill-alpha",
+          "version": "1.0.0"
+        },
+        {
+          "archive_sha256": "2c55cca2805f19ca1a0427e9ff5863853eacbbe96e31b932f030854444f92837",
+          "kind": "skill",
+          "name": "@example/skill-bravo",
+          "version": "1.0.0"
+        }
+      ],
+      "release_digest": "312f2c3db5439f49c8d8b795ba63d92066d2817b782625583f59753feb8b5972"
+    }
+  },
+  "request": {
+    "release_dir": "/path/on/receiving-computer/release",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "paired-desktop",
+  "case": "publish",
+  "method": "catalog.publish_release",
+  "reply": {
+    "result": {
+      "packages": [
+        {
+          "name": "@example/skill-alpha",
+          "status": "published",
+          "version": "1.0.0"
+        },
+        {
+          "name": "@example/skill-bravo",
+          "status": "published",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "312f2c3db5439f49c8d8b795ba63d92066d2817b782625583f59753feb8b5972",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "paired-desktop",
+  "case": "repeat-after-success",
+  "method": "catalog.publish_release",
+  "reply": {
+    "result": {
+      "packages": [
+        {
+          "name": "@example/skill-alpha",
+          "status": "published",
+          "version": "1.0.0"
+        },
+        {
+          "name": "@example/skill-bravo",
+          "status": "published",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "312f2c3db5439f49c8d8b795ba63d92066d2817b782625583f59753feb8b5972",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+}
+]

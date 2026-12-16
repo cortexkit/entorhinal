@@ -188,8 +188,15 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 
 | Operation | Mode | Admission and result |
 |---|---|---|
-| `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct only. Checks the immediate package directories and returns the package list and its `release_digest`. |
-| `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Unscoped Direct only. Requires one presence approval for a new request with a matching digest, then returns an outcome for each package. |
+| `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone. Checks the immediate package directories on the receiving computer and returns the package list and its `release_digest`. |
+| `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
+
+A paired route must be `reserved:callosum` with a daemon-stamped federated `app`
+or `phone` scope and no agent or flow claim. The publish prompt always includes
+the scope, package count, full release digest and any asking-device label. It
+shortens the package list to fit and refuses with `operator_summary_too_long`
+only if the heading, digest and label alone exceed the operator summary limit.
+Single-package `catalog.publish` remains Direct only.
 
 ## Projects
 

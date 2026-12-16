@@ -189,9 +189,22 @@ publish and prints its packages and release digest. The digest covers the sorted
 list of package names, versions, kinds and archive hashes. If that list changes
 after preview, publication refuses before asking for approval.
 
-One presence prompt authorizes signing every archive in the preview. When a
-release outside `@cortexkit` has packages still to prepare, the module reads the
-public key once before any prompt. If the vault reports the key
+Both release operations accept an unscoped Direct route or `reserved:callosum`
+with a daemon-stamped federated `app` (paired Alfonso Desktop) or `phone` scope,
+without an agent or flow claim. The release directory is always read on the
+computer receiving the call, not on the asking device. Single-package
+`catalog.publish` still requires a Direct operator route.
+
+One presence prompt on the asking device authorizes signing every archive in the
+preview. Trusted local Alfonso Desktop also prompts. The summary includes the
+scope, package count, full release digest and any asking-device label. It lists
+as many package names and versions as fit and reports how many packages aren't
+shown when there's room for that count. If the heading, full digest and device
+label alone exceed 200 characters, publishing refuses with
+`operator_summary_too_long`.
+
+When a release outside `@cortexkit` has packages still to prepare, the module
+reads the public key once before any prompt. If the vault reports the key
 missing while signing a later package, the entire release refuses without
 uploading any package. Otherwise, the module saves the signed records before
 uploading, then reports an outcome for each package. A failed upload does not
@@ -199,7 +212,6 @@ undo successful ones. Rerunning the same CLI command with the same preview
 (or retrying with the same API request key) reuses saved signatures and skips
 uploads the module already recorded as successful, without prompting again. If
 signing was interrupted, signing any missing statements requires fresh presence.
-Both release operations require an unscoped Direct route.
 
 ### Registry mappings
 

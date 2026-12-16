@@ -11,6 +11,21 @@ one version, refuses another upload, and returns an authenticated identical
 version for the third. The retry uploads only the refused package, keeping the
 other outcomes unchanged and using the first call's signatures and approval.
 
-Regenerate the samples with
-`ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_partial_upload_resumes_and_records_served_vectors`
-and refresh `SHA256SUMS` after inspecting any wire changes.
+`paired-desktop.json` and `paired-phone.json` show preview, publication and
+an identical repeat after success from each device. Only the first publish
+prompts on the asking device and signs and uploads the packages. The release
+folder is on the computer receiving the call; the examples replace its
+temporary path with `/path/on/receiving-computer/release`.
+
+`paired-refusals.json` shows a missing scope publisher key (no prompt), a
+declined prompt (no signatures or uploads), and preview and publish refused
+on unpaired and claimed routes.
+
+Regenerate the samples with:
+
+```sh
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_partial_upload_resumes_and_records_served_vectors
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_from_paired_
+```
+
+Refresh `SHA256SUMS` after inspecting any wire changes.

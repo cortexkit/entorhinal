@@ -154,17 +154,26 @@ impl CredentialGetTarget for FakeVault {
 }
 struct Prompt {
     answer: Result<(), OperatorConfirmError>,
-    calls: Mutex<Vec<String>>,
+    calls: Mutex<Vec<(RouteKey, String)>>,
 }
 #[async_trait]
 impl OperatorConfirmer for Prompt {
     async fn confirm_operator(
         &self,
         summary: &str,
-        _: RouteKey,
+        route: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        self.calls.lock().unwrap().push(summary.into());
+        self.calls.lock().unwrap().push((route, summary.into()));
         self.answer
+    }
+
+    async fn confirm_operation(
+        &self,
+        _: &str,
+        _: RouteKey,
+        _: &str,
+    ) -> Result<(), OperatorConfirmError> {
+        panic!("publishing must not use a confirmation that lets trusted Desktop skip presence")
     }
 }
 struct Fixture {
@@ -461,7 +470,7 @@ async fn publish_happy_path() {
         v["valid"][0]["canonical"].as_str().unwrap().as_bytes()
     );
     assert_eq!(uploads[0].signature, v["valid"][0]["signature"]);
-    let summary = &f.prompt.calls.lock().unwrap()[0];
+    let summary = &f.prompt.calls.lock().unwrap()[0].1;
     for part in [
         "@example/hello-skill",
         "1.0.0",

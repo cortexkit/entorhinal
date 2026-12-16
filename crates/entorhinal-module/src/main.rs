@@ -1429,6 +1429,11 @@ impl ProjectsHandler {
         }
         if method == catalog_install_target::SET {
             catalog_install_target::admit_target_write(&admission)?;
+        } else if matches!(
+            method,
+            catalog_publish::PREVIEW_RELEASE | catalog_publish::PUBLISH_RELEASE
+        ) {
+            catalog_publish::admit_release(method, &admission)?;
         } else {
             authorize_write(method, admission.principal.as_ref())?;
             admission.admit_unpaired_assignment(method)?;
@@ -3229,8 +3234,8 @@ fn manifest() -> ModuleManifest {
                  management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of a computer install generation (catalog consumers)."),
                 management_operation(catalog_hire::METHOD, ManagementOperationKind::Mutate, "Prepare a persona install review for an Alfonso being hired (reserved:prefrontal only)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
-                management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check the package folders in a local release, returning a sorted package list and its digest (Direct only)."),
-                management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm publication of a previewed release with one presence prompt, then sign and upload its packages and report each outcome (Direct only)."),
+                management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check package folders on this computer, returning a sorted package list and its digest (Direct or an unclaimed paired Desktop or phone)."),
+                management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm a previewed release on the asking device, then sign and upload its packages and report each outcome (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_seed::SEED, ManagementOperationKind::Mutate, "Verify an offline starter bundle and seed content and initial status only (Direct only, no confirmation)."),
                 management_operation(
                     "resolve",

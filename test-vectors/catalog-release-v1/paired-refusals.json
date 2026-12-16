@@ -1,0 +1,129 @@
+[
+{
+  "caller": "paired-phone",
+  "case": "missing-publisher-key",
+  "method": "catalog.publish_release",
+  "reply": {
+    "code": "publisher_key_missing",
+    "detail": null,
+    "message": "publisher key unavailable for @example; run ck account publisher-key --scope example"
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "paired-desktop",
+  "case": "declined",
+  "method": "catalog.publish_release",
+  "reply": {
+    "code": "operator_declined",
+    "detail": null,
+    "message": "the operator declined this write at the prompt"
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "unpaired",
+  "case": "route-refused",
+  "method": "catalog.preview_release",
+  "reply": {
+    "code": "write_not_permitted",
+    "detail": null,
+    "message": "catalog.preview_release requires a local operator or a paired Desktop or phone"
+  },
+  "request": {
+    "release_dir": "/path/on/receiving-computer/release",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "unpaired",
+  "case": "route-refused",
+  "method": "catalog.publish_release",
+  "reply": {
+    "code": "write_not_permitted",
+    "detail": null,
+    "message": "catalog.publish_release requires a local operator or a paired Desktop or phone"
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "claimed-desktop",
+  "case": "route-refused",
+  "method": "catalog.preview_release",
+  "reply": {
+    "code": "caller_forbidden",
+    "detail": null,
+    "message": "catalog.preview_release requires a route without an agent or flow claim"
+  },
+  "request": {
+    "release_dir": "/path/on/receiving-computer/release",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "claimed-desktop",
+  "case": "route-refused",
+  "method": "catalog.publish_release",
+  "reply": {
+    "code": "caller_forbidden",
+    "detail": null,
+    "message": "catalog.publish_release requires a route without an agent or flow claim"
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "claimed-phone",
+  "case": "route-refused",
+  "method": "catalog.preview_release",
+  "reply": {
+    "code": "caller_forbidden",
+    "detail": null,
+    "message": "catalog.preview_release requires a route without an agent or flow claim"
+  },
+  "request": {
+    "release_dir": "/path/on/receiving-computer/release",
+    "scope": "@example"
+  }
+},
+{
+  "caller": "claimed-phone",
+  "case": "route-refused",
+  "method": "catalog.publish_release",
+  "reply": {
+    "code": "caller_forbidden",
+    "detail": null,
+    "message": "catalog.publish_release requires a route without an agent or flow claim"
+  },
+  "request": {
+    "registry": "https://registry.example",
+    "release_digest": "44a673fe52b4d351acd36ab204a7cb8157f59d2718b05461981c739b7be9a183",
+    "release_dir": "/path/on/receiving-computer/release",
+    "request_key": "release-1",
+    "scope": "@example"
+  }
+}
+]

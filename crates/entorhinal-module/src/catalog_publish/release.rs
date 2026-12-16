@@ -1,8 +1,42 @@
 use super::*;
+use crate::{paired_app::asking_device_suffix, RouteAdmission};
+use entorhinal_core::agent::OPERATOR_SUMMARY_LIMIT;
 use std::collections::BTreeMap;
+use subc_protocol::{scope::FederatedPeerClass, Principal};
 
 pub(crate) const MAX_PACKAGES: usize = 32;
-const MAX_SUMMARY_CHARS: usize = 200;
+
+pub(crate) fn admit_release(method: &str, admission: &RouteAdmission) -> Result<(), HandlerError> {
+    let direct = matches!(admission.principal, Some(Principal::Direct));
+    if direct && admission.is_unscoped_local() {
+        return Ok(());
+    }
+    let paired = admission.paired_peer().is_some_and(|peer| {
+        matches!(
+            peer.peer_class,
+            FederatedPeerClass::App | FederatedPeerClass::Phone
+        )
+    });
+    if paired
+        && admission.claim_scope().is_none()
+        && admission
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.attributes.agent_id.is_none())
+    {
+        return Ok(());
+    }
+    if direct || paired {
+        return Err(error(
+            "caller_forbidden",
+            format!("{method} requires a route without an agent or flow claim"),
+        ));
+    }
+    Err(error(
+        "write_not_permitted",
+        format!("{method} requires a local operator or a paired Desktop or phone"),
+    ))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,30 +189,41 @@ fn scan_release<T>(
     ))
 }
 
-fn release_summary(scope: &str, packages: &[Package]) -> String {
-    let heading = format!("Publish {} packages to {scope}:", packages.len());
-    let mut summary = heading.clone();
-    let mut best = format!("{heading} … and {} more", packages.len());
-    for (index, package) in packages.iter().enumerate() {
-        if index != 0 {
-            summary.push(',');
-        }
+fn release_summary(scope: &str, preview: &Preview, suffix: &str) -> Result<String, HandlerError> {
+    let count = preview.packages.len();
+    let heading = format!("Publish {count} packages to {scope}");
+    let tail = format!("; release SHA256 {}{suffix}", preview.release_digest);
+    let fits = |summary: &str| summary.chars().count() <= OPERATOR_SUMMARY_LIMIT;
+    let mut best = format!("{heading}{tail}");
+    if !fits(&best) {
+        return Err(error(
+            "operator_summary_too_long",
+            "the release heading, digest, and asking-device label exceed the confirmation summary limit",
+        ));
+    }
+    let no_entries = format!("{heading}: … and {count} more{tail}");
+    if fits(&no_entries) {
+        best = no_entries;
+    }
+    let mut listed = heading;
+    for (index, package) in preview.packages.iter().enumerate() {
+        let separator = if index == 0 { ": " } else { ", " };
         let name = package
             .name
             .split_once('/')
             .map_or(package.name.as_str(), |(_, name)| name);
-        summary.push_str(&format!(" {name} {}", package.version));
-        let remaining = packages.len() - index - 1;
+        listed.push_str(&format!("{separator}{name} {}", package.version));
+        let remaining = count - index - 1;
         let candidate = if remaining == 0 {
-            summary.clone()
+            format!("{listed}{tail}")
         } else {
-            format!("{summary} … and {remaining} more")
+            format!("{listed} … and {remaining} more{tail}")
         };
-        if candidate.chars().count() <= MAX_SUMMARY_CHARS {
+        if fits(&candidate) {
             best = candidate;
         }
     }
-    best
+    Ok(best)
 }
 
 impl ReleaseRequest {
@@ -282,7 +327,7 @@ impl ProjectsHandler {
         key: RouteKey,
         received: Instant,
     ) -> Result<Vec<u8>, HandlerError> {
-        self.admit(PUBLISH_RELEASE, key)?;
+        let admission = self.admit(PUBLISH_RELEASE, key)?;
         let deadline = received + APPROVAL_BUDGET;
         let request: ReleaseRequest =
             serde_json::from_value(params).map_err(crate::invalid_params)?;
@@ -430,7 +475,15 @@ impl ProjectsHandler {
         };
 
         if needs_prompt {
-            let summary = release_summary(&request.scope, &preview.packages);
+            let suffix = admission
+                .paired_peer()
+                .filter(|peer| peer.peer_class == FederatedPeerClass::Phone)
+                .map_or_else(
+                    || admission.paired_app_suffix(),
+                    |peer| asking_device_suffix(&peer.peer_name),
+                );
+            let summary = release_summary(&request.scope, &preview, &suffix)?;
+            // A plain route-bound confirmation prompts even on trusted local Desktop.
             authorization_step(
                 &mut guard,
                 deadline,
