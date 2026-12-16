@@ -118,6 +118,15 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   - Automations plain, `plain-check.json`: `342a6a92182c1b36f52cdb29d6cd245d0deb15b615d358fefadf5e6932d93686`
   - Automations compact, `added-two-keyed-flows.json`, from the Automations
     `catalog-flow-view-v2.2` fixture directory: `681626b283489cf54170f02ccd57cefe01ec774dcf88351fe4be39c6477bf1c3`
+- `plugin-connectorless.json`: a paired phone prepares a plugin without a
+  connector using Service Connections' recorded reply. The review carries its
+  fact with `connector: null` and offers no picks. Applying with `selections: {}`
+  is refused; omitting `selections` succeeds, and `reserved:plexus` reads the
+  approved fact through `catalog.card_status`.
+- `plugin-picks-empty.json`: a paired phone prepares the published Linear
+  connector with an optional `alfonsos` section. Omitting the section or all
+  `selections` is refused; selecting an empty `alfonsos` array succeeds, and
+  `reserved:plexus` reads that empty selection and the original picks digest.
 - `plugin-picks.json`: paired-desktop `catalog.review_prepare` and
   `catalog.review_apply` for the published and reviewed Linear connectors.
   The [recorded Service Connections replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/)

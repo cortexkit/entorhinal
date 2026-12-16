@@ -5,6 +5,9 @@ const PUBLISHED: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/published-linear-with-picks.json");
 const REVIEWED_LINEAR: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/linear-with-picks.json");
+const CONNECTORLESS: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/connectorless.json");
+const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
 
 fn assert_review(f: &Fixture, case: &str, review: &Value, check: &Value, oauth: &str) {
     assert_eq!(
@@ -138,4 +141,168 @@ async fn catalog_review_v2_plugin_picks_vectors() {
         assert_eq!(status["result"]["picks_digest"], digest, "{case}");
     }
     publish("plugin-picks.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_plugin_connectorless_vectors() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    let release = section_package(
+        &f.registry,
+        SKILLS_ONLY,
+        VERSION,
+        "plugin",
+        "Plugin without a service connection",
+        json!({"skills":[],"flows":[]}),
+        &[],
+    );
+    list_section_versions(&f.registry, SKILLS_ONLY, &[release]);
+
+    let check = recorded_reply(CONNECTORLESS);
+    let answer = check.clone();
+    modules.answer("plexus", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        assert_eq!(params["packages"][0]["name"], SKILLS_ONLY);
+        assert_eq!(params["packages"][0]["version"], VERSION);
+        answer.clone()
+    });
+
+    let mut records = Vec::new();
+    let mut recorder = SectionRecorder {
+        f: &f,
+        route: bind(&f, 76, crate::tests::phone_stamp(None)).await,
+        prefix: "phone-connectorless",
+        records: &mut records,
+    };
+    let review = recorder.prepare("prepare", add(SKILLS_ONLY)).await;
+    assert_eq!(review["complete"], true);
+    assert!(review.get("needs").is_none());
+    assert!(review.get("picks").is_none());
+    assert_eq!(
+        review["sections"],
+        json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}])
+    );
+    assert_eq!(review["sections"][0]["facts"][0]["connector"], Value::Null);
+
+    let mut invalid = apply(&review, "connectorless-invalid");
+    invalid["selections"] = json!({});
+    let refused = routed(
+        &f,
+        recorder.route,
+        recorder.records,
+        "phone-connectorless-apply-empty-selections",
+        APPLY,
+        invalid,
+    )
+    .await;
+    assert_eq!(
+        refused,
+        json!({"code":"pick_invalid","message":"the review did not offer any picks","detail":null})
+    );
+    let applied = recorder
+        .call("apply", APPLY, apply(&review, "connectorless"))
+        .await;
+    assert_eq!(applied["state"], "applied");
+
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let params = json!({"card_id":card});
+    let method = crate::catalog_card_status::METHOD;
+    let outcome = f
+        .op(crate::tests::reserved("plexus"), method, params.clone())
+        .await;
+    let status = record(
+        "phone-connectorless-plexus-card-status",
+        method,
+        &params,
+        outcome,
+        recorder.records,
+    );
+    assert_eq!(status["result"]["state"], "approved");
+    assert_eq!(
+        status["result"]["subject"],
+        json!({"name":SKILLS_ONLY,"version":VERSION})
+    );
+    assert_eq!(
+        status["result"]["facts"]["plexus"],
+        json!({(SKILLS_ONLY):check["facts"][0]})
+    );
+    publish("plugin-connectorless.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_plugin_picks_empty_vectors() {
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    let release = plugin_version(&f.registry, LINEAR, VERSION, LINEAR_URL, Some("mcp"), None);
+    list_section_versions(&f.registry, LINEAR, &[release]);
+    let check = recorded_reply(PUBLISHED);
+    let answer = check.clone();
+    modules.answer("plexus", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        assert_eq!(params["packages"][0]["name"], LINEAR);
+        assert_eq!(params["packages"][0]["version"], VERSION);
+        answer.clone()
+    });
+    let mut records = Vec::new();
+    let mut recorder = SectionRecorder {
+        f: &f,
+        route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+        prefix: "phone-picks-empty",
+        records: &mut records,
+    };
+    let review = recorder.prepare("prepare", add(LINEAR)).await;
+    assert_review(&f, "phone-picks-empty", &review, &check, "mcp");
+    assert_eq!(review["picks"]["sections"][0]["min"], 0);
+
+    for (case, selections) in [("empty-object", Some(json!({}))), ("omitted", None)] {
+        let mut args = apply(&review, &format!("picks-{case}"));
+        if let Some(selections) = selections {
+            args["selections"] = selections;
+        }
+        let refused = routed(
+            &f,
+            recorder.route,
+            recorder.records,
+            &format!("phone-picks-empty-apply-{case}"),
+            APPLY,
+            args,
+        )
+        .await;
+        assert_eq!(
+            refused,
+            json!({"code":"pick_invalid","message":"selection does not match the offered picks","detail":{"section":"alfonsos"}})
+        );
+    }
+    let mut args = apply(&review, "picks-empty-array");
+    args["selections"] = json!({"alfonsos":[]});
+    let applied = recorder.call("apply", APPLY, args).await;
+    assert_eq!(applied["state"], "applied");
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let params = json!({"card_id":card});
+    let method = crate::catalog_card_status::METHOD;
+    let outcome = f
+        .op(crate::tests::reserved("plexus"), method, params.clone())
+        .await;
+    let status = record(
+        "phone-picks-empty-plexus-card-status",
+        method,
+        &params,
+        outcome,
+        recorder.records,
+    );
+    assert_eq!(status["result"]["state"], "approved");
+    assert_eq!(
+        status["result"]["subject"],
+        json!({"name":LINEAR,"version":VERSION})
+    );
+    assert_eq!(
+        status["result"]["facts"]["plexus"],
+        json!({(LINEAR):check["facts"][0]})
+    );
+    assert_eq!(
+        status["result"]["selections"],
+        json!({"plexus":{"alfonsos":[]}})
+    );
+    assert_eq!(status["result"]["picks_digest"], check["picks_digest"]);
+    publish("plugin-picks-empty.json", records);
 }
