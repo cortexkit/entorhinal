@@ -9,6 +9,9 @@ const CONNECTORLESS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/connectorless.json");
 const CONNECTOR_DROPPED: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/scopes-connector-dropped.json");
+const UPDATE_KEEPS_ACCESS: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/update-keeps-access.json");
+const UPDATE_URL: &str = include_str!("../../../tests/fixtures/plugin-review-v2/update-url.json");
 const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
 
 fn assert_review(f: &Fixture, case: &str, review: &Value, check: &Value, oauth: &str) {
@@ -340,6 +343,106 @@ async fn catalog_review_v2_plugin_update_connector_dropped_vectors() {
         json!({(PLUGIN):check["facts"][0]})
     );
     publish("plugin-update-connector-dropped.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_plugin_linear_updates_vectors() {
+    for (prefix, filename, recording, version, url, writes, keeps_access, expected_row) in [
+        (
+            "phone-plugin-update-keeps-access",
+            "plugin-update-keeps-access.json",
+            UPDATE_KEEPS_ACCESS,
+            "1.1.0",
+            LINEAR_URL,
+            2,
+            true,
+            json!({"before":{"ask_first":false,"risk":"write","targets":[]},
+                "change":"removed","label":"update_issue_status"}),
+        ),
+        (
+            "phone-plugin-update-url",
+            "plugin-update-url.json",
+            UPDATE_URL,
+            "2.0.0",
+            "https://New.example.com/Team/mcp",
+            3,
+            false,
+            json!({"after":"https://New.example.com/Team/mcp","before":LINEAR_URL,
+                "change":"changed","label":"url"}),
+        ),
+    ] {
+        let V2 { mut f, modules, .. } = v2_fixture().await;
+        configure_first_party(&mut f);
+        let registry = &f.registry;
+        let before = plugin_version(registry, LINEAR, VERSION, LINEAR_URL, None, Some(3));
+        list_section_versions(registry, LINEAR, std::slice::from_ref(&before));
+        modules.answer("plexus", |_| json!({"ok":true,"card_section":"Linear"}));
+        let installed = result(app(&f, PREPARE, add(LINEAR)).await);
+        assert_eq!(installed["complete"], true, "{installed}");
+        assert_eq!(
+            result(app(&f, APPLY, apply(&installed, "hold-linear-v1")).await)["state"],
+            "applied"
+        );
+
+        let after = plugin_version(registry, LINEAR, version, url, None, Some(writes));
+        list_section_versions(registry, LINEAR, &[before, after]);
+        let check = recorded_reply(recording);
+        assert_eq!(check["facts"][0]["update"]["keeps_access"], keeps_access);
+        assert_eq!(check["facts"][0]["update"]["rows"], json!([expected_row]));
+        let answer = check.clone();
+        modules.answer("plexus", move |params| {
+            assert_eq!(params["review"], "compact/v2");
+            assert_eq!(params["packages"][0]["name"], LINEAR);
+            assert_eq!(params["packages"][0]["version"], version);
+            answer.clone()
+        });
+
+        let mut records = Vec::new();
+        let mut recorder = SectionRecorder {
+            f: &f,
+            route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+            prefix,
+            records: &mut records,
+        };
+        let review = recorder
+            .prepare("prepare", section_change("update", LINEAR, version))
+            .await;
+        let row = &review["update"]["rows"][0];
+        assert_eq!(row["package"], LINEAR);
+        assert_eq!(row["from"]["version"], VERSION);
+        assert_eq!(row["to"]["version"], version);
+        assert!(review.get("needs").is_none());
+        assert!(review.get("picks").is_none());
+        assert_eq!(
+            review["sections"],
+            json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}])
+        );
+        let applied = recorder.call("apply", APPLY, apply(&review, prefix)).await;
+        assert_eq!(applied["state"], "applied");
+        let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+        let params = json!({"card_id":card});
+        let method = crate::catalog_card_status::METHOD;
+        let outcome = f
+            .op(crate::tests::reserved("plexus"), method, params.clone())
+            .await;
+        let status = record(
+            &format!("{prefix}-plexus-card-status"),
+            method,
+            &params,
+            outcome,
+            recorder.records,
+        );
+        assert_eq!(status["result"]["state"], "approved");
+        assert_eq!(
+            status["result"]["subject"],
+            json!({"name":LINEAR,"version":version})
+        );
+        assert_eq!(
+            status["result"]["facts"]["plexus"],
+            json!({(LINEAR):check["facts"][0]})
+        );
+        publish(filename, records);
+    }
 }
 
 #[tokio::test]
