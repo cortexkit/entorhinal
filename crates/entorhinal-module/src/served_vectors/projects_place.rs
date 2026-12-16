@@ -1819,11 +1819,15 @@ async fn approval_prompt_place() -> Place {
 #[tokio::test]
 async fn paired_approval_prompts_match_published_file() {
     let mut f = approval_prompt_place().await;
-    // Force home shortening regardless of the path to the test account's home.
-    let parent = "projects".repeat(24);
+    // Keep the real roots below Windows' path limit while forcing prompt path shortening.
+    let parent = "projects".repeat(16);
+    // Preserve the published path aliases independently of the real root length.
+    let published_parent = "projects".repeat(24);
     std::fs::create_dir(f.fixture.dir.join(&parent)).unwrap();
     let project = f.folder(&format!("{parent}/atlas"), false);
+    f.paths.last_mut().unwrap().1 = format!("/fixture/{published_parent}/atlas");
     let workspace = f.folder(&format!("{parent}/studio"), false);
+    f.paths.last_mut().unwrap().1 = format!("/fixture/{published_parent}/studio");
     seed_approval_prompt_folders(&f, PROJECT, &project, WORKSPACE, &workspace);
 
     let store = f.store();
