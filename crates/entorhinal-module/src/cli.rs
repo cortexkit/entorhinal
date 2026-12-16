@@ -29,6 +29,8 @@ use serde_json::{json, Value};
 
 #[path = "catalog_cli.rs"]
 mod catalog;
+#[path = "cli_project_remove.rs"]
+mod registration_remove;
 #[cfg(test)]
 pub(super) use catalog::execute_computer_edit;
 #[path = "cli_usage.rs"]
@@ -549,7 +551,7 @@ surface is:
 
    ck projects      list, register, resolve, remove, add-root, remove-root, move-root,
                    refresh-key, attach, owned-remotes, approve, unapprove, trust, verify, log
-  ck workspaces    list, assign, root, clear-root, approve, unapprove
+   ck workspaces    list, assign, remove, root, clear-root, approve, unapprove
    ck agents        create, rename, retire, tag, labels, list, show
    ck roles         read, take
 
@@ -865,8 +867,8 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
             }
         }
         (Face::Projects, "remove") => (
-            "remove".to_string(),
-            json!({ "projectId": need(0, "a project id")?, "actor": actor }),
+            super::project_remove::PROJECT_PREVIEW.into(),
+            json!({ "project_id": need(0, "a project id")? }),
         ),
         (Face::Projects, "verify") => ("verify".to_string(), json!({})),
         (Face::Projects, "owned-remotes") => {
@@ -959,6 +961,10 @@ fn build_at(command: &Command, cwd: &str) -> Result<(String, Value), String> {
         // `list` on the workspaces face is the same enumerate op; the renderer
         // shows the workspace column of the reply instead of the projects.
         (Face::Workspaces, "list") => ("enumerate".to_string(), json!({})),
+        (Face::Workspaces, "remove") => (
+            super::project_remove::WORKSPACE_PREVIEW.into(),
+            json!({ "workspace_id": need(0, "a workspace id")? }),
+        ),
         (Face::Workspaces, "assign") => (
             "assign_workspace".to_string(),
             json!({
@@ -2044,6 +2050,19 @@ fn call(
                 params,
             )
             .await
+        } else if matches!(
+            method,
+            super::project_remove::PROJECT_PREVIEW | super::project_remove::WORKSPACE_PREVIEW
+        ) {
+            registration_remove::execute(
+                &ConsumerCaller {
+                    consumer: &consumer,
+                },
+                method,
+                params,
+                &mut std::io::stderr(),
+            )
+            .await
         } else if method == "approve_projects" {
             execute_approve_projects(
                 &ConsumerCaller {
@@ -2206,6 +2225,8 @@ fn placement_call_options(method: &str) -> subc_client_rs::CallOptions {
             | "project.clear_pack"
             | "move_root_to_new_project"
             | "set_workspace_root"
+            | super::project_remove::PROJECT
+            | super::project_remove::WORKSPACE
     ) || matches!(
         method,
         super::project_pack::PREVIEW_SEED
@@ -3297,8 +3318,11 @@ mod tests {
         );
 
         let (method, params) = build(&cmd(&["remove", "p1"])).unwrap();
-        assert_eq!(method, "remove");
-        assert_eq!(params["projectId"], "p1");
+        assert_eq!(method, "project.remove_preview");
+        assert_eq!(params, json!({"project_id":"p1"}));
+        let (method, params) = build(&ws(&["remove", "w1"])).unwrap();
+        assert_eq!(method, "workspace.remove_preview");
+        assert_eq!(params, json!({"workspace_id":"w1"}));
 
         assert_eq!(build(&cmd(&["verify"])).unwrap().0, "verify");
     }
@@ -4268,6 +4292,52 @@ mod agent_tests {
     fn batch_preview(id: &str, root: &str, identity: &str, state: &str) -> Value {
         json!({"projectId":id,"projectName":format!("Project {id}"),"via":"root",
             "rootRecords":[{"root":root,"identity":identity,"approval":{"state":state}}]})
+    }
+
+    #[tokio::test]
+    async fn project_remove_cli_prints_review_and_uses_digest_for_confirmed_write() {
+        for (face, kind, id) in [
+            (Face::Projects, "project", "pj-remove"),
+            (Face::Workspaces, "workspace", "wk-remove"),
+        ] {
+            let Invocation::Command(command) = parse(face, &["remove".into(), id.into()]) else {
+                panic!("expected a removal command");
+            };
+            let (method, params) = build(&command).unwrap();
+            let effect = if kind == "project" {
+                json!({"code":"folder_approvals_removed","count":1})
+            } else {
+                json!({"code":"projects_unplaced","count":1})
+            };
+            let digest = "a".repeat(64);
+            let preview = json!({(kind):{"name":"Example"},"shared":true,"computers":[{"machine_id":"a32","name":"Studio","folders":1}],"effects":[effect],"plan_digest":digest});
+            let expected = json!({"generation":12});
+            let script = Script::new(vec![Ok(preview), Ok(expected.clone())]);
+            let mut shown = Vec::new();
+            assert_eq!(
+                registration_remove::execute(&script, &method, params.clone(), &mut shown)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            let calls = script.calls();
+            assert_eq!(calls[0].0, format!("{kind}.remove_preview"));
+            assert_eq!(calls[0].1, params);
+            assert_eq!(calls[1].0, format!("{kind}.remove"));
+            assert_eq!(calls[1].1[format!("{kind}_id")], id);
+            assert_eq!(calls[1].1["plan_digest"], digest);
+            assert_eq!(calls[1].1["request_key"].as_str().unwrap().len(), 32);
+            assert_eq!(calls[1].2, Duration::from_secs(300));
+            let shown = String::from_utf8(shown).unwrap();
+            assert!(shown.contains(&format!("Remove {kind} Example ({id})")));
+            assert!(shown.contains("every computer in the fleet"));
+            assert!(shown.contains("Studio (a32): 1 folder"));
+            assert!(shown.contains(if kind == "project" {
+                "Remove approvals for folders on this computer: 1."
+            } else {
+                "Keep these projects registered with no workspace: 1."
+            }));
+        }
     }
 
     #[tokio::test]

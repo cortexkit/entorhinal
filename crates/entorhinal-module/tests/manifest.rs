@@ -94,6 +94,20 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
         })
     );
     let operations = manifest["provides"][0]["operations"].as_array().unwrap();
+    assert!(!operations.iter().any(|op| op["name"] == "remove"));
+    for (name, kind) in [
+        ("project.remove_preview", "query"),
+        ("workspace.remove_preview", "query"),
+        ("project.merge_preview", "query"),
+        ("project.remove", "mutate"),
+        ("workspace.remove", "mutate"),
+        ("project.merge", "mutate"),
+        ("project.removals", "query"),
+    ] {
+        let matched: Vec<_> = operations.iter().filter(|op| op["name"] == name).collect();
+        assert_eq!(matched.len(), 1, "{name}");
+        assert_eq!(matched[0]["kind"], kind, "{name}");
+    }
     let rebind: Vec<_> = operations
         .iter()
         .filter(|op| op["name"] == "rebind_root")

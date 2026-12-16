@@ -120,9 +120,60 @@ fields follow the project, but root approval and binding fields are omitted: a
 worktree is not approved merely because its main checkout is. Missing, unreadable
 or unmatched tokens (including retired bindings) leave the path implicit.
 
-Reverse: `ck projects remove <project-id>`. The id stops resolving, its
-bindings are retired and approvals go with them. Removing a project that still
-has live agents bound to it is refused.
+## Remove a project or workspace
+
+**Remove project…** removes the registration and retires its folder bindings
+and approvals. Its workspace stays, even if this was the last project. **Remove
+workspace…** removes the workspace and its folder registration; its projects
+stay registered with no workspace. Neither action deletes, moves, or edits any
+folder or file. The change reaches the fleet if identity sharing is on, and only
+this computer if sharing is off.
+
+```sh
+ck projects remove <project-id>
+ck workspaces remove <workspace-id>
+```
+
+These commands print the preview and use the same device confirmation as the
+apps. They never remove a registration just by showing its preview.
+
+The app reads `project.remove_preview` or `workspace.remove_preview` before
+offering confirmation. `computers` shows where folders will stop being
+registered; it includes the actual local folder count for a project, and the
+counts reported by other computers when sharing is on. `effects` entries have a
+`code` and, for counted effects, a positive `count`. The previews use these codes
+in order, omitting ones that do not apply:
+
+- Project: `registration_removed`, `folders_kept`, `workspace_kept`,
+  `project_kind_cleared`, `memory_pack_cleared`, `catalog_uses_removed` (count),
+  `folder_approvals_removed` (local count), `project_expertise_cleared`,
+  `retired_alfonsos_kept` (count; their records and history stay).
+- Workspace: `workspace_removed`, `projects_unplaced` (count),
+  `workspace_folder_kept`, `workspace_folder_approval_removed`,
+  `workspace_expertise_cleared`.
+
+A live Alfonso blocks removal (`bound_by_live_agent`, with `detail.agent_ids`).
+An in-progress folder job for the target also blocks it (`folder_job_running`,
+with `detail.job_ids`). The registry checks the plan before asking and again
+after confirmation. If it returns `operator_approval_stale`, read a new preview
+before asking again. The prompt appears even in trusted Alfonso Desktop, and
+appears on the paired desktop or phone that asked. If the reply is lost, retry
+with the same request key and arguments, or use `enumerate` to check that the
+registration is gone.
+
+If a removal arrives from another computer while a folder job is registering
+its checkout, the job fails rather than recreating the missing project or
+workspace. The checkout already made by the job is kept.
+
+## Merge project registrations
+
+`project.merge_preview` reviews the source and successor, and `project.merge`
+confirms before removing the source registration. The successor takes over the
+source's folder registrations and aliases; folders and files stay in place.
+The preview reports `registration_merged`, `folders_reassigned` (reported
+folder count when positive), `folders_kept`, and `aliases_kept`, followed by the
+other applicable effects from the project removal preview. There is no merge
+command in `ck projects`.
 
 ## Create or clone a project folder in the app
 
@@ -167,7 +218,8 @@ registry cannot confirm whether registration succeeded (`hub_write_unsettled`,
 or `interrupted` after restart). Do not remove it or retry with the same folder
 while that outcome is unknown. The job reports the result when the registry
 settles: `done` on success, or `failed` and the folder is removed on a definite
-refusal.
+refusal. If the project or workspace was removed, registration fails but the
+checkout is kept.
 
 ## Approve a project for autonomous work
 

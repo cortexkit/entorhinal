@@ -77,8 +77,8 @@ The ordinary shared-write dispatcher considers these operations
 
 - Projects and workspaces: `project.set_domain`, `placement.backfill`,
   `register`, `assign_workspace`, `upgrade_implicit`,
-  `remove`, `seed_import`, `add_root`, `refresh_root_key`, `attach_root`,
-  `move_root_to_new_project`.
+  `project.remove`, `workspace.remove`, `project.merge`, `seed_import`,
+  `add_root`, `refresh_root_key`, `attach_root`, `move_root_to_new_project`.
 - Profile and machine name: `user.set`, `member.set_name`.
 - Agent identity: `agent.repair_workspaces`, `agent.apply_avatar_manifest`,
   `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels`,

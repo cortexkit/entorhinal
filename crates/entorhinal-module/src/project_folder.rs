@@ -509,16 +509,11 @@ impl Plan {
     }
 
     fn recheck(&self, store: &RegistryStore) -> Result<(), HandlerError> {
-        let latest = store
-            .project_folder_destination(
-                self.request.workspace_id.as_deref(),
-                self.request.project_id(),
-                &self.key,
-            )
-            .map_err(|_| stale())?;
-        if self.destination != latest {
-            return Err(stale());
-        }
+        store.recheck_project_folder_destination(
+            &self.destination,
+            self.request.project_id(),
+            &self.key,
+        )?;
         Ok(())
     }
 }
@@ -528,6 +523,10 @@ fn stale() -> HandlerError {
         "operator_approval_stale",
         "the workspace folder or project changed after confirmation",
     )
+}
+
+fn target_removed(error: &HandlerError) -> bool {
+    matches!(error.code.as_str(), "project_not_found" | "not_found")
 }
 
 fn existing(path: &Path) -> Result<(), HandlerError> {
@@ -584,6 +583,32 @@ impl Work {
                     } else {
                         None
                     };
+                    if matches!(&published, Some(RegistrationOutcome::Missing)) {
+                        if let Some(workspace) = job.target_workspace_id.clone() {
+                            let project = job.target_project_id.clone();
+                            let check = self
+                                .sql(Instant::now() + SQL_BUDGET, move |store| {
+                                    Ok(store.check_project_folder_target(
+                                        &workspace,
+                                        project.as_deref(),
+                                    )?)
+                                })
+                                .await;
+                            match check {
+                                Ok(()) => {}
+                                Err(error) if target_removed(&error) => {
+                                    self.refused_pending(
+                                        job,
+                                        if target.exists() { target } else { stage },
+                                        error,
+                                    )
+                                    .await?;
+                                    continue;
+                                }
+                                Err(error) => return Err(error),
+                            }
+                        }
+                    }
                     if matches!(&published, Some(RegistrationOutcome::Pending))
                         || (job.awaiting_hub
                             && matches!(&published, Some(RegistrationOutcome::Missing)))
@@ -724,16 +749,20 @@ impl Work {
         path: PathBuf,
         error: HandlerError,
     ) -> Result<(), HandlerError> {
-        disk(move || {
-            if file_id(Path::new(&job.parent)).as_deref() == Some(job.parent_file_id.as_str()) {
-                if let Some(id) = job.checkout_file_id {
-                    remove_owned(&path, &id)?;
-                }
-            }
-            Ok(())
-        })
-        .await?;
         let mut status = job.status;
+        if target_removed(&error) {
+            status.path = Some(path.to_string_lossy().into_owned());
+        } else {
+            disk(move || {
+                if file_id(Path::new(&job.parent)).as_deref() == Some(job.parent_file_id.as_str()) {
+                    if let Some(id) = job.checkout_file_id {
+                        remove_owned(&path, &id)?;
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+        }
         status.state = State::Failed;
         status.reason = Some(error.code);
         status.message = Some(error.message);
@@ -1166,6 +1195,7 @@ impl Work {
     }
 
     async fn fail(&self, mut status: Status, paths: CheckoutPaths, error: HandlerError) {
+        let keep_checkout = target_removed(&error);
         status.state = if error.code == "cancelled" {
             State::Cancelled
         } else {
@@ -1180,7 +1210,17 @@ impl Work {
             status.reason = Some(error.code);
             status.message = Some(error.message);
         }
-        if let Err(cleanup) = self.cleanup(paths).await {
+        if keep_checkout {
+            status.path = Some(
+                if paths.published {
+                    &paths.final_path
+                } else {
+                    &paths.stage
+                }
+                .to_string_lossy()
+                .into_owned(),
+            );
+        } else if let Err(cleanup) = self.cleanup(paths).await {
             // Leave the durable checkpoint unfinished so startup can
             // retry cleanup rather than forgetting this checkout.
             tracing::warn!(target: "store", code = %cleanup.code, "could not clean up project folder job");
@@ -1304,10 +1344,16 @@ impl Work {
             return Err(cancelled());
         }
         let checked = plan.clone();
-        self.sql(Instant::now() + SQL_BUDGET, move |store| {
-            checked.recheck(store)
-        })
-        .await?;
+        let removed = match self
+            .sql(Instant::now() + SQL_BUDGET, move |store| {
+                checked.recheck(store)
+            })
+            .await
+        {
+            Ok(()) => None,
+            Err(error) if target_removed(&error) => Some(error),
+            Err(error) => return Err(error),
+        };
         status.state = State::Registering;
         self.checkpoint(status, None).await?;
         let from = paths.stage.clone();
@@ -1332,10 +1378,15 @@ impl Work {
         })
         .await?;
         paths.published = true;
+        if let Some(error) = removed {
+            return Err(error);
+        }
         // Pause after publishing the checkout so tests can read and cancel during registration.
         #[cfg(test)]
         if let Some(gate) = self.folders.registration_gate.get() {
-            return Err(gate.unsettled().await);
+            if let Some(error) = gate.wait().await {
+                return Err(error);
+            }
         }
         let registration = entorhinal_core::project_folder::Registration {
             destination: plan.destination.clone(),

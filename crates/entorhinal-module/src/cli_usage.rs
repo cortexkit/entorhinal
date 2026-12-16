@@ -228,7 +228,7 @@ pub(super) const PROJECTS: &[Verb] = &[
         verb("set", "<project-id> <name[@version]>", "", "set a memory pack after operator confirmation"),
         verb("seed", "", "\n                           ", "verify and set a memory pack after operator confirmation"),
     ]),
-    verb("remove", "<project>", "        ", "remove a project from the registry"),
+    verb("remove", "<project-id>", "     ", "review and confirm removing a project registration; keep all files"),
     verb("add-root", "<project> <dir>", "\n                           ", "add and approve another checkout after confirmation"),
     verb("refresh-key", "<dir>", "        ", "fill a missing repository key, preserving approval"),
     verb("attach", "<path> [--project ID] [--label L] [--yes]", "\n                           ", "preview the matched project/key; --yes requests confirmation"),
@@ -253,6 +253,12 @@ pub(super) const PROJECTS: &[Verb] = &[
 ];
 
 pub(super) const WORKSPACES: &[Verb] = &[
+    verb(
+        "remove",
+        "<workspace-id>",
+        "  ",
+        "review and confirm removing a workspace; keep its projects and files",
+    ),
     verb(
         "list",
         "",

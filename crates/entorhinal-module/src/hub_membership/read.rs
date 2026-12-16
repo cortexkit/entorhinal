@@ -54,6 +54,40 @@ struct Reply<'a> {
 }
 
 impl ProjectsHandler {
+    pub(crate) fn project_computer_members(
+        &self,
+    ) -> impl Fn(&HubMembershipRead) -> Result<BTreeSet<String>, entorhinal_core::RegistryError>
+           + Send
+           + Sync
+           + 'static {
+        let health = self.health.clone();
+        let slot = self.hub_shared_log.clone();
+        move |saved| {
+            let incarnation = || health.hub_membership_incarnation.load(Ordering::Acquire);
+            let before = incarnation();
+            let log = slot.lock().unwrap().clone();
+            let roster = log.as_ref().and_then(|log| log.membership_roster());
+            let Some((_, peers)) =
+                roster.filter(|(base, _)| before == incarnation() && Some(*base) == saved.base)
+            else {
+                return Ok(BTreeSet::new());
+            };
+            let cached = cached_members(saved, &peers).map_err(|error| {
+                entorhinal_core::RegistryError::Domain {
+                    code: error.code,
+                    message: error.message,
+                    detail: error.detail,
+                }
+            })?;
+            Ok(cached
+                .members
+                .into_iter()
+                .filter(|member| member.on_roster && !member.removed)
+                .map(|member| member.machine_id)
+                .collect())
+        }
+    }
+
     pub(crate) fn project_computers(&self, params: Value) -> Result<Vec<u8>, HandlerError> {
         if params.as_object().is_none_or(|fields| !fields.is_empty()) {
             return Err(HandlerError::new(
@@ -61,35 +95,11 @@ impl ProjectsHandler {
                 "project.computers expects an empty object",
             ));
         }
-        let incarnation = || {
-            self.health
-                .hub_membership_incarnation
-                .load(Ordering::Acquire)
-        };
-        let before = incarnation();
-        let log = self.hub_shared_log.lock().unwrap().clone();
-        let roster = log.as_ref().and_then(|log| log.membership_roster());
         let reply = self.with_store(|store| {
-            store.project_computers(self.health.origin.daemon_id(), |saved| {
-                let Some((_, peers)) =
-                    roster.filter(|(base, _)| before == incarnation() && Some(*base) == saved.base)
-                else {
-                    return Ok(BTreeSet::new());
-                };
-                let cached = cached_members(saved, &peers).map_err(|error| {
-                    entorhinal_core::RegistryError::Domain {
-                        code: error.code,
-                        message: error.message,
-                        detail: error.detail,
-                    }
-                })?;
-                Ok(cached
-                    .members
-                    .into_iter()
-                    .filter(|member| member.on_roster && !member.removed)
-                    .map(|member| member.machine_id)
-                    .collect())
-            })
+            store.project_computers(
+                self.health.origin.daemon_id(),
+                self.project_computer_members(),
+            )
         })?;
         encode_result(reply)
     }

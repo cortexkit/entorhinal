@@ -24,6 +24,7 @@ mod move_record_gone;
 mod move_samples;
 mod paired_app_actions;
 mod project_computers;
+mod project_remove;
 mod project_unplace;
 pub(crate) use project_computers::fleet_project_computers;
 mod race;

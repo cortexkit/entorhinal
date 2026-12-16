@@ -388,6 +388,20 @@ pub fn folder_summary(prefix: &str, root: &str, suffix: &str) -> Option<String> 
     prompt::fit(prefix, suffix, &[vec![prompt::Folder::new("", root, "")]])
 }
 
+pub(crate) fn registration_summary(
+    prefix: &str,
+    source: &str,
+    into: Option<&str>,
+    suffix: &str,
+) -> Option<String> {
+    let mut names = vec![prompt::Folder::new("", source, "")];
+    if let Some(into) = into {
+        names.push(prompt::Folder::new(" into ", into, ""));
+    }
+    // Names are not paths and must not be made relative to the operator's home.
+    prompt::fit_with_home(prefix, suffix, &[names], Vec::new)
+}
+
 fn root_folders<'a>(
     roots: impl Iterator<Item = &'a str>,
 ) -> impl Iterator<Item = prompt::Folder<'a>> {

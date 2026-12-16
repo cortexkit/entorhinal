@@ -270,13 +270,14 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     let record = &before["rootRecords"][0];
     assert_eq!(record["approval"]["state"], "approved");
     let binding = json!({"root":target,"incarnation":record["incarnation"]["value"],"registrationEpoch":record["registrationEpoch"]});
-    call(
+    let preview = call(
         &a,
-        "remove",
-        json!({"projectId":"pj-P","successorProjectId":"pj-S"}),
+        "project.merge_preview",
+        json!({"project_id":"pj-P","into_project_id":"pj-S"}),
         ROUTE,
     )
     .await;
+    call(&a, "project.merge", json!({"project_id":"pj-P","into_project_id":"pj-S","plan_digest":preview["plan_digest"],"request_key":"merge-project"}), ROUTE).await;
     apply_through(&a, &b).await;
     let resolved = call(
         &b,
@@ -294,7 +295,14 @@ async fn hub_remote_project_removal_cascades_and_retires_bindings() {
     assert_eq!(b.store().root_count("pj-S").unwrap(), 1);
     b.store().rebuild().unwrap();
     assert_eq!(b.store().root_count("pj-S").unwrap(), 1);
-    call(&a, "remove", json!({"projectId":"pj-S"}), ROUTE).await;
+    let preview = call(
+        &a,
+        "project.remove_preview",
+        json!({"project_id":"pj-S"}),
+        ROUTE,
+    )
+    .await;
+    call(&a, "project.remove", json!({"project_id":"pj-S","plan_digest":preview["plan_digest"],"request_key":"remove-successor"}), ROUTE).await;
     apply_through(&a, &b).await;
     assert_eq!(b.store().root_count("pj-S").unwrap(), 0);
     assert!(b.store().verify().unwrap().ok);

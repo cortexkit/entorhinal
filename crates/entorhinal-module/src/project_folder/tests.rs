@@ -470,13 +470,15 @@ async fn project_folder_rate_limited_sample() {
 pub(super) struct RegistrationGate {
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
+    resume_registration: bool,
 }
 
 impl RegistrationGate {
-    pub(super) async fn unsettled(&self) -> HandlerError {
+    pub(super) async fn wait(&self) -> Option<HandlerError> {
         self.entered.notify_one();
         self.release.notified().await;
-        HandlerError::new("hub_write_unsettled", "no confirmed hub reply")
+        (!self.resume_registration)
+            .then(|| HandlerError::new("hub_write_unsettled", "no confirmed hub reply"))
     }
 }
 
@@ -1002,6 +1004,62 @@ async fn project_folder_states_vectors() {
     records.push(record(CANCEL, job.clone(), refused, &f.root));
     records.push(record(JOB, job, unsettled, &f.root));
     published_file(DIR, "states.json", records);
+    folders.stop().await;
+}
+
+#[tokio::test]
+async fn project_remove_leaves_the_checkout_when_a_folder_job_loses_its_workspace() {
+    let f = Fixture::new("folder-target-removed", false).await;
+    f.set_root().await;
+    let folders = &f.handler.project_folders;
+    folders
+        .registration_gate
+        .set(RegistrationGate {
+            resume_registration: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let gate = folders.registration_gate.get().unwrap();
+    let accepted = call(
+        &f.handler,
+        ADD,
+        add("keep-checkout", json!({"kind":"empty"})),
+    )
+    .await;
+    let job = accepted["result"]["job_id"].as_str().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), gate.entered.notified())
+        .await
+        .unwrap();
+    let checkout = f.root.join("keep-checkout");
+    assert!(checkout.join(".git").exists());
+
+    // Apply the removal directly to model a hub write from another computer,
+    // which cannot see this computer's job checkpoint.
+    f.handler
+        .with_store(|store| {
+            store.remove(entorhinal_core::RemoveRequest {
+                workspace_id: Some("wk-folder".into()),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+    gate.release.notify_one();
+    let failed = f.settle(job).await;
+    assert_eq!(failed["result"]["state"], "failed");
+    assert_eq!(failed["result"]["reason"], "not_found");
+    assert!(failed["result"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("workspace"));
+    assert_eq!(failed["result"]["path"], json!(checkout));
+    assert!(checkout.join(".git").exists());
+    let enumerated = call(&f.handler, "enumerate", json!({})).await;
+    assert_eq!(enumerated["result"]["workspaces"], json!([]));
+    assert!(enumerated["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|project| project["name"] != "keep-checkout"));
     folders.stop().await;
 }
 

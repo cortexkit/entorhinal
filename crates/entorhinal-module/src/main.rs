@@ -21,7 +21,7 @@ use cortexkit_store_types::StorageDescriptor;
 use cortexkit_store_types::{Isolation, StorageBackend};
 use entorhinal_core::{
     workspace_approval::{self, WorkspaceApprovalRequest},
-    RegistryError, RegistryStore, RemoveRequest, SeedImportRequest, SetWorkspaceRootRequest,
+    RegistryError, RegistryStore, SeedImportRequest, SetWorkspaceRootRequest,
     UpgradeImplicitRequest, WorkspaceAssignmentRequest,
 };
 use serde::{Deserialize, Serialize};
@@ -147,6 +147,7 @@ mod move_receiver;
 mod move_source;
 mod project_kind;
 mod project_pack;
+mod project_remove;
 mod user_profile;
 // Participant calls are invoked by the move driver, not at module startup.
 #[allow(dead_code)]
@@ -931,7 +932,9 @@ const MUTATING_METHODS: &[&str] = &[
     workspace_approval::UNAPPROVE,
     "set_owned_remotes",
     "upgrade_implicit",
-    "remove",
+    project_remove::PROJECT,
+    project_remove::WORKSPACE,
+    project_remove::MERGE,
     "seed_import",
     "rebuild",
     "add_root",
@@ -1398,6 +1401,16 @@ impl ProjectsHandler {
         }
         if method == catalog_install_target::UPDATE_PREVIEW {
             catalog_install_target::admit_preview(&admission)?;
+        }
+        if project_remove::write(method) {
+            project_remove::admit_write(method, &admission)?;
+            return Err(HandlerError::new(
+                "operator_presence_unavailable",
+                "removal requires the served operator confirmation path",
+            ));
+        }
+        if method == project_remove::REMOVALS {
+            project_remove::admit_removals(&admission)?;
         }
         permissions::admit(method, admission.principal.as_ref())?;
         if method == catalog_publish::PREVIEW_RELEASE && admission.flow_id.is_some() {
@@ -2420,7 +2433,6 @@ impl ProjectsHandler {
             }
             "set_owned_remotes" => self.set_owned_remotes(request.params, &principal),
             "upgrade_implicit" => self.upgrade_implicit(request.params, &principal),
-            "remove" => self.remove(request.params, &principal),
             "seed_import" => self.seed_import(request.params, &principal),
             "refresh_root_key" => self.refresh_root_key(request.params, &principal),
             "rebind_root" => self.rebind_root(request.params, &principal),
@@ -2509,6 +2521,10 @@ impl ProjectsHandler {
             archive_targets::METHOD => self.archive_targets(request.params),
             hub_membership::METHOD => self.hub_members(request.params),
             folder_presence::METHOD => self.project_computers(request.params),
+            method @ (project_remove::PROJECT_PREVIEW | project_remove::WORKSPACE_PREVIEW | project_remove::MERGE_PREVIEW) => {
+                self.removal_preview(method, request.params)
+            }
+            project_remove::REMOVALS => self.project_removals(request.params),
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
@@ -2756,10 +2772,6 @@ impl ProjectsHandler {
                 .with_confirmation(placement_confirmation(principal, None))
                 .upgrade_implicit(req)
         }))
-    }
-    fn remove(&self, params: Value, principal: &str) -> Result<Vec<u8>, HandlerError> {
-        let req = serde_json::from_value::<RemoveRequest>(params).map_err(invalid_params)?;
-        self.record_mutation(self.with_store(|s| s.with_principal(principal).remove(req)))
     }
     fn refresh_root_key(&self, params: Value, principal: &str) -> Result<Vec<u8>, HandlerError> {
         let req = serde_json::from_value::<entorhinal_core::RefreshRootKeyRequest>(params)
@@ -3111,6 +3123,12 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (project_pack::PREVIEW, &["phone"]),
     ("project.set_domain", &["phone"]),
     (project_pack::SET, &["phone"]),
+    (project_remove::PROJECT_PREVIEW, &["app", "phone"]),
+    (project_remove::WORKSPACE_PREVIEW, &["app", "phone"]),
+    (project_remove::PROJECT, &["app", "phone"]),
+    (project_remove::WORKSPACE, &["app", "phone"]),
+    (project_remove::MERGE_PREVIEW, &["app", "phone"]),
+    (project_remove::MERGE, &["app", "phone"]),
     ("register", &["app"]),
     ("remove_root", &["app"]),
     // Lets a paired desktop find which registered root contains a folder on
@@ -3338,11 +3356,13 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Mutate,
                     "Promote an implicit (path-derived) project to a registered one, keeping its id.",
                 ),
-                management_operation(
-                    "remove",
-                    ManagementOperationKind::Mutate,
-                    "Remove a project registration; its id stops resolving.",
-                ),
+                management_operation(project_remove::PROJECT_PREVIEW, ManagementOperationKind::Query, "Preview removing a project registration without deleting any folders or files."),
+                management_operation(project_remove::WORKSPACE_PREVIEW, ManagementOperationKind::Query, "Preview removing a workspace and leaving its projects registered without a workspace."),
+                management_operation(project_remove::PROJECT, ManagementOperationKind::Mutate, "Confirm and remove the previewed project registration, keeping its workspace and all files."),
+                management_operation(project_remove::WORKSPACE, ManagementOperationKind::Mutate, "Confirm and remove the previewed workspace, keeping its projects and all files."),
+                management_operation(project_remove::MERGE_PREVIEW, ManagementOperationKind::Query, "Preview merging a project registration and reassigning its folders without changing any files."),
+                management_operation(project_remove::MERGE, ManagementOperationKind::Mutate, "Confirm and merge the source project into the previewed successor, keeping all folders and files."),
+                management_operation(project_remove::REMOVALS, ManagementOperationKind::Query, "Read the local journal cursor of removed and merged project IDs; Direct or reserved:magic-context."),
                 management_operation(
                     "seed_import",
                     ManagementOperationKind::Mutate,
@@ -5709,8 +5729,20 @@ mod tests {
             );
 
             let before_removals = handler.with_store(|s| s.generation()).unwrap();
-            execute_on(&handler, key, "remove", json!({"workspaceId":"team"}));
-            execute_on(&handler, key, "remove", json!({"projectId":"pj-project"}));
+            handler
+                .with_store(|store| {
+                    let writer = store.with_principal(expected);
+                    writer.remove(entorhinal_core::RemoveRequest {
+                        workspace_id: Some("team".into()),
+                        ..Default::default()
+                    })?;
+                    writer.remove(entorhinal_core::RemoveRequest {
+                        project_id: Some("pj-project".into()),
+                        ..Default::default()
+                    })?;
+                    Ok(())
+                })
+                .unwrap();
             let removals = handler
                 .with_store(|s| s.journal_tail(before_removals, 100))
                 .unwrap()
@@ -6328,10 +6360,16 @@ mod tests {
                 project_folder::JOB,
                 project_folder::WATCH,
                 project_folder::CANCEL,
+                project_remove::PROJECT,
+                project_remove::PROJECT_PREVIEW,
+                project_remove::MERGE,
+                project_remove::MERGE_PREVIEW,
                 "register",
                 "remove_root",
                 "resolve",
                 "set_workspace_root",
+                project_remove::WORKSPACE,
+                project_remove::WORKSPACE_PREVIEW,
             ]
             .into_iter()
             .collect()
@@ -6360,7 +6398,16 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .contains(&json!("phone"))));
-        for name in ["project.computers", "project.computers_watch"] {
+        for name in [
+            "project.computers",
+            "project.computers_watch",
+            project_remove::PROJECT,
+            project_remove::PROJECT_PREVIEW,
+            project_remove::WORKSPACE,
+            project_remove::WORKSPACE_PREVIEW,
+            project_remove::MERGE,
+            project_remove::MERGE_PREVIEW,
+        ] {
             assert!(
                 phone
                     .iter()
