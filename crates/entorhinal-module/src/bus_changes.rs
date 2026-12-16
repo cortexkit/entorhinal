@@ -391,6 +391,15 @@ impl Worker {
                 })?,
             );
             values.insert(
+                "project.removal",
+                encode(&Generation {
+                    generation: store
+                        .project_removal_receipt_head()
+                        .map_err(|e| e.to_string())?,
+                    incarnation: &incarnation,
+                })?,
+            );
+            values.insert(
                 "agent.waiting",
                 encode(&Generation {
                     generation: store.agent_waiting_revision().map_err(|e| e.to_string())?,

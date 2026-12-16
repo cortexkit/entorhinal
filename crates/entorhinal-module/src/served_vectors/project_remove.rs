@@ -2,7 +2,8 @@ use super::*;
 use crate::{
     agent_ops::{OperatorConfirmError, OperatorConfirmer},
     project_remove::{
-        MERGE, MERGE_PREVIEW, PROJECT, PROJECT_PREVIEW, REMOVALS, WORKSPACE, WORKSPACE_PREVIEW,
+        MERGE, MERGE_PREVIEW, PROJECT, PROJECT_PREVIEW, RECEIPTS, REMOVALS, WORKSPACE,
+        WORKSPACE_PREVIEW,
     },
 };
 use std::sync::Mutex;
@@ -30,6 +31,90 @@ fn bind(
 }
 
 #[tokio::test]
+async fn project_removal_owners_are_bound_not_ignored() {
+    let (f, _) = setup("owner-aware-preview", false).await;
+    let preview = f
+        .success(DIRECT, PROJECT_PREVIEW, json!({"project_id":PROJECT_ID}))
+        .await;
+    let outcome = f
+        .outcome(
+            DIRECT,
+            PROJECT,
+            json!({"project_id":PROJECT_ID,"plan_digest":preview["plan_digest"],
+                "request_key":"owner-aware","owners":[]}),
+        )
+        .await;
+    assert_eq!(refusal(outcome)["code"], "operator_approval_stale");
+}
+
+#[tokio::test]
+async fn project_removal_owners_decline_and_rename_leave_no_receipt() {
+    let (f, confirm) = setup("owner-aware-decline", false).await;
+    let store = f.handler.with_store(|store| Ok(store.clone())).unwrap();
+    let author = "ab".repeat(16);
+    store.learn_verified_self_author(&author, 700).unwrap();
+    name_local_for_removal(&store, &author, "Studio");
+    let owners = json!([{"computer":author,"module":"magic-context","scope":"all_computers",
+        "shared_with":[author],"review_digest":"d".repeat(64),"selected":[]}]);
+    let params = json!({"project_id":PROJECT_ID,"owners":owners});
+    let preview = f.success(DIRECT, PROJECT_PREVIEW, params.clone()).await;
+    assert_eq!(preview["operator_summary"], "Remove project \"Sample project\" and delete 0 selected groups: 0 on all computers (‹Studio›)");
+    let mut request = params.clone();
+    request["plan_digest"] = preview["plan_digest"].clone();
+    request["request_key"] = json!("confirm-owner-removal");
+    confirm
+        .decline
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        refusal(f.outcome(DIRECT, PROJECT, request.clone()).await)["code"],
+        "operator_declined"
+    );
+    assert_eq!(
+        f.success(DIRECT, RECEIPTS, json!({})).await["receipts"],
+        json!([])
+    );
+    assert_eq!(store.enumerate(None).unwrap().projects.len(), 1);
+
+    let other = store.clone();
+    *confirm.on_confirm.lock().unwrap() = Some(Box::new(move || {
+        name_local_for_removal(&other, &author, "Studio Renamed");
+    }));
+    assert_eq!(
+        refusal(f.outcome(DIRECT, PROJECT, request.clone()).await)["code"],
+        "operator_approval_stale"
+    );
+    assert_eq!(store.project_removal_receipt_head().unwrap(), 0);
+    assert_eq!(store.enumerate(None).unwrap().projects.len(), 1);
+
+    request["plan_digest"] =
+        f.success(DIRECT, PROJECT_PREVIEW, params).await["plan_digest"].clone();
+    let removed = f.success(DIRECT, PROJECT, request.clone()).await;
+    let receipt = store
+        .project_removal_receipt(removed["removal_id"].as_str().unwrap(), None)
+        .unwrap();
+    assert!(receipt.owners[0].selected.is_empty());
+    let mut changed = request.clone();
+    changed["plan_digest"] = json!("0".repeat(64));
+    assert_eq!(
+        refusal(f.outcome(DIRECT, PROJECT, changed).await)["code"],
+        "request_key_conflict"
+    );
+    assert_eq!(f.success(DIRECT, PROJECT, request).await, removed);
+}
+
+fn name_local_for_removal(store: &RegistryStore, author: &str, name: &str) {
+    store
+        .apply_entry("fixture.name", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO member_name(author,display_name) VALUES(?1,?2)",
+                [author, name],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test]
 async fn project_remove_phone_is_admitted() {
     let fixture = Fixture::new("project-remove-phone").await;
     bind(
@@ -52,6 +137,7 @@ async fn project_remove_phone_is_admitted() {
 struct Confirm {
     calls: Mutex<Vec<(RouteKey, Option<String>, String)>>,
     on_confirm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    decline: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -61,8 +147,7 @@ impl OperatorConfirmer for Confirm {
         summary: &str,
         route: RouteKey,
     ) -> Result<(), OperatorConfirmError> {
-        self.record(summary, route, None);
-        Ok(())
+        self.record(summary, route, None)
     }
 
     async fn confirm_operation(
@@ -71,17 +156,28 @@ impl OperatorConfirmer for Confirm {
         route: RouteKey,
         method: &str,
     ) -> Result<(), OperatorConfirmError> {
-        self.record(summary, route, Some(method.into()));
-        Ok(())
+        self.record(summary, route, Some(method.into()))
     }
 }
 
 impl Confirm {
-    fn record(&self, summary: &str, route: RouteKey, op: Option<String>) {
+    fn record(
+        &self,
+        summary: &str,
+        route: RouteKey,
+        op: Option<String>,
+    ) -> Result<(), OperatorConfirmError> {
         self.calls.lock().unwrap().push((route, op, summary.into()));
+        if self
+            .decline
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(OperatorConfirmError::Declined);
+        }
         if let Some(task) = self.on_confirm.lock().unwrap().take() {
             task();
         }
+        Ok(())
     }
 }
 

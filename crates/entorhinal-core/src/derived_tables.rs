@@ -16,6 +16,7 @@ pub(crate) const DERIVED_TABLES: &[&str] = &[
     "catalog_install_lock",
     "project_pack",
     "folder_presence",
+    crate::project_removal_receipt::TABLE,
     "member_name",
     "member_box",
     "agent_name_claim",

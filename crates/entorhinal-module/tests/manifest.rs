@@ -103,6 +103,8 @@ fn manifest_flag_prints_the_manifest_with_the_provided_capability() {
         ("workspace.remove", "mutate"),
         ("project.merge", "mutate"),
         ("project.removals", "query"),
+        ("project.removal_receipt", "query"),
+        ("project.removal_receipts", "query"),
     ] {
         let matched: Vec<_> = operations.iter().filter(|op| op["name"] == name).collect();
         assert_eq!(matched.len(), 1, "{name}");

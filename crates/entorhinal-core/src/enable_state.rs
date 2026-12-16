@@ -288,7 +288,7 @@ fn hub_tables(conn: &rusqlite::Connection) -> rusqlite::Result<BTreeMap<String, 
         tables.remove(*table);
     }
     tables.retain(|name, rows| {
-        !crate::shared_entry::optional_install_snapshot_table(name) || !rows.is_empty()
+        !crate::shared_entry::optional_snapshot_table(name) || !rows.is_empty()
     });
     Ok(tables)
 }
@@ -306,8 +306,7 @@ pub(crate) fn restore_hub_snapshot(
         .copied()
         .chain(["member_name"])
         .filter(|name| {
-            !crate::shared_entry::optional_install_snapshot_table(name)
-                || tables.contains_key(*name)
+            !crate::shared_entry::optional_snapshot_table(name) || tables.contains_key(*name)
         });
     // Keep the bytes of a saved sharing-bootstrap snapshot: its digest is
     // in the enable plan. Retired tables in older snapshots do not contribute

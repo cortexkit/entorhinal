@@ -1149,6 +1149,26 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
             json!(format!("CREATE TRIGGER {name} AFTER {action} ON agent_waiting BEGIN\n    UPDATE agent_waiting_marker SET revision=revision+1 WHERE id=1;\nEND")),
         ]);
     }
+    expected_schema.extend([
+        vec![
+            json!("table"),
+            json!("project_removal_receipt"),
+            json!("project_removal_receipt"),
+            json!("CREATE TABLE project_removal_receipt (\n        removal_id TEXT PRIMARY KEY NOT NULL,\n        project_id TEXT NOT NULL,\n        removed_at_ms INTEGER NOT NULL,\n        owners TEXT NOT NULL\n    )"),
+        ],
+        vec![
+            json!("index"),
+            json!("project_removal_receipt_project"),
+            json!("project_removal_receipt"),
+            json!("CREATE INDEX project_removal_receipt_project ON project_removal_receipt(project_id)"),
+        ],
+        vec![
+            json!("index"),
+            json!("sqlite_autoindex_project_removal_receipt_1"),
+            json!("project_removal_receipt"),
+            Value::Null,
+        ],
+    ]);
     expected_schema.retain(|item| {
         !item[2]
             .as_str()
@@ -1173,6 +1193,7 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         "catalog_default_install_failure",
         "catalog_update_poll",
         "agent_waiting",
+        "project_removal_receipt",
     ] {
         assert!(rows(&conn, &format!("SELECT * FROM {table}")).is_empty());
     }
@@ -1393,17 +1414,20 @@ fn migrate_history(file: &StoreFile, name: &str) -> RegistryStore {
         }
         let mut actual = projection(&conn, &table, &columns);
         if table == "cortexkit_schema_version" {
-            let count = actual.len();
-            let latest = i64::from(entorhinal_core::SCHEMA_VERSION);
+            let mut versions = Vec::new();
             actual.retain(|row| {
-                !(row[0] == "projects"
-                    && row[1]
-                        .as_i64()
-                        .is_some_and(|version| (28..=latest).contains(&version)))
+                if let Some(version) = row[1].as_i64().filter(|v| row[0] == "projects" && *v >= 28)
+                {
+                    versions.push(version);
+                    false
+                } else {
+                    true
+                }
             });
+            versions.sort_unstable();
             assert_eq!(
-                count - actual.len(),
-                (latest - 27) as usize,
+                versions,
+                (28..=64).chain([66]).collect::<Vec<_>>(),
                 "{name}: new migration rows"
             );
         }

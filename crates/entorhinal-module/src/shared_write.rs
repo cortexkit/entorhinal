@@ -2840,10 +2840,9 @@ impl ProjectsHandler {
         let mut prepared = if agent_write {
             consent
         } else if removal {
-            Some(Write::ConfirmedRemove(Box::new((
-                super::project_remove::decode(&request.method, request.params.clone())?,
-                self.removal_computers(),
-            ))))
+            let removal = super::project_remove::decode(&request.method, request.params.clone())?;
+            let computers = self.removal_computers(removal.owners.is_some(), &admission);
+            Some(Write::ConfirmedRemove(Box::new((removal, computers))))
         } else {
             (candidate || direct)
                 .then(|| Write::decode(&request.method, request.params.clone()))
@@ -2992,6 +2991,14 @@ impl ProjectsHandler {
                 None
             };
         if direct {
+            if hub
+                && matches!(&prepared, Some(Write::ConfirmedRemove(removal)) if removal.0.owners.is_some())
+            {
+                let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
+                    HandlerError::new("hub_not_ready", "hub identity writer is not installed")
+                })?;
+                log.catch_up(early_deadline).await?;
+            }
             let (precheck, confirmed_write) = if let Some(Write::Pack(req, _)) = prepared.as_ref() {
                 // The catalog verifier reacquires a store only for each tracked SQL step.
                 drop(store.take());
@@ -3112,6 +3119,18 @@ impl ProjectsHandler {
                         } else if let Some(Write::User(req)) = &check {
                             store.precheck_user_confirmation(req)?
                         } else if let Some(Write::ConfirmedRemove(removal)) = &check {
+                            if removal.0.owners.is_some()
+                                && !hub
+                                && store.identity_log_status()?.state == "enabled"
+                            {
+                                if let Some(reply) = store.confirmed_removal_cache(&removal.0)? {
+                                    return Ok((AgentPrecheck::Cached(reply), None));
+                                }
+                                return Err(HandlerError::new(
+                                    "peer_build_too_old",
+                                    "shared removal receipts require the hub identity log",
+                                ));
+                            }
                             removal.0.precheck(
                                 store,
                                 &removal.1,
@@ -3149,7 +3168,8 @@ impl ProjectsHandler {
             if let Some(checked) = checked_approval {
                 // The prompt keeps the checked plan, not a lease on SQLite.
                 drop(store.take());
-                if paired_project && hub {
+                let owner_removal = matches!(&prepared, Some(Write::ConfirmedRemove(removal)) if removal.0.owners.is_some());
+                if hub && (paired_project || owner_removal) {
                     self.health.hub.require_not_seeding()?;
                     let log = self.hub_shared_log.lock().unwrap().clone().ok_or_else(|| {
                         HandlerError::new("hub_not_ready", "hub identity writer is not installed")
@@ -3160,6 +3180,9 @@ impl ProjectsHandler {
                         }
                         Some(Write::Assign(_, Some(plan))) if plan.removes_placement() => {
                             Some(entorhinal_core::UNPLACE_PROJECT_OP)
+                        }
+                        _ if owner_removal => {
+                            Some(entorhinal_core::project_removal_receipt::SHARED_OP)
                         }
                         _ => None,
                     };
@@ -3596,6 +3619,8 @@ impl ProjectsHandler {
         if let Some(reply) = reply {
             return hub_reply(reply);
         }
+        let owner_removal =
+            matches!(&write, Write::ConfirmedRemove(removal) if removal.0.owners.is_some());
         let now = saved_time.unwrap_or_else(self.clock);
         let principal = principal.to_owned();
         let preview = Arc::new(
@@ -3618,6 +3643,15 @@ impl ProjectsHandler {
         );
         let attempt = sql.attempt(&key, deadline).await?;
         let (expected, body, continuation) = if let Some(attempt) = attempt {
+            // A saved attempt only exposes its header here, so check that
+            // every computer can read receipts before resuming the attempt.
+            if owner_removal {
+                log.require_capability_for_write(
+                    entorhinal_core::project_removal_receipt::SHARED_OP,
+                    deadline,
+                )
+                .await?;
+            }
             let record = crate::fleet_record::UnverifiedRecord::parse(
                 &attempt.write.key,
                 &attempt.write.value,

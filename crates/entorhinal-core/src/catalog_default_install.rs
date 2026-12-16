@@ -272,7 +272,7 @@ mod tests {
     use super::*;
     use crate::enable_state::{restore_hub_snapshot, HubSnapshot};
     use crate::shared_entry::{
-        optional_install_snapshot_table, SharedRow, SharedState, SELF_ATTESTED_SHARED_TABLES,
+        optional_snapshot_table, SharedRow, SharedState, SELF_ATTESTED_SHARED_TABLES,
     };
     use crate::{StorageDescriptor, MIGRATIONS};
     use std::collections::BTreeMap;
@@ -316,9 +316,7 @@ mod tests {
                     for table in SELF_ATTESTED_SHARED_TABLES {
                         tables.remove(*table);
                     }
-                    tables.retain(|name, rows| {
-                        !rows.is_empty() || !optional_install_snapshot_table(name)
-                    });
+                    tables.retain(|name, rows| !rows.is_empty() || !optional_snapshot_table(name));
                     Ok(HubSnapshot {
                         tables,
                         engram_through: 0,
