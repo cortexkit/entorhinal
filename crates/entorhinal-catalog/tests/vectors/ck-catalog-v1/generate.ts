@@ -1662,7 +1662,7 @@ function skillRetiredVectors() {
 // The closed ck.json envelope. Any member not listed here is refused at its
 // own dotted path, so a publisher that merges record fields (notably
 // flow_version) into the manifest learns which member does not belong.
-const MANIFEST_FIELDS = ["schema", "name", "version", "kind", "title", "summary", "license", "source", "requires", "files", "body"]
+const MANIFEST_FIELDS = ["schema", "name", "version", "kind", "title", "forked_from", "summary", "license", "source", "requires", "files", "body"]
 const MANIFEST_REQUIRES_FIELDS = ["capabilities", "packages"]
 const MANIFEST_FILES_FIELDS = ["path", "sha256", "bytes"]
 const MANIFEST_SKILL_SCRIPT_FIELDS = ["path", "runs_with"]
@@ -1677,6 +1677,26 @@ export function isCatalogTitle(value: unknown): value is string {
   if (bytes < 1 || bytes > CATALOG_TITLE_MAX_BYTES) return false
   if (CATALOG_TITLE_CONTROLS.test(value)) return false
   return value === value.trim()
+}
+
+// Amendment 14: optional top-level forked_from on every package. It names the
+// published package a fork was copied from: exactly {name, version}. The name
+// is a canonical published name in any scope, with no kind-prefix check, so a
+// legacy unprefixed origin keeps its binding; the version is an exact package
+// version with every core part at most 2^53 - 1. Returns the refused dotted
+// field, or undefined when the origin is valid.
+export function forkedFromField(value: unknown): string | undefined {
+  if (!isObject(value)) return "forked_from"
+  const extra = Object.keys(value).find((key) => key !== "name" && key !== "version")
+  if (extra !== undefined) return `forked_from.${extra}`
+  const { name, version } = value
+  if (typeof name !== "string") return "forked_from.name"
+  const mapped = mapName(name)
+  if (!mapped.ok || mapped.canonical !== name) return "forked_from.name"
+  if (typeof version !== "string" || Buffer.byteLength(version, "utf8") > PACKAGE_VERSION_MAX || !parseVersion(version)) {
+    return "forked_from.version"
+  }
+  return undefined
 }
 
 // Amendment 13: optional install list on ck-catalog-defaults/v2. An install
@@ -1733,6 +1753,10 @@ export function verifyManifest(manifestText: string): VerifyResult {
   }
   if (Object.hasOwn(parsed, "title") && !isCatalogTitle((parsed as Record<string, unknown>).title)) {
     return { ok: false, code: "manifest_invalid", field: "title" }
+  }
+  if (Object.hasOwn(parsed, "forked_from")) {
+    const field = forkedFromField((parsed as Record<string, unknown>).forked_from)
+    if (field !== undefined) return { ok: false, code: "manifest_invalid", field }
   }
   if (isObject(parsed.requires)) {
     for (const key of Object.keys(parsed.requires)) {
@@ -1972,6 +1996,39 @@ function manifestTitleVectors() {
     }
   }
   const ok = { ok: true } as const
+  // Amendment 14: optional top-level forked_from on every package. An accepted
+  // origin lands in the manifest with no browse change; each refusal names its
+  // dotted field. The legacy origin is @cortexkit/mutation-proof, a skill name
+  // published before the kind-prefix rule that keeps its unprefixed name, so it
+  // proves fork origins skip the first-publish prefix check.
+  const overlongVersion = `1.0.0-${"a".repeat(59)}`
+  if (Buffer.byteLength(overlongVersion, "utf8") !== 65) throw new Error("manifest forked_from: overlong version fixture")
+  const forkedSample = (
+    name: string,
+    kind: "persona" | "flow",
+    packageName: string,
+    version: string,
+    forkedFrom: unknown,
+    expect: VerifyResult,
+  ) => {
+    const isPersona = kind === "persona"
+    const pkg = makePackage(name, {
+      schema: "ck-package/v1",
+      name: packageName,
+      version,
+      kind,
+      forked_from: forkedFrom,
+      summary: isPersona ? "Test-vector persona prompt" : "Test-vector flow",
+      license: "MIT",
+      source: `https://example.invalid/${kind}`,
+      requires: { capabilities: [], packages: {} },
+      body: isPersona ? personaBody : flowBody,
+    }, isPersona ? personaFiles : flowFiles)
+    const parsed = JSON.parse(pkg.manifestText) as { forked_from?: unknown }
+    expectSame(name, parsed.forked_from, forkedFrom)
+    expectSame(name, verifyManifest(pkg.manifestText), expect)
+    return { name, manifest_text: pkg.manifestText, expect }
+  }
   return {
     schema: "ck-catalog-v1/manifest",
     cases: [
@@ -1985,6 +2042,20 @@ function manifestTitleVectors() {
       sample("manifest_title_bidi", "persona", personaName, personaVersion, "Code\u202E and web", manifestInvalid("title")),
       sample("manifest_title_64_bytes_utf8", "persona", personaName, personaVersion, title64, ok),
       sample("manifest_title_65_bytes_utf8", "persona", personaName, personaVersion, title65, manifestInvalid("title")),
+      forkedSample("manifest_forked_from_persona", "persona", personaName, personaVersion, { name: "@cortexkit/persona-swe-head", version: "1.2.0" }, ok),
+      forkedSample("manifest_forked_from_other_scope", "persona", personaName, personaVersion, { name: "@acme/persona-writer", version: "3.1.4" }, ok),
+      forkedSample("manifest_forked_from_legacy_name", "persona", personaName, personaVersion, { name: "@cortexkit/mutation-proof", version: "1.0.0" }, ok),
+      forkedSample("manifest_forked_from_flow", "flow", flowName, flowVersion, { name: "@acme/flow-board-tidy", version: "1.0.0" }, ok),
+      forkedSample("manifest_forked_from_not_object", "persona", personaName, personaVersion, "@cortexkit/persona-swe-head@1.2.0", manifestInvalid("forked_from")),
+      forkedSample("manifest_forked_from_null", "persona", personaName, personaVersion, null, manifestInvalid("forked_from")),
+      forkedSample("manifest_forked_from_missing_name", "persona", personaName, personaVersion, { version: "1.2.0" }, manifestInvalid("forked_from.name")),
+      forkedSample("manifest_forked_from_bad_name", "persona", personaName, personaVersion, { name: "not a name", version: "1.2.0" }, manifestInvalid("forked_from.name")),
+      forkedSample("manifest_forked_from_noncanonical_name", "persona", personaName, personaVersion, { name: "@CortexKit/persona-swe-head", version: "1.2.0" }, manifestInvalid("forked_from.name")),
+      forkedSample("manifest_forked_from_extra_member", "persona", personaName, personaVersion, { name: "@cortexkit/persona-swe-head", version: "1.2.0", extra: "copied" }, manifestInvalid("forked_from.extra")),
+      forkedSample("manifest_forked_from_missing_version", "persona", personaName, personaVersion, { name: "@cortexkit/persona-swe-head" }, manifestInvalid("forked_from.version")),
+      forkedSample("manifest_forked_from_range_version", "persona", personaName, personaVersion, { name: "@cortexkit/persona-swe-head", version: "^1.2.0" }, manifestInvalid("forked_from.version")),
+      forkedSample("manifest_forked_from_version_above_safe_integer", "persona", personaName, personaVersion, { name: "@cortexkit/persona-swe-head", version: "9007199254740992.0.0" }, manifestInvalid("forked_from.version")),
+      forkedSample("manifest_forked_from_overlong_version", "persona", personaName, personaVersion, { name: "@cortexkit/persona-swe-head", version: overlongVersion }, manifestInvalid("forked_from.version")),
     ],
   }
 }

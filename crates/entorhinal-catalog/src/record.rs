@@ -47,6 +47,12 @@ pub struct File {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ForkedFrom {
+    pub name: String,
+    pub version: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema: String,
     pub name: String,
@@ -54,6 +60,8 @@ pub struct Manifest {
     pub kind: Kind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
     pub summary: String,
     pub license: String,
     pub source: String,
@@ -363,7 +371,7 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
             "schema", "name", "version", "kind", "summary", "license", "source", "requires",
             "files", "body",
         ],
-        &["title"],
+        &["title", "forked_from"],
     )?;
     let requires = closed_object(
         &m["requires"],
@@ -419,12 +427,17 @@ fn decode_manifest(mut value: Value) -> Result<Manifest, Refusal> {
                 .ok_or_else(|| manifest_invalid("title"))
         })
         .transpose()?;
+    let forked_from = match m.get("forked_from") {
+        None => None,
+        Some(value) => Some(validate_forked_from(value)?),
+    };
     Ok(Manifest {
         schema: manifest_field(&m["schema"], "schema")?,
         name: manifest_field(&m["name"], "name")?,
         version: manifest_field(&m["version"], "version")?,
         kind: manifest_field(&m["kind"], "kind")?,
         title,
+        forked_from,
         summary: manifest_field(&m["summary"], "summary")?,
         license: manifest_field(&m["license"], "license")?,
         source: manifest_field(&m["source"], "source")?,
@@ -589,6 +602,36 @@ fn validate_manifest(v: Value) -> Result<Manifest, Refusal> {
 
 fn manifest_invalid(field: impl Into<String>) -> Refusal {
     Refusal::field(RefusalCode::ManifestInvalid, field)
+}
+
+fn validate_forked_from(value: &Value) -> Result<ForkedFrom, Refusal> {
+    // Amendment 14: optional top-level fork attribution. It names the
+    // published package this one was copied from, as a closed
+    // {name, version} object. Publisher-claimed only: never an extends,
+    // requires, install, trust or permission signal.
+    let object = value
+        .as_object()
+        .ok_or_else(|| manifest_invalid("forked_from"))?;
+    if let Some(extra) = object
+        .keys()
+        .find(|key| key.as_str() != "name" && key.as_str() != "version")
+    {
+        return Err(manifest_invalid(format!("forked_from.{extra}")));
+    }
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| names::canonical(name))
+        .ok_or_else(|| manifest_invalid("forked_from.name"))?;
+    let version = object
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|version| valid_package_version(version))
+        .ok_or_else(|| manifest_invalid("forked_from.version"))?;
+    Ok(ForkedFrom {
+        name: name.to_owned(),
+        version: version.to_owned(),
+    })
 }
 
 fn validate_persona(

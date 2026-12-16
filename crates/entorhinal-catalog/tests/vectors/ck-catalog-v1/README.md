@@ -47,7 +47,7 @@ reads use `catalog-install-target-v1`.
 | `resolver.json` | The semver dialect (range satisfaction, refused ranges and versions, precedence order), the capability token grammar `cap/<area>.<verb>@<major>`, and closure resolution cases with expected picks, pin moves and refusals, including memory-profile roles and agent slot occupancy. Every core part (major, minor, patch) is at most 2^53 - 1 everywhere a version appears (`version_core_above_safe_integer` refuses `9007199254740992.0.0`, `0.9007199254740992.0` and `0.0.9007199254740992`; `9007199254740991.0.0` is accepted). |
 | `starter-bundle.json` | A strict bundle ustar containing a persona and skill, with a root-certified `@cortexkit` signer, signed record and status envelopes, expected hashes and signing input. `bundle.json` binds each exact record-member byte sequence with `record_member_sha256`; changed record bytes are refused as `record_mismatch`. The bundle certificate member is `bundle.cert.json`; unlisted members are refused as `archive_invalid` with rule `member_unlisted`. Also includes a standalone invalid persona-manifest case: a body with `memory_scope` is refused as `manifest_invalid`. |
 | `unknown-member.json` | Generated here, not imported: `ck.json` manifests refused for unknown members, each naming its dotted path: a flow manifest carrying the record's `flow_version` at top level, an unknown flow body member, an unknown member in a `files` element, and the two inputs that still yield `json` (truncated bytes, and valid JSON whose top level is not an object). |
-| `manifest.json` | Amendment 12: complete `ck.json` texts pin the optional top-level `title` on a persona and on a flow, refusals for a bad title, UTF-8 byte counting at 64 and 65 bytes, and the `title` copied to the browse entry. |
+| `manifest.json` | Amendments 12 and 14: complete `ck.json` texts pin the optional top-level `title` on a persona and on a flow, refusals for a bad title, UTF-8 byte counting at 64 and 65 bytes, the `title` copied to the browse entry, and the optional top-level `forked_from` fork origin with its refusal fields. |
 | `defaults/defaults-v2.json` | Locally generated `ck-catalog-defaults/v2` statements and HTTP replies, with the pinned test root, its online key statements, sequence and replay cases, the seq-2 `install` list with the four quick-session personas, and client refusals including bad `install` entries. |
 | `defaults/existing-project-keeps-record.json` | Prefrontal's client-only case: a later eligible default does not change a pack the project has already recorded. |
 | `defaults/display-text.json` | Root-signed v2 defaults: one accepted list where one kind carries both display fields and another carries neither, plus refusals for bad display fields. |
@@ -323,6 +323,30 @@ entries is refused `statement_invalid`. Every core part (major, minor, patch) is
 | `with_install_max_safe_integer` | Accepts the seq-2 list with `install` naming `@cortexkit/persona-session` at `9007199254740991.0.0`. |
 | `install_missing_version`, `install_name_outside_cortexkit`, `install_duplicate_name`, `install_17_entries`, `install_version_above_safe_integer` | `statement_invalid` at `install`. |
 
+## Amendment 14 fork origin
+
+`manifest.json` pins the optional top-level `forked_from` on every package.
+It records the package a fork was copied from: `{"name": "<published package
+name>", "version": "<exact version>"}`. Both members are required when it is
+present and no other member is allowed. The name follows the published-name
+grammar in any scope; the version follows the package version grammar and
+names one exact version, with every core part at most 2^53 - 1. The registry
+does not fetch or check the origin at publish, and nothing keys on it. It is
+publisher-claimed attribution, not an extends, requires, install, trust or
+permission signal; readers may show it as "Forked from <name> <version>".
+A fork of a fork names the package it was copied from, not the first one.
+
+| Case | Expected publish outcome |
+|---|---|
+| `manifest_forked_from_persona` | Accepts a persona forked from `@cortexkit/persona-swe-head` `1.2.0`. |
+| `manifest_forked_from_other_scope` | Accepts a persona forked from `@acme/persona-writer` `3.1.4`. |
+| `manifest_forked_from_legacy_name` | Accepts a persona forked from the legacy unprefixed `@cortexkit/mutation-proof` `1.0.0`. |
+| `manifest_forked_from_flow` | Accepts a flow with `forked_from`. |
+| `manifest_forked_from_not_object`, `manifest_forked_from_null` | `manifest_invalid` at `forked_from`. |
+| `manifest_forked_from_missing_name`, `manifest_forked_from_bad_name`, `manifest_forked_from_noncanonical_name` | `manifest_invalid` at `forked_from.name`. |
+| `manifest_forked_from_missing_version`, `manifest_forked_from_range_version` (`^1.2.0`), `manifest_forked_from_version_above_safe_integer`, `manifest_forked_from_overlong_version` | `manifest_invalid` at `forked_from.version`. |
+| `manifest_forked_from_extra_member` | `manifest_invalid` at `forked_from.extra`. |
+
 ## Persona v1 inheritance
 
 A v1 persona's `extends` may name a canonical `@scope/name` listed in
@@ -546,7 +570,7 @@ the check fails if either list is stale.
 | resolver.json | `a5b4bfd59dfe686cc8b934143144206bf4cee333c372ae848016e90af89c03ed` |
 | starter-bundle.json | `0a7360f1440f6b0c1d60d971aabc5f7255e1cfa7a4bdc17702d67f61a175a0b2` |
 | unknown-member.json | `1d9b3d808b1f3e3980f9e348399c26471dd53384f82fb0be142fe68f4dc8961d` |
-| manifest.json | `a3abbfca29a22af4978dfcdd84bc7a1f2cfe501322b209fb396f93be6ad8972c` |
+| manifest.json | `3c2666127a5ee6992e9b6b6aaafa8a3634a07258226200d3718c778794836d39` |
 | defaults/defaults-v2.json | `74706c6d5310150132c033d01b580dcf23e332930dc65983b62a277ce4c0f5a7` |
 | defaults/existing-project-keeps-record.json | `218a15e9848efb3a720192305f3f1ab0e70de7a80d9b485436a9bafc8a749b63` |
 | defaults/display-text.json | `1a76b792ca4bf921262b0cf3707e0dc4d06a13258eed16495d3f93827e013352` |
