@@ -1,0 +1,38 @@
+[
+{
+  "result": {
+    "packages": [
+      {
+        "ability": {
+          "app_commands": [
+            {
+              "app": "com.apple.mail",
+              "command": "create_draft",
+              "label": "Create a draft email in Mail",
+              "operation": "create",
+              "outside": true,
+              "platform": "macos"
+            }
+          ]
+        },
+        "archive_sha256": "d597f25f00f2c73bc363f4b2f48c4f78b1e48f91aff3b3759d7c5e44eb7aaaec",
+        "kind": "ability",
+        "name": "@acme/ability-demo-drafts",
+        "version": "1.0.0"
+      }
+    ],
+    "release_digest": "c6ba44ef88bc97e1f2ca0c4b610876f8907321307d85c7ef747f3cad5a4c8750"
+  }
+},
+{
+  "error": {
+    "code": "manifest_invalid",
+    "detail": {
+      "document": "ability.json",
+      "field": "/reach/app_commands/0",
+      "reason": "duplicate_member"
+    },
+    "message": "\"drafts\": ability.json app command review failed"
+  }
+}
+]

@@ -1,0 +1,51 @@
+{
+  "schema": "ck-package/v1",
+  "name": "@acme/ability-demo-read",
+  "version": "1.2.0",
+  "kind": "ability",
+  "summary": "Synthetic manifest review example.",
+  "license": "MIT",
+  "source": "https://example.com/abilities/demo_read",
+  "requires": {
+    "capabilities": [],
+    "packages": {}
+  },
+  "files": [
+    {
+      "path": "GUIDE.md",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "ability.json",
+      "sha256": "b271a90d657cb7adce4a56715d9ec4f1e5c2688f26ae94c45085f9c9ebfa2504",
+      "bytes": 582
+    },
+    {
+      "path": "module.wasm",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    }
+  ],
+  "body": {
+    "ability": {
+      "module": "module.wasm",
+      "manifest": "ability.json",
+      "namespace": "demo_read",
+      "actions": {
+        "reads": 1,
+        "acts": 0
+      },
+      "platforms": [
+        "linux",
+        "macos"
+      ]
+    },
+    "capability": {
+      "tag": "ability:acme.demo_read/v1",
+      "title": "Demo reader",
+      "summary": "Synthetic manifest review example.",
+      "guide": "GUIDE.md"
+    }
+  }
+}

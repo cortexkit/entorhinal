@@ -1,0 +1,22 @@
+{
+  "format": "ck-ability/1",
+  "name": "@acme/ability-demo-read",
+  "version": "1.2.0",
+  "title": "Demo reader",
+  "operations": [
+    {
+      "name": "read",
+      "title": "Read an example",
+      "summary": "Reads the example site.",
+      "acts": false,
+      "input": {"type":"object","properties":{},"required":[],"additionalProperties":false},
+      "output": {"type":"object","properties":{},"required":[],"additionalProperties":false}
+    }
+  ],
+  "reach": {
+    "apps": [],
+    "sites": ["https://example.com"],
+    "stores": []
+  },
+  "platforms": ["linux", "macos"]
+}

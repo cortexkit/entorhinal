@@ -1,7 +1,10 @@
 //! Unsigned package checks used before asking a publisher to authorize signing.
 use crate::{archive, jcs, names, record, sha256_hex, Kind, Refusal, RefusalCode};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod app_commands;
+pub use app_commands::{AbilityRefusal, ReviewedAbility};
 
 pub struct CheckedArchive {
     pub manifest: record::Manifest,
@@ -11,13 +14,50 @@ pub struct CheckedArchive {
     pub flow_version: Option<u64>,
 }
 
+#[derive(Debug)]
+pub enum PublisherRefusal {
+    Catalog(Refusal),
+    Ability(AbilityRefusal),
+}
+
+/// Verify the catalog and review any command declaration using the same archive members.
+pub fn check_for_publisher(
+    archive_bytes: &[u8],
+    scope: &str,
+) -> Result<(CheckedArchive, Option<ReviewedAbility>), PublisherRefusal> {
+    let members = archive_members(archive_bytes).map_err(PublisherRefusal::Catalog)?;
+    let checked =
+        check_members(archive_bytes, scope, &members).map_err(PublisherRefusal::Catalog)?;
+    let ability = if checked.manifest.kind == Kind::Ability {
+        let path = checked.manifest.body["ability"]["manifest"]
+            .as_str()
+            .expect("checked ability lists its manifest");
+        app_commands::review(members[path], &checked.manifest).map_err(PublisherRefusal::Ability)?
+    } else {
+        None
+    };
+    Ok((checked, ability))
+}
+
 /// Check everything that can be decided locally without a signature or registry state.
 /// Registry rate limits, key grants, quotas and version reservations remain remote checks.
 pub fn check(archive_bytes: &[u8], scope: &str) -> Result<CheckedArchive, Refusal> {
+    let members = archive_members(archive_bytes)?;
+    check_members(archive_bytes, scope, &members)
+}
+
+fn archive_members(archive_bytes: &[u8]) -> Result<BTreeMap<String, &[u8]>, Refusal> {
     if archive_bytes.len() > archive::ARCHIVE_MAX {
         return Err(Refusal::new(RefusalCode::ArchiveTooLarge));
     }
-    let members = archive::read(archive_bytes).map_err(|e| Refusal::new(e.code))?;
+    archive::read(archive_bytes).map_err(|e| Refusal::new(e.code))
+}
+
+fn check_members(
+    archive_bytes: &[u8],
+    scope: &str,
+    members: &BTreeMap<String, &[u8]>,
+) -> Result<CheckedArchive, Refusal> {
     let manifest_bytes = members
         .get("ck.json")
         .ok_or_else(|| Refusal::field(RefusalCode::ManifestInvalid, "ck.json"))?;
@@ -48,7 +88,7 @@ pub fn check(archive_bytes: &[u8], scope: &str) -> Result<CheckedArchive, Refusa
         let namespace = manifest.body["ability"]["namespace"]
             .as_str()
             .ok_or_else(|| invalid("body.ability.namespace"))?;
-        if !record::ability_guide_text(&manifest, &members)?.contains(namespace) {
+        if !record::ability_guide_text(&manifest, members)?.contains(namespace) {
             return Err(invalid("body.capability.guide"));
         }
     }

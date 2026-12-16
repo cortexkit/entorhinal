@@ -1,0 +1,1 @@
+{"commands":[{"app":"com.apple.mail","command":"create_draft","label":"Create a draft email in Mail","outside":true,"platform":"macos"}],"reserved_names":["@cortexkit/ability-calendar","@cortexkit/ability-contacts","@cortexkit/ability-mail","@cortexkit/ability-mail-drafts","@cortexkit/ability-messages","@cortexkit/ability-reminders"],"version":1}

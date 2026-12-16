@@ -21,11 +21,16 @@ temporary path with `/path/on/receiving-computer/release`.
 declined prompt (no signatures or uploads), and preview and publish refused
 on unpaired and claimed routes.
 
+| Sample | Replies |
+| --- | --- |
+| `app-commands.json` | Preview shows the registry's label for a declared app command and refuses a declaration that repeats a key using an escaped spelling. |
+
 Regenerate the samples with:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_partial_upload_resumes_and_records_served_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- publish_release_from_paired_
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_publish_release_app_commands_refuses_malformed_before_signing
 ```
 
 Refresh `SHA256SUMS` after inspecting any wire changes.
