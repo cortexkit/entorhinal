@@ -49,6 +49,22 @@ verified local manifest include `memory_profile`, with the manifest's role,
 whose installed version's manifest has no title, and one whose manifest isn't available on this computer
 even though a later version's titled manifest is held.
 
+`update-available.json` records an inventory before discovery, then the offers
+from an hourly poll of a signed test registry:
+
+| Row | Update after the poll |
+| --- | --- |
+| `@cortexkit/maintained` | Root-certified newer release; no approval marker |
+| `@example/maintained` | Newer release needs local approval; later the offer changes, then disappears when its listing is unreadable |
+| `@example/approved-update` | The computer already approved the exact newer release |
+| `@example/locked-conflict` | No offer; another root pins the shared dependency to the older version |
+| `@example/available-fallback` | Offers `2.0.0` instead of withdrawn `3.0.0` |
+| `@example/shared-dependency` | No offer; the package is not a root |
+| `@example/brings-dependency` | Newer release resolves with a dependency not yet in the lock |
+
+The recorded watch sends cursor notices as offers appear, change and disappear.
+An absent `update` does not mean the selected package is up to date.
+
 `prefrontal.json` records the same inventory on the `reserved:prefrontal` route that
 Prefrontal reads on its configuration page. The install lock holds an active flow
 and an active persona on this computer, plus a flow update still waiting on its

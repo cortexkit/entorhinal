@@ -66,6 +66,7 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
     "catalog_publisher_revocation",
     "catalog_status_confirmation",
     "catalog_fast_lane",
+    "catalog_update_poll",
     "catalog_feed",
     "catalog_defaults",
     "catalog_scope_map",

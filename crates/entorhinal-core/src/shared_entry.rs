@@ -1043,6 +1043,8 @@ mod tests {
                     // which pinned flows it polls every ten minutes.
                     "catalog_status_confirmation",
                     "catalog_fast_lane",
+                    // This computer's registry observations and capability snapshot.
+                    "catalog_update_poll",
                     "placement_fact_published",
                     "catalog_starter_proof",
                     "catalog_publisher_grant",

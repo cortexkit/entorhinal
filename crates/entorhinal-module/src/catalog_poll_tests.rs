@@ -99,6 +99,8 @@ impl Fixture {
             pack_wake: Arc::default(),
             defaults_wake: Arc::default(),
             defaults: None,
+            update_work: None,
+            test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),
             sources: Arc::new(move |store, scope| {
                 CatalogTrust::with_client(
@@ -845,6 +847,27 @@ async fn startup_hourly_offset_and_backoff_recovers() {
     assert_eq!(delay(600_000, 600_000, 0), Duration::from_secs(3600));
     assert_eq!(delay(-1, 600_000, 0), Duration::from_millis(600_001));
 }
+#[tokio::test]
+async fn catalog_poll_update_appears_after_verified_new_release() {
+    let f = Fixture::new().await;
+    crate::catalog_agent::tests::serve_script_free_skill(&f.fake, "@example/hello-skill", "2.0.0");
+    let mut worker = f.worker();
+    worker.test_update_caps = Some(vec!["cap/example.read@1".into()]);
+    let installed = || {
+        json!(worker
+            .store()
+            .unwrap()
+            .catalog_installed(entorhinal_core::catalog_use::Membership::Local(None))
+            .unwrap())
+    };
+    assert!(installed()["packages"][0].get("update").is_none());
+    worker.pass().await.unwrap();
+    assert_eq!(
+        installed()["packages"][0]["update"],
+        json!({"version":"2.0.0","approval_here":"needed"})
+    );
+}
+
 #[tokio::test]
 async fn stored_offset_survives_reopen_and_not_modified_changes_nothing() {
     let f = Fixture::new().await;

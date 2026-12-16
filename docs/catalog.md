@@ -1503,11 +1503,25 @@ root-certified and whose exact name, version, manifest and archive have not
 been approved on this computer. It is absent otherwise and does not change
 `here`. An approval of an older version does not cover a selected update.
 
+An explicitly selected catalog root can also have `update: {version,
+approval_here?}`. The hourly status poll checks the root's registry. The read
+uses the verified local candidates and the current lock, keeping other roots
+and their dependencies pinned as in an update review. It reports the newest
+compatible release that is not withdrawn or revoked. A prerelease is eligible
+only when the selected version is itself a prerelease with the same major,
+minor and patch. The nested `approval_here: "needed"` means the offered release
+is not certified by the CortexKit root and its exact version and digests have
+not been approved on this computer. The old release's approval does not count.
+The offer itself does not install anything or replace the update review.
+No `update` means no offer, not that the root is known to be up to date. The
+field is also absent when discovery fails, cannot verify the listing, or
+cannot finish within its search bounds. The read never contacts the registry.
+
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
 notice, including when a release stops needing approval here or the selection
-graph becomes known. The stream
-carries invalidations, not rows. For modules using the bus,
+graph becomes known, and when an update offer appears, changes or disappears.
+The stream carries invalidations, not rows. For modules using the bus,
 the `catalog.install` counter in `entorhinal.changes` also advances when a
 consumer acknowledges a ready generation without being the last to do so.
 See the [served inventory samples](../test-vectors/catalog-installed-v1/).

@@ -13,6 +13,9 @@ use std::sync::{
 use std::time::Duration;
 use tokio::time::Instant;
 
+#[path = "catalog_poll/updates.rs"]
+mod updates;
+
 const HOUR_MS: u64 = 3_600_000;
 const FAST_MS: u64 = 600_000;
 fn fast_delay(failures: u64) -> Duration {
@@ -157,6 +160,9 @@ struct Worker {
     pack_wake: Arc<tokio::sync::Notify>,
     defaults_wake: Arc<tokio::sync::Notify>,
     defaults: Option<crate::catalog_install_target::defaults::DefaultWork>,
+    update_work: Option<crate::catalog_install_target::Work>,
+    #[cfg(test)]
+    test_update_caps: Option<Vec<String>>,
     snapshots: tokio::sync::Mutex<()>,
 }
 impl Worker {
@@ -213,7 +219,15 @@ impl Worker {
         .map_err(|e| e.code)?;
         let statuses = self.scopes(scopes).await;
         let defaults = self.defaults().await;
-        statuses.and(defaults)
+        let run_updates = self.update_work.is_some();
+        #[cfg(test)]
+        let run_updates = run_updates || self.test_update_caps.is_some();
+        let updates = if run_updates {
+            self.updates().await
+        } else {
+            Ok(())
+        };
+        statuses.and(defaults).and(updates)
     }
 
     fn defaults_trust_job(
@@ -659,6 +673,13 @@ async fn poll(trust: &mut CatalogTrust) -> Result<(), Cow<'static, str>> {
 }
 impl ProjectsHandler {
     #[cfg(test)]
+    pub(super) async fn catalog_poll_once(&self) -> Result<(), Cow<'static, str>> {
+        let worker = self.catalog_poll_worker();
+        worker.listen();
+        worker.pass().await
+    }
+
+    #[cfg(test)]
     pub(super) async fn stop_catalog_poll(&self) {
         let task = self.catalog_poll_task.lock().unwrap().take();
         if let Some(task) = task {
@@ -677,7 +698,12 @@ impl ProjectsHandler {
         if task.is_some() {
             return;
         }
-        let worker = Worker {
+        let worker = self.catalog_poll_worker();
+        *task = Some(tokio::spawn(worker.run()));
+    }
+
+    fn catalog_poll_worker(&self) -> Worker {
+        Worker {
             store: Arc::downgrade(&self.store),
             sources: self.catalog_agent.sources.clone(),
             health: self.health.clone(),
@@ -689,9 +715,11 @@ impl ProjectsHandler {
             pack_wake: Arc::default(),
             defaults_wake: Arc::default(),
             defaults: Some(self.kind_default_work()),
+            update_work: Some(self.install_work()),
+            #[cfg(test)]
+            test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),
-        };
-        *task = Some(tokio::spawn(worker.run()));
+        }
     }
 }
 

@@ -17,6 +17,66 @@ use std::collections::{BTreeMap, BTreeSet};
 mod removal;
 pub(crate) use removal::retain_after_removal;
 
+pub fn resolve_install_roots(
+    mut registry: BTreeMap<String, Vec<resolver::RegistryVersion>>,
+    roots: &BTreeMap<String, String>,
+    subjects: &[String],
+    held: &BTreeMap<String, String>,
+    caps: &[String],
+) -> Result<BTreeMap<String, String>, resolver::ResolveError> {
+    use entorhinal_catalog::{record::Requires, status::State};
+
+    // Resolve the packages together without treating the fleet as a single
+    // agent. Individual persona references still have their role checked.
+    const SET: &str = "\0catalog-install";
+    let ranges = resolver::synthetic_root_ranges(&registry, roots, subjects, held)?;
+    registry.insert(
+        SET.into(),
+        vec![resolver::RegistryVersion {
+            version: "0.0.0".into(),
+            kind: Kind::Skill,
+            role: None,
+            status: State::Available,
+            requires: Requires {
+                capabilities: vec![],
+                packages: ranges,
+            },
+            refs: vec![],
+        }],
+    );
+    let mut resolution = resolver::resolve(
+        &registry,
+        &resolver::Root {
+            package: SET.into(),
+            range: "*".into(),
+        },
+        caps,
+        None,
+    )
+    .map_err(|mut error| {
+        let source = format!("{SET}@0.0.0");
+        match &mut error {
+            resolver::ResolveError::RangeConflict { ranges, .. }
+            | resolver::ResolveError::NoMatchingVersion { ranges, .. } => {
+                for constraint in ranges {
+                    if constraint.requested_by == source {
+                        constraint.requested_by = "(root)".into();
+                    }
+                }
+            }
+            resolver::ResolveError::RangeInvalid { requested_by, .. }
+                if *requested_by == source =>
+            {
+                *requested_by = "(root)".into();
+            }
+            _ => {}
+        }
+        error
+    })?;
+    resolution.picks.remove(SET);
+    Ok(resolution.picks)
+}
+
 #[derive(Clone, Debug)]
 pub enum CatalogSubject {
     Install(CatalogSpec),
