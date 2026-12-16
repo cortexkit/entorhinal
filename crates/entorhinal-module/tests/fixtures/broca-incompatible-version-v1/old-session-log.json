@@ -1,0 +1,1 @@
+{"code":"incompatible_version","message":"the cut is in the old session log format, which this computer no longer reads","detail":{"found":"broca-wal","required":"broca-store-export/1"}}

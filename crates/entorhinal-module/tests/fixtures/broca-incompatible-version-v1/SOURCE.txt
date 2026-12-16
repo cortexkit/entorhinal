@@ -1,0 +1,4 @@
+Model Runner (broca) recorded these nine agent_data.import refusal bodies in
+move-incompatible-version-v1. The files and SHA256SUMS are copied unchanged
+from the participant's published sample bundle. SHA256SUMS has SHA-256:
+89c6ebcd069164ffb1b77b19d6fbfa183a41cc3352ad81c3cb127fd1f3ea6aff
