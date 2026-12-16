@@ -50,7 +50,11 @@ ck packages registry add https://fallback.example --default --root root-1:<64-lo
 ck packages registry repin https://registry.example --root root-2:<64-lowercase-hex>
 ck packages registry list [--json]
 ck packages registry remove https://registry.example
-ck packages publisher trust <fingerprint> --agent <agent_id>
+ck packages seed <bundle file>
+ck packages install --computer <name>[@<version>]
+ck packages update --computer <name>@<version>
+ck packages remove (--computer <name> | --all <name>)
+ck packages status --computer
 ck packages publish <package dir> --registry <url> --scope <name>
 ck packages publish-release <release dir> --registry <url> --scope <name>
 ```

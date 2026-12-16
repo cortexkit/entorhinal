@@ -1,7 +1,6 @@
 use super::*;
 use crate::catalog_agent::tests::install_target::replace;
 use crate::served_vectors::published_file;
-use crate::tool_provider::tests::response_body;
 use entorhinal_core::catalog_install_target::{InstallApprovalSource, InstallApprovalWrite};
 
 const INSTALLED: &str = "catalog.installed";
@@ -75,12 +74,9 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
 }
 
 async fn inventory(f: &Fixture, records: &mut Vec<String>, case: &str) -> Value {
-    let reply = response_body(app(f, INSTALLED, json!({})).await);
-    let reply = std::str::from_utf8(&reply).unwrap();
-    records.push(format!(
-        "  {{\"case\":{case:?},\"op\":{INSTALLED:?},\"request\":{{}},\"principal\":{{\"kind\":\"direct\"}},\"reply\":{reply}}}"
-    ));
-    serde_json::from_str::<Value>(reply).unwrap()["result"]["packages"].clone()
+    // Inventory reads use the same byte-exact row shape as the review
+    // exchanges: the caller is conveyed by the case name, not a new member.
+    local(f, records, case, INSTALLED, json!({})).await["result"]["packages"].clone()
 }
 
 #[tokio::test]

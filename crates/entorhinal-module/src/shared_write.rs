@@ -2979,9 +2979,9 @@ impl ProjectsHandler {
                 let summary_suffix = if phone_folder {
                     admission
                         .paired_peer()
-                        .map(|peer| super::paired_app::asking_device_suffix(&peer.peer_name))
+                        .map(|peer| self.paired_prompt_suffix(Some(peer.peer_name.as_str())))
                 } else {
-                    paired_project.then(|| admission.paired_app_suffix())
+                    paired_project.then(|| self.paired_prompt_suffix(admission.paired_app_device()))
                 };
                 hub_or_local_sql(
                     store.as_ref(),

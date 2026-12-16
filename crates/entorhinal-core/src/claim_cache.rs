@@ -167,6 +167,27 @@ impl RegistryStore {
         })
     }
 
+    /// Every known fleet computer as `(box_id, display_name)`, from the same
+    /// `member_box`/`member_name` tables that supply `agent.where` holder names.
+    /// `display_name` is `None` when no name is recorded for that box. The
+    /// caller adds this machine's own daemon box id when it is not yet in the
+    /// identity log, so prefix uniqueness covers the whole fleet.
+    pub fn fleet_computer_labels(
+        &self,
+    ) -> Result<Vec<(String, Option<String>)>, crate::RegistryError> {
+        self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT b.box_id, n.display_name FROM member_box b LEFT JOIN member_name n ON n.author=b.author",
+            )?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Whereabouts based on local sharing state when no hub claim view is available.
     pub fn agent_where(&self, id: &str) -> Result<AgentWhere, agent::AgentMutationError> {
         self.agent_where_with(id, |conn| load_claim_view(conn, self.is_foreign()))
