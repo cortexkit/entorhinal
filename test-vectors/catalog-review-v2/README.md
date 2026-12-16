@@ -116,6 +116,19 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   - Automations plain, `plain-check.json`: `342a6a92182c1b36f52cdb29d6cd245d0deb15b615d358fefadf5e6932d93686`
   - Automations compact, `added-two-keyed-flows.json`, from the Automations
     `catalog-flow-view-v2.2` fixture directory: `681626b283489cf54170f02ccd57cefe01ec774dcf88351fe4be39c6477bf1c3`
+- `plugin-picks.json`: paired-desktop `catalog.review_prepare` and
+  `catalog.review_apply` for the published and reviewed Linear connectors.
+  The [recorded Service Connections replies](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/)
+  supply the agent options under `picks.sections` and the connection needs.
+  The published connector needs MCP OAuth for its exact resource URL; the
+  reviewed connector needs Linear OAuth without a `resource` member. The
+  published review offers two agents named Ada, with different IDs and the
+  labels `Ada (Engineering)` and `Ada (Planning)`. The review preserves the
+  plugin facts, including `choices: []`. Applying with an unoffered agent is
+  refused with `pick_invalid`. Each approved apply has a matching
+  `catalog.card_status` read by `reserved:plexus` using the approval proof's
+  `card_id`, not the v2 `review_id`. Its reply contains the approved selections
+  and the digest of Service Connections' original `card_picks`.
 - `removal.json`: prepare and apply removal of the hello-skill root, which
   stays `present` as a dependency of alpha-skill. Then review and apply
   removal of alpha-skill, after which both packages are removed.

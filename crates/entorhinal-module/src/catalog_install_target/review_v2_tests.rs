@@ -16,6 +16,8 @@ const REMIND_AT: &str = "@example/flow-remind-at";
 mod approve_here;
 #[path = "review_v2_tests/phone_key_provider.rs"]
 mod phone_key_provider;
+#[path = "review_v2_tests/plugin_picks.rs"]
+mod plugin_picks;
 
 type Answer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 

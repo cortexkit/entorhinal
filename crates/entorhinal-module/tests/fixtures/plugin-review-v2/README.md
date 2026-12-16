@@ -33,6 +33,13 @@ create action rows.
 - `review-too-large.json`: the refusal for a compact reply exceeding 1 MiB of
   canonical JSON. The size test separately checks that exactly 1 MiB is
   accepted.
+- `published-linear-with-picks.json` and `linear-with-picks.json`: offers of
+  which agents may use Linear, for the server-listed MCP and reviewed
+  Linear connectors respectively. Both offer typed `card_picks.sections`
+  and leave `facts[].choices` empty. The published connector's need includes
+  its MCP resource URL. The Service Connections checksum manifest for these
+  two captures has SHA-256
+  `9b9e8ab72f4e68fba5a20b7ac245d79a4bdb48a7012c6eaeacb59118ef676f0b`.
 
 Every accepted compact/v2 check has one fact per requested plugin, including a
 null connector for a package that adds no service connection. A refused check
