@@ -968,6 +968,30 @@ impl RegistryStore {
         self.read(|conn| load_attempt(conn, request_key))
     }
 
+    /// Node advertisements replace machine facts only at the expected key revision.
+    /// Delete an obsolete attempt only if no other task has updated its row.
+    pub fn discard_node_advertisement_attempt(
+        &self,
+        previous: &HubAttempt,
+    ) -> Result<bool, RegistryError> {
+        let write = &previous.write;
+        if write.step != "node.advertise"
+            || !write.key.starts_with("node.")
+            || !write.request_key.starts_with("node.advertise:")
+        {
+            return Ok(false);
+        }
+        self.review_transaction(|tx| {
+            if load_attempt(tx, &write.request_key)?.as_ref() != Some(previous) {
+                return Ok(false);
+            }
+            Ok(tx.execute(
+                "DELETE FROM hub_attempt WHERE request_key=?1 AND continuation IS NULL",
+                params![write.request_key],
+            )? == 1)
+        })
+    }
+
     /// A derived snapshot id can appear in more than one local request.
     /// Reads on the read connection, so it never waits for the writer.
     pub fn hub_attempts_by_op(&self, op_id: &str) -> Result<Vec<HubAttempt>, RegistryError> {

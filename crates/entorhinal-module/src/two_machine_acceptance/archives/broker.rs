@@ -24,6 +24,7 @@ pub(super) struct Broker {
     pub(super) residence_delivery: Gates,
     pub(super) log_send: Gates,
     pub(super) drop_log_sends: Mutex<bool>,
+    pub(super) fail_node_sends: Mutex<bool>,
 }
 
 struct Race {
@@ -262,6 +263,9 @@ impl Transport for LinkTransport {
             journal.push(write.value.clone());
             self.0.journal_changed.send_replace(journal.len());
             return Ok(Some(journal.len() as u64));
+        }
+        if write.key.starts_with("node.") && *self.0.fail_node_sends.lock().unwrap() {
+            return Err(HandlerError::new("hub_not_ready", "test node send failed"));
         }
         let race = self.0.race.lock().unwrap().clone().filter(|race| {
             race.revision == write.expected && write.key == format!("residence.{AGENT}")

@@ -118,13 +118,16 @@ pub(super) struct KvEntry {
     pub value: Option<Vec<u8>>,
 }
 
-pub(super) fn check_kv_size(key: &str, len: usize) -> Result<(), HandlerError> {
-    let fits = if key.starts_with("wrapjoin.") {
-        len <= 12 * 1024
+pub(super) fn kv_value_limit(key: &str) -> usize {
+    if key.starts_with("wrapjoin.") || key.starts_with("node.") {
+        12 * 1024
     } else {
-        len < 4 * 1024
-    };
-    if !fits {
+        4 * 1024 - 1
+    }
+}
+
+pub(super) fn check_kv_size(key: &str, len: usize) -> Result<(), HandlerError> {
+    if len > kv_value_limit(key) {
         return Err(HandlerError::new(
             "record_too_large",
             "fleet KV value exceeds its write limit",

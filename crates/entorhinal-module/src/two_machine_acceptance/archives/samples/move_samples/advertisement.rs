@@ -85,7 +85,7 @@ async fn fake_daemon(
     machine: &mut ArchiveMachine,
     scratch: &ScratchDir,
     initial_state: &str,
-) -> (FakeDaemon, WireDaemon, Worker) {
+) -> (FakeDaemon, WireDaemon, Worker, Arc<FakeParticipant>) {
     let daemon = FakeDaemon::new(snapshot(1, Some(initial_state), Some(initial_state), true));
     let connection_file = scratch.path().join("subc.json");
     let wire = WireDaemon::start(daemon.clone(), &connection_file).await;
@@ -93,13 +93,14 @@ async fn fake_daemon(
         "--subc".into(),
         connection_file.into_os_string(),
     ]));
+    let participant = Arc::new(FakeParticipant::new(&["session"], vec![]));
     machine.machine.hub_handler().participant_discovery = Arc::new(Discovery {
         daemon: daemon.clone(),
         wire: SubcParticipantDiscovery::new(connector),
-        participant: Arc::new(FakeParticipant::new(&["session"], vec![])),
+        participant: participant.clone(),
     });
     machine.residence_caught_up().await;
-    (daemon, wire, machine.worker())
+    (daemon, wire, machine.worker(), participant)
 }
 
 async fn assert_advertisement(machine: &ArchiveMachine, modules: &[&str], engram_hub_cuts: bool) {
@@ -123,7 +124,7 @@ async fn node_advertisement_keeps_draining_participant_but_move_refuses_it() {
     let b = world.machine(B, &[]);
     ready(&a, &b).await;
     let scratch = ScratchDir::new("node-advertisement-drain");
-    let (daemon, _wire, worker) = fake_daemon(&mut a, &scratch, "running").await;
+    let (daemon, _wire, worker, _) = fake_daemon(&mut a, &scratch, "running").await;
     let mut state = Default::default();
     refresh_node(&worker, &mut state).await.unwrap();
     assert_advertisement(&a, &["runner", "steady"], true).await;
@@ -208,7 +209,7 @@ async fn node_advertisement_omits_participant_first_seen_restarting_or_starting(
     let world = World::new().await;
     let mut a = world.machine(A, &[]);
     let scratch = ScratchDir::new("node-advertisement-initial");
-    let (daemon, _wire, worker) = fake_daemon(&mut a, &scratch, "restarting").await;
+    let (daemon, _wire, worker, _) = fake_daemon(&mut a, &scratch, "restarting").await;
     let mut state = Default::default();
     refresh_node(&worker, &mut state).await.unwrap();
     assert_advertisement(&a, &["steady"], false).await;
@@ -224,7 +225,7 @@ async fn node_advertisement_forgets_terminal_missing_and_unknown_participants() 
     let world = World::new().await;
     let mut a = world.machine(A, &[]);
     let scratch = ScratchDir::new("node-advertisement-drop");
-    let (daemon, _wire, worker) = fake_daemon(&mut a, &scratch, "running").await;
+    let (daemon, _wire, worker, _) = fake_daemon(&mut a, &scratch, "running").await;
     let mut state = Default::default();
     for (index, terminal) in [
         Some("stopped"),
@@ -256,5 +257,146 @@ async fn node_advertisement_forgets_terminal_missing_and_unknown_participants() 
         refresh_node(&worker, &mut state).await.unwrap();
         assert_advertisement(&a, &["steady"], false).await;
     }
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test]
+async fn node_advertisement_retains_verified_participants_when_all_describes_fail() {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    let scratch = ScratchDir::new("node-advertisement-describe-failure");
+    let (daemon, _wire, worker, participant) = fake_daemon(&mut a, &scratch, "running").await;
+    refresh_node(&worker, &mut Default::default())
+        .await
+        .unwrap();
+    assert_advertisement(&a, &["runner", "steady"], true).await;
+
+    let (trace, _capture) = capture_advertisement_logs();
+    let metric = || {
+        a.machine
+            .handler
+            .health
+            .move_discovery_no_descriptions
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+
+    // A restart forgets in-memory discovery; the signed node is still watched.
+    let mut restarted = Default::default();
+    for _ in 0..2 {
+        for _ in 0..2 {
+            participant.script(
+                "agent_data.describe",
+                Effect::Reply(json!("invalid describe")),
+            );
+        }
+        refresh_node(&worker, &mut restarted).await.unwrap();
+        assert_advertisement(&a, &["runner", "steady"], true).await;
+        assert!(metric(), "cached declarations are not fresh describes");
+    }
+
+    let trace = String::from_utf8(trace.lock().unwrap().clone()).unwrap();
+    for module in ["runner", "steady"] {
+        let warnings: Vec<_> = trace
+            .lines()
+            .filter(|line| {
+                line.contains("WARN")
+                    && line.contains(&format!("module={module}"))
+                    && line.contains("reason=describe_invalid_reply")
+            })
+            .collect();
+        assert_eq!(warnings.len(), 1, "{module}: {trace}");
+    }
+    assert!(
+        trace.lines().any(|line| line.contains("DEBUG")
+            && line.contains("node advertisement discovery skips")
+            && line.contains("runner")
+            && line.contains("steady")),
+        "{trace}"
+    );
+    refresh_node(&worker, &mut restarted).await.unwrap();
+    assert!(!metric(), "a fresh describe clears the outage metric");
+
+    daemon.restart(snapshot(2, Some("stopped"), Some("running"), true));
+    participant.script(
+        "agent_data.describe",
+        Effect::Reply(json!("invalid describe")),
+    );
+    refresh_node(&worker, &mut Default::default())
+        .await
+        .unwrap();
+    assert_advertisement(&a, &["steady"], true).await;
+    ArchiveMachine::close_all([a]).await;
+}
+
+fn capture_advertisement_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let log = trace.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(move || Trace(log.clone()))
+        .finish();
+    (trace, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test]
+async fn node_advertisement_warns_once_per_publish_failure() {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    let scratch = ScratchDir::new("node-advertisement-publish-failure");
+    let (daemon, _wire, worker, _) = fake_daemon(&mut a, &scratch, "running").await;
+    let (trace, _capture) = capture_advertisement_logs();
+    let mut state = Default::default();
+    *world.broker.fail_node_sends.lock().unwrap() = true;
+    for _ in 0..2 {
+        assert_eq!(
+            refresh_node(&worker, &mut state).await.unwrap_err().code,
+            "hub_not_ready"
+        );
+    }
+    assert!(a.watched_node(A).await.is_none());
+
+    *world.broker.fail_node_sends.lock().unwrap() = false;
+    refresh_node(&worker, &mut state).await.unwrap();
+    assert_advertisement(&a, &["runner", "steady"], true).await;
+
+    daemon.restart(snapshot(2, Some("stopped"), Some("running"), true));
+    *world.broker.fail_node_sends.lock().unwrap() = true;
+    assert_eq!(
+        refresh_node(&worker, &mut state).await.unwrap_err().code,
+        "hub_not_ready"
+    );
+
+    let trace = String::from_utf8(trace.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| line.contains("WARN")
+                && line.contains("could not publish node advertisement")
+                && line.contains("code=hub_not_ready"))
+            .count(),
+        2,
+        "{trace}"
+    );
+    ArchiveMachine::close_all([a]).await;
+}
+
+#[tokio::test]
+async fn node_advertisement_does_not_resend_a_superseded_attempt() {
+    let world = World::new().await;
+    let mut a = world.machine(A, &[]);
+    let scratch = ScratchDir::new("node-advertisement-superseded-attempt");
+    let (_, _wire, worker, _) = fake_daemon(&mut a, &scratch, "running").await;
+    *world.broker.fail_node_sends.lock().unwrap() = true;
+    let err = a.hub.advertise_node(vec![], true).await.unwrap_err();
+    assert_eq!(err.code, "hub_not_ready");
+    assert!(a.watched_node(A).await.is_none());
+
+    *world.broker.fail_node_sends.lock().unwrap() = false;
+    refresh_node(&worker, &mut Default::default())
+        .await
+        .unwrap();
+    assert_advertisement(&a, &["runner", "steady"], true).await;
     ArchiveMachine::close_all([a]).await;
 }

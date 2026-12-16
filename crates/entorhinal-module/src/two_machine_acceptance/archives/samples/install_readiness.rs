@@ -492,6 +492,48 @@ async fn install_readiness_preserves_full_participant_advertisement() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn node_advertisement_over_four_kib_reaches_the_watched_reader_intact() {
+    drive(async {
+        let world = World::new().await;
+        world.keys.use_wire_sized_ciphertext();
+        world
+            .peers
+            .0
+            .send_replace([A, B].map(|id| anchor(id, &world.keys)).to_vec());
+        let a = world.machine(A, &[]);
+        let b = world.machine(B, &[]);
+        stage(&b, "empty", None);
+        let mut participants = recorded_participants();
+        let thalamus = participants
+            .iter_mut()
+            .find(|p| p.module == "thalamus-harness")
+            .unwrap();
+        thalamus
+            .formats
+            .as_mut()
+            .unwrap()
+            .reads
+            .extend((0..32).map(|i| format!("host/{i}/{}", "x".repeat(96))));
+        b.advertise_node(participants.clone()).await;
+        let node = a.watched_node(B).await.expect("signed receiver node");
+        assert_eq!(node.participants, participants);
+        let cached = a
+            .machine
+            .store()
+            .hub_kv_cached(&hub_moves::node_key(B))
+            .unwrap()
+            .unwrap();
+        let actual_bytes = cached.value.unwrap().len();
+        assert!(
+            (4096..=12288).contains(&actual_bytes),
+            "expected a sealed node between 4 and 12 KiB, got {actual_bytes} bytes"
+        );
+        ArchiveMachine::close_all([a, b]).await;
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn install_readiness_move_accepts_empty_with_or_without_a_generation() {
     drive(async {
         for active_on_source in [false, true] {
@@ -532,7 +574,7 @@ async fn install_readiness_oversized_waiting_list_publishes_a_fail_closed_node()
 
         // A failed republish would leave the old active digests and no
         // indication that this receiver is waiting for trust.
-        let names: Vec<_> = (0..100)
+        let names: Vec<_> = (0..300)
             .map(|i| format!("@example/waiting-for-local-approval-{i:03}"))
             .collect();
         b.append_catalog_fixture(
@@ -584,7 +626,7 @@ async fn install_readiness_oversized_waiting_list_publishes_a_fail_closed_node()
         assert_eq!(refused(&a).await["detail"]["packages"], json!(waiting));
 
         // A syntactically valid version can by itself exceed the wire budget.
-        let version = format!("1.0.0-{}", "x".repeat(4096));
+        let version = format!("1.0.0-{}", "x".repeat(12288));
         let mut single = fixture_selection(Some("long"), ["@example/long-version"]);
         single["selection"]["pins"][0]["version"] = json!(version);
         single["selection"]["closure"][0]["version"] = json!(version);

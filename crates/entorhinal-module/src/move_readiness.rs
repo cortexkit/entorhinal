@@ -18,6 +18,16 @@ pub(crate) struct InstallReadiness {
     waiting: Vec<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct NodeOverflow {
+    pub full_bytes: usize,
+    pub published_bytes: usize,
+    pub participants_dropped: usize,
+    pub waiting_total: usize,
+    pub waiting_published: usize,
+    pub readiness_reduced: bool,
+}
+
 impl InstallReadiness {
     pub(crate) fn read(store: &RegistryStore) -> Result<Self, HandlerError> {
         let snapshot = store.catalog_install_generation_snapshot()?;
@@ -75,27 +85,39 @@ impl InstallReadiness {
         writer: &str,
         body: &mut Value,
         keep_declarations: bool,
-    ) -> Result<Option<(usize, usize)>, HandlerError> {
+    ) -> Result<Option<NodeOverflow>, HandlerError> {
         let digests = self.digests.take().unwrap_or_default();
         body["install_pin_digest"] = json!(digests.pin_digest);
         body["install_incarnation_digest"] = json!(digests.incarnation_digest);
         body["install_trust_waiting"] = json!(self.waiting);
-        let fits = |body: &Value| -> Result<bool, HandlerError> {
-            let size = crate::fleet_record::sealed_node_size(key, writer, body)?;
-            Ok(crate::hub_transport::check_kv_size(key, size).is_ok())
+        let size = |body: &Value| crate::fleet_record::sealed_node_size(key, writer, body);
+        let limit = crate::hub_transport::kv_value_limit(key);
+        let full_bytes = size(body)?;
+        let fits = |body: &Value| -> Result<bool, HandlerError> { Ok(size(body)? <= limit) };
+        let participants = |body: &Value| body["participants"].as_array().map_or(0, Vec::len);
+        let initial_participants = participants(body);
+        let full = self.waiting.len();
+        let overflow = |body: &Value, waiting_published, readiness_reduced| {
+            Ok(Some(NodeOverflow {
+                full_bytes,
+                published_bytes: size(body)?,
+                participants_dropped: initial_participants - participants(body),
+                waiting_total: full,
+                waiting_published,
+                readiness_reduced,
+            }))
         };
-        if fits(body)? {
+        if full_bytes <= limit {
             return Ok(None);
         }
         if self.waiting.is_empty() && !keep_declarations {
             // Participant metadata must not prevent a newer readiness record
             // from replacing an old one.
             body["participants"] = json!([]);
-            return Ok(None);
+            return overflow(body, 0, false);
         }
         body["install_pin_digest"] = Value::Null;
         body["install_incarnation_digest"] = Value::Null;
-        let full = self.waiting.len();
         body["install_trust_waiting"] = json!(&self.waiting[..full.min(1)]);
         if !fits(body)? && !keep_declarations {
             body["participants"] = json!([]);
@@ -112,7 +134,7 @@ impl InstallReadiness {
                 fields.remove("install_pin_digest");
                 fields.remove("install_incarnation_digest");
             }
-            return Ok(Some((full, 0)));
+            return overflow(body, 0, true);
         }
         let (mut low, mut high) = (1, full);
         while low < high {
@@ -129,7 +151,7 @@ impl InstallReadiness {
             key,
             crate::fleet_record::sealed_node_size(key, writer, body)?,
         )?;
-        Ok(Some((full, low)))
+        overflow(body, low, true)
     }
 }
 
