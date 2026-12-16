@@ -1880,6 +1880,7 @@ mod tests {
             "catalog.registry_list",
             "catalog.defaults",
             "catalog.installed",
+            "catalog.check_updates",
             "catalog.installed_watch",
             "catalog.read_blob",
             "catalog.publishable_scopes",

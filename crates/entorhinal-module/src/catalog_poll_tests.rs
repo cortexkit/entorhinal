@@ -100,6 +100,7 @@ impl Fixture {
             defaults_wake: Arc::default(),
             defaults: None,
             update_work: None,
+            checks: Arc::default(),
             test_update_caps: None,
             snapshots: tokio::sync::Mutex::new(()),
             sources: Arc::new(move |store, scope| {
@@ -325,7 +326,7 @@ async fn catalog_poll_publisher_revocation_hourly_degrades_and_blocks_ready() {
     let watches = worker.watches.clone();
     let sql = worker.sql.clone();
     let mut completions = f.health.catalog.completions();
-    let task = tokio::spawn(async move { worker.run_polls().await });
+    let task = tokio::spawn(async move { worker.run_polls(Duration::ZERO).await });
     completed_pass(&mut completions, 1, Ok(())).await;
     assert_eq!(generation(&store, "active").state, "active");
     assert!(watches.catalog_generation() > 0);

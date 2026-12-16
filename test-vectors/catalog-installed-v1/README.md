@@ -63,7 +63,18 @@ from an hourly poll of a signed test registry:
 | `@example/brings-dependency` | Newer release resolves with a dependency not yet in the lock |
 
 The recorded watch sends cursor notices as offers appear, change and disappear.
-An absent `update` does not mean the selected package is up to date.
+The sample's rows and bytes are unchanged; it predates the top-level check status.
+
+`update-check.json` records an inventory before any check, then a completed
+manual check with an offer. Another app joins the running check and later sees
+the recent result. The phone watch sees the check finish, and a phone route with
+an agent claim is refused. Adding a root makes the previous check incomplete
+without adding a failure. The worker checks the new root when the ten-minute
+floor expires, and the next inventory is complete with no offers. A later hourly
+check keeps an unaffected offer and reports an unreachable dependency listing,
+an invalid signature, a root whose versions exceed the search bound, and a
+scope without a registry mapping or default.
+An absent `update` does not mean up to date unless `updates.complete` is true.
 
 `prefrontal.json` records the same inventory on the `reserved:prefrontal` route that
 Prefrontal reads on its configuration page. The install lock holds an active flow
@@ -82,10 +93,12 @@ commands:
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
+ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- catalog_installed_update_check_manual_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_approval_here_vectors
 cargo test --workspace --all-targets --locked -- catalog_installed_records_match_published_files
+cargo test --workspace --all-targets --locked -- catalog_installed_update_check_manual_vectors
 cargo test --workspace --all-targets --locked -- test_vector_sha256sums_match_samples
 ```
 
-The first two runs write the samples and `SHA256SUMS`. The next two compare the
+The first three runs write the samples and `SHA256SUMS`. The next three compare the
 real handler replies with the published samples. The last verifies the hashes.

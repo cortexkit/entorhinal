@@ -155,6 +155,7 @@ fn write_sums() {
         "structure.json",
         "titles.json",
         "update-available.json",
+        "update-check.json",
         "watch.json",
     ]
     .map(|name| {

@@ -12,6 +12,16 @@ use crate::{
 };
 use entorhinal_catalog::{archive, sha256_hex};
 use entorhinal_core::catalog_install_target::{InstallApprovalSource, InstallApprovalWrite};
+use subc_client_rs::{ModuleHandler, RouteBindRequest, RouteHandle};
+use subc_protocol::{BindIdentity, RouteTarget};
+
+thread_local! {
+    static CHECK_CLOCK: std::cell::Cell<i64> = const { std::cell::Cell::new(700) };
+}
+
+fn advance_check_floor() {
+    CHECK_CLOCK.set(CHECK_CLOCK.get() + 600_000);
+}
 
 const REGISTRY: &str = "https://registry.example.invalid";
 const CORTEXKIT: &str = "@cortexkit/maintained";
@@ -45,6 +55,8 @@ struct Setup {
 impl Setup {
     async fn new() -> Self {
         let mut fixture = Fixture::new("catalog-installed-updates").await;
+        CHECK_CLOCK.set(700);
+        fixture.handler.clock = || CHECK_CLOCK.get();
         let registry = FakeRegistry::start().await;
         registry.serve_vectors();
         registry.serve(
@@ -132,6 +144,7 @@ impl Setup {
                 self.registry.calls.lock().unwrap()
             );
         }
+        advance_check_floor();
     }
 
     async fn verify(&self, name: &str, version: &str, root: bool) -> CatalogPin {
@@ -152,7 +165,16 @@ impl Setup {
             before,
             "inventory must not fetch"
         );
-        let exchange = record.trim_start().strip_prefix('{').unwrap();
+        // The published update-available sample predates completion status.
+        let preserved = record
+            .rsplit_once(",\"updates\":")
+            .map(|(before, _)| format!("{before}}}}}}}"));
+        let exchange = preserved
+            .as_deref()
+            .unwrap_or(&record)
+            .trim_start()
+            .strip_prefix('{')
+            .unwrap();
         records.push(format!("  {{\"case\":{case:?},{exchange}"));
         reply["result"]["packages"].clone()
     }
@@ -241,6 +263,345 @@ fn row<'a>(rows: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|row| row["name"] == name)
         .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn catalog_installed_update_check_manual_vectors() {
+    let _hold_clock = crate::fake_registry::hold_paused_clock();
+    let f = Setup::new().await;
+    let r = &f.registry;
+    let old = release(r, CORTEXKIT, "1.0.0", None, false);
+    let new = release(r, CORTEXKIT, "2.0.0", None, false);
+    let first = [old.clone(), new];
+    listing(r, CORTEXKIT, &first);
+    let root = f.verify(CORTEXKIT, "1.0.0", true).await;
+    let extra = release(r, KEEPER, "1.0.0", None, false);
+    listing(r, KEEPER, &[extra]);
+    let extra = f.verify(KEEPER, "1.0.0", true).await;
+    replace_pins(&f.store(), vec![root.clone()], "before-check");
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release_response = Arc::new(tokio::sync::Notify::new());
+    r.serve(
+        "/v1/packages/cortexkit/maintained",
+        Reply {
+            entered: Some(entered.clone()),
+            release: Some(release_response.clone()),
+            ..Reply::bytes(json!({"name":CORTEXKIT,"versions":first}).to_string())
+        },
+    );
+    let app = check_route(&f, 910, crate::tests::app_stamp()).await;
+    let phone = check_route(&f, 911, crate::tests::phone_stamp(None)).await;
+    let agent = check_route(
+        &f,
+        912,
+        crate::tests::phone_stamp(Some(subc_protocol::scope::RemoteClaim::agent(HEAD))),
+    )
+    .await;
+    let mut records = Vec::new();
+    let result = check_inventory(&f, &mut records, "never-checked").await;
+    assert!(result.get("updates").is_none());
+    let (record, result) = check_request(&f, agent, "agent-refused", "phone", Some(HEAD)).await;
+    assert_eq!(result["code"], "caller_forbidden");
+    records.push(record);
+    let flow = check_route(
+        &f,
+        913,
+        crate::tests::phone_stamp(Some(subc_protocol::scope::RemoteClaim::flow(
+            "remote-flow",
+            1,
+            "install",
+            "a".repeat(64),
+        ))),
+    )
+    .await;
+    let refused = f
+        .fixture
+        .outcome(flow, crate::catalog_poll::CHECK_UPDATES, json!({}))
+        .await;
+    assert_eq!(refusal(refused)["code"], "caller_forbidden");
+    let malformed = f
+        .fixture
+        .outcome(
+            app,
+            crate::catalog_poll::CHECK_UPDATES,
+            json!({"force":true}),
+        )
+        .await;
+    assert_eq!(refusal(malformed)["code"], "invalid_request");
+
+    // Delay the poll worker's startup hourly pass so this check runs only the
+    // manual work. Hold the registry reply to observe the running state.
+    f.fixture.handler.start_catalog_poll_before_hourly();
+    r.calls.lock().unwrap().clear();
+    let watch = crate::watches::CATALOG_INSTALLED;
+    let request = json!({"method":watch,"params":{}}).to_string();
+    let (notices, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let sink = readiness::WatchSink {
+        notices,
+        cancel: Default::default(),
+    };
+    let stream = f
+        .fixture
+        .handler
+        .serve_watch(&sink, request.as_bytes(), phone);
+    let client = async {
+        let initial = received.recv().await.unwrap();
+        let (record, reply) = check_request(&f, app, "started", "app", None).await;
+        records.push(record);
+        assert_eq!(reply, json!({"result":{"state":"started"}}));
+        entered.notified().await;
+        let (record, reply) = check_request(&f, phone, "running", "phone", None).await;
+        records.push(record);
+        assert_eq!(
+            reply,
+            json!({"result":{"state":"running","started_at_ms":700}})
+        );
+        release_response.notify_one();
+        let done = received.recv().await.unwrap();
+        let result = check_inventory(&f, &mut records, "complete-with-offer").await;
+        assert_eq!(
+            result["updates"],
+            json!({"checked_at_ms":700,"complete":true})
+        );
+        assert_eq!(
+            row(&result["packages"], CORTEXKIT)["update"]["version"],
+            "2.0.0"
+        );
+        let (record, reply) = check_request(&f, phone, "recent", "phone", None).await;
+        records.push(record);
+        assert_eq!(
+            reply,
+            json!({"result":{"state":"recent","checked_at_ms":700}})
+        );
+        assert!(r.calls.lock().unwrap().iter().all(|path| {
+            !path.starts_with("/v1/registry/defaults")
+                && !path.contains("/status?")
+                && !path.ends_with("/status")
+        }));
+        assert_eq!(
+            r.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|path| path.as_str() == "/v1/packages/cortexkit/maintained")
+                .count(),
+            1
+        );
+
+        listing(r, CORTEXKIT, &[old]);
+        replace_pins(
+            &f.store(),
+            vec![root.clone(), extra.clone()],
+            "add-root-after-check",
+        );
+        received.recv().await.unwrap();
+        let result = check_inventory(&f, &mut records, "root-added-after-check").await;
+        assert_eq!(
+            result["updates"],
+            json!({"checked_at_ms":700,"complete":false})
+        );
+        assert!(row(&result["packages"], KEEPER).get("update").is_none());
+
+        assert_eq!(
+            f.fixture
+                .success(DIRECT, crate::catalog_poll::CHECK_UPDATES, json!({}))
+                .await["state"],
+            "recent"
+        );
+        advance_check_floor();
+        tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        received.recv().await.unwrap();
+        let result = check_inventory(&f, &mut records, "complete-no-offer").await;
+        assert_eq!(
+            result["updates"],
+            json!({"checked_at_ms":600_700,"complete":true})
+        );
+        assert!(result["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("update").is_none()));
+        sink.cancel.notify_one();
+        [initial, done]
+    };
+    let (outcome, frames) = tokio::join!(stream, client);
+    assert!(matches!(outcome, HandlerOutcome::Streamed));
+    f.fixture.handler.stop_catalog_poll().await;
+    let notices = frames
+        .iter()
+        .map(|bytes| std::str::from_utf8(bytes).unwrap())
+        .enumerate()
+        .map(|(seq, notice)| {
+            let body: Value = serde_json::from_str(notice).unwrap();
+            assert_eq!(
+                body,
+                json!({"kind":"resync","cursor":{"incarnation":INCARNATION,"seq":seq}})
+            );
+            format!("{{\"type\":\"StreamData\",\"body\":{notice}}}")
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    records.push(format!(
+        "  {{\"case\":\"manual-watch\",\"op\":{watch:?},\"request\":{{}},\"audience\":\"phone\",\"principal\":{{\"kind\":\"reserved\",\"moduleId\":\"callosum\"}},\"frames\":[{notices}]}}"
+    ));
+
+    record_incomplete_check(&f, &mut records, root).await;
+    published_file(DIRECTORY, "update-check.json", records);
+    write_sums();
+}
+
+async fn check_route(f: &Setup, id: u16, stamp: subc_protocol::scope::ScopeStamp) -> RouteKey {
+    let handle = RouteHandle::detached(id, 1);
+    f.fixture
+        .handler
+        .on_bind(
+            &RouteBindRequest::new(
+                handle,
+                RouteTarget::ToolProvider {
+                    module_id: crate::MODULE_ID.into(),
+                },
+                BindIdentity::new("fed-device:012345", "peer"),
+            )
+            .with_principal(reserved("callosum"))
+            .with_scope(stamp),
+        )
+        .await;
+    crate::route_key(&handle)
+}
+
+async fn check_request(
+    f: &Setup,
+    route: RouteKey,
+    case: &str,
+    audience: &str,
+    agent: Option<&str>,
+) -> (String, Value) {
+    let op = crate::catalog_poll::CHECK_UPDATES;
+    let reply = match f.fixture.outcome(route, op, json!({})).await {
+        HandlerOutcome::Response(bytes) => String::from_utf8(bytes).unwrap(),
+        refused => refusal(refused).to_string(),
+    };
+    let principal = json!({"kind":"reserved","moduleId":"callosum"});
+    let agent = agent.map_or_else(String::new, |agent| format!(",\"agent_id\":{agent:?}"));
+    let record = format!(
+        "  {{\"case\":{case:?},\"op\":{op:?},\"request\":{{}},\"audience\":{audience:?},\"principal\":{principal}{agent},\"reply\":{reply}}}"
+    );
+    (record, serde_json::from_str(&reply).unwrap())
+}
+
+async fn check_inventory(f: &Setup, records: &mut Vec<String>, case: &str) -> Value {
+    let before = f.registry.calls.lock().unwrap().len();
+    let (record, reply) = f.fixture.record(METHOD, json!({})).await;
+    assert_eq!(f.registry.calls.lock().unwrap().len(), before);
+    let exchange = record.trim_start().strip_prefix('{').unwrap();
+    records.push(format!("  {{\"case\":{case:?},{exchange}"));
+    reply["result"].clone()
+}
+
+async fn record_incomplete_check(f: &Setup, records: &mut Vec<String>, root: CatalogPin) {
+    const PARTNER_REGISTRY: &str = "https://partner.example.invalid";
+    const UNMAPPED_REGISTRY: &str = "https://retired.example.invalid";
+    const UNMAPPED: &str = "@retired/unmapped";
+    const MISSING_DEPENDENCY: &str = "@partner/missing";
+    let r = &f.registry;
+    r.calls.lock().unwrap().clear();
+    f.fixture.handler.catalog_poll_once().await.unwrap();
+    assert!(
+        !r.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.starts_with("/v1/packages/")),
+        "the hourly pass must respect a recent check"
+    );
+
+    let store = f.store();
+    let keys = vectors("statements");
+    let status_key = keys["keys"]["registry_status"][0]["public_key_hex"]
+        .as_str()
+        .unwrap();
+    for (registry, scope) in [
+        (PARTNER_REGISTRY, "@partner"),
+        (UNMAPPED_REGISTRY, "@retired"),
+    ] {
+        store
+            .catalog_registry_add_test(
+                registry,
+                &[scope.into()],
+                false,
+                "test-registry-1",
+                status_key,
+                1,
+            )
+            .unwrap();
+    }
+    let mut retired_keys: Value =
+        serde_json::from_slice(&r.replies.lock().unwrap()["/v1/scopes/example"].body).unwrap();
+    retired_keys["scope"] = json!("retired");
+    r.serve("/v1/scopes/retired", Reply::bytes(retired_keys.to_string()));
+    listing(r, CORTEXKIT, &[release(r, CORTEXKIT, "2.0.0", None, false)]);
+    let mut pins = vec![root];
+    for name in [THIRD_PARTY, FALLBACK, TRANSITIVE, UNMAPPED] {
+        let dependency = (name == TRANSITIVE).then_some((THIRD_PARTY, "=1.0.0"));
+        listing(r, name, &[release(r, name, "1.0.0", dependency, false)]);
+        pins.push(f.verify(name, "1.0.0", true).await);
+    }
+    let versions: Vec<_> = (2..=6)
+        .map(|major| release(r, FALLBACK, &format!("{major}.0.0"), None, major > 2))
+        .collect();
+    listing(r, FALLBACK, &versions);
+    let mut invalid = release(r, THIRD_PARTY, "2.0.0", None, false);
+    invalid["signature"] = json!("0".repeat(128));
+    listing(r, THIRD_PARTY, &[invalid]);
+    listing(
+        r,
+        TRANSITIVE,
+        &[release(
+            r,
+            TRANSITIVE,
+            "2.0.0",
+            Some((MISSING_DEPENDENCY, "=2.0.0")),
+            false,
+        )],
+    );
+    r.serve(
+        "/v1/packages/partner/missing",
+        Reply {
+            status: 503,
+            ..Reply::bytes("")
+        },
+    );
+    replace_pins(&f.store(), pins, "incomplete-check");
+    // Model an installed root without a mapping, keeping the already verified
+    // local manifest and the registry's retained trust history.
+    rusqlite::Connection::open(store.store_folder().join("store.db"))
+        .unwrap()
+        .execute("DELETE FROM catalog_scope_map WHERE scope='@retired'", [])
+        .unwrap();
+    advance_check_floor();
+    assert!(f.fixture.handler.catalog_poll_once().await.is_err());
+    let result = check_inventory(f, records, "incomplete-with-offer").await;
+    assert_eq!(
+        result["updates"],
+        json!({
+            "checked_at_ms":1_200_700,
+            "complete":false,
+            "failed":[
+                {"registry":PARTNER_REGISTRY,"reason":"unreachable"},
+                {"registry":REGISTRY,"reason":"invalid"},
+                {"registry":REGISTRY,"reason":"bounded"},
+                {"scope":"@retired","reason":"not_mapped"},
+            ],
+        })
+    );
+    assert_eq!(
+        row(&result["packages"], CORTEXKIT)["update"]["version"],
+        "2.0.0"
+    );
+    for name in [THIRD_PARTY, FALLBACK, TRANSITIVE, UNMAPPED] {
+        assert!(row(&result["packages"], name).get("update").is_none());
+    }
 }
 
 pub(super) async fn record_update_available() {
