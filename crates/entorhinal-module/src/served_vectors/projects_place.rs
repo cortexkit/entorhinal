@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     future::Future,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -86,6 +87,8 @@ struct Place {
     prompt: Arc<Prompt>,
     paths: Vec<(String, String)>,
     file_ids: Vec<(String, String)>,
+    // Samples that compare bindings across replies reuse aliases for the same epoch.
+    epoch_aliases: Option<BTreeMap<String, usize>>,
     records: Vec<String>,
 }
 
@@ -105,6 +108,7 @@ impl Place {
             prompt,
             paths: vec![],
             file_ids: vec![],
+            epoch_aliases: None,
             records: vec![],
         }
     }
@@ -214,11 +218,12 @@ impl Place {
             json!(case),
             json!({"method":method,"params":params}),
         );
-        self.records.push(self.normalize(record, &decoded));
+        let record = self.normalize(record, &decoded);
+        self.records.push(record);
         decoded
     }
 
-    fn normalize(&self, mut record: String, reply: &Value) -> String {
+    fn normalize(&mut self, mut record: String, reply: &Value) -> String {
         for (path, stable) in &self.paths {
             record = record.replace(&super::json_string_contents(path), stable);
         }
@@ -239,9 +244,15 @@ impl Place {
             if let Some(epoch) = entry["registrationEpoch"].as_str() {
                 assert_eq!(epoch.len(), 32);
                 assert!(epoch.bytes().all(|byte| byte.is_ascii_hexdigit()));
+                let alias = if let Some(aliases) = &mut self.epoch_aliases {
+                    let next = aliases.len() + 1;
+                    *aliases.entry(epoch.to_owned()).or_insert(next)
+                } else {
+                    index + 1
+                };
                 record = record.replace(
                     &json!(epoch).to_string(),
-                    &json!(format!("{:032x}", index + 1)).to_string(),
+                    &json!(format!("{alias:032x}")).to_string(),
                 );
             }
         }
@@ -1141,6 +1152,7 @@ async fn plain_project_folder_approval_matches_published_file() {
 #[tokio::test]
 async fn paired_folder_approvals_match_published_file() {
     let mut f = Place::new("paired-approval").await;
+    f.epoch_aliases = Some(BTreeMap::new());
     use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
     let store = f.store();
     for (route, stamp) in [
@@ -1313,16 +1325,15 @@ async fn paired_folder_approvals_match_published_file() {
         Some("write_not_permitted"),
     )
     .await;
-    drop(
-        f.record(
+    let lost_reply = f
+        .record(
             "desktop-approve-root-reply-lost",
             PAIRED_DESKTOP,
             "approve_root",
             approve_single,
             None,
         )
-        .await,
-    );
+        .await;
     let enumerated = f
         .record(
             "desktop-check-lost-approval",
@@ -1332,13 +1343,28 @@ async fn paired_folder_approvals_match_published_file() {
             None,
         )
         .await;
-    let projects = enumerated["result"]["projects"].as_array().unwrap();
-    let approved = projects
-        .iter()
-        .find(|project| project["projectId"] == "pj-single")
-        .expect("the project whose approval reply was lost");
-    assert_eq!(approved["rootRecords"][0]["approval"]["state"], "approved");
+    fn single_root(enumeration: &Value) -> &Value {
+        &enumeration["result"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|project| project["projectId"] == "pj-single")
+            .expect("the project whose approval reply was lost")["rootRecords"][0]
+    }
+    let approved = single_root(&enumerated);
+    assert_eq!(approved["approval"]["state"], "approved");
+    // Compare the raw receipts only after checking the approval via enumerate.
+    assert_eq!(lost_reply["result"]["canonicalRoot"], approved["root"]);
+    assert_eq!(
+        lost_reply["result"]["generation"],
+        enumerated["result"]["generation"]
+    );
+    assert_eq!(
+        lost_reply["result"]["registrationEpoch"],
+        approved["registrationEpoch"]
+    );
     // Plain folders get a random incarnation rather than a fixed Git marker.
+    let projects = enumerated["result"]["projects"].as_array().unwrap();
     let record = f.records.last_mut().unwrap();
     for (id, marker) in [(PROJECT, "c"), ("pj-batch", "d")] {
         let project = projects.iter().find(|p| p["projectId"] == id).unwrap();
@@ -1348,6 +1374,14 @@ async fn paired_folder_approvals_match_published_file() {
         assert_eq!(token.len(), 64);
         *record = record.replace(token, &marker.repeat(64));
     }
+    let [write, check] = f.records.last_chunk::<2>().unwrap();
+    let write: Value = serde_json::from_str(write).unwrap();
+    let check: Value = serde_json::from_str(check).unwrap();
+    assert_eq!(
+        write["reply"]["result"]["registrationEpoch"],
+        single_root(&check["reply"])["registrationEpoch"],
+        "the recorded write and read must name the same epoch"
+    );
     f.publish("paired-folder-approval.json");
 }
 
