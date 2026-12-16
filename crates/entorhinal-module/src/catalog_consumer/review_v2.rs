@@ -790,6 +790,9 @@ mod tests {
         const ZETA: &str = "@cortexkit/plugin-zeta";
         const ALPHA: &str = "@cortexkit/plugin-alpha";
         const LARGE: &str = "@cortexkit/plugin-large-review";
+        const GOOGLE: &str = "@cortexkit/plugin-google-mail";
+        const SLACK: &str = "@cortexkit/plugin-slack";
+        const API_KEY: &str = "@cortexkit/plugin-api-key";
 
         let need = |provider, package, version, resource: Option<&str>| {
             let mut row = json!({"provider":provider,"consumer":"plexus",
@@ -805,7 +808,7 @@ mod tests {
             &'static [(&'static str, &'static str)],
             Vec<Value>,
         );
-        let cases: [Case; 8] = [
+        let cases: [Case; 15] = [
             case!(
                 "reviewed-zero",
                 &[("@cortexkit/plugin-reviewed-zero", "1.0.0")],
@@ -842,6 +845,37 @@ mod tests {
             case!("update-keeps-access", &[(LINEAR, "1.1.0")], vec![]),
             case!("update-url", &[(LINEAR, "2.0.0")], vec![]),
             case!(
+                "api-key",
+                &[(API_KEY, "1.0.0")],
+                vec![need("exa", API_KEY, "1.0.0", None)]
+            ),
+            case!(
+                "scopes-first-install",
+                &[(GOOGLE, "1.0.0")],
+                vec![need("google-workspace", GOOGLE, "1.0.0", None)]
+            ),
+            case!(
+                "scopes-widened",
+                &[(GOOGLE, "2.0.0")],
+                vec![need("google-workspace", GOOGLE, "2.0.0", None)]
+            ),
+            case!(
+                "scopes-narrowed",
+                &[(GOOGLE, "2.0.0")],
+                vec![need("google-workspace", GOOGLE, "2.0.0", None)]
+            ),
+            case!(
+                "scopes-dropped",
+                &[(GOOGLE, "2.0.0")],
+                vec![need("google-workspace", GOOGLE, "2.0.0", None)]
+            ),
+            case!("scopes-connector-dropped", &[(GOOGLE, "2.0.0")], vec![]),
+            case!(
+                "slack-first-install",
+                &[(SLACK, "1.0.0")],
+                vec![need("slack", SLACK, "1.0.0", None)]
+            ),
+            case!(
                 "old-mode",
                 &[(LINEAR, "1.0.0")],
                 vec![need("linear", LINEAR, "1.0.0", None)]
@@ -863,7 +897,8 @@ mod tests {
                 .map(|package| ReviewPackage {
                     package,
                     present: false,
-                    updating: case.starts_with("update-"),
+                    updating: case.starts_with("update-")
+                        || (case.starts_with("scopes-") && case != "scopes-first-install"),
                 })
                 .collect();
             let consumer = Consumer {

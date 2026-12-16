@@ -23,6 +23,10 @@ and guide bytes; no connector code is run.
   counts are absent because the server has not been contacted.
 - `same-provider-resources.json`: two plugins on provider `mcp`, in request
   order, with distinct resources.
+- `slack-first-install.json`: a first install check for `plugins/slack/`, with
+  a provider-only `needs` entry (`slack`) and labels for the requested Slack scopes.
+- `scopes-*.json`: a Google Workspace first install and updates that widen,
+  narrow, or drop its scopes, including when the update drops the connector.
 - `update-keeps-access.json`: an update where existing Fonsos keep access,
   with a removed-action row. The test also checks an unchanged installed version and
   requires `rows: []`.
@@ -49,6 +53,26 @@ null connector for a package that adds no service connection. Facts always have
 an empty `choices` array; install-card picks appear only under `card_picks`.
 A refused check keeps the existing refusal reply and has no `facts` member;
 each refusal already names its package.
+
+## Update rows
+
+An update fact's `update` holds `from_version` (string), `keeps_access`
+(boolean), `rows`, and, only when the scope set changes, both `added_scopes`
+and `removed_scopes` (arrays of `{scope, label}` with `label` a string or
+null). Each row is `{change, label, before?, after?}`. `change` is `added`
+(only `after`), `removed` (only `before`) or `changed` (both). The labels form
+a closed set:
+
+| `label` | changes | `before` / `after` value |
+| --- | --- | --- |
+| `connector` | added, removed | `{name, url, tools, reads?, writes?}`; `tools` is `from_server` or `reviewed`, and the integer counts appear only for `reviewed` |
+| `url` | changed | the server address, a string |
+| `tools` | changed | `"from_server"` or `"reviewed"` |
+| `sign_in` | added, removed, changed | `{provider, resource?}`; `resource` only for the general MCP sign-in |
+| any other value | added, removed, changed | an action name: `{risk, ask_first, targets, title?}`, where `targets` lists target kinds and `title` appears only with reviewed wording |
+
+Server-listed plugins produce no action rows: a change to their tools is
+approved as a held tool revision, not in the install review.
 
 Regenerate the replies from the repository root:
 

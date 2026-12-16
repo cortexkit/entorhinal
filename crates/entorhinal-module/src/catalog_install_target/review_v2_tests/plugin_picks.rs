@@ -9,10 +9,131 @@ const CONNECTORLESS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/connectorless.json");
 const CONNECTOR_DROPPED: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/scopes-connector-dropped.json");
+const SCOPES_FIRST_INSTALL: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/scopes-first-install.json");
+const SLACK_FIRST_INSTALL: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/slack-first-install.json");
 const UPDATE_KEEPS_ACCESS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/update-keeps-access.json");
 const UPDATE_URL: &str = include_str!("../../../tests/fixtures/plugin-review-v2/update-url.json");
 const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
+
+#[tokio::test]
+async fn catalog_review_v2_plugin_first_install_vectors() {
+    for (name, url, profile, provider, recording, prefix, filename) in [
+        (
+            "@cortexkit/plugin-google-mail",
+            "https://gmailmcp.googleapis.com/mcp",
+            "google",
+            "google-workspace",
+            SCOPES_FIRST_INSTALL,
+            "phone-plugin-install-scopes-google",
+            "plugin-install-scopes-google.json",
+        ),
+        (
+            "@cortexkit/plugin-slack",
+            "https://mcp.slack.com/mcp",
+            "slack",
+            "slack",
+            SLACK_FIRST_INSTALL,
+            "phone-plugin-install-slack",
+            "plugin-install-slack.json",
+        ),
+    ] {
+        let V2 { mut f, modules, .. } = v2_fixture().await;
+        configure_first_party(&mut f);
+        let check = recorded_reply(recording);
+        let title = check["facts"][0]["connector"]["name"].as_str().unwrap();
+        let scopes: Vec<_> = check["facts"][0]["connector"]["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|scope| scope["scope"].clone())
+            .collect();
+        let config = json!({"name":title,"type":"mcp_remote","url":url}).to_string();
+        let release = section_package(
+            &f.registry,
+            name,
+            VERSION,
+            "plugin",
+            &format!("{title} service connection"),
+            json!({"skills":[],"flows":[],"connector":{
+                "manifest":"connector.json","tools":"from_server",
+                "auth":{"method":"oauth","oauth_profile":profile,"scopes":scopes},
+            },"capability":{
+                "tag":format!("plugin:cortexkit.{}/v1", name.trim_start_matches("@cortexkit/plugin-").replace('-', "_")),
+                "title":title,"summary":format!("Connect to {title}"),"guide":"GUIDE.md",
+            }}),
+            &[
+                ("connector.json", config.as_bytes()),
+                ("GUIDE.md", b"Service connection.\n"),
+            ],
+        );
+        list_section_versions(&f.registry, name, &[release]);
+        let answer = check.clone();
+        modules.answer("plexus", move |params| {
+            assert_eq!(params["review"], "compact/v2");
+            assert_eq!(params["packages"][0]["name"], name);
+            assert_eq!(params["packages"][0]["version"], VERSION);
+            answer.clone()
+        });
+
+        let mut records = Vec::new();
+        let mut recorder = SectionRecorder {
+            f: &f,
+            route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+            prefix,
+            records: &mut records,
+        };
+        let review = recorder.prepare("prepare", add(name)).await;
+        assert_eq!(review["complete"], true, "{review}");
+        assert_eq!(
+            review["sections"],
+            json!([{
+                "module_id":"plexus", "label":"Plugins (Service Connections)", "facts":check["facts"],
+            }])
+        );
+        let connect_ref = assert_connect_ref(&review["needs"][0]["connect_ref"]);
+        assert_eq!(
+            review["needs"],
+            json!([{
+                "provider":provider, "consumer":"plexus", "connect_ref":connect_ref,
+                "package":name, "version":VERSION,
+            }])
+        );
+        assert!(review.get("picks").is_none());
+        let applied = recorder.call("apply", APPLY, apply(&review, prefix)).await;
+        assert_eq!(applied["state"], "applied");
+        let status = recorder
+            .call("status", STATUS, json!({"request_key":prefix}))
+            .await;
+        assert_eq!(status["state"], "applied");
+
+        let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+        let params = json!({"card_id":card});
+        let method = crate::catalog_card_status::METHOD;
+        let outcome = f
+            .op(crate::tests::reserved("plexus"), method, params.clone())
+            .await;
+        let status = record(
+            &format!("{prefix}-plexus-card-status"),
+            method,
+            &params,
+            outcome,
+            recorder.records,
+        );
+        assert_eq!(status["result"]["state"], "approved");
+        assert_eq!(
+            status["result"]["subject"],
+            json!({"name":name,"version":VERSION})
+        );
+        assert_eq!(
+            status["result"]["facts"]["plexus"],
+            json!({(name):check["facts"][0]})
+        );
+        publish(filename, records);
+    }
+}
 
 fn assert_review(f: &Fixture, case: &str, review: &Value, check: &Value, oauth: &str) {
     assert_eq!(

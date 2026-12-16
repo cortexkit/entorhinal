@@ -131,6 +131,11 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   fact with `connector: null` and offers no picks. Applying with `selections: {}`
   is refused; omitting `selections` succeeds, and `reserved:plexus` reads the
   approved fact through `catalog.card_status`.
+- `plugin-install-scopes-google.json` and `plugin-install-slack.json`: a paired
+  phone prepares and applies first installs using the tagged Service Connections
+  Google Mail and Slack replies. The reviews retain scope labels and expose
+  provider-only sign-in needs for `google-workspace` and `slack` respectively.
+  Each includes review status and the consumer's approved card status.
 - `plugin-update-connector-dropped.json`: a paired phone updates Google Mail
   from 1.0.0, which has a server-listed connector, to connectorless 2.0.0.
   The review preserves Service Connections' [tagged check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):

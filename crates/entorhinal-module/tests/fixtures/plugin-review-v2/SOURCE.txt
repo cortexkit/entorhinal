@@ -1,9 +1,5 @@
 Service Connections (PLEX), plexus repository
-Tag: plugin-review-v2.2
-Commit: 23055ecf8b47c813cf6c26cb0e15de5f6ca3916b
-SHA-256 of SHA256SUMS: 0dfd58c5d99370fe5fa4f6ca0c4a073f11eb950cf0d51ec2ec648237ab57648a
-This folder vendors a subset of the tagged files; its SHA256SUMS covers that subset.
-
-scopes-connector-dropped.json: byte-identical to the pre-tag recording at this
-path in entorhinal commit 4daeff58b67fd8a997d64cba473dc97091f69c52.
-SHA-256: b5d242cc9560e7db72ceb1e4d98bc72627f3815fc1bbe7a182480d4779c1436e
+Tag: plugin-review-v2.3
+Commit: f859ae1b0f4d3efaf5774a5198e5d2ad42b64e1f
+SHA-256 of SHA256SUMS: 2034ed6375af71380f1886884421b8276fd001b0203fe0ff13139cf08b717d8b
+This folder vendors the tagged files; SOURCE.txt is local provenance.
