@@ -2,7 +2,9 @@
 //! decoder is not published as a dependency, so this ports its generic-consent
 //! rules from cingulate-decode 0.4.0 at Cingulate commit 7a1c32c. The source is
 //! `crates/cingulate-decode/src/lib.rs` in the cortexkit/cingulate repository;
-//! all `lib.rs` citations below refer to that file at that revision. Requester
+//! all `lib.rs` citations below refer to that file at that revision, except
+//! that `at_console` follows commit 99bd6c2, which removed it: a body that
+//! carries it is now an unknown member and is refused. Requester
 //! identity admission, phone answering and permission-ask kinds are outside the
 //! generic JSON decoder and are not part of this oracle.
 
@@ -73,7 +75,6 @@ struct Request {
     #[serde(rename = "requestedSchema")]
     requested_schema: Option<Value>,
     binding: Option<Value>,
-    at_console: Option<String>,
     card_picks: Option<Value>,
     picks_digest: Option<String>,
     require_presence: Option<bool>,
@@ -83,7 +84,7 @@ struct Request {
 pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     validate_applies_to(body.get("applies_to"))?;
     // Cingulate decoder lib.rs:119-145: a present requester_ref, including null, is strictly
-    // printable ASCII. at_console permits null but not a blank string.
+    // printable ASCII.
     if let Some(reference) = body.get("requester_ref") {
         if !reference.as_str().is_some_and(|s| {
             (1..=128).contains(&s.len()) && s.bytes().all(|b| (b' '..=b'~').contains(&b))
@@ -94,13 +95,6 @@ pub(crate) fn decode(body: Value) -> Result<Value, &'static str> {
     let request: Request =
         serde_json::from_value(body.clone()).map_err(|_| "elicitation_invalid_request")?;
     decode_picks(&body, &request)?;
-    if request
-        .at_console
-        .as_ref()
-        .is_some_and(|s| s.trim().is_empty())
-    {
-        return Err("elicitation_invalid_request");
-    }
     // Cingulate decoder lib.rs:216-235,255-261: foreign bodies and choose effects are forbidden
     // on consent; this port deliberately handles only kind consent.
     if request.kind != "consent" {
