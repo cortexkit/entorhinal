@@ -1,0 +1,162 @@
+[
+{
+  "caller": "paired-desktop",
+  "case": "one-scope",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [],
+      "scopes": [
+        {
+          "registry": "https://registry.example",
+          "scope": "@example"
+        }
+      ],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "paired-phone",
+  "case": "two-scopes",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [],
+      "scopes": [
+        {
+          "registry": "https://acme.example",
+          "scope": "@acme"
+        },
+        {
+          "registry": "https://registry.example",
+          "scope": "@example"
+        }
+      ],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "paired-desktop",
+  "case": "no-scopes",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [],
+      "scopes": [],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "direct",
+  "case": "key-not-listed",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [
+        {
+          "reason": "key_not_listed",
+          "scope": "@example"
+        }
+      ],
+      "scopes": [],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "direct",
+  "case": "scope-unknown",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [
+        {
+          "reason": "scope_unknown",
+          "scope": "@example"
+        }
+      ],
+      "scopes": [],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "direct",
+  "case": "not-mapped",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [
+        {
+          "reason": "not_mapped",
+          "scope": "@acme"
+        }
+      ],
+      "scopes": [],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "direct",
+  "case": "vault-down",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "reason": "vault_unavailable",
+      "state": "unavailable"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "direct",
+  "case": "registry-down",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "reason": "registry_unreachable",
+      "state": "unavailable"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "direct",
+  "case": "cortexkit-certificate",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "result": {
+      "other": [],
+      "scopes": [
+        {
+          "registry": "https://acme.example",
+          "scope": "@cortexkit"
+        }
+      ],
+      "state": "ok"
+    }
+  },
+  "request": {}
+},
+{
+  "caller": "claimed-phone",
+  "case": "agent-route-refused",
+  "method": "catalog.publishable_scopes",
+  "reply": {
+    "code": "caller_forbidden",
+    "detail": null,
+    "message": "catalog.publishable_scopes requires a route without an agent or flow claim"
+  },
+  "request": {}
+}
+]

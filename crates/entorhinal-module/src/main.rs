@@ -1431,7 +1431,9 @@ impl ProjectsHandler {
             catalog_install_target::admit_target_write(&admission)?;
         } else if matches!(
             method,
-            catalog_publish::PREVIEW_RELEASE | catalog_publish::PUBLISH_RELEASE
+            catalog_publish::PREVIEW_RELEASE
+                | catalog_publish::PUBLISH_RELEASE
+                | catalog_publish::PUBLISHABLE_SCOPES
         ) {
             catalog_publish::admit_release(method, &admission)?;
         } else {
@@ -2133,6 +2135,14 @@ impl ProjectsHandler {
                 Err(error) => error.into_outcome(),
             };
         }
+        if request.method == catalog_publish::PUBLISHABLE_SCOPES {
+            return match Box::pin(self.catalog_publishable_scopes(request.params, key, received))
+                .await
+            {
+                Ok(body) => HandlerOutcome::Response(body),
+                Err(error) => error.into_outcome(),
+            };
+        }
         if request.method == catalog_publish::PREVIEW_RELEASE {
             return match self
                 .catalog_preview_release(request.params, key, received)
@@ -2374,6 +2384,9 @@ impl ProjectsHandler {
             catalog_card_status::METHOD => {
                 self.catalog_card_status(request.params, admission.principal.as_ref())
             }
+            catalog_publish::PUBLISHABLE_SCOPES => Err(HandlerError::new(
+                "served_path_required", "checking publishable scopes requires the asynchronous served path",
+            )),
             catalog_agent::ACK_ACTIVATION => Err(HandlerError::new(
                 "invalid_request", "computer activation requires target: install",
             )),
@@ -3115,6 +3128,7 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ),
     (catalog_install_target::review_v2::SOURCE, &["app", "phone"]),
     (catalog_install_target::review_v2::STATUS, &["app", "phone"]),
+    (catalog_publish::PUBLISHABLE_SCOPES, &["app", "phone"]),
     (watches::CATALOG_INSTALLED, &["app", "phone"]),
     ("enumerate", &["app", "phone"]),
     (folder_presence::METHOD, &["app", "phone"]),
@@ -3234,6 +3248,7 @@ fn manifest() -> ModuleManifest {
                  management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of a computer install generation (catalog consumers)."),
                 management_operation(catalog_hire::METHOD, ManagementOperationKind::Mutate, "Prepare a persona install review for an Alfonso being hired (reserved:prefrontal only)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
+                management_operation(catalog_publish::PUBLISHABLE_SCOPES, ManagementOperationKind::Query, "List the publisher scopes whose vault keys are current at this computer's mapped registries (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check package folders on this computer, returning a sorted package list and its digest (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_publish::PUBLISH_RELEASE, ManagementOperationKind::Mutate, "Confirm a previewed release on the asking device, then sign and upload its packages and report each outcome (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_seed::SEED, ManagementOperationKind::Mutate, "Verify an offline starter bundle and seed content and initial status only (Direct only, no confirmation)."),
@@ -6309,6 +6324,10 @@ mod tests {
             .collect();
         let phone = declared["phone_operations"].as_array().unwrap();
         assert_eq!(phone.len(), PHONE_OPERATIONS.len());
+        assert!(phone.iter().any(|entry| {
+            entry["name"] == "catalog.publishable_scopes"
+                && entry["audience"] == json!(["app", "phone"])
+        }));
         for operation in [
             "catalog.install_target_set",
             "catalog.update_preview",
@@ -6354,6 +6373,7 @@ mod tests {
                 "assign_workspace",
                 "catalog.installed",
                 "catalog.installed_watch",
+                "catalog.publishable_scopes",
                 "catalog.review_apply",
                 "catalog.review_compare",
                 "catalog.review_get",
@@ -6604,12 +6624,16 @@ mod tests {
             ("catalog.install_status", "query"),
             ("catalog.ack_activation", "mutate"),
             ("catalog.publish", "mutate"),
+            ("catalog.publishable_scopes", "query"),
         ] {
             let matches: Vec<_> = operations.iter().filter(|op| op["name"] == name).collect();
             assert_eq!(matches.len(), 1, "{name} must be declared exactly once");
             assert_eq!(matches[0]["kind"], kind, "{name}");
             if name.starts_with("agent.") {
                 assert!(!agent_operation_description(name).is_empty(), "{name}");
+            }
+            if name == "catalog.publishable_scopes" {
+                assert_eq!(matches[0]["description"], "List the publisher scopes whose vault keys are current at this computer's mapped registries (Direct or an unclaimed paired Desktop or phone).");
             }
         }
         assert!(subc_protocol::manifest::is_valid_capability_identifier(

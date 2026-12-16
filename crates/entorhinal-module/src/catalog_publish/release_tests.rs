@@ -27,11 +27,15 @@ fn add_package(path: &Path, subfolder: &str, name: &str) -> PathBuf {
     path
 }
 
-async fn served(fixture: &Fixture, method: &str, params: Value) -> Result<Value, HandlerError> {
+pub(super) async fn served(
+    fixture: &Fixture,
+    method: &str,
+    params: Value,
+) -> Result<Value, HandlerError> {
     served_on(fixture, ROUTE, method, params).await
 }
 
-async fn served_on(
+pub(super) async fn served_on(
     fixture: &Fixture,
     route: RouteKey,
     method: &str,
@@ -58,7 +62,7 @@ async fn served_on(
     }
 }
 
-async fn bind_device(
+pub(super) async fn bind_device(
     fixture: &Fixture,
     route: RouteKey,
     principal: Principal,
@@ -97,6 +101,20 @@ fn statuses(reply: &Value) -> Vec<&str> {
         .iter()
         .map(|p| p["status"].as_str().unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn catalog_publishable_scopes_empty_grants_are_ok() {
+    let mut vault = FakeVault::new();
+    vault.credential_ids.clear();
+    let f = Fixture::new(vault, Ok(()));
+    let reply = served(&f, "catalog.publishable_scopes", json!({}))
+        .await
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    assert_eq!(
+        reply["result"],
+        json!({"state":"ok", "scopes":[], "other":[]})
+    );
 }
 
 #[tokio::test]

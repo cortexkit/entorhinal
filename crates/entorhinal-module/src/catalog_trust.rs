@@ -1190,54 +1190,28 @@ struct ScopeEntry {
     rotation: Option<Value>,
     cert: Option<Value>,
 }
-fn scope_keys(
-    reply: &Value,
-    scope: &str,
-    root: Option<&str>,
-) -> Result<Vec<statements::ScopeKey>, CatalogError> {
-    if reply["scope"] != scope {
-        return Err(mismatch("scope"));
-    }
-    if scope == "cortexkit" && root.is_none() {
-        return Ok(vec![]);
-    }
-    let entries: Vec<ScopeEntry> = serde_json::from_value(reply["keys"].clone())
-        .map_err(|_| CatalogError::new("invalid_reply", "invalid scope keys"))?;
-    let mut trusted = Vec::<statements::ScopeKey>::new();
-    let mut pending = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for entry in entries {
-        let certified = if scope == "cortexkit" {
-            let cert = entry.cert.as_ref().ok_or_else(|| {
-                CatalogError::new("key_unknown", "cortexkit key lacks a root cert")
-            })?;
-            Some(statements::verify_key_cert(
-                &document(&cert["statement"])?,
-                cert["signature"].as_str().unwrap_or(""),
-                root.unwrap(),
-            )?)
-        } else {
-            None
-        };
-        if !seen.insert(entry.public_key.clone())
-            || entorhinal_catalog::key_fingerprint(&entry.public_key).as_ref()
-                != Some(&entry.fingerprint)
+
+impl ScopeEntry {
+    fn validate(&self, seen: &mut std::collections::BTreeSet<String>) -> Result<(), CatalogError> {
+        if !seen.insert(self.public_key.clone())
+            || entorhinal_catalog::key_fingerprint(&self.public_key).as_ref()
+                != Some(&self.fingerprint)
         {
             return Err(mismatch("fingerprint"));
         }
-        for at in std::iter::once(&entry.valid_from)
-            .chain(entry.valid_until.iter())
-            .chain(entry.revocation.iter().map(|r| &r.compromise_from))
+        for at in std::iter::once(&self.valid_from)
+            .chain(self.valid_until.iter())
+            .chain(self.revocation.iter().map(|r| &r.compromise_from))
         {
             super::catalog_ops::whole_second(at).map_err(|_| {
                 CatalogError::new("statement_invalid", "invalid scope key timestamp")
             })?;
         }
-        if entry
+        if self
             .valid_until
             .as_ref()
-            .is_some_and(|at| at <= &entry.valid_from)
-            || entry
+            .is_some_and(|at| at <= &self.valid_from)
+            || self
                 .revocation
                 .as_ref()
                 .is_some_and(|r| r.reason.is_empty())
@@ -1247,6 +1221,98 @@ fn scope_keys(
                 "invalid scope key window or revocation",
             ));
         }
+        Ok(())
+    }
+
+    fn certify(&self, root: &str) -> Result<(), CatalogError> {
+        let cert = self
+            .cert
+            .as_ref()
+            .ok_or_else(|| CatalogError::new("key_unknown", "cortexkit key lacks a root cert"))?;
+        let cert = statements::verify_key_cert(
+            &document(&cert["statement"])?,
+            cert["signature"].as_str().unwrap_or(""),
+            root,
+        )?;
+        if cert.public_key != self.public_key
+            || cert.valid_from != self.valid_from
+            || cert.valid_until != self.valid_until
+        {
+            return Err(mismatch("cert"));
+        }
+        Ok(())
+    }
+}
+
+fn scope_entries(reply: &Value, scope: &str) -> Result<Vec<ScopeEntry>, CatalogError> {
+    if reply["scope"] != scope {
+        return Err(mismatch("scope"));
+    }
+    serde_json::from_value(reply["keys"].clone())
+        .map_err(|_| CatalogError::new("invalid_reply", "invalid scope keys"))
+}
+
+pub(crate) fn scope_has_current_publisher(
+    reply: &Value,
+    scope: &str,
+    public_key: &str,
+    now: &str,
+    cortexkit_root: Option<&str>,
+) -> Result<bool, CatalogError> {
+    let has_windows = reply["keys"].as_array().is_some_and(|keys| {
+        keys.iter()
+            .all(|key| key.get("valid_until").is_some() && key.get("revocation").is_some())
+    });
+    if !has_windows {
+        return Err(CatalogError::new(
+            "invalid_reply",
+            "scope key window or revocation is missing",
+        ));
+    }
+    let mut matched = false;
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in scope_entries(reply, scope)? {
+        entry.validate(&mut seen)?;
+        let current_end = if scope == "cortexkit" {
+            entry.certify(cortexkit_root.ok_or_else(|| {
+                CatalogError::new("key_unknown", "CortexKit publisher root is unavailable")
+            })?)?;
+            entry.valid_until.as_deref().is_some_and(|end| now < end)
+        } else {
+            if entry.cert.is_some() {
+                return Err(mismatch("cert"));
+            }
+            // This read asks what key the registry accepts now, not whether
+            // historical package signatures follow a trusted rotation chain.
+            entry.valid_until.is_none()
+        };
+        matched |= entry.public_key == public_key
+            && entry.revocation.is_none()
+            && entry.valid_from.as_str() <= now
+            && current_end;
+    }
+    Ok(matched)
+}
+
+fn scope_keys(
+    reply: &Value,
+    scope: &str,
+    root: Option<&str>,
+) -> Result<Vec<statements::ScopeKey>, CatalogError> {
+    if scope == "cortexkit" && root.is_none() {
+        if reply["scope"] != scope {
+            return Err(mismatch("scope"));
+        }
+        return Ok(vec![]);
+    }
+    let mut trusted = Vec::<statements::ScopeKey>::new();
+    let mut pending = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in scope_entries(reply, scope)? {
+        if scope == "cortexkit" {
+            entry.certify(root.unwrap())?;
+        }
+        entry.validate(&mut seen)?;
         let key = statements::ScopeKey {
             public_key: entry.public_key.clone(),
             valid_from: entry.valid_from.clone(),
@@ -1254,13 +1320,6 @@ fn scope_keys(
             revocation: entry.revocation.clone(),
         };
         if scope == "cortexkit" {
-            let cert = certified.unwrap();
-            if cert.public_key != key.public_key
-                || cert.valid_from != key.valid_from
-                || cert.valid_until != key.valid_until
-            {
-                return Err(mismatch("cert"));
-            }
             trusted.push(key);
         } else if entry.cert.is_some() {
             return Err(mismatch("cert"));

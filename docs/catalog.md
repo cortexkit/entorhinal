@@ -182,6 +182,22 @@ Registry-identical publication is idempotent and returns its original reply.
 
 ### Publishing a release
 
+`catalog.publishable_scopes {}` checks which publisher names can be used on the
+computer receiving the call. It accepts the same routes as release preview and
+publish. The query checks only publisher credentials listed by the local vault
+with a `sign` grant; it reads their public keys but never signs or prompts. It
+looks up each scope's mapped registry on that computer and checks the public key
+against the registry's current keys over HTTPS. For `@cortexkit`, the key also
+needs an unexpired certificate from the pinned CortexKit publisher root.
+
+An `ok` result has two lists sorted by scope: `scopes: [{scope, registry}]` for
+usable names and `other: [{scope, reason}]` for held keys with `not_mapped`,
+`scope_unknown`, or `key_not_listed`. Scope names include `@`. Use the selected
+`scope` and `registry` in `catalog.publish_release`. If the vault read fails or
+any mapped registry cannot be checked, the result is `unavailable` with reason
+`vault_unavailable` or `registry_unreachable` and no lists. Only an `ok` result
+with no usable names should lead to a publisher setup message.
+
 Put each package in its own immediate subfolder of the release directory (up to
 32 packages). Files alongside those subfolders are refused. `ck packages
 publish-release` previews the release using the same checks as single-package

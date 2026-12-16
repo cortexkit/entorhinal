@@ -39,6 +39,9 @@ struct FakeVault {
     caller: String,
     nonce: Option<String>,
     credential_ids: Vec<&'static str>,
+    list_only_ids: Vec<&'static str>,
+    list_down: bool,
+    public_key_errors: AtomicUsize,
     calls: Mutex<Vec<(&'static str, String)>>,
     missing_sign_attempt: Option<usize>,
     attempts: AtomicUsize,
@@ -59,6 +62,9 @@ impl FakeVault {
             caller: "reserved:entorhinal".into(),
             nonce: Some("launch-secret".into()),
             credential_ids: vec!["signing:cortexkit-publish:1", EXAMPLE_CREDENTIAL_ID],
+            list_only_ids: vec![],
+            list_down: false,
+            public_key_errors: AtomicUsize::new(0),
             calls: Mutex::default(),
             missing_sign_attempt: None,
             attempts: AtomicUsize::new(0),
@@ -88,6 +94,36 @@ impl FakeVault {
     }
 }
 impl CredentialGetTarget for FakeVault {
+    fn credential_list_scoped(
+        &self,
+    ) -> CredentialResolverFuture<'_, Result<Value, CredentialResolverError>> {
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(("list_scoped", String::new()));
+            if self.list_down {
+                return Err(CredentialResolverError::new(
+                    CredentialErrorClass::Permanent,
+                    "vault unavailable",
+                ));
+            }
+            let credentials = self
+                .credential_ids
+                .iter()
+                .map(|id| (id, "sign"))
+                .chain(self.list_only_ids.iter().map(|id| (id, "list")))
+                .map(|(id, op)| {
+                    json!({"id": id, "categories": [], "type": "signing", "serves": [],
+                    "state": "active", "record_version": 1, "operations": [op]})
+                })
+                .collect::<Vec<_>>();
+            Ok(
+                json!({"credentials": credentials, "grants": 0, "grant_tuples": [], "view": "test-view"}),
+            )
+        })
+    }
+
     fn credential_get<'a>(
         &'a self,
         _: &'a str,
@@ -102,6 +138,13 @@ impl CredentialGetTarget for FakeVault {
     ) -> CredentialResolverFuture<'a, Result<Value, CredentialResolverError>> {
         Box::pin(async move {
             self.admit("public_key", id)?;
+            if self
+                .public_key_errors
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(Self::not_found());
+            }
             Ok(
                 json!({"algorithm":"ed25519", "key_id":KEY_ID, "public_key_hex":catalog::hex(self.key.verifying_key().as_bytes())}),
             )
@@ -285,11 +328,11 @@ enum Response {
     Redirect(String),
     Refused(String),
 }
-#[derive(Clone, Copy)]
 enum Lookup {
     Existing,
     Missing,
     Unavailable,
+    ScopeReplies(std::collections::BTreeMap<&'static str, (u16, Value)>),
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Upload {
@@ -328,14 +371,16 @@ impl Registry {
                     .map(|(path, _)| path)
                 {
                     looked_up.lock().unwrap().push(path.into());
-                    let name = format!("@{}", path.split_once("/v1/packages/").unwrap().1);
-                    let (status, body) = match lookup {
-                        Lookup::Existing => (
-                            200,
-                            json!({"name":name,"versions":[{"version":"0.9.0"}]}).to_string(),
-                        ),
-                        Lookup::Missing => (404, "{}".into()),
-                        Lookup::Unavailable => (503, "{}".into()),
+                    let (status, body) = match &lookup {
+                         Lookup::Existing => (
+                             200,
+                             json!({"name":format!("@{}", path.split_once("/v1/packages/").unwrap().1),"versions":[{"version":"0.9.0"}]}).to_string(),
+                         ),
+                         Lookup::Missing => (404, "{}".into()),
+                         Lookup::Unavailable => (503, "{}".into()),
+                         Lookup::ScopeReplies(replies) => replies.get(path)
+                             .map(|(status, body)| (*status, body.to_string()))
+                             .unwrap_or_else(|| (500, "unexpected scope request".into())),
                     };
                     write_reply(&mut socket, status, "", &body).await;
                     continue;
@@ -423,6 +468,8 @@ async fn read_upload(socket: &mut TcpStream, header: &str) -> Upload {
 
 #[path = "release_tests.rs"]
 mod release_tests;
+#[path = "scopes_tests.rs"]
+mod scopes_tests;
 fn success(upload: &Upload) -> Value {
     let record: Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(&upload.record).unwrap()).unwrap();

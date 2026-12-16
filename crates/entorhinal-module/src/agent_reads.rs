@@ -1882,6 +1882,7 @@ mod tests {
             "catalog.installed",
             "catalog.installed_watch",
             "catalog.read_blob",
+            "catalog.publishable_scopes",
             crate::catalog_publish::PREVIEW_RELEASE,
             "catalog.read_member",
             "catalog.install_generation",

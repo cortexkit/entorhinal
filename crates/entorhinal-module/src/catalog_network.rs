@@ -163,6 +163,14 @@ pub(crate) struct RegistryReply {
     pub not_modified: bool,
     pub unset: bool,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplyKind {
+    General,
+    Defaults,
+    ScopeKeys,
+}
+
 #[allow(dead_code)]
 impl RegistryClient {
     pub fn new(registry: &str, allowlist: &[String], limits: Limits) -> Result<Self, CatalogError> {
@@ -259,7 +267,13 @@ impl RegistryClient {
     ) -> Result<RegistryReply, NetworkError> {
         tokio::time::timeout(
             self.limits.json_timeout,
-            self.download_reply(path, self.limits.json_bytes, "json_too_large", etag, false),
+            self.download_reply(
+                path,
+                self.limits.json_bytes,
+                "json_too_large",
+                etag,
+                ReplyKind::General,
+            ),
         )
         .await
         .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))?
@@ -275,11 +289,29 @@ impl RegistryClient {
                 self.limits.json_bytes,
                 "json_too_large",
                 etag,
-                true,
+                ReplyKind::Defaults,
             ),
         )
         .await
         .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))?
+    }
+    pub(crate) async fn fetch_scope_keys(
+        &self,
+        scope: &str,
+    ) -> Result<Option<Vec<u8>>, NetworkError> {
+        let reply = tokio::time::timeout(
+            self.limits.json_timeout,
+            self.download_reply(
+                &format!("v1/scopes/{scope}"),
+                self.limits.json_bytes,
+                "json_too_large",
+                None,
+                ReplyKind::ScopeKeys,
+            ),
+        )
+        .await
+        .map_err(|_| CatalogError::new("registry_timeout", "registry request timed out"))??;
+        Ok((!reply.unset).then_some(reply.bytes))
     }
     pub async fn fetch_manifest(&self, path: &str) -> Result<Vec<u8>, NetworkError> {
         self.fetch(
@@ -343,7 +375,7 @@ impl RegistryClient {
         cap_code: &'static str,
     ) -> Result<Vec<u8>, NetworkError> {
         Ok(self
-            .download_reply(path, cap, cap_code, None, false)
+            .download_reply(path, cap, cap_code, None, ReplyKind::General)
             .await?
             .bytes)
     }
@@ -353,7 +385,7 @@ impl RegistryClient {
         cap: usize,
         cap_code: &'static str,
         etag: Option<&str>,
-        defaults: bool,
+        kind: ReplyKind,
     ) -> Result<RegistryReply, NetworkError> {
         let mut base = self.registry.clone();
         base.set_path(&format!("{}/", base.path().trim_end_matches('/')));
@@ -401,7 +433,7 @@ impl RegistryClient {
                 continue;
             }
             let status = response.status();
-            if defaults && status == reqwest::StatusCode::NOT_FOUND {
+            if kind == ReplyKind::Defaults && status == reqwest::StatusCode::NOT_FOUND {
                 let bytes = Self::read_reply(response, cap, cap_code).await?;
                 if std::str::from_utf8(&bytes)
                     .is_ok_and(entorhinal_catalog::defaults::is_unset_reply)
@@ -427,6 +459,17 @@ impl RegistryClient {
                     Self::read_reply(response, self.limits.json_bytes, "json_too_large").await?;
                 let envelope = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
                 let code = envelope.as_ref().and_then(|v| v["error"]["code"].as_str());
+                if kind == ReplyKind::ScopeKeys
+                    && status == reqwest::StatusCode::NOT_FOUND
+                    && code == Some("scope_unknown")
+                {
+                    return Ok(RegistryReply {
+                        bytes: vec![],
+                        etag: None,
+                        not_modified: false,
+                        unset: true,
+                    });
+                }
                 if status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
                     let unavailable = match code {
                         Some("publish_unavailable") => Some(Unavailable::Publish),
@@ -457,7 +500,7 @@ impl RegistryClient {
                     format!("HTTP {status}"),
                 ));
             }
-            if defaults && status != reqwest::StatusCode::OK {
+            if kind != ReplyKind::General && status != reqwest::StatusCode::OK {
                 return Err(NetworkError::new(
                     "registry_http_error",
                     format!("HTTP {status}"),

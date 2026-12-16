@@ -151,8 +151,9 @@ applies these checks, in order, before decoding a request
 3. **Write rule.** By group, as the tables below say. A route with no recorded
    principal never passes a write rule.
 
-Except for the permission and user-profile queries and `catalog.preview_release`,
-queries are open to every caller, including flow-scoped and unverified routes.
+Except for the permission and user-profile queries, `catalog.preview_release`,
+and `catalog.publishable_scopes`, queries are open to every caller, including
+flow-scoped and unverified routes.
 
 When a mutation needs operator confirmation, the daemon normally shows a prompt
 naming the exact change. The folder operations below skip the prompt on a
@@ -188,6 +189,7 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 
 | Operation | Mode | Admission and result |
 |---|---|---|
+| `catalog.publishable_scopes {}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone. Checks the receiving computer's vault keys against its mapped registries. Returns `state: "ok"` with `scopes` and `other`, or `state: "unavailable"` with a `reason` and no lists. |
 | `catalog.preview_release {release_dir, scope}` | Query | Unscoped Direct or an unclaimed paired Alfonso Desktop or phone. Checks the immediate package directories on the receiving computer and returns the package list and its `release_digest`. |
 | `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
 

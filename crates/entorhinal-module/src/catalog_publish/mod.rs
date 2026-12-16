@@ -17,6 +17,7 @@ use tokio::time::{timeout_at, Instant};
 
 mod pack;
 mod release;
+mod scopes;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -24,9 +25,11 @@ mod tests;
 pub const PUBLISH: &str = "catalog.publish";
 pub const PREVIEW_RELEASE: &str = "catalog.preview_release";
 pub const PUBLISH_RELEASE: &str = "catalog.publish_release";
+pub(crate) use scopes::PUBLISHABLE_SCOPES;
 pub(crate) const APPROVAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 pub(crate) use release::{admit_release, MAX_PACKAGES};
 const CREDENTIAL_ID: &str = "signing:cortexkit-publish:1";
+const SCOPE_CREDENTIAL_PREFIX: &str = "signing:catalog-publisher:";
 const PUBLISHER_KEY_MISSING: &str = "publisher_key_missing";
 
 enum SigningCredential<'a> {
@@ -55,7 +58,7 @@ impl<'a> SigningCredential<'a> {
         })?;
         Ok(Self::Registered {
             scope,
-            id: format!("signing:catalog-publisher:{scope}"),
+            id: format!("{SCOPE_CREDENTIAL_PREFIX}{scope}"),
         })
     }
 
@@ -89,6 +92,8 @@ pub(crate) struct Publisher {
     vault: Option<Arc<dyn CredentialResolver>>,
     #[cfg(test)]
     client: Option<Arc<crate::catalog_network::RegistryClient>>,
+    #[cfg(test)]
+    cortexkit_root: Option<String>,
 }
 
 #[derive(Deserialize)]
