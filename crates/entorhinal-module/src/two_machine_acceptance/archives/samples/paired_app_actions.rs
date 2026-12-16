@@ -15,6 +15,7 @@ const APP: RouteKey = (69, 1);
 const PEER: RouteKey = (70, 1);
 const FINGERPRINT: &str = "fed-app:test-fingerprint";
 const MOVE: &str = "agent.move";
+const ASKED_ON_A: &str = "; on ‹computer aaaaaaaa›, asked from ‹Asking desktop›";
 
 fn device_scope(class: FederatedPeerClass) -> ScopeStamp {
     let owner = reserved("callosum");
@@ -64,6 +65,12 @@ async fn bind_as(
 }
 
 async fn bind_app(machine: &ArchiveMachine) {
+    machine
+        .machine
+        .handler
+        .health
+        .origin
+        .set_daemon(Some(machine.box_id.into()));
     bind_app_handler(&machine.machine.handler).await;
 }
 
@@ -233,7 +240,7 @@ async fn archive_cases() -> Vec<u8> {
     assert_eq!(
         *confirm.0.lock().unwrap(),
         [format!(
-            "archive Fonso \"Archive me\" (\"{AGENT}\"); asked from ‹Asking desktop›"
+            "archive Fonso \"Archive me\" (\"{AGENT}\"){ASKED_ON_A}"
         )]
     );
 
@@ -341,7 +348,7 @@ async fn move_cases() -> Vec<u8> {
         "22222222222222222222222222222222",
     )
     .await;
-    assert!(confirm.0.lock().unwrap()[0].ends_with("; asked from ‹Asking desktop›"));
+    assert!(confirm.0.lock().unwrap()[0].ends_with(ASKED_ON_A));
 
     let status = call(&mut records, &a, APP, STATUS, json!({"cut_id":cut})).await;
     assert_eq!(status["result"]["cut_id"], cut);
@@ -365,7 +372,7 @@ async fn move_cases() -> Vec<u8> {
     assert!(a.row(&cut).abort_requested.is_some());
     assert_eq!(
         confirm.0.lock().unwrap()[1],
-        format!("abort move \"{cut}\" for Fonso \"{AGENT}\"; asked from ‹Asking desktop›")
+        format!("abort move \"{cut}\" for Fonso \"{AGENT}\"{ASKED_ON_A}")
     );
     ArchiveMachine::close_all([a, b]).await;
     records.bytes()
@@ -436,7 +443,7 @@ async fn folder_cases() -> Vec<u8> {
     assert!(summaries[1].starts_with("Remove from"));
     assert!(summaries
         .iter()
-        .all(|summary| summary.ends_with("; asked from ‹Asking desktop›")));
+        .all(|summary| summary.ends_with(ASKED_ON_A)));
     bind_peer(
         &a,
         PEER,
@@ -598,7 +605,7 @@ async fn project_placement_cases() -> Vec<u8> {
     assert!(summaries[5].starts_with("Take project \"Planting Plan\""));
     assert!(summaries
         .iter()
-        .all(|summary| summary.ends_with("; asked from ‹Asking desktop›")));
+        .all(|summary| summary.ends_with(ASKED_ON_A)));
     ArchiveMachine::close_all([a]).await;
     records.bytes()
 }
@@ -745,7 +752,7 @@ async fn paired_app_actions_rootless_registration_confirms_on_asking_route() {
     assert!(matches!(reply, HandlerOutcome::Response(_)), "{reply:?}");
     let summaries = confirm.0.lock().unwrap().clone();
     assert_eq!(summaries.len(), 1);
-    assert!(summaries[0].ends_with("; asked from ‹Asking desktop›"));
+    assert!(summaries[0].ends_with(ASKED_ON_A));
     ArchiveMachine::close_all([a]).await;
 }
 

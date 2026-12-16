@@ -5,7 +5,7 @@ A Fonso is your long-lived AI partner.
 These records come from entorhinal's real served `ProjectsHandler`, using
 scratch stores. The desktop opens module
 **`entorhinal`**, on the **management surface**, and sends
-`{ "method": ..., "params": ... }`. Each file contains
+`{ "method": ..., "params": ... }`. Response files contain
 records with a `case` label, the full `request`, the bound `principal`, and the
 `reply`. Successful replies embed the handler's UTF-8 bytes, including the
 `result` envelope. Refusals record the handler's error outcome as `code`,
@@ -75,6 +75,7 @@ serves the request.
 | Approve plain folders | `approve_root`, `approve_project`, `approve_projects` | Same admission and presence as Git folders | [Startup-bound plain folders approved one at a time, by project, and in a batch](plain-folder-approval.json); missing-folder refusals, and explicit rebind after removing Git metadata |
 | Approve one project folder with expected epoch | `approve_root_checked` | Same admission and confirmation as `approve_root` | [Checked approvals](approve-checked.json) |
 | Approve workspace root with expected file ID | `approve_workspace_root_checked` | Same admission and confirmation as `approve_workspace_root` | [Checked approvals](approve-checked.json) |
+| Show the checked folder approval prompt | `approve_root_checked`, `approve_workspace_root_checked` | Paired Alfonso Desktop confirms on the asking device | [Exact prompts](paired-approval-prompts.json) for a unique computer name, a shared name with the shortest unique machine ID prefix, and an unnamed computer |
 | Assign or move a project | `assign_workspace` | Direct confirms when moving the project's live Fonsos' name reservations to the destination workspace. Paired Alfonso Desktop confirms even without those reservations; the local reserved executive (`prefrontal`) does not prompt. | Assign and move; unknown project, conflicting Fonso name, stale approval, and an unrelated reserved principal refused |
 | Clear project placement | `assign_workspace` with `workspaceId: null` | Direct confirms when clearing an existing placement; paired Alfonso Desktop confirms. The local reserved executive may write without prompting. | `unassign`, `unassign-noop`, `assign-null` (live project Fonsos), `unassign-fleet-not-ready` |
 | Set or clear a workspace folder | `set_workspace_root` | Direct confirms a set except on trusted local Desktop; Direct clears without a prompt. Paired Alfonso Desktop confirms both. | Set and clear (`root: null`); unauthorized caller, unknown workspace, relative/missing path, path naming a file, and stale approval |
@@ -200,6 +201,8 @@ and draws a fixed test avatar.
 Each recorder test uses a separate scratch store; `list.json` and
 `field-notes.json` come from the same test. `SHA256SUMS` lists the digests
 of the JSON files relative to this directory.
+`paired-approval-prompts.json` records `{method, params, prompt}` with the same
+request substitutions and the exact summary delivered to Desktop.
 
 From the repository root, regenerate with:
 

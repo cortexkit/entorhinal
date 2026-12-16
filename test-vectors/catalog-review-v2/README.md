@@ -14,7 +14,7 @@ appearance. Everything else is byte for byte except the digests of reviews
 with an existing install. Those digests bind randomly allocated installation
 identities. The recorder uses `<review-digest-N>` in files with such reviews:
 `approve-here.json`, `cto-pair.json`, `compare.json`, `in-use.json`, `phone.json`, `removal.json`,
-`sections.json`, and `states.json`.
+`plugin-update-connector-dropped.json`, `sections.json`, and `states.json`.
 
 These served exchanges use stand-in consumers. The
 [recorded Automations replies](../../crates/entorhinal-module/tests/fixtures/catalog-flow-view-v2/)
@@ -129,6 +129,12 @@ bytes}`), and Agent Coordination (`prefrontal`) answers the old shape, so its
   fact with `connector: null` and offers no picks. Applying with `selections: {}`
   is refused; omitting `selections` succeeds, and `reserved:plexus` reads the
   approved fact through `catalog.card_status`.
+- `plugin-update-connector-dropped.json`: a paired phone updates Google Mail
+  from 1.0.0, which has a server-listed connector, to connectorless 2.0.0.
+  The review preserves Service Connections' [pre-tag check reply](../../crates/entorhinal-module/tests/fixtures/plugin-review-v2/scopes-connector-dropped.json):
+  `connector: null`, removals for the connector and sign-in, and scope changes.
+  There are no connection needs or picks. Apply omits `selections`, and
+  `reserved:plexus` reads the approved fact through `catalog.card_status`.
 - `plugin-picks-empty.json`: a paired phone prepares the published Linear
   connector with an optional `alfonsos` section. Omitting the section or all
   `selections` is refused; selecting an empty `alfonsos` array succeeds, and

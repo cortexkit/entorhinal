@@ -7,6 +7,8 @@ const REVIEWED_LINEAR: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/linear-with-picks.json");
 const CONNECTORLESS: &str =
     include_str!("../../../tests/fixtures/plugin-review-v2/connectorless.json");
+const CONNECTOR_DROPPED: &str =
+    include_str!("../../../tests/fixtures/plugin-review-v2/scopes-connector-dropped.json");
 const SKILLS_ONLY: &str = "@cortexkit/plugin-skills-only";
 
 fn assert_review(f: &Fixture, case: &str, review: &Value, check: &Value, oauth: &str) {
@@ -227,6 +229,117 @@ async fn catalog_review_v2_plugin_connectorless_vectors() {
         json!({(SKILLS_ONLY):check["facts"][0]})
     );
     publish("plugin-connectorless.json", records);
+}
+
+#[tokio::test]
+async fn catalog_review_v2_plugin_update_connector_dropped_vectors() {
+    const PLUGIN: &str = "@cortexkit/plugin-google-mail";
+    const UPDATE: &str = "2.0.0";
+    const URL: &str = "https://gmailmcp.googleapis.com/mcp";
+
+    let V2 { mut f, modules, .. } = v2_fixture().await;
+    configure_first_party(&mut f);
+    let registry = &f.registry;
+    let connector = json!({"name":"Google Mail","type":"mcp_remote","url":URL}).to_string();
+    let before = section_package(
+        registry,
+        PLUGIN,
+        VERSION,
+        "plugin",
+        "Google Mail service connection",
+        json!({"skills":[],"flows":[],"connector":{
+            "manifest":"connector.json","tools":"from_server",
+            "auth":{"method":"oauth","oauth_profile":"google","scopes":[
+                "https://www.googleapis.com/auth/gmail.readonly","mail.example/metadata",
+            ]},
+        },"capability":{
+            "tag":"plugin:cortexkit.google_mail/v1","title":"Google Mail",
+            "summary":"Read Google Mail","guide":"GUIDE.md",
+        }}),
+        &[
+            ("connector.json", connector.as_bytes()),
+            ("GUIDE.md", b"Google Mail.\n"),
+        ],
+    );
+    list_section_versions(registry, PLUGIN, std::slice::from_ref(&before));
+    modules.answer(
+        "plexus",
+        |_| json!({"ok":true,"card_section":"Google Mail"}),
+    );
+    let installed = result(app(&f, PREPARE, add(PLUGIN)).await);
+    assert_eq!(installed["complete"], true, "{installed}");
+    assert_eq!(
+        result(app(&f, APPLY, apply(&installed, "hold-google-mail-v1")).await)["state"],
+        "applied"
+    );
+
+    let after = section_package(
+        registry,
+        PLUGIN,
+        UPDATE,
+        "plugin",
+        "Plugin without a service connection",
+        json!({"skills":[],"flows":[]}),
+        &[],
+    );
+    list_section_versions(registry, PLUGIN, &[before, after]);
+    let check = recorded_reply(CONNECTOR_DROPPED);
+    let answer = check.clone();
+    modules.answer("plexus", move |params| {
+        assert_eq!(params["review"], "compact/v2");
+        assert_eq!(params["packages"][0]["name"], PLUGIN);
+        assert_eq!(params["packages"][0]["version"], UPDATE);
+        answer.clone()
+    });
+
+    let mut records = Vec::new();
+    let mut recorder = SectionRecorder {
+        f: &f,
+        route: bind(&f, 77, crate::tests::phone_stamp(None)).await,
+        prefix: "phone-plugin-update-connector-dropped",
+        records: &mut records,
+    };
+    let review = recorder
+        .prepare("prepare", section_change("update", PLUGIN, UPDATE))
+        .await;
+    let row = &review["update"]["rows"][0];
+    assert_eq!(row["package"], PLUGIN);
+    assert_eq!(row["from"]["version"], VERSION);
+    assert_eq!(row["to"]["version"], UPDATE);
+    assert!(review.get("needs").is_none());
+    assert!(review.get("picks").is_none());
+    assert_eq!(
+        review["sections"],
+        json!([{"module_id":"plexus","label":"Plugins (Service Connections)","facts":check["facts"]}])
+    );
+
+    let applied = recorder
+        .call("apply", APPLY, apply(&review, "google-mail-drop-connector"))
+        .await;
+    assert_eq!(applied["state"], "applied");
+    let card = f.store().catalog_pending_install_card().unwrap().unwrap();
+    let params = json!({"card_id":card});
+    let method = crate::catalog_card_status::METHOD;
+    let outcome = f
+        .op(crate::tests::reserved("plexus"), method, params.clone())
+        .await;
+    let status = record(
+        "phone-plugin-update-connector-dropped-plexus-card-status",
+        method,
+        &params,
+        outcome,
+        recorder.records,
+    );
+    assert_eq!(status["result"]["state"], "approved");
+    assert_eq!(
+        status["result"]["subject"],
+        json!({"name":PLUGIN,"version":UPDATE})
+    );
+    assert_eq!(
+        status["result"]["facts"]["plexus"],
+        json!({(PLUGIN):check["facts"][0]})
+    );
+    publish("plugin-update-connector-dropped.json", records);
 }
 
 #[tokio::test]

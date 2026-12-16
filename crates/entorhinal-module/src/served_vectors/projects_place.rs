@@ -32,6 +32,8 @@ const WORKSPACE_HEAD: &str = "agent_0000000000000010";
 const HIREE: &str = "agent_0000000000000011";
 const OTHER_HEAD: &str = "agent_0000000000000012";
 const MISSING: &str = "missing";
+const PROMPT_MACHINE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const PROMPT_NAMESAKE: &str = "a1b2c3d4f5f60718293a4b5c6d7e8f91";
 
 type Decision = Result<(), OperatorConfirmError>;
 type HeldPrompt = (oneshot::Sender<()>, oneshot::Receiver<Decision>);
@@ -94,14 +96,19 @@ struct Place {
 
 impl Place {
     async fn new(label: &str) -> Self {
-        let prompt = Arc::new(Prompt::default());
         // Register prompts quote canonical paths. On macOS, the per-user
         // temporary directory can exhaust the prompt budget even for one root.
-        let fixture = if cfg!(target_os = "macos") {
-            Fixture::empty_in(Path::new("/tmp"), label, prompt.clone())
+        let root = if cfg!(target_os = "macos") {
+            "/tmp".into()
         } else {
-            Fixture::empty(label, prompt.clone())
+            std::env::temp_dir()
         };
+        Self::new_in(&root, label).await
+    }
+
+    async fn new_in(root: &Path, label: &str) -> Self {
+        let prompt = Arc::new(Prompt::default());
+        let fixture = Fixture::empty_in(root, label, prompt.clone());
         fixture.settle_startup_jobs().await;
         Self {
             fixture,
@@ -145,6 +152,24 @@ impl Place {
         self.file_ids
             .push((id, format!("unix:1:{}", 100 + self.file_ids.len())));
         root
+    }
+
+    async fn bind_paired(&self, route: RouteKey, stamp: subc_protocol::scope::ScopeStamp) {
+        use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
+        self.fixture
+            .handler
+            .on_bind(
+                &RouteBindRequest::new(
+                    RouteHandle::detached(route.0, route.1),
+                    subc_protocol::RouteTarget::ToolProvider {
+                        module_id: crate::MODULE_ID.into(),
+                    },
+                    subc_protocol::BindIdentity::new("paired-device", "test"),
+                )
+                .with_principal(crate::tests::reserved("callosum"))
+                .with_scope(stamp),
+            )
+            .await;
     }
 
     fn seed(&self, project: &str, name: &str, workspace: Option<&str>, roots: &[&str]) {
@@ -1175,26 +1200,17 @@ async fn plain_project_folder_approval_matches_published_file() {
 async fn paired_folder_approvals_match_published_file() {
     let mut f = Place::new("paired-approval").await;
     f.epoch_aliases = Some(BTreeMap::new());
-    use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
     let store = f.store();
+    f.fixture
+        .handler
+        .health
+        .origin
+        .set_daemon(Some(PROMPT_MACHINE.into()));
     for (route, stamp) in [
         (PAIRED_DESKTOP, crate::tests::app_stamp()),
         (PAIRED_PHONE, crate::tests::phone_stamp(None)),
     ] {
-        f.fixture
-            .handler
-            .on_bind(
-                &RouteBindRequest::new(
-                    RouteHandle::detached(route.0, route.1),
-                    subc_protocol::RouteTarget::ToolProvider {
-                        module_id: crate::MODULE_ID.into(),
-                    },
-                    subc_protocol::BindIdentity::new("paired-device", "test"),
-                )
-                .with_principal(crate::tests::reserved("callosum"))
-                .with_scope(stamp),
-            )
-            .await;
+        f.bind_paired(route, stamp).await;
     }
     let single = f.folder("single", true);
     let project = f.folder("project", false);
@@ -1319,7 +1335,7 @@ async fn paired_folder_approvals_match_published_file() {
             assert_eq!(*f.prompt.route.lock().unwrap(), Some(route));
             let summary = f.prompt.summary.lock().unwrap().clone();
             assert!(
-                summary.ends_with("; asked from ‹Paired device›"),
+                summary.ends_with("; on ‹computer a1b2c3d4›, asked from ‹Paired device›"),
                 "{method}: {summary}"
             );
             if method == "approve_projects" {
@@ -1411,26 +1427,17 @@ async fn paired_folder_approvals_match_published_file() {
 async fn approve_checked_match_published_file() {
     let mut f = Place::new("approve-checked").await;
     f.epoch_aliases = Some(BTreeMap::new());
-    use crate::{ModuleHandler, RouteBindRequest, RouteHandle};
     let store = f.store();
+    f.fixture
+        .handler
+        .health
+        .origin
+        .set_daemon(Some(PROMPT_MACHINE.into()));
     for (route, stamp) in [
         (PAIRED_DESKTOP, crate::tests::app_stamp()),
         (PAIRED_PHONE, crate::tests::phone_stamp(None)),
     ] {
-        f.fixture
-            .handler
-            .on_bind(
-                &RouteBindRequest::new(
-                    RouteHandle::detached(route.0, route.1),
-                    subc_protocol::RouteTarget::ToolProvider {
-                        module_id: crate::MODULE_ID.into(),
-                    },
-                    subc_protocol::BindIdentity::new("paired-device", "test"),
-                )
-                .with_principal(crate::tests::reserved("callosum"))
-                .with_scope(stamp),
-            )
-            .await;
+        f.bind_paired(route, stamp).await;
     }
     let single = f.folder("single", true);
     let workspace = f.folder("studio", false);
@@ -1562,7 +1569,7 @@ async fn approve_checked_match_published_file() {
         assert_eq!(*f.prompt.route.lock().unwrap(), Some(route));
         let summary = f.prompt.summary.lock().unwrap().clone();
         assert!(
-            summary.ends_with("; asked from \u{2039}Paired device\u{203a}"),
+            summary.ends_with("; on ‹computer a1b2c3d4›, asked from ‹Paired device›"),
             "{device}: {summary}"
         );
     }
@@ -1635,12 +1642,178 @@ async fn approve_checked_match_published_file() {
         assert_eq!(*f.prompt.route.lock().unwrap(), Some(route));
         let summary = f.prompt.summary.lock().unwrap().clone();
         assert!(
-            summary.ends_with("; asked from \u{2039}Paired device\u{203a}"),
+            summary.ends_with("; on ‹computer a1b2c3d4›, asked from ‹Paired device›"),
             "{device}: {summary}"
         );
     }
 
     f.publish("approve-checked.json");
+}
+
+async fn capture_checked_approval_prompts(
+    f: &mut Place,
+    project_id: &str,
+    workspace_id: &str,
+) -> [String; 2] {
+    let enumerated = f.fixture.success(DIRECT, "enumerate", json!({})).await;
+    let root = &enumerated["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["projectId"] == project_id)
+        .unwrap()["rootRecords"][0];
+    let workspace = enumerated["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["workspaceId"] == workspace_id)
+        .unwrap();
+    let mut summaries = Vec::new();
+    for (method, params) in [
+        (
+            "approve_root_checked",
+            json!({"root":root["root"],"expected_registration_epoch":root["registrationEpoch"]}),
+        ),
+        (
+            "approve_workspace_root_checked",
+            json!({"workspaceId":workspace_id,"expected_file_id":workspace["fileId"]}),
+        ),
+    ] {
+        let outcome = f
+            .during_prompt_on(PAIRED_DESKTOP, method, params.clone(), async {
+                Some(Err(OperatorConfirmError::Declined))
+            })
+            .await;
+        assert_eq!(refusal(outcome)["code"], "operator_declined", "{method}");
+        assert_eq!(*f.prompt.route.lock().unwrap(), Some(PAIRED_DESKTOP));
+        let prompt = f.prompt.summary.lock().unwrap().clone();
+        let record = format!(
+            "  {}",
+            json!({"method":method,"params":params,"prompt":prompt})
+        );
+        let record = f.normalize(record, &json!({"result":root}));
+        f.records.push(record);
+        summaries.push(prompt);
+    }
+    summaries.try_into().unwrap()
+}
+
+fn seed_approval_prompt_folders(
+    f: &Place,
+    project_id: &str,
+    project_root: &str,
+    workspace_id: &str,
+    workspace_root: &str,
+) {
+    let store = f.store();
+    store
+        .with_principal("direct")
+        .create_workspace_at(
+            entorhinal_core::CreateWorkspaceRequest {
+                workspace_id: workspace_id.into(),
+                name: "Studio".into(),
+            },
+            700,
+        )
+        .unwrap();
+    store
+        .register(entorhinal_core::RegisterRequest {
+            project_id: Some(project_id.into()),
+            name: "Atlas".into(),
+            workspace_id: Some(workspace_id.into()),
+            roots: vec![project_root.into()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(store
+        .bind_unbound_roots("entorhinal")
+        .unwrap()
+        .iter()
+        .all(|entry| entry.outcome == "bound"));
+    store
+        .set_workspace_root(entorhinal_core::SetWorkspaceRootRequest {
+            workspace_id: workspace_id.into(),
+            root: Some(workspace_root.into()),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+async fn approval_prompt_place() -> Place {
+    let home = std::env::home_dir().expect("a home directory for the approval prompt fixture");
+    let f = Place::new_in(&home, "paired-prompt").await;
+    f.fixture
+        .handler
+        .health
+        .origin
+        .set_daemon(Some(PROMPT_MACHINE.into()));
+    f.bind_paired(PAIRED_DESKTOP, crate::tests::app_stamp())
+        .await;
+    f
+}
+
+#[tokio::test]
+async fn paired_approval_prompts_match_published_file() {
+    let mut f = approval_prompt_place().await;
+    // Force home shortening regardless of the path to the test account's home.
+    let parent = "projects".repeat(24);
+    std::fs::create_dir(f.fixture.dir.join(&parent)).unwrap();
+    let project = f.folder(&format!("{parent}/atlas"), false);
+    let workspace = f.folder(&format!("{parent}/studio"), false);
+    seed_approval_prompt_folders(&f, PROJECT, &project, WORKSPACE, &workspace);
+
+    let store = f.store();
+    store
+        .apply_entry("fixture.machine_names", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "INSERT INTO self_identity(id,self_author,learned_at_ms) VALUES(1,?1,700)",
+                [PROMPT_MACHINE],
+            )?;
+            tx.execute(
+                "INSERT INTO member_box(author,box_id) VALUES(?1,?1),(?2,?2)",
+                [PROMPT_MACHINE, PROMPT_NAMESAKE],
+            )?;
+            tx.execute(
+                "INSERT INTO member_name(author,display_name) VALUES(?1,'Studio Mac')",
+                [PROMPT_MACHINE],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let named = capture_checked_approval_prompts(&mut f, PROJECT, WORKSPACE).await;
+
+    store
+        .apply_entry("fixture.namesake", "{}", "fixture", None, |tx| {
+            tx.execute(
+                "INSERT INTO member_name(author,display_name) VALUES(?1,'Studio Mac')",
+                [PROMPT_NAMESAKE],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let namesake = capture_checked_approval_prompts(&mut f, PROJECT, WORKSPACE).await;
+
+    store
+        .apply_entry("fixture.unnamed", "{}", "fixture", None, |tx| {
+            tx.execute("DELETE FROM member_name WHERE author=?1", [PROMPT_MACHINE])?;
+            Ok(())
+        })
+        .unwrap();
+    let unnamed = capture_checked_approval_prompts(&mut f, PROJECT, WORKSPACE).await;
+    for (summaries, label) in [
+        (named, "Studio Mac"),
+        (namesake, "Studio Mac · a1b2c3d4e"),
+        (unnamed, "computer a1b2c3d4"),
+    ] {
+        for summary in summaries {
+            assert!(summary.contains("\"~/"), "{summary}");
+            assert!(
+                summary.ends_with(&format!("; on ‹{label}›, asked from ‹Paired device›")),
+                "{summary}"
+            );
+        }
+    }
+    f.publish("paired-approval-prompts.json");
 }
 
 #[tokio::test]

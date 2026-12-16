@@ -129,6 +129,7 @@ async fn publish_release_from_paired_desktop() {
 
 const DEVICE: RouteKey = (1802, 1);
 const RELEASE_VECTORS: &str = "catalog-release-v1";
+const MACHINE: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
 fn release_record(
     caller: &str,
@@ -145,6 +146,7 @@ fn release_record(
 
 async fn paired_publish(caller: &str, stamp: crate::ScopeStamp) {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    f.handler.health.origin.set_daemon(Some(MACHINE.into()));
     let registry = f.registry(vec![Response::Success; 2]).await;
     let path = release(&f);
     add_package(&path, "01", "@example/skill-alpha");
@@ -180,7 +182,7 @@ async fn paired_publish(caller: &str, stamp: crate::ScopeStamp) {
     assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [(
         DEVICE,
         format!(
-            "Publish 2 packages to @example: skill-alpha 1.0.0, skill-bravo 1.0.0; release SHA256 {}; asked from ‹Paired device›",
+            "Publish 2 packages to @example: skill-alpha 1.0.0 … and 1 more; release SHA256 {}; on ‹computer a1b2c3d4›, asked from ‹Paired device›",
             preview["result"]["release_digest"].as_str().unwrap(),
         ),
     )]);
@@ -772,6 +774,7 @@ async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
 #[tokio::test]
 async fn publish_release_shortens_32_package_summary_and_keeps_digest_and_device() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    f.handler.health.origin.set_daemon(Some(MACHINE.into()));
     let registry = f.registry(vec![Response::Success; 32]).await;
     let path = release(&f);
     for index in 0..32 {
@@ -798,7 +801,7 @@ async fn publish_release_shortens_32_package_summary_and_keeps_digest_and_device
     assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [(
         DEVICE,
         format!(
-            "Publish 32 packages to @example: skill-00 1.0.0, skill-01 1.0.0 … and 30 more; release SHA256 {digest}; asked from ‹Paired device›"
+            "Publish 32 packages to @example: skill-00 1.0.0 … and 31 more; release SHA256 {digest}; on ‹computer a1b2c3d4›, asked from ‹Paired device›"
         ),
     )]);
 }
@@ -806,6 +809,7 @@ async fn publish_release_shortens_32_package_summary_and_keeps_digest_and_device
 #[tokio::test]
 async fn publish_release_only_refuses_if_heading_digest_and_suffix_do_not_fit() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    f.handler.health.origin.set_daemon(Some(MACHINE.into()));
     let registry = f.registry(vec![Response::Success; 2]).await;
     let path = release(&f);
     add_package(&path, "01", "@example/skill-alpha");
@@ -815,7 +819,7 @@ async fn publish_release_only_refuses_if_heading_digest_and_suffix_do_not_fit() 
         .unwrap();
     let digest = preview["result"]["release_digest"].as_str().unwrap();
     let heading_with_digest = format!("Publish 2 packages to @example; release SHA256 {digest}");
-    let empty_label = format!("{heading_with_digest}; asked from ‹›");
+    let empty_label = format!("{heading_with_digest}; on ‹computer a1b2c3d4›, asked from ‹›");
     let device_name = "x".repeat(200 - empty_label.chars().count());
     let stamp = |peer_name| {
         let mut stamp = crate::tests::app_stamp();
@@ -848,7 +852,7 @@ async fn publish_release_only_refuses_if_heading_digest_and_suffix_do_not_fit() 
         f.prompt.calls.lock().unwrap().as_slice(),
         [(
             DEVICE,
-            format!("{heading_with_digest}; asked from ‹{device_name}›"),
+            format!("{heading_with_digest}; on ‹computer a1b2c3d4›, asked from ‹{device_name}›"),
         )]
     );
 }

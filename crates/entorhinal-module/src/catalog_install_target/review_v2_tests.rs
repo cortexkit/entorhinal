@@ -583,6 +583,7 @@ fn publish(name: &str, mut records: Vec<String>) {
             | "compare.json"
             | "in-use.json"
             | "phone.json"
+            | "plugin-update-connector-dropped.json"
             | "removal.json"
             | "sections.json"
     ) {
