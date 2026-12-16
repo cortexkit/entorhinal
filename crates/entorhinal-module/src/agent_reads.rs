@@ -1909,6 +1909,8 @@ mod tests {
             "workspace.remove_preview",
             "project.merge_preview",
             "project.removals",
+            "project.removal_receipt",
+            "project.removal_receipts",
             "project.folder_job",
             "project.folder_jobs_watch",
             "resolve_remote",

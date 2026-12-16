@@ -33,6 +33,7 @@ pub const PROJECT_SHARED_TABLES: &[&str] = &[
     "catalog_kind_default_statement",
     crate::catalog_default_install::FLEET_TABLE,
     crate::catalog_default_install::RECORD_TABLE,
+    crate::project_removal_receipt::TABLE,
 ];
 const INSTALL_SET_TABLES: &[&str] = &[
     "catalog_use",
@@ -47,6 +48,10 @@ pub(crate) fn optional_install_snapshot_table(table: &str) -> bool {
         table,
         "project_pack" | "catalog_install_pin" | "catalog_install_lock"
     ) || INSTALL_SET_TABLES.contains(&table)
+}
+
+pub(crate) fn optional_snapshot_table(table: &str) -> bool {
+    table == crate::project_removal_receipt::TABLE || optional_install_snapshot_table(table)
 }
 
 const RETIRED_WORKSPACE_DOCUMENT: &str = "workspace_document";
@@ -228,7 +233,8 @@ impl SharedState {
             let (names, keys) = columns(conn, table)?;
             if names.is_empty()
                 && (INSTALL_SET_TABLES.contains(table)
-                    || SELF_ATTESTED_SHARED_TABLES.contains(table))
+                    || SELF_ATTESTED_SHARED_TABLES.contains(table)
+                    || *table == crate::project_removal_receipt::TABLE)
             {
                 tables.insert((*table).into(), vec![]);
                 continue;
@@ -361,7 +367,7 @@ impl SharedState {
                     !(matches!(
                         **table,
                         "user_profile" | "user_expertise" | "placement_state" | "placement_fact"
-                    ) || optional_install_snapshot_table(table))
+                    ) || optional_snapshot_table(table))
                         || !self.0[**table].is_empty()
                 })
                 .map(|table| {
@@ -689,6 +695,14 @@ impl ProjectEntry {
             if !PROJECT_SHARED_TABLES.contains(&table.as_str()) {
                 return Err(invalid(format!("unknown shared table {table}")));
             }
+            if table == crate::project_removal_receipt::TABLE {
+                if !changes.delete.is_empty() {
+                    return Err(invalid("project removal receipts cannot be deleted"));
+                }
+                if self.op != "shared.snapshot" && changes.upsert.len() != 1 {
+                    return Err(invalid("a project removal adds one receipt"));
+                }
+            }
             let (names, keys) = columns(conn, table)?;
             let names = names
                 .iter()
@@ -696,6 +710,23 @@ impl ProjectEntry {
                 .collect::<Vec<_>>();
             for row in &changes.upsert {
                 validate_row(row, &names, table)?;
+                if table == crate::project_removal_receipt::TABLE {
+                    crate::project_removal_receipt::validate_shared_row(row)?;
+                    if self.op != "shared.snapshot"
+                        && (!self.tables.get("project").is_some_and(|projects| {
+                            projects
+                                .delete
+                                .iter()
+                                .any(|project| project.get("project_id") == row.get("project_id"))
+                        }) || conn
+                            .prepare("SELECT 1 FROM project_removal_receipt WHERE removal_id=?1")?
+                            .exists([sql_value(&row["removal_id"])?])?)
+                    {
+                        return Err(invalid(
+                            "a new receipt requires a project removal in the same entry",
+                        ));
+                    }
+                }
                 if table == crate::catalog_default_install::RECORD_TABLE
                     && !row["name"]
                         .as_str()

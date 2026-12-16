@@ -1419,6 +1419,9 @@ impl ProjectsHandler {
         if method == project_remove::REMOVALS {
             project_remove::admit_removals(&admission)?;
         }
+        if matches!(method, project_remove::RECEIPT | project_remove::RECEIPTS) {
+            project_remove::admit_receipts(&admission)?;
+        }
         permissions::admit(method, admission.principal.as_ref())?;
         if method == catalog_publish::PREVIEW_RELEASE && admission.flow_id.is_some() {
             return Err(HandlerError::new(
@@ -2559,9 +2562,12 @@ impl ProjectsHandler {
             hub_membership::METHOD => self.hub_members(request.params),
             folder_presence::METHOD => self.project_computers(request.params),
             method @ (project_remove::PROJECT_PREVIEW | project_remove::WORKSPACE_PREVIEW | project_remove::MERGE_PREVIEW) => {
-                self.removal_preview(method, request.params)
+                self.removal_preview(method, request.params, &admission)
             }
             project_remove::REMOVALS => self.project_removals(request.params),
+            method @ (project_remove::RECEIPT | project_remove::RECEIPTS) => {
+                self.project_removal_receipts(method, request.params, &admission)
+            }
             hub_move::STATUS => self.hub_move_status(request.params),
             hub_join::STATUS => self.hub_join_status(request.params),
             hub_join::HISTORY => self.hub_join_history(request.params),
@@ -3177,6 +3183,8 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     (project_remove::WORKSPACE, &["app", "phone"]),
     (project_remove::MERGE_PREVIEW, &["app", "phone"]),
     (project_remove::MERGE, &["app", "phone"]),
+    (project_remove::RECEIPT, &["app"]),
+    (project_remove::RECEIPTS, &["app"]),
     ("register", &["app"]),
     ("remove_root", &["app"]),
     // Lets a paired desktop find which registered root contains a folder on
@@ -3411,13 +3419,15 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Mutate,
                     "Promote an implicit (path-derived) project to a registered one, keeping its id.",
                 ),
-                management_operation(project_remove::PROJECT_PREVIEW, ManagementOperationKind::Query, "Preview removing a project registration without deleting any folders or files."),
+                management_operation(project_remove::PROJECT_PREVIEW, ManagementOperationKind::Query, "Preview removing a project registration and bind any reviewed owner selections to the affected computers and confirmation text."),
                 management_operation(project_remove::WORKSPACE_PREVIEW, ManagementOperationKind::Query, "Preview removing a workspace and leaving its projects registered without a workspace."),
-                management_operation(project_remove::PROJECT, ManagementOperationKind::Mutate, "Confirm and remove the previewed project registration, keeping its workspace and all files."),
+                management_operation(project_remove::PROJECT, ManagementOperationKind::Mutate, "Confirm project registration removal and record any reviewed owner selections for the responsible modules; does not delete files."),
                 management_operation(project_remove::WORKSPACE, ManagementOperationKind::Mutate, "Confirm and remove the previewed workspace, keeping its projects and all files."),
                 management_operation(project_remove::MERGE_PREVIEW, ManagementOperationKind::Query, "Preview merging a project registration and reassigning its folders without changing any files."),
                 management_operation(project_remove::MERGE, ManagementOperationKind::Mutate, "Confirm and merge the source project into the previewed successor, keeping all folders and files."),
                 management_operation(project_remove::REMOVALS, ManagementOperationKind::Query, "Read the local journal cursor of removed and merged project IDs; Direct or reserved:magic-context."),
+                management_operation(project_remove::RECEIPT, ManagementOperationKind::Query, "Read a project removal receipt by removal ID. Reserved modules see only their own review entries."),
+                management_operation(project_remove::RECEIPTS, ManagementOperationKind::Query, "List project removal receipts, optionally for one project. Reserved modules see only their own review entries."),
                 management_operation(
                     "seed_import",
                     ManagementOperationKind::Mutate,
@@ -6463,6 +6473,8 @@ mod tests {
                 project_remove::PROJECT_PREVIEW,
                 project_remove::MERGE,
                 project_remove::MERGE_PREVIEW,
+                project_remove::RECEIPT,
+                project_remove::RECEIPTS,
                 "register",
                 "remove_root",
                 "resolve",

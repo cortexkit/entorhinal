@@ -943,6 +943,10 @@ impl<T: LogTransport, U: Trust + Send + Sync + 'static> IdentityLog<T, U> {
         use entorhinal_core::catalog_install_target::{
             requires_cutover, InstallPin, CONNECT_REF_OP, CUTOVER, SET_OP,
         };
+        use entorhinal_core::project_removal_receipt as receipt;
+        if body["tables"].get(receipt::TABLE).is_some() {
+            self.require_shared_op(receipt::SHARED_OP, deadline).await?;
+        }
         if entorhinal_core::catalog_default_install::gated_fields(body) {
             self.require_shared_op(
                 entorhinal_core::catalog_default_install::SHARED_OP,

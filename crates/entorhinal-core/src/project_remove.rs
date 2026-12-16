@@ -1,6 +1,9 @@
 //! Operator removal plans and the local cursor over project removals.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -10,6 +13,7 @@ use crate::{
     folder_presence::removal_computers,
     hub_store::HubMembershipRead,
     mutations::{cached, domain, RemoveRequest},
+    project_removal_receipt::{invalid_field, validate_owners, Owner, Receipt, Scope},
     JournalWriter, RegistryError, RegistryStore,
 };
 
@@ -48,11 +52,24 @@ impl Target {
 }
 
 type Members = dyn Fn(&HubMembershipRead) -> Result<BTreeSet<String>, RegistryError> + Send + Sync;
+pub type OwnerContextRead =
+    dyn Fn(&Connection, &BTreeSet<String>) -> Result<OwnerContext, RegistryError> + Send + Sync;
+
+pub struct OwnerComputer {
+    pub name: Option<String>,
+    pub label: Option<String>,
+}
+
+pub struct OwnerContext {
+    pub fleet: BTreeMap<String, OwnerComputer>,
+    pub suffix: String,
+}
 
 #[derive(Clone)]
 pub struct Computers {
     pub local: Option<String>,
     pub members: Arc<Members>,
+    pub owner_context: Option<Arc<OwnerContextRead>>,
 }
 
 #[derive(Clone)]
@@ -60,6 +77,7 @@ pub struct Request {
     pub target: Target,
     pub plan_digest: String,
     pub request_key: String,
+    pub owners: Option<Vec<Owner>>,
 }
 
 impl Request {
@@ -78,10 +96,26 @@ impl Request {
                 "plan_digest must be 64 lowercase hex characters",
             ));
         }
+        if let Some(owners) = &self.owners {
+            validate_owners(owners)?;
+            if !matches!(self.target, Target::Project(_)) {
+                return Err(domain("invalid_params", "owners requires project.remove"));
+            }
+        }
         Ok(())
     }
 
-    fn check_receipt(&self, bytes: &[u8]) -> Result<(), RegistryError> {
+    fn owner_request_digest(&self) -> Option<String> {
+        self.owners.as_ref().map(|owners| {
+            entorhinal_catalog::sha256_hex(crate::shared_entry::canonical_bytes(&json!([
+                self.target.id(),
+                self.plan_digest,
+                owners
+            ])))
+        })
+    }
+
+    fn check_receipt(&self, conn: &Connection, bytes: &[u8]) -> Result<(), RegistryError> {
         let body: Value = serde_json::from_slice(bytes)
             .map_err(|error| RegistryError::Database(error.to_string()))?;
         let receipt = &body["result"];
@@ -100,7 +134,19 @@ impl Request {
                 receipt["project_id"].is_null() && receipt["workspace_id"].as_str() == Some(id)
             }
         };
-        if !matches {
+        let expected = self.owner_request_digest();
+        let saved = if expected.is_some() || receipt.get("removal_id").is_some() {
+            conn.query_row(
+                "SELECT json_extract(payload_json,'$.removal_request_digest') FROM registry_journal WHERE op='remove' AND request_key=?1",
+                [&self.request_key], |r| r.get::<_, Option<String>>(0),
+            ).optional()?.flatten()
+        } else {
+            None
+        };
+        if !matches
+            || expected != saved
+            || expected.is_some() != receipt.get("removal_id").is_some()
+        {
             return Err(domain(
                 "request_key_conflict",
                 "request_key already names a different removal",
@@ -124,6 +170,9 @@ impl Plan {
     }
 
     pub fn summary(&self, suffix: &str) -> Result<String, RegistryError> {
+        if let Some(summary) = self.preview["operator_summary"].as_str() {
+            return Ok(summary.to_owned());
+        }
         let (prefix, after) = match self.target {
             Target::Project(_) => (
                 "Remove project ",
@@ -196,6 +245,119 @@ fn stale() -> RegistryError {
         "operator_approval_stale",
         "the removal plan changed; get a new preview",
     )
+}
+
+pub fn summary_unavailable() -> RegistryError {
+    domain(
+        "operator_summary_too_long",
+        "the removal prompt must name every affected computer and fit in 200 characters",
+    )
+}
+
+fn describe_owners(
+    conn: &Connection,
+    readers: &Computers,
+    owners: &[Owner],
+    shared: bool,
+    members: &BTreeSet<String>,
+    name: &str,
+) -> Result<(Value, String), RegistryError> {
+    let fleet_ids = if shared {
+        members.clone()
+    } else {
+        readers.local.iter().cloned().collect()
+    };
+    let OwnerContext { fleet, suffix } =
+        readers
+            .owner_context
+            .as_ref()
+            .ok_or_else(summary_unavailable)?(conn, &fleet_ids)?;
+    let mut affected = Vec::new();
+    let mut clauses = BTreeMap::<(Scope, Vec<&str>), usize>::new();
+    let mut total = 0;
+    for (i, owner) in owners.iter().enumerate() {
+        let ids = match owner.scope {
+            Scope::ThisComputer => vec![owner.computer.as_str()],
+            Scope::AllComputers => owner
+                .shared_with
+                .as_ref()
+                .expect("validated shared_with")
+                .iter()
+                .map(String::as_str)
+                .collect(),
+        };
+        if ids.iter().any(|id| !fleet_ids.contains(*id)) {
+            let field = match owner.scope {
+                Scope::ThisComputer => "computer",
+                Scope::AllComputers => "shared_with",
+            };
+            return Err(invalid_field(
+                &format!("owners[{i}].{field}"),
+                "must name current fleet computers",
+            ));
+        }
+        let computers = ids
+            .iter()
+            .map(|id| {
+                let computer = fleet.get(*id).ok_or_else(summary_unavailable)?;
+                let name = computer.name.as_deref().ok_or_else(summary_unavailable)?;
+                Ok(json!({"id":id,"name":name}))
+            })
+            .collect::<Result<Vec<_>, RegistryError>>()?;
+        let count = owner.selected.len();
+        total += count;
+        *clauses.entry((owner.scope, ids)).or_default() += count;
+        affected.push(json!({"scope":owner.scope,"module":owner.module,"computers":computers,"selected_groups":count}));
+    }
+
+    let mut labels = BTreeMap::new();
+    let mut used = BTreeSet::new();
+    for id in clauses
+        .keys()
+        .flat_map(|(_, ids)| ids)
+        .copied()
+        .collect::<BTreeSet<_>>()
+    {
+        let label = fleet[id].label.as_deref().ok_or_else(summary_unavailable)?;
+        if !used.insert(label) {
+            return Err(summary_unavailable());
+        }
+        // A stored name must not add another prompt delimiter or a line break.
+        let label = label.chars().fold(String::new(), |mut text, ch| {
+            if ch.is_control() || matches!(ch, '‹' | '›' | '\\') {
+                text.extend(ch.escape_default());
+            } else {
+                text.push(ch);
+            }
+            text
+        });
+        labels.insert(id, format!("‹{label}›"));
+    }
+    let clauses = clauses
+        .into_iter()
+        .map(|((scope, ids), count)| {
+            let labels = ids
+                .iter()
+                .map(|id| labels[*id].as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            match scope {
+                Scope::AllComputers => format!("{count} on all computers ({labels})"),
+                Scope::ThisComputer => format!("{count} on {labels}"),
+            }
+        })
+        .collect::<Vec<_>>();
+    let detail = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", clauses.join(", "))
+    };
+    let summary =
+        format!("Remove project {name:?} and delete {total} selected groups{detail}{suffix}");
+    if summary.chars().count() > crate::agent::OPERATOR_SUMMARY_LIMIT {
+        return Err(summary_unavailable());
+    }
+    Ok((json!(affected), summary))
 }
 
 enum Condition {
@@ -286,7 +448,12 @@ fn workspace_facts(conn: &Connection, id: &str) -> rusqlite::Result<Value> {
     ])
 }
 
-fn plan(conn: &Connection, target: &Target, readers: &Computers) -> Result<Plan, RegistryError> {
+fn plan(
+    conn: &Connection,
+    target: &Target,
+    readers: &Computers,
+    owners: Option<&[Owner]>,
+) -> Result<Plan, RegistryError> {
     let id = target.id();
     let kind = target.kind();
     let (name, identity, has_domain) = conn.query_row(
@@ -417,7 +584,12 @@ fn plan(conn: &Connection, target: &Target, readers: &Computers) -> Result<Plan,
         }
     };
     preview["effects"] = json!(public_effects);
-    let digest_input = [
+    if let Some(owners) = owners {
+        let (affected, summary) = describe_owners(conn, readers, owners, shared, &members, &name)?;
+        preview["affected"] = affected;
+        preview["operator_summary"] = json!(summary);
+    }
+    let mut digest_input = vec![
         json!("removal-v1"),
         preview.clone(),
         json!(identity),
@@ -427,6 +599,9 @@ fn plan(conn: &Connection, target: &Target, readers: &Computers) -> Result<Plan,
         json!(workspace_id),
         json!(into.map(|(_, state)| state)),
     ];
+    if let Some(owners) = owners {
+        digest_input.push(json!(owners));
+    }
     preview["plan_digest"] = json!(entorhinal_catalog::sha256_hex(
         crate::shared_entry::canonical_bytes(&digest_input)
     ));
@@ -444,8 +619,12 @@ impl RegistryStore {
         &self,
         target: &Target,
         computers: &Computers,
+        owners: Option<&[Owner]>,
     ) -> Result<Plan, RegistryError> {
-        self.read(|conn| Ok(plan(conn, target, computers)))?
+        if let Some(owners) = owners {
+            validate_owners(owners)?;
+        }
+        self.read(|conn| Ok(plan(conn, target, computers, owners)))?
     }
 
     pub fn confirmed_removal_cache(
@@ -454,7 +633,7 @@ impl RegistryStore {
     ) -> Result<Option<Vec<u8>>, RegistryError> {
         let cached = self.shared_request_cache("remove", Some(&request.request_key))?;
         if let Some(bytes) = &cached {
-            request.check_receipt(bytes)?;
+            self.read(|conn| Ok(request.check_receipt(conn, bytes)))??;
         }
         Ok(cached)
     }
@@ -488,13 +667,13 @@ impl JournalWriter<'_> {
             Some(&request.request_key),
             |tx| {
                 if let Some(bytes) = cached(tx, "remove", Some(&request.request_key))? {
-                    request.check_receipt(&bytes)?;
+                    request.check_receipt(tx, &bytes)?;
                 }
                 Ok(())
             },
             |tx| {
-                let approved =
-                    plan(tx, &request.target, computers).map_err(|error| match &error {
+                let approved = plan(tx, &request.target, computers, request.owners.as_deref())
+                    .map_err(|error| match &error {
                         RegistryError::Domain { code, .. }
                             if matches!(
                                 code.as_str(),
@@ -502,7 +681,13 @@ impl JournalWriter<'_> {
                                     | "bound_by_live_agent"
                                     | "folder_job_running"
                                     | "project_rootless"
+                                    | "operator_summary_too_long"
                             ) =>
+                        {
+                            stale()
+                        }
+                        RegistryError::Domain { code, .. }
+                            if request.owners.is_some() && code == "invalid_params" =>
                         {
                             stale()
                         }
@@ -511,6 +696,26 @@ impl JournalWriter<'_> {
                 approved.check(&request.plan_digest)?;
                 let mut action = self.remove_in(tx, &legacy, now)?;
                 action.value = approved.receipt();
+                if let Some(owners) = &request.owners {
+                    let mut random = [0; 16];
+                    getrandom::getrandom(&mut random)
+                        .map_err(|err| domain("storage_error", err.to_string()))?;
+                    let removal_id = random
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>();
+                    let receipt = Receipt {
+                        removal_id,
+                        project_id: request.target.id().to_owned(),
+                        removed_at_ms: now,
+                        owners: owners.clone(),
+                    };
+                    receipt.insert(tx)?;
+                    action.value["removal_id"] = json!(receipt.removal_id);
+                    action.payload["removal_receipt"] = json!(receipt);
+                    action.payload["removal_request_digest"] =
+                        json!(request.owner_request_digest());
+                }
                 Ok(action)
             },
             false,
@@ -529,7 +734,25 @@ impl Request {
         if let Some(reply) = store.confirmed_removal_cache(self)? {
             return Ok(AgentPrecheck::Cached(reply));
         }
-        let plan = store.removal_plan(&self.target, computers)?;
+        let plan = store
+            .removal_plan(&self.target, computers, self.owners.as_deref())
+            .map_err(|error| match &error {
+                RegistryError::Domain { code, .. }
+                    if self.owners.is_some()
+                        && matches!(
+                            code.as_str(),
+                            "operator_summary_too_long"
+                                | "invalid_params"
+                                | "not_found"
+                                | "bound_by_live_agent"
+                                | "folder_job_running"
+                                | "project_rootless"
+                        ) =>
+                {
+                    stale()
+                }
+                _ => error,
+            })?;
         plan.check(&self.plan_digest)?;
         Ok(AgentPrecheck::Ready(plan.summary(suffix)?))
     }

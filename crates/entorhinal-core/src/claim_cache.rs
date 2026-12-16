@@ -153,19 +153,21 @@ impl RegistryStore {
     /// Read this machine's identity and name from the same snapshot, using
     /// the member-name lookup that supplies `agent.where`'s holder name.
     pub fn node_self(&self) -> Result<NodeSelf, RegistryError> {
-        self.read(|conn| {
-            let author = self_author(conn)?;
-            let display_name = holder_name(conn, author.as_deref())?;
-            let sharing = conn.query_row(
-                "SELECT state FROM identity_log_state WHERE id=1",
-                [],
-                |row| row.get(0),
-            )?;
-            Ok(NodeSelf {
-                author,
-                display_name,
-                sharing,
-            })
+        self.read(Self::node_self_on)
+    }
+
+    pub fn node_self_on(conn: &Connection) -> rusqlite::Result<NodeSelf> {
+        let author = self_author(conn)?;
+        let display_name = holder_name(conn, author.as_deref())?;
+        let sharing = conn.query_row(
+            "SELECT state FROM identity_log_state WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(NodeSelf {
+            author,
+            display_name,
+            sharing,
         })
     }
 
@@ -175,17 +177,21 @@ impl RegistryStore {
     pub fn fleet_computer_labels(
         &self,
     ) -> Result<Vec<(String, Option<String>)>, crate::RegistryError> {
-        self.read(|conn| {
-            let mut stmt = conn.prepare(
+        self.read(Self::fleet_computer_labels_on)
+    }
+
+    pub fn fleet_computer_labels_on(
+        conn: &Connection,
+    ) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+        let mut stmt = conn.prepare(
                 "SELECT b.box_id, n.display_name FROM member_box b LEFT JOIN member_name n ON n.author=b.author",
             )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
-        })
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     }
 
     /// Whereabouts based on local sharing state when no hub claim view is available.

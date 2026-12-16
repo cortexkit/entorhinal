@@ -82,7 +82,7 @@ fn hub_store_migration_preserves_legacy_progress_and_requires_snapshot_for_downg
         .position(|m| m.statements == V26_HUB_STORE)
         .unwrap();
     let legacy_chain = &MIGRATIONS[..hub];
-    let (new, old) = (MIGRATIONS.len(), hub);
+    let (new, old) = (crate::SCHEMA_VERSION, legacy_chain.last().unwrap().version);
     let legacy = RegistryStore::open_with_migrations(&live, legacy_chain).unwrap();
     legacy
         .db

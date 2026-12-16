@@ -268,6 +268,12 @@ pub(crate) async fn transfer_join<T: LogTransport, U: Trust + Send + Sync + 'sta
 fn gated_snapshot_ops(snapshot: &HubSnapshot) -> Vec<&'static str> {
     let rows = |table| snapshot.tables.get(table).into_iter().flatten();
     let mut ops = Vec::new();
+    if rows(entorhinal_core::project_removal_receipt::TABLE)
+        .next()
+        .is_some()
+    {
+        ops.push(entorhinal_core::project_removal_receipt::SHARED_OP);
+    }
     if snapshot
         .tables
         .keys()

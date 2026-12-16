@@ -2520,6 +2520,7 @@ fn replay(
             }
         }
         "remove" => {
+            crate::project_removal_receipt::replay(tx, &v)?;
             let r: RemoveRequest = serde_json::from_value(v)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             if let Some(workspace) = r.workspace_id {
