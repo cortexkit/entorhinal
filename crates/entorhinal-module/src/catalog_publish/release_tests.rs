@@ -670,24 +670,87 @@ async fn publish_release_kind_retired_reports_detail_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn publish_release_refuses_if_complete_summary_does_not_fit() {
+async fn publish_release_shortens_32_package_summary_and_keeps_digest_and_device() {
     let mut f = Fixture::new(FakeVault::new(), Ok(()));
-    let registry = f.registry(vec![]).await;
+    let registry = f.registry(vec![Response::Success; 32]).await;
     let path = release(&f);
-    for index in 0..2 {
-        let name = format!("skill-{index}-{}", "a".repeat(50));
-        add_package(&path, &index.to_string(), &format!("@example/{name}"));
+    for index in 0..32 {
+        let name = format!("skill-{index:02}");
+        add_package(&path, &name, &format!("@example/{name}"));
     }
+    bind_device(
+        &f,
+        DEVICE,
+        crate::tests::reserved("callosum"),
+        crate::tests::app_stamp(),
+    )
+    .await;
+
+    let preview = served_on(&f, DEVICE, PREVIEW_RELEASE, preview_params(&path))
+        .await
+        .unwrap();
+    let published = served_on(&f, DEVICE, PUBLISH_RELEASE, publish_params(&path, &preview))
+        .await
+        .unwrap();
+    assert_eq!(statuses(&published), ["published"; 32]);
+    assert_eq!(registry.uploads.lock().unwrap().len(), 32);
+    let digest = preview["result"]["release_digest"].as_str().unwrap();
+    assert_eq!(f.prompt.calls.lock().unwrap().as_slice(), [(
+        DEVICE,
+        format!(
+            "Publish 32 packages to @example: skill-00 1.0.0, skill-01 1.0.0 … and 30 more; release SHA256 {digest}; asked from ‹Paired device›"
+        ),
+    )]);
+}
+
+#[tokio::test]
+async fn publish_release_only_refuses_if_heading_digest_and_suffix_do_not_fit() {
+    let mut f = Fixture::new(FakeVault::new(), Ok(()));
+    let registry = f.registry(vec![Response::Success; 2]).await;
+    let path = release(&f);
+    add_package(&path, "01", "@example/skill-alpha");
+    add_package(&path, "02", "@example/skill-bravo");
     let preview = served(&f, PREVIEW_RELEASE, preview_params(&path))
         .await
         .unwrap();
-    let error = served(&f, PUBLISH_RELEASE, publish_params(&path, &preview))
+    let digest = preview["result"]["release_digest"].as_str().unwrap();
+    let heading_with_digest = format!("Publish 2 packages to @example; release SHA256 {digest}");
+    let empty_label = format!("{heading_with_digest}; asked from ‹›");
+    let device_name = "x".repeat(200 - empty_label.chars().count());
+    let stamp = |peer_name| {
+        let mut stamp = crate::tests::app_stamp();
+        stamp.attributes.federated.as_mut().unwrap().peer_name = peer_name;
+        stamp
+    };
+    let principal = crate::tests::reserved("callosum");
+    bind_device(
+        &f,
+        DEVICE,
+        principal.clone(),
+        stamp(format!("{device_name}x")),
+    )
+    .await;
+    let params = publish_params(&path, &preview);
+    let error = served_on(&f, DEVICE, PUBLISH_RELEASE, params.clone())
         .await
         .unwrap_err();
     assert_eq!(error.code, "operator_summary_too_long");
     assert!(f.prompt.calls.lock().unwrap().is_empty());
     assert!(registry.uploads.lock().unwrap().is_empty());
     f.no_sign();
+
+    bind_device(&f, DEVICE, principal, stamp(device_name.clone())).await;
+    let published = served_on(&f, DEVICE, PUBLISH_RELEASE, params)
+        .await
+        .unwrap();
+    assert_eq!(statuses(&published), ["published"; 2]);
+    assert_eq!(
+        f.prompt.calls.lock().unwrap().as_slice(),
+        [(
+            DEVICE,
+            format!("{heading_with_digest}; asked from ‹{device_name}›"),
+        )]
+    );
 }
 
 #[tokio::test]

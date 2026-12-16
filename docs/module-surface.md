@@ -192,9 +192,10 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 | `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
 
 A paired route must be `reserved:callosum` with a daemon-stamped federated `app`
-or `phone` scope and no agent or flow claim. The publish prompt names the scope,
-every package and version, and the full release digest. If it would exceed the
-operator summary limit, publishing refuses with `operator_summary_too_long`.
+or `phone` scope and no agent or flow claim. The publish prompt always includes
+the scope, package count, full release digest and any asking-device label. It
+shortens the package list to fit and refuses with `operator_summary_too_long`
+only if the heading, digest and label alone exceed the operator summary limit.
 Single-package `catalog.publish` remains Direct only.
 
 ## Projects

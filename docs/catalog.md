@@ -197,11 +197,14 @@ computer receiving the call, not on the asking device. Single-package
 
 One presence prompt on the asking device authorizes signing every archive in the
 preview. Trusted local Alfonso Desktop also prompts. The summary includes the
-scope, every package and version, and the full release digest. If the summary
-including any asking-device label exceeds 200 characters, publishing refuses
-with `operator_summary_too_long` instead of truncating the list. When a
-release outside `@cortexkit` has packages still to prepare, the module reads the
-public key once before any prompt. If the vault reports the key
+scope, package count, full release digest and any asking-device label. It lists
+as many package names and versions as fit and reports how many packages aren't
+shown when there's room for that count. If the heading, full digest and device
+label alone exceed 200 characters, publishing refuses with
+`operator_summary_too_long`.
+
+When a release outside `@cortexkit` has packages still to prepare, the module
+reads the public key once before any prompt. If the vault reports the key
 missing while signing a later package, the entire release refuses without
 uploading any package. Otherwise, the module saves the signed records before
 uploading, then reports an outcome for each package. A failed upload does not

@@ -190,30 +190,40 @@ fn scan_release<T>(
 }
 
 fn release_summary(scope: &str, preview: &Preview, suffix: &str) -> Result<String, HandlerError> {
-    let packages = preview
-        .packages
-        .iter()
-        .map(|package| {
-            let name = package
-                .name
-                .split_once('/')
-                .map_or(package.name.as_str(), |(_, name)| name);
-            format!("{name} {}", package.version)
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let summary = format!(
-        "Publish {} packages to {scope}: {packages}; release SHA256 {}{suffix}",
-        preview.packages.len(),
-        preview.release_digest,
-    );
-    if summary.chars().count() > OPERATOR_SUMMARY_LIMIT {
+    let count = preview.packages.len();
+    let heading = format!("Publish {count} packages to {scope}");
+    let tail = format!("; release SHA256 {}{suffix}", preview.release_digest);
+    let fits = |summary: &str| summary.chars().count() <= OPERATOR_SUMMARY_LIMIT;
+    let mut best = format!("{heading}{tail}");
+    if !fits(&best) {
         return Err(error(
             "operator_summary_too_long",
-            "the complete release confirmation summary is too long; publish fewer packages at once",
+            "the release heading, digest, and asking-device label exceed the confirmation summary limit",
         ));
     }
-    Ok(summary)
+    let no_entries = format!("{heading}: … and {count} more{tail}");
+    if fits(&no_entries) {
+        best = no_entries;
+    }
+    let mut listed = heading;
+    for (index, package) in preview.packages.iter().enumerate() {
+        let separator = if index == 0 { ": " } else { ", " };
+        let name = package
+            .name
+            .split_once('/')
+            .map_or(package.name.as_str(), |(_, name)| name);
+        listed.push_str(&format!("{separator}{name} {}", package.version));
+        let remaining = count - index - 1;
+        let candidate = if remaining == 0 {
+            format!("{listed}{tail}")
+        } else {
+            format!("{listed} … and {remaining} more{tail}")
+        };
+        if fits(&candidate) {
+            best = candidate;
+        }
+    }
+    Ok(best)
 }
 
 impl ReleaseRequest {
