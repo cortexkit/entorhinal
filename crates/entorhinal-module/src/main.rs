@@ -3153,6 +3153,8 @@ const PHONE_OPERATIONS: &[(&str, &[&str])] = &[
     ),
     (catalog_install_target::review_v2::SOURCE, &["app", "phone"]),
     (catalog_install_target::review_v2::STATUS, &["app", "phone"]),
+    (catalog_publish::PREVIEW_RELEASE, &["app", "phone"]),
+    (catalog_publish::PUBLISH_RELEASE, &["app", "phone"]),
     (catalog_publish::PUBLISHABLE_SCOPES, &["app", "phone"]),
     (watches::CATALOG_INSTALLED, &["app", "phone"]),
     ("enumerate", &["app", "phone"]),
@@ -6366,10 +6368,6 @@ mod tests {
             .collect();
         let phone = declared["phone_operations"].as_array().unwrap();
         assert_eq!(phone.len(), PHONE_OPERATIONS.len());
-        assert!(phone.iter().any(|entry| {
-            entry["name"] == "catalog.publishable_scopes"
-                && entry["audience"] == json!(["app", "phone"])
-        }));
         for operation in [
             "catalog.install_target_set",
             "catalog.update_preview",
@@ -6393,8 +6391,12 @@ mod tests {
             "approve_workspace_root",
             "approve_workspace_root_checked",
             "attach_root",
+            "catalog.check_updates",
             "catalog.review_apply",
             "catalog.review_prepare",
+            "catalog.preview_release",
+            "catalog.publish_release",
+            "catalog.publishable_scopes",
         ] {
             assert!(
                 phone.iter().any(|entry| {
@@ -6441,6 +6443,8 @@ mod tests {
                 catalog_poll::CHECK_UPDATES,
                 "catalog.installed",
                 "catalog.installed_watch",
+                "catalog.preview_release",
+                "catalog.publish_release",
                 "catalog.publishable_scopes",
                 "catalog.review_apply",
                 "catalog.review_compare",
@@ -6465,6 +6469,70 @@ mod tests {
                 "set_workspace_root",
                 project_remove::WORKSPACE,
                 project_remove::WORKSPACE_PREVIEW,
+            ]
+            .into_iter()
+            .collect()
+        );
+        let phones: std::collections::BTreeSet<_> = phone
+            .iter()
+            .filter(|entry| {
+                entry["audience"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("phone"))
+            })
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            phones,
+            [
+                "agent.avatar_read",
+                "agent.fleet_identity",
+                "agent.fleet_identity_watch",
+                "agent.session_for_harness",
+                "agent.sessions",
+                "agent.where",
+                "agent.where_many",
+                "agent.where_watch",
+                "approve_project",
+                "approve_projects",
+                "approve_root",
+                "approve_root_checked",
+                "approve_workspace_root",
+                "approve_workspace_root_checked",
+                "attach_root",
+                "catalog.check_updates",
+                "catalog.install_target_set",
+                "catalog.installed",
+                "catalog.installed_watch",
+                "catalog.preview_release",
+                "catalog.publish_release",
+                "catalog.publishable_scopes",
+                "catalog.review_apply",
+                "catalog.review_compare",
+                "catalog.review_get",
+                "catalog.review_prepare",
+                "catalog.review_source",
+                "catalog.review_status",
+                "catalog.update_preview",
+                "enumerate",
+                "project.clear_pack",
+                "project.computers",
+                "project.computers_watch",
+                "project.get_domain",
+                "project.get_pack",
+                "project.kinds",
+                "project.merge",
+                "project.merge_preview",
+                "project.pack_change_preview",
+                "project.remove",
+                "project.remove_preview",
+                "project.set_domain",
+                "project.set_pack",
+                "user.get",
+                "user.set",
+                "workspace.remove",
+                "workspace.remove_preview",
             ]
             .into_iter()
             .collect()
