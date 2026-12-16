@@ -111,6 +111,10 @@ impl Residence {
             .map_err(crate::invalid_params)
     }
 
+    pub(crate) async fn watched_own_node(&self) -> Result<Option<Node>, HandlerError> {
+        self.watched_node(&self.box_id).await
+    }
+
     pub(crate) async fn watched_node_readiness(
         &self,
         box_id: &str,
@@ -765,6 +769,25 @@ impl Residence {
             .await?;
         let overflow =
             readiness.write_to_node(&key, &self.box_id, &mut candidate, keep_declarations)?;
+        {
+            let mut last = self.node_overflow.lock().unwrap();
+            if *last != overflow {
+                if let Some(reduced) = &overflow {
+                    tracing::warn!(
+                        reason = "sealed_size_limit",
+                        full_bytes = reduced.full_bytes,
+                        published_bytes = reduced.published_bytes,
+                        limit_bytes = crate::hub_transport::kv_value_limit(&key),
+                        participants_dropped = reduced.participants_dropped,
+                        waiting_total = reduced.waiting_total,
+                        waiting_published = reduced.waiting_published,
+                        readiness_reduced = reduced.readiness_reduced,
+                        "node advertisement exceeds size limit; reducing data before publishing"
+                    );
+                }
+                *last = overflow;
+            }
+        }
         let previous = self.move_cached(&key).await?;
         if let Some(mut advertised) = self.watched_node_body(&self.box_id).await? {
             advertised["written_at"] = candidate["written_at"].clone();
@@ -773,28 +796,41 @@ impl Residence {
             }
         }
         let expected = previous.as_ref().map_or(0, |row| row.revision);
-        // Revisions can repeat on a new hub. A retry on the same hub reuses
-        // its timestamp, but the first advertisement on a new hub must land.
+        // Revisions can repeat on a new hub. Keep attempts scoped to their hub.
         let attempt_id = self.health.hub.movement.installed_id().map_or_else(
             || self.box_id.clone(),
             |hub| format!("{hub}:{}", self.box_id),
         );
         let request_key = format!("node.advertise:{attempt_id}:{expected}");
-        let body = if let Some(attempt) = self.sql.attempt(&request_key, deadline).await? {
-            self.backend
+        if let Some(attempt) = self.sql.attempt(&request_key, deadline).await? {
+            let saved = self
+                .backend
                 .verify(&key, &attempt.write.value, deadline)
-                .await?
-                .body
-        } else {
-            if let Some((full, published)) = overflow {
-                tracing::warn!(
-                    full,
-                    published,
-                    "install readiness waiting list exceeds the node record limit"
-                );
+                .await?;
+            let mut retry = candidate.clone();
+            retry["written_at"] = saved.body["written_at"].clone();
+            if saved.writer_current && saved.body == retry {
+                // Retry the same facts with the original timestamp and digest.
+                candidate = retry;
+            } else {
+                // The old send may still land. Only one write can replace
+                // the same predecessor revision at the broker.
+                let discarded = self
+                    .sql
+                    .run(
+                        deadline,
+                        "discard obsolete node advertisement",
+                        move |store| Ok(store.discard_node_advertisement_attempt(&attempt)?),
+                    )
+                    .await?;
+                if !discarded {
+                    return Err(HandlerError::new(
+                        "hub_not_ready",
+                        "node advertisement attempt changed while refreshing",
+                    ));
+                }
             }
-            candidate
-        };
+        }
         self.write_move_step(
             &attempt_id,
             Step {
@@ -803,7 +839,7 @@ impl Residence {
                 expected,
                 payload: Payload::Record {
                     kind: "node".into(),
-                    body,
+                    body: candidate,
                     snapshot_id: None,
                 },
             },

@@ -3,9 +3,10 @@
 use crate::{
     door_client::{CutItem, DoorClient},
     hub_moves::Participant as AdvertisedParticipant,
+    log_client::TransportError,
     move_receiver::{CutAccept, Receiver},
     move_source::Source,
-    participant_client::ParticipantClient,
+    participant_client::{ClientError, ParticipantClient},
     participant_discovery::{Participant, ParticipantDiscovery},
     HandlerError, HealthGauges, ProjectsHandler,
 };
@@ -27,6 +28,7 @@ use std::{
     time::Duration,
 };
 use subc_client_rs::CatalogState;
+use subc_control::{ModuleProtocol, SupervisorEntry};
 
 pub(crate) const POLL: Duration = Duration::from_secs(30);
 
@@ -644,10 +646,69 @@ pub(crate) async fn refresh_node(
     let Some(hub) = worker.hub() else {
         return Ok(());
     };
-    match advertisement.discover(worker.discovery.as_ref()).await {
-        Some((participants, cuts)) => hub.advertise_node(participants, cuts).await,
-        None => hub.refresh_node_readiness().await,
+    let result = refresh_node_inner(worker, advertisement, &hub).await;
+    let failure = result
+        .as_ref()
+        .err()
+        .map(|e| (e.code.clone(), e.message.clone()));
+    if advertisement.publish_failure != failure {
+        if let Some((code, message)) = &failure {
+            tracing::warn!(target: "move_driver", %code, %message, "could not publish node advertisement");
+        }
+        advertisement.publish_failure = failure;
     }
+    result
+}
+
+async fn refresh_node_inner(
+    worker: &Worker,
+    advertisement: &mut NodeAdvertisement,
+    hub: &crate::hub_residence::Residence,
+) -> Result<(), HandlerError> {
+    let discovered = advertisement.discover(worker.discovery.as_ref()).await;
+    worker
+        .health
+        .move_discovery_no_descriptions
+        .store(!matches!(&discovered, Ok((_, true))), Ordering::Relaxed);
+    let failure = discovered.as_ref().err();
+    if advertisement.discovery_failure.as_ref() != failure {
+        if let Some(issue) = failure {
+            tracing::warn!(target: "move_driver", operation = issue.reason, detail = ?issue.detail,
+                "could not read daemon inventory for node advertisement");
+        }
+        advertisement.discovery_failure = failure.cloned();
+    }
+    let Ok((present, _)) = discovered else {
+        return hub.refresh_node_readiness().await;
+    };
+    if !advertisement.initialized {
+        // This worker starts without descriptions. A watched self record can
+        // supply the last declarations for modules that are still present but
+        // could not answer this pass. Never revive removed modules from it.
+        if present
+            .iter()
+            .any(|m| !advertisement.participants.contains_key(m))
+        {
+            if let Some(previous) = hub.watched_own_node().await? {
+                for p in previous
+                    .participants
+                    .into_iter()
+                    .filter(|p| present.contains(&p.module))
+                {
+                    advertisement
+                        .participants
+                        .entry(p.module.clone())
+                        .or_insert(p);
+                }
+            }
+        }
+        advertisement.initialized = true;
+    }
+    hub.advertise_node(
+        advertisement.participants.values().cloned().collect(),
+        advertisement.engram_hub_cuts,
+    )
+    .await
 }
 
 /// Last verified declarations for the node record only. Live discovery must
@@ -657,67 +718,188 @@ pub(crate) struct NodeAdvertisement {
     participants: BTreeMap<String, AdvertisedParticipant>,
     invalid_formats: InvalidFormats,
     engram_hub_cuts: bool,
+    initialized: bool,
+    skips: BTreeMap<String, DiscoveryIssue>,
+    discovery_failure: Option<DiscoveryIssue>,
+    publish_failure: Option<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DiscoveryIssue {
+    reason: &'static str,
+    detail: Option<String>,
+}
+
+impl DiscoveryIssue {
+    fn new(reason: &'static str) -> Self {
+        Self {
+            reason,
+            detail: None,
+        }
+    }
+
+    fn with_detail(reason: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: Some(detail.into()),
+        }
+    }
+
+    fn inventory(operation: &'static str, error: TransportError) -> Self {
+        let detail = match error {
+            TransportError::Refusal { code, .. } => code,
+            TransportError::Unavailable => "unavailable".into(),
+            TransportError::NoReply => "no_reply".into(),
+        };
+        Self::with_detail(operation, detail)
+    }
+
+    fn route(error: TransportError) -> Self {
+        match error {
+            TransportError::Refusal { code, .. } => Self::with_detail("route_open_refused", code),
+            TransportError::Unavailable => Self::new("route_open_unavailable"),
+            TransportError::NoReply => Self::new("route_open_no_reply"),
+        }
+    }
+
+    fn describe(error: ClientError) -> Self {
+        match error {
+            ClientError::Refused(r) => Self::with_detail("describe_refused", r.code),
+            ClientError::ContractViolation { code, .. } => {
+                Self::with_detail("describe_contract_violation", code)
+            }
+            ClientError::OutcomeUnknown => Self::new("describe_outcome_unknown"),
+            ClientError::InvalidReply(_) => Self::new("describe_invalid_reply"),
+        }
+    }
+}
+
+fn supervisor_skip(entry: Option<&SupervisorEntry>) -> Option<DiscoveryIssue> {
+    let reason = match entry {
+        None => "missing_from_supervisor",
+        Some(entry) if !entry.enabled => "supervisor_disabled",
+        Some(entry) if entry.protocol != ModuleProtocol::Subc => "supervisor_protocol_none",
+        Some(_) => return None,
+    };
+    Some(DiscoveryIssue::new(reason))
 }
 
 impl NodeAdvertisement {
     async fn discover(
         &mut self,
         daemon: &dyn ParticipantDiscovery,
-    ) -> Option<(Vec<AdvertisedParticipant>, bool)> {
-        let supervisor = daemon.supervisor_list().await.ok()?;
+    ) -> Result<(HashSet<String>, bool), DiscoveryIssue> {
+        let supervisor = daemon
+            .supervisor_list()
+            .await
+            .map_err(|error| DiscoveryIssue::inventory("supervisor.list", error))?;
         let catalog =
             tokio::time::timeout(crate::catch_up::READ_DEADLINE, daemon.installed_catalog())
                 .await
-                .ok()?
-                .ok()?;
-        let enabled: HashSet<_> = supervisor
+                .map_err(|_| DiscoveryIssue::with_detail("catalog.list", "timeout"))?
+                .map_err(|error| DiscoveryIssue::inventory("catalog.list", error))?;
+        let configured: HashMap<_, _> = supervisor
             .modules
             .iter()
-            .filter(|entry| entry.enabled && entry.protocol == subc_control::ModuleProtocol::Subc)
-            .map(|entry| entry.module_id.as_str())
+            .map(|entry| (entry.module_id.as_str(), entry))
             .collect();
         let mut present = HashSet::new();
+        let mut catalogued = HashSet::new();
+        let mut skips = BTreeMap::new();
+        let mut described = false;
         for entry in &catalog.modules {
             let module = entry.module_id.as_str();
-            if !enabled.contains(module) {
+            catalogued.insert(module);
+            if let Some(issue) = supervisor_skip(configured.get(module).copied()) {
+                skips.insert(module.into(), issue);
                 continue;
             }
             if matches!(
                 entry.state,
                 Some(CatalogState::Starting | CatalogState::Restarting)
             ) {
-                present.insert(module);
+                present.insert(module.to_owned());
+                skips.insert(
+                    module.into(),
+                    DiscoveryIssue::with_detail(
+                        "catalog_transitioning",
+                        format!("{:?}", entry.state),
+                    ),
+                );
                 continue;
             }
-            if !entry.is_running()
-                || !entry
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|caps| caps.provides.iter().any(|cap| cap == PROVIDES))
+            if !entry.is_running() {
+                skips.insert(
+                    module.into(),
+                    DiscoveryIssue::with_detail(
+                        "catalog_not_running",
+                        format!("{:?}", entry.state),
+                    ),
+                );
+                continue;
+            }
+            if !entry
+                .capabilities
+                .as_ref()
+                .is_some_and(|caps| caps.provides.iter().any(|cap| cap == PROVIDES))
             {
+                skips.insert(
+                    module.into(),
+                    DiscoveryIssue::with_detail("catalog_missing_capability", PROVIDES),
+                );
                 continue;
             }
-            present.insert(module);
+            present.insert(module.to_owned());
             // A live module that cannot answer describe yet must not prevent
             // updates or removals for the other modules.
             if !entry.ready {
+                skips.insert(module.into(), DiscoveryIssue::new("catalog_not_ready"));
                 continue;
             }
-            let Ok(transport) = daemon.open_participant(module).await else {
-                continue;
+            let transport = match daemon.open_participant(module).await {
+                Ok(transport) => transport,
+                Err(error) => {
+                    skips.insert(module.into(), DiscoveryIssue::route(error));
+                    continue;
+                }
             };
             let client = ParticipantClient::new(&Participant {
                 module_id: module.into(),
                 transport,
             });
-            if let Ok(description) = client.describe().await {
-                let participant = advertised_participant(
-                    client.module_id,
-                    description,
-                    &mut self.invalid_formats,
-                );
-                self.participants.insert(module.into(), participant);
+            match client.describe().await {
+                Ok(description) => {
+                    let participant = advertised_participant(
+                        client.module_id,
+                        description,
+                        &mut self.invalid_formats,
+                    );
+                    self.participants.insert(module.into(), participant);
+                    described = true;
+                }
+                Err(error) => {
+                    skips.insert(module.into(), DiscoveryIssue::describe(error));
+                }
             }
+        }
+        for (module, entry) in configured {
+            if !catalogued.contains(module) {
+                skips.insert(
+                    module.into(),
+                    supervisor_skip(Some(entry))
+                        .unwrap_or_else(|| DiscoveryIssue::new("missing_from_catalog")),
+                );
+            }
+        }
+        if self.skips != skips {
+            for (module, issue) in &skips {
+                if self.skips.get(module) != Some(issue) {
+                    tracing::warn!(target: "move_driver", %module, reason = %issue.reason, detail = ?issue.detail,
+                        "skipped participant during node advertisement discovery");
+                }
+            }
+            tracing::debug!(target: "move_driver", ?skips, "node advertisement discovery skips");
+            self.skips = skips;
         }
         self.participants
             .retain(|module, _| present.contains(module.as_str()));
@@ -725,10 +907,7 @@ impl NodeAdvertisement {
             .retain(|module, _| present.contains(module.as_str()));
         self.engram_hub_cuts =
             crate::hub_switch::advertised_hub_cuts(&catalog, self.engram_hub_cuts);
-        Some((
-            self.participants.values().cloned().collect(),
-            self.engram_hub_cuts,
-        ))
+        Ok((present, described))
     }
 }
 

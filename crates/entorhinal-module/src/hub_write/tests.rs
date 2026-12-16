@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -53,6 +53,7 @@ pub(crate) struct TestKeys {
     epoch: AtomicU64,
     signing: SigningKey,
     sealed: Mutex<Vec<Seal>>,
+    wire_sized_ciphertext: AtomicBool,
 }
 
 type Seal = (SealedBody, Vec<u8>, Vec<u8>);
@@ -67,6 +68,7 @@ impl TestKeys {
             epoch: AtomicU64::new(1),
             signing: SigningKey::from_bytes(&[seed; 32]),
             sealed: Mutex::default(),
+            wire_sized_ciphertext: AtomicBool::new(false),
         }
     }
 
@@ -81,6 +83,12 @@ impl TestKeys {
 
     pub(crate) fn public_hex(&self) -> String {
         hex(self.signing.verifying_key().as_bytes())
+    }
+
+    /// Keep the stand-in vault's in-memory lookup, but use the production
+    /// ciphertext length so the watch receives a realistically sized value.
+    pub(crate) fn use_wire_sized_ciphertext(&self) {
+        self.wire_sized_ciphertext.store(true, Ordering::Relaxed);
     }
 }
 
@@ -115,7 +123,14 @@ impl EpochVault for TestKeys {
     async fn seal(&self, aad: &[u8], plaintext: &[u8]) -> Result<SealedBody, HandlerError> {
         let mut sealed = self.sealed.lock().unwrap();
         let digest = Sha256::digest(plaintext);
-        let value = json!({"epoch":self.epoch.load(Ordering::Relaxed), "nonce":URL_SAFE_NO_PAD.encode(&digest[..24]), "ciphertext":URL_SAFE_NO_PAD.encode(digest)});
+        let ciphertext = if self.wire_sized_ciphertext.load(Ordering::Relaxed) {
+            let mut bytes = digest.to_vec();
+            bytes.resize(plaintext.len() + 16, 0);
+            URL_SAFE_NO_PAD.encode(bytes)
+        } else {
+            URL_SAFE_NO_PAD.encode(digest)
+        };
+        let value = json!({"epoch":self.epoch.load(Ordering::Relaxed), "nonce":URL_SAFE_NO_PAD.encode(&digest[..24]), "ciphertext":ciphertext});
         sealed.push((
             serde_json::from_value(value.clone()).unwrap(),
             aad.to_vec(),

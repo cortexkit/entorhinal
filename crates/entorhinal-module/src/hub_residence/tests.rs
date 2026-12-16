@@ -293,6 +293,7 @@ fn install_observed_body(handler: &ProjectsHandler, agent: &str, body: Value) {
             revisions: [(key, 1)].into(),
             ..Watched::default()
         }),
+        node_overflow: Mutex::default(),
         clock: handler.clock,
         role_leases: Arc::downgrade(&handler.role_leases),
         link: Notify::new(),
@@ -401,6 +402,7 @@ impl Fixture {
             health: Arc::new(HealthGauges::default()),
             commits: Arc::new(Notify::new()),
             watched: RwLock::default(),
+            node_overflow: Mutex::default(),
             clock: || 0,
             role_leases: Arc::downgrade(&leases),
             link: Notify::new(),
