@@ -536,13 +536,13 @@ mod tests {
                 }
                 let calls = prompt.calls.lock().unwrap().clone();
                 let expected = [
-                    "create assistant agent \"Ada\" with tag \"q\\\"\\\\\\né\"".into(),
-                    format!("rename agent \"Ada\" ({target:?}) to \"Grace\""),
-                    format!("set tag of agent \"Grace\" ({target:?}) to \"q\\\"\\\\\\né\""),
-                    format!("set labels of agent \"Grace\" ({target:?}) to \"one\", \"é\""),
-                    format!("set labels of agent \"Grace\" ({target:?}) to none"),
+                    "create assistant Fonso \"Ada\" with tag \"q\\\"\\\\\\né\"".into(),
+                    format!("rename Fonso \"Ada\" ({target:?}) to \"Grace\""),
+                    format!("set tag of Fonso \"Grace\" ({target:?}) to \"q\\\"\\\\\\né\""),
+                    format!("set labels of Fonso \"Grace\" ({target:?}) to \"one\", \"é\""),
+                    format!("set labels of Fonso \"Grace\" ({target:?}) to none"),
                     "Change the avatar of \"Grace\" to creature.classic?".into(),
-                    format!("retire agent \"Grace\" ({target:?})"),
+                    format!("retire Fonso \"Grace\" ({target:?})"),
                 ];
                 assert_eq!(
                     calls,
@@ -1074,7 +1074,7 @@ mod tests {
             direct(&mut f, prompt.clone());
             // Literal escaped prefix, followed by a multibyte tag and an
             // interior newline (trailing whitespace would be trimmed).
-            let prefix = "create assistant agent \"Ada\" with tag \"";
+            let prefix = "create assistant Fonso \"Ada\" with tag \"";
             let n = 200 - prefix.chars().count() - 4;
             let tag = format!("{}\nx", "é".repeat(50) + &"x".repeat(n - 50));
             let mut params = new_request("cap");
@@ -1107,11 +1107,11 @@ mod tests {
                 .agent_id
                 .clone();
             write(&f, "agent.create", json!({"role":"hiree","name":"Hire","tag":"ok","project_id":"pj-P","supervisor_agent_id":head,"request_key":"hire"})).await.unwrap();
-            assert_eq!(prompt.calls.lock().unwrap()[1].0, format!("create hiree agent \"Hire\" for project \"pj-P\" in workspace \"W\" supervised by \"H\" ({head:?}) with tag \"ok\""));
+            assert_eq!(prompt.calls.lock().unwrap()[1].0, format!("create hiree Fonso \"Hire\" for project \"pj-P\" in workspace \"W\" supervised by \"H\" ({head:?}) with tag \"ok\""));
             write(&f, "agent.create", json!({"role":"workspace_head","name":"WH","tag":"ok","workspace_id":"W","request_key":"WH"})).await.unwrap();
             assert_eq!(
                 prompt.calls.lock().unwrap()[2].0,
-                "create workspace head agent \"WH\" for workspace \"W\" with tag \"ok\""
+                "create workspace head Fonso \"WH\" for workspace \"W\" with tag \"ok\""
             );
         }
 
@@ -1553,7 +1553,7 @@ mod tests {
                 let (corr, request) = &requests[0];
                 assert_eq!(
                     request.summary,
-                    "create assistant agent \"Ada\" with tag \"helper\""
+                    "create assistant Fonso \"Ada\" with tag \"helper\""
                 );
                 assert_eq!((request.route_channel, request.route_epoch), DIRECT);
                 assert_eq!(
@@ -2663,7 +2663,7 @@ impl ProjectsHandler {
         {
             return Err(HandlerError::new(
                 "caller_forbidden",
-                "folder approvals require a paired device route without an agent or flow claim",
+                "folder approvals require a paired device route without a Fonso or flow claim",
             ));
         }
         if phone_project && admission.claim_scope().is_some() {
@@ -3837,7 +3837,7 @@ fn preview_hub_create(
         Err(error) => Err(error),
         Ok(_) => Err(HandlerError::new(
             "hub_not_ready",
-            "agent create did not produce a shared after-image",
+            "Fonso create did not produce a shared after-image",
         )),
     }
 }

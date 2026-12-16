@@ -210,7 +210,7 @@ impl AvatarManifestPlan {
                 format!("Change the avatar of {:?} to {target}", row.agent_id)
             }
         } else {
-            let prefix = format!("Change the avatars of {count} Alfonsos");
+            let prefix = format!("Change the avatars of {count} Fonsos");
             let mut best = format!("{prefix} to {target}");
             let mut names = String::new();
             for (i, p) in pending.iter().enumerate() {
@@ -388,7 +388,7 @@ fn plan(
                     State::Pending
                 };
                 if matches!(state, State::Pending) && row.agent_generation == i64::MAX {
-                    problems.push(format!("{id}: agent generation overflow"));
+                    problems.push(format!("{id}: Fonso generation overflow"));
                 }
                 rows.push(Planned {
                     row: Some(row),
@@ -397,7 +397,7 @@ fn plan(
                     state,
                 });
             }
-            _ => problems.push(format!("{id}: not a live agent")),
+            _ => problems.push(format!("{id}: not a live Fonso")),
         }
     }
     if types.len() > 1 {
@@ -534,7 +534,7 @@ impl JournalWriter<'_> {
                 version: Some(planned.entry.avatar_version),
             });
             row.agent_generation = row.agent_generation.checked_add(1).ok_or_else(|| {
-                AgentMutationError::new("storage_error", "agent generation overflow")
+                AgentMutationError::new("storage_error", "Fonso generation overflow")
             })?;
             row.updated_at_ms = now;
             write_row(tx, &row)?;
@@ -556,7 +556,7 @@ impl JournalWriter<'_> {
 fn stale() -> AgentMutationError {
     AgentMutationError::new(
         "operator_approval_stale",
-        "agent identities or avatars changed after operator approval",
+        "Fonso identities or avatars changed after operator approval",
     )
 }
 
@@ -797,7 +797,7 @@ mod tests {
             unchanged_refusal(
                 &f,
                 request(json!([entry(&a, "c"), entry(id, "b")]), false),
-                "not a live agent",
+                "not a live Fonso",
             );
         }
     }
@@ -997,9 +997,7 @@ mod tests {
             .join(", ");
         assert_eq!(
             summary,
-            format!(
-                "Change the avatars of 12 Alfonsos ({first_five} and 7 more) to Wild version 1"
-            )
+            format!("Change the avatars of 12 Fonsos ({first_five} and 7 more) to Wild version 1")
         );
         assert!(summary.chars().count() < OPERATOR_SUMMARY_LIMIT);
     }

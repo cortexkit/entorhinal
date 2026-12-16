@@ -1,14 +1,16 @@
 # Catalog generation v1.1 served vectors
 
+A Fonso is your long-lived AI partner.
+
 `records.json` contains eleven sequential examples produced by the real
 `ProjectsHandler::handle_served_request`; blob reads use a daemon-stamped caller
 (`phone`) declared as a skill catalog consumer, while generation operations are
 admitted as `reserved:prefrontal` without a flow scope. `SHA256SUMS` covers
 this README and all sample files. The v1.1 `install-provenance.json` adds two
-generation reads after real agent installs; the original samples are unchanged.
+generation reads after real Fonso installs; the original samples are unchanged.
 
 `agent-remove-records.json` uses Direct routes to preview and confirm package
-removals on the agent's computer. It includes a refused removal of a required
+removals on the Fonso's computer. It includes a refused removal of a required
 dependency (`package_required`, with `detail.required_by`), an unknown pin
 (`package_not_installed`), a removal dropping only the selected package, and a
 removal dropping its now-unused dependency too. The confirm request echoes the
@@ -97,10 +99,10 @@ module registry generation counter, or additional reason field.
 In `catalog.agent_generation` only, a generation with recorded origin has a
 top-level `installed_by` (`agent_request`, `grant` or `person`); a local install
 card approval also supplies its top-level `card_id`. Dependencies have neither
-field. `install-provenance.json` shows an agent request with a card and a
+field. `install-provenance.json` shows a Fonso request with a card and a
 standing grant without one. The original cases have no recorded install origin.
 
-The fixture fixes agent id `agent_0000000000000002`, ids
+The fixture fixes Fonso id `agent_0000000000000002`, ids
 `generation:available` / `generation:blocked` and their `plan:`-prefixed plan ids,
 clock 700 ms, and handler incarnation `0123456789abcdef`. It verifies the test
 CortexKit publisher certificate against an injected test root, records a publisher

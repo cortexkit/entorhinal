@@ -1547,19 +1547,19 @@ impl RegistryStore {
         if !cut_over {
             return Err(session_refusal(
                 "authority_not_cut_over",
-                "agent identity authority is not cut over",
+                "Fonso identity authority is not cut over",
                 None,
             ));
         }
         let row = agent::load_row(tx, request.agent_id)?.ok_or_else(|| {
             session_refusal(
                 "unknown_agent",
-                format!("unknown agent {}", request.agent_id),
+                format!("unknown Fonso {}", request.agent_id),
                 None,
             )
         })?;
         if let Some(gone) = row.gone() {
-            return Err(session_refusal("gone", "agent is gone", Some(gone)));
+            return Err(session_refusal("gone", "Fonso is gone", Some(gone)));
         }
         // Remote metadata is never an invitation to revive a conversation,
         // even if the agent's claim or move state has changed since import.
@@ -1598,7 +1598,7 @@ impl RegistryStore {
             if bound.agent_id != request.agent_id {
                 return Err(session_refusal(
                     "ref_bound_elsewhere",
-                    format!("this reference is bound to agent {}", bound.agent_id),
+                    format!("this reference is bound to Fonso {}", bound.agent_id),
                     Some(serde_json::json!({"agent_id": bound.agent_id})),
                 ));
             }
@@ -1615,7 +1615,7 @@ impl RegistryStore {
                 return Err(session_refusal(
                     "session_bound_elsewhere",
                     format!(
-                        "this session already binds reference {}:{} of agent {}",
+                        "this session already binds reference {}:{} of Fonso {}",
                         bound.ref_kind, bound.session_ref, bound.agent_id
                     ),
                     Some(serde_json::json!({
@@ -1633,7 +1633,7 @@ impl RegistryStore {
             if let Some(bound) = &by_ref {
                 return Err(session_refusal(
                     "ref_bound_elsewhere",
-                    format!("this reference is bound to agent {}", bound.agent_id),
+                    format!("this reference is bound to Fonso {}", bound.agent_id),
                     Some(serde_json::json!({"agent_id": bound.agent_id})),
                 ));
             }
@@ -1683,7 +1683,7 @@ impl RegistryStore {
                 return Err(session_refusal(
                     "session_bound_elsewhere",
                     format!(
-                        "this session already binds reference {ref_kind}:{session_ref} of agent {agent_id}"
+                        "this session already binds reference {ref_kind}:{session_ref} of Fonso {agent_id}"
                     ),
                     Some(serde_json::json!({
                         "ref_kind": ref_kind,

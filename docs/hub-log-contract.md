@@ -1,5 +1,7 @@
 # Hub log contract
 
+A Fonso is your long-lived AI partner.
+
 The identity log is how an operator's machines share registry identity. It
 lives on the NATS hub in stream `HUB_IDLOG`, on `ck.fleet.idlog`. Entorhinal
 signs records through the vault and seals their bodies under the fleet epoch
@@ -20,11 +22,11 @@ local application, snapshot install and durable attempts.
 - Projects and placement: `project`, `project_workspace`, `project_alias`,
   `project_root_key`, `placement_state`, `placement_fact`. Aliases of implicit
   (path-derived) project ids do not travel.
-- Agent identity: `agent`, `agent_name_claim`.
+- Fonso identity: `agent`, `agent_name_claim`.
 - Machine identity: `member_name`, `member_box`.
 - Package pins and user profile: `catalog_pin_set`, `catalog_pin`,
   `user_profile`, `user_expertise`. Profile changes are excluded from the
-  agent and project history feeds.
+  Fonso and project history feeds.
 
 New snapshots omit the retired workspace document table. Upgrade receivers
 before installing a new snapshot; receivers that still expect that table can
@@ -33,12 +35,12 @@ snapshots without changing their recorded bytes.
 
 Root paths, bindings, approvals, owned-remote overrides, workspace root paths,
 session bindings, move checkpoints and consent grants stay on their machine.
-A shared agent tool write carries its authorization for verification and replay,
+A shared Fonso tool write carries its authorization for verification and replay,
 not the grant itself. See [Data model](data-model.md) for storage details.
 
-The log is separate from `KV_residence`, the hub bucket carrying agent
+The log is separate from `KV_residence`, the hub bucket carrying Fonso
 residence, role leases, handback requests and [move records](agent-move-contract.md).
-Agent claims are durable; holding a role requires a live lease. A bad KV
+Fonso claims are durable; holding a role requires a live lease. A bad KV
 record affects its own key rather than stopping the entire watch. Computer
 holders are daemon box ids. An existing hub may also contain a historical
 `engram:<author>` holder or member-name author key. This id is preserved but
@@ -57,7 +59,7 @@ for the `archive` holder.
 
 `agent.archive` writes the archive holder by compare-and-swap against the
 source's computer claim after engram reports that the file is written. The
-location then reads `archived`; the agent identity does not change.
+location then reads `archived`; the Fonso identity does not change.
 `agent.restore` compares against the archived claim and writes a computer
 claim at the next generation. The new holder and episode must match the
 current member that signs the restore claim. See [Archive and restore](agent-move-contract.md#12-archive-and-restore).
@@ -67,8 +69,8 @@ just as it carries a computer claim. Do not create an archive record until all
 computers and location consumers (including Prefrontal, the phone and the
 desktop) accept the new status. All computers must accept the restore transition
 before any computer writes it.
-A lost archive does not make an agent eligible for `agent.take`; retire the
-agent instead.
+A lost archive does not make a Fonso eligible for `agent.take`; retire the
+Fonso instead.
 
 ## Shared writes
 
@@ -80,12 +82,12 @@ The ordinary shared-write dispatcher considers these operations
   `project.remove`, `workspace.remove`, `project.merge`, `seed_import`,
   `add_root`, `refresh_root_key`, `attach_root`, `move_root_to_new_project`.
 - Profile and machine name: `user.set`, `member.set_name`.
-- Agent identity: `agent.repair_workspaces`, `agent.apply_avatar_manifest`,
+- Fonso identity: `agent.repair_workspaces`, `agent.apply_avatar_manifest`,
   `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels`,
   `agent.set_avatar`, `agent.set_github_identity`, `agent.dispose`,
   `agent.merge`. `agent.import` is not a shared candidate.
 
-A candidate can still be a no-op or change only local state. Shared agent tool
+A candidate can still be a no-op or change only local state. Shared Fonso tool
 writes and catalog pin installs reach the hub writer through their own dispatch
 paths.
 
@@ -139,9 +141,9 @@ Tests: `hub_snapshot_enable_resumes_after_part_and_seed_and_empty_member_joins`,
 flow scope. It returns immediately if the hub log is already installed, and
 resumes a saved native enable plan if there is one.
 
-- **Empty hub:** check the local registry and whether agents were imported,
+- **Empty hub:** check the local registry and whether Fonsos were imported,
   then ask for operator presence. `--without-agents` is for a fleet that has
-  no agents to import. Declining saves no plan. After confirmation the write
+  no Fonsos to import. Declining saves no plan. After confirmation the write
   path reads the head again, in case another machine bootstrapped meanwhile.
 - **Populated hub:** install the snapshot on an empty local registry, then
   follow the tail. A non-empty registry refuses `join_requires_empty_registry`.

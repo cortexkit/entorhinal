@@ -165,7 +165,7 @@ impl SessionMove {
         if row.agent_id != agent {
             return Err(HandlerError::new(
                 "id_reused",
-                "cut belongs to another agent",
+                "cut belongs to another Fonso",
             ));
         }
         Self::side(&row, MoveSide::Source)?;
@@ -352,7 +352,7 @@ pub(crate) async fn read_restore_plan(
     if plan.v != VERSION || plan.agent_id != agent {
         return Err(unreadable(
             "invalid",
-            "the restore plan names another version or agent",
+            "the restore plan names another version or Fonso",
         ));
     }
     Ok(plan)

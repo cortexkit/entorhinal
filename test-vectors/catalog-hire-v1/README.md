@@ -1,7 +1,9 @@
 # Catalog hire wire samples
 
+A Fonso is your long-lived AI partner.
+
 `hire.json` records requests and replies from the served handler on a scratch
-store. The fixture fixes the drawn Alfonso id and replaces only the random
+store. The fixture fixes the drawn Fonso id and replaces only the random
 review ids with `review-<generated-N>` tokens, consistently across the requests
 and replies. The cases cover the fleet install review, id reuse, create with
 install, create using `install.persona` from an `already` reply, a changed
@@ -12,11 +14,11 @@ review, expiry, a non-persona root, a `catalog.card_status` reply with
 `app-approval.json` records desktop approval of a review with picks (decline
 and then approval) and a separate hire without picks on a fresh scratch store.
 `refusals.json` records create-with-install requests that stop before creating
-an Alfonso. The fixture normalizes the generated review ids and the existing
+a Fonso. The fixture normalizes the generated review ids and the existing
 project head's id in the placement conflict reply.
 
 `retry-refusals.json` records an identical create retry after the target write
-committed but the agent write failed. The retry refuses if the persona was
+committed but the Fonso write failed. The retry refuses if the persona was
 removed or changed versions. `new-root-reviews.json` records target reviews for
 skill, flow and persona roots. Project memory profile admission is recorded
 with the project reset samples in `catalog-remove-v1/`.

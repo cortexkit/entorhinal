@@ -100,7 +100,7 @@ pub(crate) fn require_no_live_project_agents(
         return Ok(());
     }
     Err(
-        AgentMutationError::new("workspace_required", "move or retire its Alfonsos first")
+        AgentMutationError::new("workspace_required", "move or retire its Fonsos first")
             .with_detail(json!({"project_id":project_id,"agent_ids":ids})),
     )
 }
@@ -141,7 +141,7 @@ pub(crate) fn plan_carry(
     let mut moves = Vec::new();
     for id in ids {
         let row = load_row(conn, &id)?.ok_or_else(|| {
-            AgentMutationError::new("storage_error", format!("agent {id} has an invalid id"))
+            AgentMutationError::new("storage_error", format!("Fonso {id} has an invalid id"))
         })?;
         moves.extend(plan_one(conn, row, Some(workspace_id))?);
     }
@@ -168,7 +168,7 @@ fn plan_repair(
     let mut refusal = None;
     for id in ids {
         let row = load_row(conn, &id)?.ok_or_else(|| {
-            AgentMutationError::new("storage_error", format!("agent {id} has an invalid id"))
+            AgentMutationError::new("storage_error", format!("Fonso {id} has an invalid id"))
         })?;
         if row.status != "live" {
             moves.extend(plan_one(conn, row, None)?);
@@ -181,7 +181,7 @@ fn plan_repair(
                 refusal.get_or_insert_with(|| {
                     AgentMutationError::new(
                         "unresolved_workspace",
-                        format!("agent {id}'s project {project} is not placed in a workspace"),
+                        format!("Fonso {id}'s project {project} is not placed in a workspace"),
                     )
                     .with_detail(json!({"agent_id": id, "project_id": project}))
                 });
@@ -253,7 +253,7 @@ fn apply_moves(
         row.agent_generation = row
             .agent_generation
             .checked_add(1)
-            .ok_or_else(|| AgentMutationError::new("storage_error", "agent generation overflow"))?;
+            .ok_or_else(|| AgentMutationError::new("storage_error", "Fonso generation overflow"))?;
         row.updated_at_ms = now;
         let mut changed_claims = Vec::new();
         match (planned.target.as_deref(), planned.claim.as_ref()) {
@@ -334,7 +334,7 @@ fn carry_summary(carries: &[&Carry]) -> Result<String, AgentMutationError> {
 /// The operator prompt for the correction: both counts, always within the limit.
 fn repair_summary(moves: &[NamespaceMove]) -> String {
     let (cleared, moved) = counts(moves);
-    format!("repair agent workspaces: clear {cleared} stored workspaces, move {moved} name claims")
+    format!("repair Fonso workspaces: clear {cleared} stored workspaces, move {moved} name claims")
 }
 
 fn counts(moves: &[NamespaceMove]) -> (usize, usize) {
@@ -347,7 +347,7 @@ fn counts(moves: &[NamespaceMove]) -> (usize, usize) {
 fn stale() -> AgentMutationError {
     AgentMutationError::new(
         "operator_approval_stale",
-        "agent identity or placement changed after operator approval",
+        "Fonso identity or placement changed after operator approval",
     )
 }
 
@@ -880,7 +880,7 @@ mod tests {
         {
             AgentPrecheck::Ready(summary) => assert_eq!(
                 summary,
-                "repair agent workspaces: clear 3 stored workspaces, move 1 name claims"
+                "repair Fonso workspaces: clear 3 stored workspaces, move 1 name claims"
             ),
             _ => panic!("the correction always asks the operator"),
         }
@@ -1007,7 +1007,7 @@ mod tests {
         let f = stale_store();
         let head = generation(&f);
         let stale = OperatorApproval::new(
-            "repair agent workspaces: clear 0 stored workspaces, move 0 name claims".into(),
+            "repair Fonso workspaces: clear 0 stored workspaces, move 0 name claims".into(),
         );
         let error = f
             .store
@@ -1023,7 +1023,7 @@ mod tests {
         assert_eq!(error.code, "operator_approval_stale");
         assert_eq!(generation(&f), head);
         let approved = OperatorApproval::new(
-            "repair agent workspaces: clear 3 stored workspaces, move 1 name claims".into(),
+            "repair Fonso workspaces: clear 3 stored workspaces, move 1 name claims".into(),
         );
         f.store
             .with_principal("direct")

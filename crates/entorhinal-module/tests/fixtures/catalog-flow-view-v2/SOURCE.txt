@@ -1,5 +1,6 @@
-These unmodified catalog_consumer.check replies come from the BASAL
-(Automations) repository tag catalog-flow-view-v2.
+These unmodified catalog_consumer.check replies come from Basal's
+test-vectors/catalog-flow-view-v2 at tag catalog-flow-view-v2.3
+(tag object 1ddb14bf, commit 448141f71f330728f60fabf2b356b6d51a0c3889).
 
 Upstream SHA256SUMS SHA-256:
-3f17077d0c45b4829ddf9fe585543221190d9a83545372919c130aa518760cd3
+3c6361aa408ea7db812709eaad072711ef75b4d1c9e3d5e56103191b1ad84c5c

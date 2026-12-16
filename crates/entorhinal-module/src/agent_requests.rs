@@ -92,7 +92,7 @@ pub(super) fn review(request: ConfigReviewRequest) -> ConfigReviewReply {
             vec![ConfigReviewRefusal::new(
                 "value_invalid",
                 vec![POINTER.into()],
-                vec!["Invalid agent requests setting".into()],
+                vec!["Invalid Fonso requests setting".into()],
             )],
         ),
     }

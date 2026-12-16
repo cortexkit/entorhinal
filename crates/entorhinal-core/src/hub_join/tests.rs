@@ -338,7 +338,7 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     .unwrap();
     assert!(
         !plan.claims.iter().any(|id| id == agent),
-        "an agent that remains runnable in the old fleet would gain a second residence"
+        "a Fonso that remains runnable in the old fleet would gain a second residence"
     );
     assert!(plan.writes.iter().all(|write| write["agent_id"] != agent));
     assert_eq!(
@@ -351,7 +351,7 @@ fn hub_join_does_not_claim_an_agent_still_held_by_an_old_fleet_peer() {
     );
     assert_eq!(
         plan.report["summary"][0],
-        "Add this computer's 0 agents and 0 projects to the other fleet? 1 agent stays in the old fleet."
+        "Add this computer's 0 Fonsos and 0 projects to the other fleet? 1 Fonso stays in the old fleet."
     );
 }
 

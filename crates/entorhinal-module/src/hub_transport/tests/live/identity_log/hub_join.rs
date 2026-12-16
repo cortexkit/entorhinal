@@ -783,7 +783,7 @@ async fn live_report_digest_decline_and_resume() {
     assert_eq!(report["fleet_computers"], json!(["Studio"]));
     assert_eq!(
         report["summary"][0],
-        "Add this computer's 3 agents and 2 projects to the fleet with Studio? 1 agent stays in the old fleet."
+        "Add this computer's 3 Fonsos and 2 projects to the fleet with Studio? 1 Fonso stays in the old fleet."
     );
     assert_eq!(
         report["staying"],

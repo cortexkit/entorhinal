@@ -1,18 +1,20 @@
 # Package catalog storage
 
+A Fonso is your long-lived AI partner.
+
 `ck-packages` is another argv0 face of `ck-entorhinal`, like `ck-projects` and
 `ck-agents`. Placement must provide the `ck-packages` link to expose `ck packages`.
 The face isn't named `catalog` because `ck catalog` is the daemon's own command,
 which lists the modules registered on the wire.
 The module configures registry trust, verifies packages and registry key statements,
 ingests status feeds, and holds local publisher grants. The core store also holds
-shared agent pins and local plans/generations. Agent tools prepare verified skill,
+shared Fonso pins and local plans/generations. Fonso tools prepare verified skill,
 flow and persona closures, obtain user consent and stage generations for consumer
 prefetch and core's activation acknowledgement. Background status polling protects
-held skill and flow generations. Agent moves carry pinned package bytes through entorhinal's own
+held skill and flow generations. Fonso moves carry pinned package bytes through entorhinal's own
 `agent-data/v1` participant. Direct operators can publish packages; publishing
 remains unavailable until the vault's signing key is provisioned. Core serves
-flows, and Prefrontal serves personas. Standalone agent memory-profile installs
+flows, and Prefrontal serves personas. Standalone Fonso memory-profile installs
 are not supported.
 
 The catalog recognizes `skill`, `flow`, `persona`, `memory-profile`, `role`,
@@ -114,7 +116,7 @@ on startup or health. A private machine-local `catalog/starter-bundle.attempt.js
 records the attempt and its named outcome, including refusals, so a refused or
 interrupted automatic load is not retried at every restart. An explicit seed
 command is still allowed after an automatic refusal. The installer owns placing
-the bundle file; seeding does not create an agent or activate its packages.
+the bundle file; seeding does not create a Fonso or activate its packages.
 
 ## Publishing
 
@@ -206,7 +208,7 @@ after preview, publication refuses before asking for approval.
 
 Both release operations accept an unscoped Direct route or `reserved:callosum`
 with a daemon-stamped federated `app` (paired Alfonso Desktop) or `phone` scope,
-without an agent or flow claim. The release directory is always read on the
+without a Fonso or flow claim. The release directory is always read on the
 computer receiving the call, not on the asking device. Single-package
 `catalog.publish` still requires a Direct operator route.
 
@@ -304,7 +306,7 @@ Package shape, signature and publisher trust pass before package-byte requests.
 Tombstoned and blocking-revoked versions refuse before manifest or archive
 requests, with `version_tombstoned` or `version_revoked` and the signed reason.
 Withdrawn and non-blocking revoked versions remain fetchable so consumers can
-read manifests for package versions already pinned to an agent. A withdrawn
+read manifests for package versions already pinned to a Fonso. A withdrawn
 version is no longer a new resolution candidate; a non-blocking revocation has a
 compromise time later than the version's authenticated publication time.
 Starter bundles initialize missing holds only; they never replace existing status
@@ -339,12 +341,12 @@ is not addressable as a blob, and no partial or unverified bytes become servable
 
 Publisher trust is Direct-only, forbidden on flow routes, and asks for operator
 confirmation naming **install**, the publisher fingerprint and the placement
-agent. It authorizes install only, not future upgrades. The ceiling is the sorted
-union of authenticated manifests in that agent's pins. A held archive supplies
+Fonso. It authorizes install only, not future upgrades. The ceiling is the sorted
+union of authenticated manifests in that Fonso's pins. A held archive supplies
 `ck.json`; otherwise the selected registry supplies the bounded manifest bytes.
 Their SHA-256 and strict manifest name/version must match the pin. Any failure
 returns `manifest_unavailable` with the package identity, without writing a grant.
-Production uses the agent's stored authenticated pins (`StoredPins`), filtered
+Production uses the Fonso's stored authenticated pins (`StoredPins`), filtered
 by publisher fingerprint. An absent authenticated pin set refuses rather than
 minting an empty capability ceiling. The presence prompt's summary includes the complete
 granted capability ceiling (or `none`) when the identity and tokens fit within
@@ -354,14 +356,14 @@ an unbounded token list cannot fit without truncating the authorization facts.
 A grant's ceiling is the list of capability tokens it allows. An empty ceiling
 covers packages that need no capability tokens. Coverage otherwise requires an
 unrevoked grant row for the package's publisher fingerprint, the operation and the
-placement agent, capabilities within its ceiling, and no scripts.
+placement Fonso, capabilities within its ceiling, and no scripts.
 Root-certified CortexKit packages never need publisher grants; their pins cannot
 be used to mint one. A different recovered publisher key inherits no grants.
 Refresh preserves the row id, unions ceilings, replaces time/card reference and
 clears revocation. Revocation retains history. Insert, refresh and revoke append
 `grant_insert`, `grant_refresh` and `grant_revoke` audit rows atomically, including
 the acting principal. `permissions/v1` lists them under `catalog_publisher` and
-revokes them; disposed agents and revoked rows are hidden. These rows never travel
+revokes them; disposed Fonsos and revoked rows are hidden. These rows never travel
 through the shared log. `agent.audit_list` does not expose catalog audit rows.
 
 ## Transport and blobs
@@ -529,9 +531,9 @@ target dependencies:
 - `zerovec 0.11.8`
 - `zerovec-derive 0.11.6`
 
-## Agent pin sets and local execution state
+## Fonso pin sets and local execution state
 
-Migration 12 adds `catalog_pin_set` (one stored `pin_digest` per agent) and
+Migration 12 adds `catalog_pin_set` (one stored `pin_digest` per Fonso) and
 `catalog_pin` (one row per agent/name). Pins contain name, version, kind, manifest
 and archive SHA-256, publisher fingerprint, `root` and `range`. `root` marks a
 package named directly in an install or upgrade request rather than reached only
@@ -542,25 +544,25 @@ publisher trust fact. An empty set has the digest of the empty JCS array.
 The digest is **lowercase SHA-256 of a JCS array sorted by name**. Each object has
 exactly `{name, version, manifest_sha256, archive_sha256,
 publisher_fingerprint, root, range}`; `root` is a boolean and `range` is a string
-or null. Agent id and kind are excluded. A fixed two-pin golden pins this encoding
-and proves that changing root metadata changes the digest. One core validator and
+or null. Fonso id and kind are excluded. A fixed two-pin test fixture checks this
+encoding and proves that changing root metadata changes the digest. One core validator and
 one digest function serve local writes, remote apply, snapshots, verify and rebuild.
 
 `catalog.pin` replaces one complete set, with shared entry shape
 `{op: "catalog.pin", agent_id, pins, pin_digest}`. With the identity log enabled,
 the module records a pending log append before committing its journal and pin
 projection together, so an uncertain network reply can be retried with the same
-bytes. This internal write helper adds no public pin RPC. Remote changes require an existing live agent,
+bytes. This internal write helper adds no public pin RPC. Remote changes require an existing live Fonso,
 unique canonical names, valid versions/ranges and lowercase 64-hex digests.
-Snapshots may retain pins of terminal agents for identity history. Generic
+Snapshots may retain pins of terminal Fonsos for identity history. Generic
 `project.shared` changes cannot write pin tables. Pins participate in shared
 snapshots and journal replay, but never in `IDENTITY_CHANGE_OPS` or `agent.changes`.
 
 A `memory-profile` manifest declares `role: project`, `agent` or `base`. Only a
 project profile may declare `default_for`, a non-empty list of unique canonical
-names. An agent profile can be an agent root or the `memory_profile` dependency
-of a persona; either way it occupies the agent's one memory-profile slot. A
-project profile cannot be an agent root or a persona's agent part, and a base
+names. A Fonso profile can be a Fonso root or the `memory_profile` dependency
+of a persona; either way it occupies the Fonso's one memory-profile slot. A
+project profile cannot be a Fonso root or a persona's Fonso part, and a base
 profile can only be a dependency. A memory-profile pin records its verified role
 when known, without including it in `pin_digest`.
 
@@ -581,7 +583,7 @@ when Magic Context cannot supply a count.
 not journal projections. `catalog_generation.publisher_facts` records the package
 scope and the install-time first-party certificate result beside each generation;
 this is deliberately not copied with shared pins. Plan creation is self-targeted,
-live-agent-only, and accepts install/upgrade for the calling agent, not `hire` (creating another agent)
+live-agent-only, and accepts install/upgrade for the calling Fonso, not `hire` (creating another Fonso)
 or workspace/project-wide placement targets. Agent-tool and app plans can become
 ready for skill, flow and persona packages. An unsupported kind in the closure
 fails readiness with `kind_not_yet_supported` and the package name. Plugins and
@@ -591,7 +593,7 @@ installed is reserved for consumer bookkeeping.
 Readiness, activation and degradation are separate store transactions. Approval
 checks the base pin digest and held closure status snapshot (`plan_stale`); changes
 outside the closure do not stale it. Revoked/tombstoned closure members block
-activation. The agent approval coordinator uses the shared pin writer in the same
+activation. The Fonso approval coordinator uses the shared pin writer in the same
 transaction as the local generation, consent receipt and optional publisher grant.
 When sharing is enabled, all these writes wait for the identity-log append to be
 confirmed; a refusal rolls them all back. Authorization evidence stays in the
@@ -602,7 +604,7 @@ generation approve, ready, active and degraded) records its original result and
 argument digest locally.
 Repeats return that result, even after a later transition; reuse with different
 arguments is `request_key_conflict`. A partial unique index permits at most one
-active generation per agent. Activation supersedes the previous active (including
+active generation per Fonso. Activation supersedes the previous active (including
 a degraded former active) and activates the ready replacement in one transaction.
 The old row and closure remain available while consumers finish switching away
 from the old packages. **Superseded is local bookkeeping,
@@ -622,7 +624,7 @@ Entorhinal verifies the proposal before asking
 for operator presence, releases the store and writer lock while waiting, and
 checks the selection and trust facts again before committing. A new approval
 is required if those facts change. The prompt approves the exact closure once;
-it does not confer a standing publisher grant. There is no agent write or
+it does not confer a standing publisher grant. There is no Fonso write or
 trusted-desktop bypass.
 
 The terminal shows any install or update review on stderr (as JSON with `--json`)
@@ -632,14 +634,14 @@ A review with choices must be approved in the Alfonso app. If the review changes
 the command shows the replacement and exits without approving it; rerun the
 command to continue. The apply result goes to stdout.
 
-Abilities can only be installed on the computer target, not for an Alfonso.
+Abilities can only be installed on the computer target, not for a Fonso.
 If the ability does not list this computer's platform (`macos`, `linux`, or
 `windows`), install planning refuses with `platform_unsupported`,
 `detail.field: "body.ability.platforms"`, and `detail.platform` set to the
 computer's platform. This happens before the install review; see the
 [served refusal](../test-vectors/catalog-install-target-v1/platform-unsupported.json).
 Cerebellum consumes abilities through `ck-catalog-consumer-ability/v1`. An
-installed ability is off for each Alfonso until enabled in Cerebellum.
+installed ability is off for each Fonso until enabled in Cerebellum.
 
 If the checks for newly added packages return card facts, picks, or connection needs, the
 first request returns the [computer install review shape](#installing-from-the-alfonso-app)
@@ -722,7 +724,7 @@ Consumers subscribe to `catalog.install` in `entorhinal.changes` and re-read
 `catalog.install_generation {}` when the marker changes. The active and ready
 closures are filtered to the caller's declared catalog consumer kinds. A
 dependency includes `dependency_of` so its consumer can decide how to make it
-available; Entorhinal does not add it to anyone's agent pins. Plexus uses the
+available; Entorhinal does not add it to anyone's Fonso pins. Plexus uses the
 plugin pin as proof and reads its checked bytes through `catalog.read_blob`.
 An approved computer review adds its `review_id` as the local generation's
 `card_id` in generation reads and acknowledgement replies. The prefetch request
@@ -755,7 +757,7 @@ A GitHub add or update returns a review. Entorhinal shows the repository,
 folder, abbreviated commit and hash (and both commits for an update), and
 Prefrontal supplies the skill text. Approving the review grants no publisher
 trust. `catalog.update_preview` refuses `diff_unavailable`; only the consumer
-has the files. An agent's install proposal uses `catalog_install {package,
+has the files. A Fonso's install proposal uses `catalog_install {package,
 commit, content_sha256}` and always requires approval for a new skill.
 
 GitHub pins carry `source: "github"`, `repository`, `skill`, `version` (the
@@ -882,7 +884,7 @@ id as its `card_id`.
 Apps prepare, read and approve an install by review id. The operations are
 admitted from the local operator route (including the trusted desktop), a
 paired desktop (`app`) and a paired phone (`phone`), never from a route acting
-as an agent or an automation flow. A local `ck` session on the unscoped `Direct`
+as a Fonso or an automation flow. A local `ck` session on the unscoped `Direct`
 route is also admitted without a trusted Desktop assertion. Apply still goes
 through the daemon's device check.
 A review lives only on the computer that prepared it; another
@@ -933,7 +935,7 @@ update?}`:
 
 `complete` is false when a required consumer check was skipped or unavailable;
 an incomplete review cannot be applied. `review_digest` binds the canonical
-review, the proposing agent and any hire identity and project, the exact
+review, the proposing Fonso and any hire identity and project, the exact
 manifest and archive digests, the base pins and the identities of those
 installations, the resulting pins, and the full `used_by`
 digest, including rows not displayed. Review handles, expiry and connection
@@ -1049,8 +1051,8 @@ compatibility with old readers. Old-shape plugin replies still use top-level
 
 A hire's review comes from `catalog.hire_prepare {…, review: "v2"}` and is
 approved through `agent.create`, not `catalog.review_apply`. A hire proposed
-by an agent names that agent in `requested_by`, as does a v2 review on
-an agent's `catalog_install` card (see below). When the server is configured
+by a Fonso names that Fonso in `requested_by`, as does a v2 review on
+a Fonso's `catalog_install` card (see below). When the server is configured
 to retire legacy reviews, the old install-target
 review and approval, old hire reviews and unfinished old-card approvals refuse
 `review_required`.
@@ -1065,21 +1067,21 @@ neither or both refuses `invalid_request`; an unknown workspace refuses
 `not_found`, as in `agent.create`. A non-persona root refuses
 `kind_not_allowed` with `detail: {field: "spec.package", name, kind}`.
 Entorhinal resolves and fetches its closure, checks it with consumers using the
-new Alfonso's id, and returns the computer install review shape plus `agent_id`.
-It records the review without creating an agent or installing pins. If no id
+new Fonso's id, and returns the computer install review shape plus `agent_id`.
+It records the review without creating a Fonso or installing pins. If no id
 is supplied, Entorhinal draws a random one. An identical request replays the
 saved review while it is valid. For a fresh review, use a new key and pass the
-same `agent_id` so consumer facts refer to the same Alfonso. An id already
-used by any Alfonso, including a retired one, refuses `agent_id_taken`.
+same `agent_id` so consumer facts refer to the same Fonso. An id already
+used by any Fonso, including a retired one, refuses `agent_id_taken`.
 
 The hire ask itself grants no publisher trust. A third-party package still needs
 the computer's approval, which is recorded when the person approves on that
 computer. Root-certified CortexKit packages need no approval.
 
-With `review: "v2"` and `requested_by: {agent_id}` (the proposing Alfonso),
+With `review: "v2"` and `requested_by: {agent_id}` (the proposing Fonso),
 `catalog.hire_prepare` returns the [install review v2](#install-review-v2)
 shape plus `agent_id` instead, stored with `requested_by` and bound to the new
-agent's id and placement. Approve it with `agent.create` and
+Fonso's id and placement. Approve it with `agent.create` and
 `install: {review_id, review_digest, selections?, requested_by: {agent_id}}`:
 the requester, `agent_id` and placement must match the review. The same
 rechecks as `catalog.review_apply` run, a changed review refuses
@@ -1089,7 +1091,7 @@ The persona root records `installed_by: "hire"` with the v2 `review_id` as
 its `card_id`. A server configured to retire legacy reviews refuses the old
 `approval` and `ask_id` forms with `review_required`.
 
-When a person hires from their app without a proposing Alfonso, Prefrontal
+When a person hires from their app without a proposing Fonso, Prefrontal
 relays the request. Send `catalog.hire_prepare {…, review: "v2"}` without
 `requested_by`; the reply omits it too. Approve with the usual `agent.create`
 fields and `install: {review_id, review_digest, selections?}`, without
@@ -1103,7 +1105,7 @@ Only `reserved:prefrontal` can call `agent.create` with an install. In either
 review version, send the reviewed `project_id` for a project hire, or send
 `role: "workspace_head"` and the reviewed `workspace_id` without a `project_id`
 for a workspace hire. A binding mismatch refuses `invalid_request` without
-creating the agent or installing pins.
+creating the Fonso or installing pins.
 
 For an original-format review, send the usual create fields and
 `install: {review_id, review_digest, approval, selections?}`. Use
@@ -1117,7 +1119,7 @@ anything. On `review_changed`, show the replacement review from `detail` and
 ask for approval again. On `review_expired`, start with a fresh prepare key.
 An ask approval needs no separate presence prompt. App approval needs a
 computer confirmation only if the review has picks (`presence: true`), even
-from a trusted app. A declined confirmation creates no Alfonso or pins.
+from a trusted app. A declined confirmation creates no Fonso or pins.
 
 The ordinary identity write (including its residence claim on a hub) lands
 first. A second shared write records the pins; its local transaction also
@@ -1142,14 +1144,14 @@ Treat the codes below as final for the submitted hire, or retry with the
 the identity write belong in the retry group even if they can also occur
 earlier. For `request_key_conflict`, retry only the original arguments for
 that key; submitting the conflicting change again cannot resume an install.
-If the pin write keeps failing on retry after the Alfonso was created, it
+If the pin write keeps failing on retry after the Fonso was created, it
 remains created without the persona's pins; Prefrontal can see that from
 `agent.resolve` together with the missing generation.
 
 | Disposition | Codes | Meaning |
 |---|---|---|
 | Final: nothing created | `caller_forbidden`, `flow_scope_not_admitted` | The route cannot start this hire. |
-| Final: nothing created | `invalid_request`, `invalid_request_key`, `request_key_required`, `invalid_name`, `invalid_tag`, `invalid_role_shape`, `name_conflict`, `not_found`, `unresolved_workspace`, `invalid_supervisor`, `agent_project_taken`, `agent_id_taken` | The request, name, agent id, or placement failed validation. |
+| Final: nothing created | `invalid_request`, `invalid_request_key`, `request_key_required`, `invalid_name`, `invalid_tag`, `invalid_role_shape`, `name_conflict`, `not_found`, `unresolved_workspace`, `invalid_supervisor`, `agent_project_taken`, `agent_id_taken` | The request, name, Fonso id, or placement failed validation. |
 | Final: nothing created | `review_changed`, `review_expired`, `pick_invalid`, `operator_declined` | The review, selections, or person's approval does not authorize creation. |
 | Final: nothing created | `consumer_refused`, `consumer_contract_violation`, `card_facts_too_large`, `card_picks_too_large` | A consumer refused the closure or could not supply a valid review. |
 | Final: nothing created | `resolution_failed`, `resolution_limit`, `package_not_found`, `no_matching_version`, `version_unknown`, `range_invalid`, `version_invalid`, `range_conflict`, `dependency_cycle`, `body_ref_missing`, `kind_mismatch`, `kind_not_allowed`, `delegate_missing`, `delegate_ambiguous`, `version_revoked`, `version_tombstoned` | The shared resolver or verifier refused the recomputed closure before creation. |
@@ -1188,16 +1190,16 @@ samples](../test-vectors/catalog-remove-v1/).
 Removal does not use or create a publisher grant. A `catalog.install_target_set`
 edit with `remove` entries still changes the computer-wide install target.
 
-## Agent tools and consumer protocol
+## Fonso tools and consumer protocol
 
-The install tool is on `tool-provider/v1`, not a management alias. Every agent role
+The install tool is on `tool-provider/v1`, not a management alias. Every Fonso role
 may install only for its own daemon-stamped identity. Worker scopes, flow scopes,
-unowned scopes, nondelegating runs, terminal agents and claims held elsewhere are
+unowned scopes, nondelegating runs, terminal Fonsos and claims held elsewhere are
 refused by the existing agent-tool admission rules. Caller/role arguments grant
 no authority.
 
 - `catalog_install {package, version?}` installs an `@scope/name` for the calling
-  agent. Give an exact `version` or omit it to select the newest eligible stable
+  Fonso. Give an exact `version` or omit it to select the newest eligible stable
   release. Prereleases require an exact `version`.
   The caller, package and version (or its absence) identify one plan. Call again
   with identical arguments to resume preparation or an unanswered card without
@@ -1336,7 +1338,7 @@ original route refusal code and detail.
   activate it; retrying the install (or remove) runs prefetch again without another
   card or pin write.
 
-Both consumer calls carry the plan or generation's `agent_id` for an agent
+Both consumer calls carry the plan or generation's `agent_id` for a Fonso
 target. Computer-wide calls omit the field. Consumers must accept and ignore
 unknown members in `check` and `prefetch` params: Entorhinal may add optional
 members, as it did with `agent_id`. The [served samples](../test-vectors/catalog-consumer-v1/)
@@ -1363,7 +1365,7 @@ existing consent coordinator; terminal retries replay the committed outcome once
 
 With the install review v2 cutover on, the `catalog_install` card also
 prepares a v2 review of the same add with `requested_by` set to the calling
-Alfonso, carries its `review_id` in the card target, and on Approve runs the
+Fonso, carries its `review_id` in the card target, and on Approve runs the
 same rechecks as `catalog.review_apply`; a changed review refuses
 `review_changed` and installs nothing. The cutover is off in this build.
 
@@ -1391,7 +1393,7 @@ Each value is an array of distinct offered IDs with a count between that
 section's `min` and `max`. Entorhinal refuses an invalid settlement without
 installing and reports `presence_required`, `card_changed`, or `pick_invalid`
 with `detail.section` on the plan. The picks and their labels are not included
-in the agent's plan preview.
+in the Fonso's plan preview.
 
 `reserved:basal` and `reserved:prefrontal` can read any local install card or
 review using `catalog.card_status`. Any other reserved module sees `unknown`
@@ -1447,7 +1449,7 @@ a connection for the package's consumer. The value is the same 32-character
 lowercase hexadecimal reference shown on the app's Connect row. The reference
 is shared, so the same package version receives it on every computer that
 reconciles the approved selection. A subsequent review that installs the same
-version with connection needs replaces the old reference. Each agent still
+version with connection needs replaces the old reference. Each Fonso still
 needs its own approval to use the service key. See the
 [connection samples](../test-vectors/catalog-install-target-v1/connect-ref.json),
 captured by `catalog_install_target_connect_ref_round_trip`.
@@ -1534,7 +1536,7 @@ immediately with `{state: "started"}`, `{state: "running", started_at_ms}` if a
 check is in progress, or `{state: "recent", checked_at_ms}` if one finished less
 than ten minutes ago. The hourly poll and all callers share that floor. Local
 Direct routes, including the trusted local Desktop, and paired Desktop and phone
-routes without an agent or flow claim can ask for a check without confirmation.
+routes without a Fonso or flow claim can ask for a check without confirmation.
 
 Desktop and phone clients can open `catalog.installed_watch {}` without bus
 credentials. Read `catalog.installed` on the initial cursor and on each later
@@ -1670,7 +1672,7 @@ its blocking reason on subsequent status news. The local scheduling table is
 created lazily for stores predating polling. The offset belongs to this local store
 and is never replicated to other machines through the shared identity journal.
 
-Flows pinned by any live agent whose verified manifest requires at least one
+Flows pinned by any live Fonso whose verified manifest requires at least one
 capability also use a ten-minute lane. Its failure retries are one minute,
 doubling to a ten-minute cap, independent of the hourly lane's backoff. Minute
 ticks discover pins from the content store (without refetching manifests). An
@@ -1708,7 +1710,7 @@ confirmation advance while fresh is silent. A resync asks the consumer to read
 its generation or context statuses again. Byte-exact automation-pack examples
 are in [`test-vectors/catalog-packs-v1`](../test-vectors/catalog-packs-v1/README.md).
 
-Agent-tool preparation targets only the calling agent. Check and prefetch share
+Agent-tool preparation targets only the calling Fonso. Check and prefetch share
 one consumer interface, human sections use existing Cingulate fields,
 and activation uses the existing reserved-core admission identity. Existing
 resolver rules remain authoritative: re-resolved subjects choose the highest
@@ -1717,7 +1719,7 @@ and status changes stale a ready plan. Hire uses its own preparation path.
 
 ## Multi-root resolver adapter
 
-An agent can have several root packages (packages it installed directly), but
+A Fonso can have several root packages (packages it installed directly), but
 its roots may contain at most one package of kind `memory-profile` and at most
 one of kind `persona`. Dependencies of those kinds do not occupy a root slot, and
 upgrading the same root package to another version keeps its slot. Preparation

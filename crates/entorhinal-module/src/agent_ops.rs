@@ -418,7 +418,7 @@ impl ProjectsHandler {
     ) -> Result<Vec<u8>, HandlerError> {
         let result = (|| {
             let store = self.health.store_refusal.lookup(&self.store, || {
-                HandlerError::new("storage_unavailable", "agent identity storage is not ready")
+                HandlerError::new("storage_unavailable", "Fonso identity storage is not ready")
             })?;
             let writer = store.with_principal(principal);
             let body = if method == "agent.import" {
@@ -748,7 +748,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             confirmer.0.lock().unwrap()[0],
-            format!("Change the avatars of 2 Alfonsos ({names}) to Wild version 1")
+            format!("Change the avatars of 2 Fonsos ({names}) to Wild version 1")
         );
         let mut single = f.params("agent.set_avatar", Some("unconfirmed-single"));
         single["agentId"] = json!(a);

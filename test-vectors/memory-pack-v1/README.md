@@ -1,5 +1,7 @@
 # Memory pack v1.4
 
+A Fonso is your long-lived AI partner.
+
 These are `context.session` requests and replies from the real handler on a
 scratch store. `project-pack-unset` has a project but no recorded pack;
 `project-pack-set-missing` has a record without local archive bytes;
@@ -11,7 +13,7 @@ shows an agent-role dependency pin beside its persona root and a project pack.
 `project-pack-v1.4-certified` records `@cortexkit/memory-swe` with its exact
 `@cortexkit/memory-base` dependency; both archives are local and both publishers
 are certified. `project-pack-v1.4-third-party` records a third-party project pack
-with an empty resolved closure and an agent memory-profile pin. Both publishers
+with an empty resolved closure and a Fonso memory-profile pin. Both publishers
 give their scope and omit `first_party`. `project-pack-v1.4-unresolved` records
 an older project-pack record with local archive bytes but no recorded closure,
 before the first background fetch pass resolves it on this computer.

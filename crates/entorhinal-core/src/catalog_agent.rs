@@ -228,7 +228,7 @@ pub fn github_card_facts(packages: &[PreparedPackage], update: Option<&Value>) -
                     |from| format!("Commit: {} → {current}", short(from)),
                 );
             Some(
-                json!({"label":"GitHub skill (Agents and Projects)","value":format!(
+                json!({"label":"GitHub skill (Fonsos and Projects)","value":format!(
             "{} — {}\n{commits}\nSHA-256: {}\nFrom GitHub. CortexKit doesn't check or revoke it.",
             skill.repository, skill.skill, skill.content_sha256)}),
             )
@@ -547,7 +547,7 @@ impl CatalogPinSet {
         let status: Option<String> =
             crate::agent::load_row(conn, &self.agent_id)?.map(|row| row.status);
         if status.is_none() || (require_live && status.as_deref() != Some("live")) {
-            return Err(invalid("catalog pin agent is missing or not live"));
+            return Err(invalid("catalog pin Fonso is missing or not live"));
         }
         Ok(())
     }
@@ -1600,7 +1600,7 @@ impl JournalWriter<'_> {
                 }) {
                     return Err(RegistryError::Domain {
                         code: "role_mismatch".into(),
-                        message: "An agent root requires an agent memory profile.".into(),
+                        message: "A Fonso root requires a memory profile for a Fonso.".into(),
                         detail: Some(json!({"package": pin.name, "role": role, "expected": MemoryRole::Agent})),
                     });
                 }

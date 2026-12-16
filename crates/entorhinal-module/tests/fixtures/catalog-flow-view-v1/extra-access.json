@@ -6,7 +6,7 @@
       "version": 1
     }
   },
-  "card_section": "New flow\nInstall “Synthetic extra access”?\nPackage: example--flow-watch\nVersion: 1\nSends digests to: This agent, kept silent, never wakes it\nCan post to board: This agent, lane Reviews\nRuns as: nothing runs until you turn it on for an Alfonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: get on mock\nCan change: Web requests to example.com (POST)\nReaches the web: api.github.com (GET)\nexample.com (GET, POST)\nUses secrets: github provider for api.github.com\nNotifies: This agent, quietly\nSource (JavaScript)\n```javascript\nreturn 'extra';\n```",
+  "card_section": "New flow\nInstall “Synthetic extra access”?\nPackage: example--flow-watch\nVersion: 1\nSends digests to: This agent, kept silent, never wakes it\nCan post to board: This agent, lane Reviews\nRuns as: nothing runs until you turn it on for a Fonso\nWhat it does: An automation for checking the install target. It does not run when installed.\nRuns: Every minute\nCan read: get on mock\nCan change: Web requests to example.com (POST)\nReaches the web: api.github.com (GET)\nexample.com (GET, POST)\nUses secrets: github provider for api.github.com\nNotifies: This agent, quietly\nSource (JavaScript)\n```javascript\nreturn 'extra';\n```",
   "flows": [
     {
       "flow": {
@@ -23,7 +23,7 @@
         "extra": [
           {
             "label": "Notifies",
-            "value": "This Alfonso, without waking it"
+            "value": "This Fonso, without waking it"
           },
           {
             "label": "Uses secrets",

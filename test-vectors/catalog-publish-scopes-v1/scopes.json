@@ -155,7 +155,7 @@
   "reply": {
     "code": "caller_forbidden",
     "detail": null,
-    "message": "catalog.publishable_scopes requires a route without an agent or flow claim"
+    "message": "catalog.publishable_scopes requires a route without a Fonso or flow claim"
   },
   "request": {}
 }

@@ -484,7 +484,7 @@
     },
     "reply": {
       "code": "archive_label_unavailable",
-      "message": "this computer did not write the agent's current archive"
+      "message": "this computer did not write the Fonso's current archive"
     },
     "request": {
       "agent_id": "agent_0000000000000042"

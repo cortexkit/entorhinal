@@ -17,16 +17,16 @@ pub(super) fn validate_where_ids(ids: &[String]) -> Result<(), HandlerError> {
     if ids.is_empty() || ids.len() > WHERE_MANY_MAX {
         return Err(HandlerError::new(
             "invalid_request",
-            format!("agentIds must contain 1 to {WHERE_MANY_MAX} agent ids"),
+            format!("agentIds must contain 1 to {WHERE_MANY_MAX} Fonso ids"),
         ));
     }
     let mut seen = std::collections::HashSet::with_capacity(ids.len());
     for id in ids {
         if !entorhinal_core::agent::valid_agent_id(id) {
-            return Err(HandlerError::new("invalid_request", "invalid agent id"));
+            return Err(HandlerError::new("invalid_request", "invalid Fonso id"));
         }
         if !seen.insert(id.clone()) {
-            return Err(HandlerError::new("invalid_request", "duplicate agent id"));
+            return Err(HandlerError::new("invalid_request", "duplicate Fonso id"));
         }
     }
     Ok(())

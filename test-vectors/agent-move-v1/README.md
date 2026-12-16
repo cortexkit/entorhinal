@@ -1,4 +1,6 @@
-# Served agent move v1
+# Served Fonso move v1
+
+A Fonso is your long-lived AI partner.
 
 Each case names the answering computer (`A` or `B`) and bound principal.
 `request_bytes` is the UTF-8 request passed to Entorhinal. `reply_bytes` is
@@ -12,7 +14,7 @@ after the last checkpoint.
 The recorder runs the production handlers and move drivers against two SQLite
 stores and a live in-memory hub using signed records. The daemon, session door,
 and non-Entorhinal participants are stand-ins. Fixture clocks, member identities
-and agent data are fixed. Random cut IDs are replaced consistently within each
+and Fonso data are fixed. Random cut IDs are replaced consistently within each
 file. The watch's process-local incarnation and sequence numbers are replaced
 with a fixed incarnation and consecutive sequence numbers; the notices are not
 re-encoded. The recorder lets the watch finish debouncing at each checkpoint:
@@ -21,7 +23,7 @@ a real subscriber can see fewer notices when changes coalesce.
 In this run `agent.where_watch` sends nine `resync` notices: one on subscribe,
 then one each at `preparing`, `preparing-held`, `exported`, `sealed`,
 `published`, `handed`, `releasing`, and `released`. A notice has a cursor, not
-an agent row, a move step, or a hold message. Those fields come from the
+a Fonso row, a move step, or a hold message. Those fields come from the
 separate `agent.where` and `agent.move_status` replies.
 
 ## Cases

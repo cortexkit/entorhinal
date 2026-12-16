@@ -195,7 +195,7 @@ async fn hub_residence_archived_refuses_registration_move_and_take() {
         .await
         .unwrap_err();
     assert_eq!(refused.code, "not_holder");
-    assert_eq!(refused.message, "the agent is archived");
+    assert_eq!(refused.message, "the Fonso is archived");
     assert_eq!(
         error(take(handler, ARCHIVED, "take-archived").await),
         "agent_archived"

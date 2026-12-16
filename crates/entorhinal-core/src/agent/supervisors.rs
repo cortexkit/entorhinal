@@ -64,7 +64,7 @@ pub(super) fn ensure_no_live_reports(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if !reports.is_empty() {
         return Err(
-            AgentMutationError::new("has_reports", "agent still has live reports")
+            AgentMutationError::new("has_reports", "Fonso still has live reports")
                 .with_detail(json!({"reports": reports})),
         );
     }

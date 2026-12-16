@@ -1,5 +1,7 @@
 # Name-only project packs
 
+A Fonso is your long-lived AI partner.
+
 `served.json` captures `project.set_pack`, `project.get_pack`, and
 `project.pack_change_preview` through the real handler, including refusals for
 an uninstalled package, a locked version mismatch, and an incompatible kind.
@@ -21,7 +23,7 @@ update `SHA256SUMS`.
 `phone-kind.json` and `phone-pack.json` capture a paired phone setting and clearing
 the kind and memory pack, and previewing a pack without confirmation.
 `phone-refusals.json` shows a declined device check and refusal of a phone route
-that claims to act as an agent. `phone-preview.json` shows a paired phone previewing
+that claims to act as a Fonso. `phone-preview.json` shows a paired phone previewing
 an exact version and setting it with confirmation. A clear preview reports the
 bundled fallback and the number of memories it would leave out of nightly upkeep,
 or that the count is unavailable because Magic Context is absent. A set request

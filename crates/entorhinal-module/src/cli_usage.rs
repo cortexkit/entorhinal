@@ -248,7 +248,7 @@ pub(super) const PROJECTS: &[Verb] = &[
     group("log", "inspect or configure this machine's shared identity log", &[
         verb("status", "", "              ", "show local identity log state"),
         verb("name", "<display name>", " ", "set this member's shared display name"),
-        verb("enable", "[--without-agents]", "\n                          ", "enable or join the shared log (operator only);\n                          skip agent import only when the fleet has no agents"),
+        verb("enable", "[--without-agents]", "\n                          ", "enable or join the shared log (operator only);\n                          skip importing Fonsos only when the fleet has none"),
     ]),
 ];
 
@@ -299,20 +299,20 @@ pub(super) const WORKSPACES: &[Verb] = &[
 ];
 
 pub(super) const AGENTS: &[Verb] = &[
-    verb("create", "<name> --role <assistant|workspace-head|head|hiree> --tag <text>\n                 [--project <id>] [--workspace <id>] [--supervisor <agent>]", "", "create an agent identity after operator confirmation"),
-    verb("rename", "<agent> <new-name>", "", "rename an agent after operator confirmation"),
-    verb("retire", "<agent> [<agent> …]", "", "retire one or more agents after operator confirmation"),
-    verb("tag", "<agent> <text>", "", "change an agent's tag after operator confirmation"),
-    verb("labels", "<agent> <label>...", "   ", "replace the whole label set").alternatives(&[
-        form("<agent> --none", "      ", "clear the label set"),
+    verb("create", "<name> --role <assistant|workspace-head|head|hiree> --tag <text>\n                 [--project <id>] [--workspace <id>] [--supervisor <Fonso>]", "", "create a Fonso identity after operator confirmation"),
+    verb("rename", "<Fonso> <new-name>", "", "rename a Fonso after operator confirmation"),
+    verb("retire", "<Fonso> [<Fonso> …]", "", "retire one or more Fonsos after operator confirmation"),
+    verb("tag", "<Fonso> <text>", "", "change a Fonso's tag after operator confirmation"),
+    verb("labels", "<Fonso> <label>...", "   ", "replace the whole label set").alternatives(&[
+        form("<Fonso> --none", "      ", "clear the label set"),
     ]),
-    verb("list", "[--project <id>] [--workspace <id>]", "", "list agent identities, optionally scoped to a project or workspace"),
-    verb("show", "<agent>", "               ", "a live digest or a retired/merged identity"),
+    verb("list", "[--project <id>] [--workspace <id>]", "", "list Fonso identities, optionally scoped to a project or workspace"),
+    verb("show", "<Fonso>", "               ", "a live digest or a retired/merged identity"),
     verb("repair-workspaces", "[--yes]", "   ", "preview the correction; --yes asks for confirmation"),
     verb("avatars", "--manifest <file> [--replace] [--yes]", "\n                             ", "preview owner-minted avatars; --yes applies with operator confirmation"),
-    verb("where", "<agent> [--refresh]", "  ", "cached checkout claim; optionally refresh first"),
-    verb("take", "<agent>", "              ", "take residence from a removed computer with operator confirmation"),
-    verb("move", "<agent> --to <machine>", "\n                             ", "move an idle agent to another named machine"),
+    verb("where", "<Fonso> [--refresh]", "  ", "cached checkout claim; optionally refresh first"),
+    verb("take", "<Fonso>", "              ", "take residence from a removed computer with operator confirmation"),
+    verb("move", "<Fonso> --to <machine>", "\n                             ", "move an idle Fonso to another named machine"),
     verb("moves", "", "                     ", "open moves and the last 32 finished moves"),
     verb("move-abort", "<cut_id>", "        ", "request cleanup before the irreversible boundary"),
     verb("lid-close-moves", "on|off", "     ", "allow or deny engram's lid-close moves"),

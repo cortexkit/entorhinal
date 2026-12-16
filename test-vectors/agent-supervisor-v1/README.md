@@ -1,4 +1,6 @@
-# Served agent supervisor v1
+# Served Fonso supervisor v1
+
+A Fonso is your long-lived AI partner.
 
 `agent-set-supervisor.json` records a confirmed Direct set, a cycle refusal,
 an invalid supervisor refusal, a retirement blocked by live reports, and a

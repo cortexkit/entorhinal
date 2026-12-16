@@ -359,7 +359,10 @@ pub(super) async fn execute_remove(
     .map_err(print_error)?;
     for row in uses {
         let package = row["package"].as_str().ok_or_else(invalid)?;
-        let kind = row["user"]["kind"].as_str().ok_or_else(invalid)?;
+        let kind = match row["user"]["kind"].as_str().ok_or_else(invalid)? {
+            "agent" => "Fonso",
+            other => other,
+        };
         let id = row["user"]["id"].as_str().ok_or_else(invalid)?;
         let owner = row["owner"].as_str().ok_or_else(invalid)?;
         writeln!(output, "  {package}: {kind} {id} ({owner})").map_err(print_error)?;
@@ -538,7 +541,7 @@ mod tests {
                     "package": "@example/flow-board-tidy", "version": "5.0.0", "status": "present",
                     "flow": {"title": "Tidy this agent's board", "purpose": "Keep the board tidy.",
                         "runs": "Every weekday at 9 a.m.", "explanation": "Reads the board.",
-                        "can_read": ["This Alfonso's board"], "can_change": [], "extra": [],
+                        "can_read": ["This Fonso's board"], "can_change": [], "extra": [],
                         "warnings": [], "source": {"bytes": 20033, "language": "javascript"}}}]},
                 {"label": "Plugins (Service Connections)", "facts": [{
                     "package": "@example/plugin-linear", "version": "1.0.0",
@@ -553,7 +556,7 @@ mod tests {
         for expected in [
             "Flows (Automations):\n  Tidy this agent's board (@example/flow-board-tidy 5.0.0, present)",
             "    Runs: Every weekday at 9 a.m.",
-            "    Can read: This Alfonso's board",
+            "    Can read: This Fonso's board",
             "    Can change: nothing",
             "  Linear (@example/plugin-linear 1.0.0): https://mcp.linear.app/mcp, 2 read and 0 write tools",
             "    Warning: Sends data to Linear",
@@ -650,7 +653,7 @@ mod tests {
                         assert!(self.flushed.load(Ordering::SeqCst));
                         let output = self.output.lock().unwrap();
                         let output = std::str::from_utf8(&output).unwrap();
-                        assert!(output.contains(&format!("{PACKAGE}: agent {AGENT} (prefrontal)")));
+                        assert!(output.contains(&format!("{PACKAGE}: Fonso {AGENT} (prefrontal)")));
                         assert!(
                             output.contains("@example/unused-skill: project example (entorhinal)")
                         );

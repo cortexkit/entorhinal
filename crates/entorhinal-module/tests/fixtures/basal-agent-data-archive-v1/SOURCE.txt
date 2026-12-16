@@ -1,1 +1,5 @@
-Copy of Basal's agent-data archive and restore samples v1 (cortexkit-role-agent-data 0.4.2, written there by its test basal_agent_data_archive_vectors_match_service in basal-module) from /Users/ufukaltinok/Work/Projects/CortexKit-scratch/shared-ento-readers/basal-agent-data-archive-v1/, byte-identical except this file. SHA256SUMS has SHA-256 2dd8e4b2218fb57f0ca3d274e97dd6c7257f48390cbea3f243c43cd6bcbc8105 and covers README.md and all six JSON files. Replace the folder only with a newer published copy; never edit a sample here.
+Unmodified copies from Basal's test-vectors/basal-agent-data-archive-v1 at tag
+basal-agent-data-archive-v1.1 (tag object 51426e59, commit
+448141f71f330728f60fabf2b356b6d51a0c3889). SHA256SUMS covers the README and six
+JSON recordings and has SHA-256 2765c63b0daeb7bcb2627f8b77bef778ecee8d9fe668e3ae5b3d0303242b762e.
+Refresh the exchanges from a published Basal tag; do not edit the recordings here.

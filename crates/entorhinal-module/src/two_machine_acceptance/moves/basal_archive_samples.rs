@@ -73,7 +73,7 @@ const FILES: [&str; 7] = [
     SOURCE,
 ];
 // Pin the list itself so editing both a sample and its checksum still fails.
-const SUMS_SHA256: &str = "2dd8e4b2218fb57f0ca3d274e97dd6c7257f48390cbea3f243c43cd6bcbc8105";
+const SUMS_SHA256: &str = "2765c63b0daeb7bcb2627f8b77bef778ecee8d9fe668e3ae5b3d0303242b762e";
 
 /// The `agent-data` files, each with the exchange names it records in order.
 /// The reinstall file is Basal's own op wire and is left out on purpose.

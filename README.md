@@ -5,14 +5,16 @@
 > Breaking changes will happen between versions, including changes to its settings,
 > stored data and interfaces. Pin an exact version if you depend on it.
 
-entorhinal is the project and agent registry for
+A Fonso is your long-lived AI partner.
+
+entorhinal is the project and Fonso registry for
 [CortexKit](https://github.com/cortexkit/subconscious). It gives every project
 a durable id (`pj-…`) and answers which project a directory belongs to, so
 modules that keep per-project state agree on what a project is, even when a
-directory moves or has several names. It also holds agent identity (names,
-roles, placement), records which of the operator's machines holds an agent or a
-role, moves idle agents between machines, and keeps the consent state behind the
-tools agents use to create workspaces, projects and hires. It runs as a module
+directory moves or has several names. It also holds Fonso identity (names,
+roles, placement), records which of the operator's machines holds a Fonso or a
+role, moves idle Fonsos between machines, and keeps the consent state behind the
+tools Fonsos use to create workspaces, projects and hires. It runs as a module
 supervised by the subc daemon and provides the `project-identity/v1` and
 `agent-identity/v1` capabilities; modules that cannot work without them declare
 them `required`, and the daemon holds those modules unroutable until
@@ -27,7 +29,7 @@ from: the same `project_id`, or no `project_id` for an unscoped read.
 
 | Crate | Role |
 |---|---|
-| `crates/entorhinal-core` | The store and every domain rule: projects, roots, agents, the registry journal, shared-log entries, move checkpoints and consent state. Knows nothing about subc. |
+| `crates/entorhinal-core` | The store and every domain rule: projects, roots, Fonsos, the registry journal, shared-log entries, move checkpoints and consent state. Knows nothing about subc. |
 | `crates/entorhinal-module` | The `ck-entorhinal` binary: the supervised module (admission, dispatch, the shared-log writer, move and consent drivers) and the `ck projects`, `ck workspaces`, `ck agents` and `ck roles` commands. |
 
 ## Build and test
@@ -76,7 +78,7 @@ ck packages registry add | repin | remove | list
 ```
 
 `ck projects`, `ck workspaces`, `ck agents`, `ck roles` or `ck packages` on its
-own prints the full usage. `--json` prints the raw response. Agent identity writes,
+own prints the full usage. `--json` prints the raw response. Fonso identity writes,
 role takes and moves from `ck` land only after the operator approves the exact
 change at a presence prompt the daemon shows (Touch ID on macOS, Windows Hello
 on Windows, a polkit password dialog on Linux after `ck setup` installs its
@@ -102,7 +104,7 @@ The move is atomic and shared when identity sharing is enabled; ordinary
 `remove-root` does not release a repository key. The new root needs
 `ck projects approve <dir>` and the project needs
 `ck workspaces assign <project-id> <workspace-id>` before creating the project's
-head agent (its lead agent).
+head Fonso (its lead).
 This operator command does not ask for a presence prompt.
 
 ## Documentation
@@ -113,12 +115,12 @@ maps the code.
 - Reference: [data model](docs/data-model.md),
   [module surface](docs/module-surface.md).
 - Contracts: [hub log](docs/hub-log-contract.md),
-  [agent moves](docs/agent-move-contract.md),
+  [Fonso moves](docs/agent-move-contract.md),
   [consent](docs/consent-contract.md),
   [session liveness](docs/session-liveness-contract.md).
 - Operator guides: [projects and roots](docs/projects-and-roots.md),
-  [agents](docs/agents.md), [sharing between machines](docs/sharing.md),
-  [moving agents](docs/moves.md).
+  [Fonsos](docs/agents.md), [sharing between machines](docs/sharing.md),
+  [moving Fonsos](docs/moves.md).
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## License

@@ -294,7 +294,7 @@ impl SessionMove {
         if row.agent_id != agent {
             return Err(HandlerError::new(
                 "id_reused",
-                "cut belongs to another agent",
+                "cut belongs to another Fonso",
             ));
         }
         self.advance(method, &id, &sealed, &agent, &row, saved)

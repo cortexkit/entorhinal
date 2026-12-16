@@ -1,8 +1,10 @@
 # Installed catalog packages v1
 
+A Fonso is your long-lived AI partner.
+
 These samples embed real `catalog.installed {}` management replies on app
 and local operator routes. `empty.json` uses a fresh store. `mixed.json` contains a
-flow used by two live agents, a project memory profile used by two projects,
+flow used by two live Fonsos, a project memory profile used by two projects,
 and a locked base profile used by this computer. The handler emits sorted,
 deduplicated IDs, ignores departed computers and omits kind-default uses.
 `r4.json` also shows the publisher badge when the certified package matches
@@ -40,7 +42,7 @@ their original bytes without these two members.
 `memory-profiles.json` records the same inventory on the local app route and a
 daemon-stamped paired phone route. It shows a project pack that serves one
 domain and declares it in `default_for`, a base pack with no `serves` in its
-manifest, an agent pack with explicit `serves: []`, and a pack whose exact
+manifest, a Fonso pack with explicit `serves: []`, and a pack whose exact
 manifest is missing even though a later version is held. Only rows with a
 verified local manifest include `memory_profile`, with the manifest's role,
 `serves`, `default_for` and summary.
@@ -68,7 +70,7 @@ The sample's rows and bytes are unchanged; it predates the top-level check statu
 `update-check.json` records an inventory before any check, then a completed
 manual check with an offer. Another app joins the running check and later sees
 the recent result. The phone watch sees the check finish, and a phone route with
-an agent claim is refused. Adding a root makes the previous check incomplete
+a Fonso claim is refused. Adding a root makes the previous check incomplete
 without adding a failure. The worker checks the new root when the ten-minute
 floor expires, and the next inventory is complete with no offers. A later hourly
 check keeps an unaffected offer and reports an unreachable dependency listing,

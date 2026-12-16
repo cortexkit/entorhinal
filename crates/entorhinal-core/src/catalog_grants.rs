@@ -114,7 +114,7 @@ pub fn coverage(
                     package.name
                 ));
             } else if !agent_live {
-                reasons.push(format!("{}: placement agent is not live", package.name));
+                reasons.push(format!("{}: placement Fonso is not live", package.name));
             }
             continue;
         }
@@ -132,7 +132,7 @@ pub fn coverage(
             });
         if !covered {
             let reason = if !agent_live {
-                "placement agent is not live"
+                "placement Fonso is not live"
             } else if package.has_scripts {
                 "scripts require package approval"
             } else if grants.iter().any(|g| {

@@ -137,7 +137,7 @@ pub(super) fn render_card(
                         .all(|p| p["root_certified"] == false && p.get("source").is_none())
             })
     {
-        options.push(json!({"id":"approve_always_publisher","label":"Always allow installs from these publishers for this agent","effect":"grant"}));
+        options.push(json!({"id":"approve_always_publisher","label":"Always allow installs from these publishers for this Fonso","effect":"grant"}));
     }
     options.push(json!({"id":"deny", "label":"Deny", "effect":"decline"}));
     let key = external_key(&row.identity);
@@ -167,7 +167,7 @@ pub(super) fn render_card(
         }
     }
     if row.identity.tool == "projects_register" && context.approves_folder {
-        prompt.push_str(" The folder will be approved for agents on this computer.");
+        prompt.push_str(" The folder will be approved for Fonsos on this computer.");
     }
     let mut card = json!({
         "kind":"consent",

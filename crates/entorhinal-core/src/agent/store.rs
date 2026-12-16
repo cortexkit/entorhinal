@@ -709,7 +709,7 @@ pub(super) fn require_cutover(conn: &Connection) -> Result<(), AgentMutationErro
     {
         return Err(AgentMutationError::new(
             "authority_not_cut_over",
-            "agent identity authority is not cut over",
+            "Fonso identity authority is not cut over",
         ));
     }
     Ok(())
@@ -747,7 +747,7 @@ fn check_vault_app_update(row: &AgentRow, app_id: i64) -> Result<(), AgentMutati
     };
     Err(AgentMutationError::new(
         "github_identity_conflict",
-        "agent already has a different GitHub identity",
+        "Fonso already has a different GitHub identity",
     )
     .with_detail(detail))
 }
@@ -777,17 +777,17 @@ fn validate(
     }) {
         return Err(AgentMutationError::new(
             "operator_approval_stale",
-            "The Alfonso changed while the avatar prompt was open. Try again.",
+            "The Fonso changed while the avatar prompt was open. Try again.",
         ));
     }
     let mut row =
-        row.ok_or_else(|| AgentMutationError::new("unknown_agent", format!("unknown agent {id}")))?;
+        row.ok_or_else(|| AgentMutationError::new("unknown_agent", format!("unknown Fonso {id}")))?;
     let previous = row.clone();
     let idempotent = matches!(request, Mutation::Dispose(_) if row.status == "retired")
         || matches!(request, Mutation::Merge(r) if row.status == "merged" && row.merged_into.as_deref() == Some(r.into_agent_id.as_str()));
     if row.status != "live" && !idempotent {
         return Err(
-            AgentMutationError::new("gone", "agent is gone").with_detail(row.gone().unwrap())
+            AgentMutationError::new("gone", "Fonso is gone").with_detail(row.gone().unwrap())
         );
     }
     let mut name = None;
@@ -877,7 +877,7 @@ fn validate(
                     if id == r.into_agent_id {
                         return Err(AgentMutationError::new(
                             "merge_self",
-                            "an agent cannot merge into itself",
+                            "a Fonso cannot merge into itself",
                         ));
                     }
                     if !load_row(conn, &r.into_agent_id)?
@@ -903,7 +903,7 @@ fn validate(
         row.agent_generation = previous
             .agent_generation
             .checked_add(1)
-            .ok_or_else(|| AgentMutationError::new("storage_error", "agent generation overflow"))?;
+            .ok_or_else(|| AgentMutationError::new("storage_error", "Fonso generation overflow"))?;
         row.updated_at_ms = now;
     }
     Ok(Prepared {
@@ -931,7 +931,7 @@ impl Prepared {
                 if load_row(tx, id)?.is_some() {
                     return Err(AgentMutationError::new(
                         "identity_log_invariant",
-                        "pre-drawn agent id is occupied",
+                        "pre-drawn Fonso id is occupied",
                     ));
                 }
                 id.to_owned()
@@ -991,7 +991,7 @@ fn summary(
             } else {
                 &row.role
             };
-            let mut text = format!("create {role} agent {:?}", row.name);
+            let mut text = format!("create {role} Fonso {:?}", row.name);
             if let Some(project) = &row.project_id {
                 text.push_str(&format!(" for project {project:?}"));
                 // A head or hiree stores no workspace; name the placement its
@@ -1012,31 +1012,31 @@ fn summary(
             text
         }
         Mutation::Rename(_) => format!(
-            "rename agent {:?} ({:?}) to {:?}",
+            "rename Fonso {:?} ({:?}) to {:?}",
             target.name, target.agent_id, prepared.row.name
         ),
-        Mutation::Dispose(_) => format!("retire agent {:?} ({:?})", target.name, target.agent_id),
+        Mutation::Dispose(_) => format!("retire Fonso {:?} ({:?})", target.name, target.agent_id),
         Mutation::Supervisor(_) => match &prepared.row.supervisor_agent_id {
             Some(id) => {
                 let supervisor = load_row(conn, id)?.ok_or_else(|| {
                     AgentMutationError::new("invalid_supervisor", "supervisor disappeared")
                 })?;
                 format!(
-                    "set supervisor of agent {:?} ({:?}) to {:?} ({id:?})",
+                    "set supervisor of Fonso {:?} ({:?}) to {:?} ({id:?})",
                     target.name, target.agent_id, supervisor.name
                 )
             }
             None => format!(
-                "clear supervisor of agent {:?} ({:?})",
+                "clear supervisor of Fonso {:?} ({:?})",
                 target.name, target.agent_id
             ),
         },
         Mutation::Tag(_) => format!(
-            "set tag of agent {:?} ({:?}) to {:?}",
+            "set tag of Fonso {:?} ({:?}) to {:?}",
             target.name, target.agent_id, prepared.row.tag
         ),
         Mutation::Labels(_) => format!(
-            "set labels of agent {:?} ({:?}) to {}",
+            "set labels of Fonso {:?} ({:?}) to {}",
             target.name,
             target.agent_id,
             if prepared.row.labels.is_empty() {
@@ -1355,7 +1355,7 @@ impl JournalWriter<'_> {
                 if summary(tx, &request, &prepared)? != approval.summary {
                     return Err(AgentMutationError::new(
                         "operator_approval_stale",
-                        "agent identity or placement changed after operator approval",
+                        "Fonso identity or placement changed after operator approval",
                     ));
                 }
             }

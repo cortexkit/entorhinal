@@ -888,7 +888,7 @@ async fn catalog_params_tools_carries_both_titled_guides() {
             },
             "entorhinal:catalog.install/v1": {
                 "title": "Package installs",
-                "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+                "summary": "Prepare, check and install catalog packages for this Fonso, with the person's approval.",
             },
         })
     );
@@ -917,7 +917,7 @@ async fn catalog_install_only_carries_only_its_guide() {
         json!({
             "entorhinal:catalog.install/v1": {
                 "title": "Package installs",
-                "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+                "summary": "Prepare, check and install catalog packages for this Fonso, with the person's approval.",
             },
         })
     );
@@ -1019,7 +1019,7 @@ async fn catalog_selectors_match_contract_vectors() {
                 "entorhinal:catalog.install/v1".into(),
                 json!({
                     "title": "Package installs",
-                    "summary": "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+                    "summary": "Prepare, check and install catalog packages for this Fonso, with the person's approval.",
                 }),
             );
         }

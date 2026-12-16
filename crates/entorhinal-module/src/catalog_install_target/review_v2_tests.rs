@@ -217,7 +217,7 @@ fn coordination(params: &Value) -> Value {
         .iter()
         .map(|p| p["name"].as_str().unwrap().to_owned())
         .collect();
-    json!({"ok":true,"card_section":format!("Adds {} to this computer's Alfonsos.", names.join(", "))})
+    json!({"ok":true,"card_section":format!("Adds {} to this computer's Fonsos.", names.join(", "))})
 }
 
 /// Serves a flow package cloned from the hello-flow vector, with `script` as
@@ -1260,7 +1260,7 @@ async fn catalog_review_v2_plain_skill_and_phone_vectors() {
     assert_eq!(review["subject"]["kind"], "skill");
     assert_eq!(
         review["sections"][0]["text"],
-        format!("Adds {NAME} to this computer's Alfonsos.")
+        format!("Adds {NAME} to this computer's Fonsos.")
     );
     assert_eq!(review["sources"], json!([]));
     assert!(review["packages"][0]["publisher"]

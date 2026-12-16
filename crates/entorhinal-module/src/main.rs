@@ -1141,13 +1141,13 @@ fn authorize_write(method: &str, principal: Option<&Principal>) -> Result<(), Ha
                 if module_id == WRITER_MODULE || (github && module_id == "claustrum") => Ok(()),
             Some(Principal::Direct) => Err(HandlerError::new(
                 "direct_identity_write_not_admitted",
-                format!("'{method}' must be called through {WRITER_MODULE}'s relay; Direct agent identity writes are not admitted"),
+                format!("'{method}' must be called through {WRITER_MODULE}'s relay; Direct Fonso identity writes are not admitted"),
             )),
             other => {
                 let vault = if github { " or reserved:claustrum" } else { "" };
                 Err(HandlerError::new(
                     "write_not_permitted",
-                    format!("'{method}' changes agent identity and is accepted only from reserved:{WRITER_MODULE}{vault}; this route was opened by {}", principal_label(other)),
+                    format!("'{method}' changes Fonso identity and is accepted only from reserved:{WRITER_MODULE}{vault}; this route was opened by {}", principal_label(other)),
                 ))
             }
         };
@@ -1753,27 +1753,27 @@ impl ModuleHandler for ProjectsHandler {
             .load(Ordering::Relaxed);
         let degraded = |summary| (HealthStatus::Degraded, Some(summary));
         let (status, summary) = if opening {
-            degraded("Waiting for the previous run to release the agents and projects store.")
+            degraded("Waiting for the previous run to release the Fonsos and Projects store.")
         } else if failed || !ready {
             (
                 HealthStatus::Failing,
-                Some("The agents and projects store isn't open."),
+                Some("The Fonsos and Projects store isn't open."),
             )
         } else if self.health.origin.is_foreign() {
             degraded("This store was copied from another computer; run `ck projects adopt-store` to use it here.")
         } else if self.health.log_state.load(Ordering::Relaxed) != 0
             || self.health.self_author_conflicts.load(Ordering::Relaxed) != 0
         {
-            degraded("Shared agent and project records aren't syncing with the hub.")
+            degraded("Shared Fonso and project records aren't syncing with the hub.")
         } else if self.health.move_errors.load(Ordering::Relaxed) != 0
             || self.health.move_inbox_rejected.load(Ordering::Relaxed) != 0
             || self.health.move_task_panics.load(Ordering::Relaxed) != 0
         {
-            degraded("An agent move between computers hit an error.")
+            degraded("A Fonso move between computers hit an error.")
         } else if bus_unreachable {
             degraded("This computer can't reach the local message bus.")
         } else if self.health.hub.bucket_was_reset() {
-            degraded("The hub's agent locations were reset; an operator needs to re-seed the hub.")
+            degraded("The hub's Fonso locations were reset; an operator needs to re-seed the hub.")
         } else if self.health.hub.movement.seeding() {
             degraded("Copying shared records to a new hub.")
         } else if registry_root_unavailable {
@@ -2575,7 +2575,7 @@ impl ProjectsHandler {
                 if method == "agent.create" && request.params.get("install").is_some() {
                     return Err(HandlerError::new(
                         "served_path_required",
-                        "agent creation with a catalog hire requires the asynchronous served path",
+                        "Fonso creation with a catalog hire requires the asynchronous served path",
                     ));
                 }
                 if method == "agent.create"
@@ -2583,7 +2583,7 @@ impl ProjectsHandler {
                 {
                     return Err(HandlerError::new(
                         "served_path_required",
-                        "hub agent creation requires the asynchronous served path",
+                        "hub Fonso creation requires the asynchronous served path",
                     ));
                 }
                 self.agent_mutation(method, request.params, &principal)
@@ -3211,7 +3211,7 @@ fn provider_declarations() -> subc_protocol::provider_declarations::ProviderDecl
 fn manifest() -> ModuleManifest {
     ModuleManifest::builder(MODULE_ID, env!("CARGO_PKG_VERSION"))
     // The name `ck`, the desktop and the phone show for this module.
-    .display_name(Some("Agents and Projects".into()))
+    .display_name(Some("Fonsos and Projects".into()))
     .expect("the display name is short plain text")
     // The project's own name, shown under the display name in Settings.
     .module_name(Some("Entorhinal".into()))
@@ -3245,7 +3245,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(project_pack::SEED, ManagementOperationKind::Mutate, "Record defaults from an unchanged preview after one Direct operator confirmation."),
                 management_operation(project_pack::CLEAR, ManagementOperationKind::Mutate, "Clear a project's recorded memory pack after computer or paired phone confirmation."),
                 management_operation("context.project", ManagementOperationKind::Query, "Read the resolved project, its memory policy and workspace membership digest in one snapshot."),
-                management_operation("context.session", ManagementOperationKind::Query, "Read agent identity, active install pins, catalog generations and cached whereabouts in one snapshot."),
+                management_operation("context.session", ManagementOperationKind::Query, "Read Fonso identity, active install pins, catalog generations and cached whereabouts in one snapshot."),
                 management_operation(fleet_epoch_current::METHOD, ManagementOperationKind::Query, "Read the locally cached committed hub epoch and highest committed fleet key in this computer's vault."),
                 management_operation(catalog_ops::ADD, ManagementOperationKind::Mutate, "Add a machine-local HTTPS registry and pinned key (Direct only, operator confirmation)."),
                 management_operation(catalog_ops::REPIN, ManagementOperationKind::Mutate, "Append a replacement registry key (Direct only, operator confirmation)."),
@@ -3274,7 +3274,7 @@ fn manifest() -> ModuleManifest {
                      management_operation(catalog_install_target::remove::REMOVE, ManagementOperationKind::Mutate, "Detach fleet uses and remove a root with direct operator confirmation."),
                 management_operation(catalog_card_status::METHOD, ManagementOperationKind::Query, "Read this computer's saved install card or review proof as Basal, Prefrontal, or a consumer named by the proof."),
                  management_operation(catalog_agent::ACK_ACTIVATION, ManagementOperationKind::Mutate, "Acknowledge activation of a computer install generation (catalog consumers)."),
-                management_operation(catalog_hire::METHOD, ManagementOperationKind::Mutate, "Prepare a persona install review for an Alfonso being hired (reserved:prefrontal only)."),
+                management_operation(catalog_hire::METHOD, ManagementOperationKind::Mutate, "Prepare a persona install review for a Fonso being hired (reserved:prefrontal only)."),
                 management_operation(catalog_publish::PUBLISH, ManagementOperationKind::Mutate, "Pack and check a local package, confirm publication with the operator, sign through the vault and upload durably retryable bytes (Direct only)."),
                 management_operation(catalog_publish::PUBLISHABLE_SCOPES, ManagementOperationKind::Query, "List the publisher scopes whose vault keys are current at this computer's mapped registries (Direct or an unclaimed paired Desktop or phone)."),
                 management_operation(catalog_publish::PREVIEW_RELEASE, ManagementOperationKind::Query, "Pack and check package folders on this computer, returning a sorted package list and its digest (Direct or an unclaimed paired Desktop or phone)."),
@@ -3290,7 +3290,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(permissions::REVOKE, ManagementOperationKind::Mutate,
                     "Revoke a local standing grant without prompting (Direct or reserved:cingulate only)."),
                 management_operation(permissions::AUDIT, ManagementOperationKind::Query,
-                    "Page the local agent authorization audit (Direct or reserved:callosum only)."),
+                    "Page the local Fonso authorization audit (Direct or reserved:callosum only)."),
                 management_operation(
                     "resolve_project_id",
                     ManagementOperationKind::Query,
@@ -3301,7 +3301,7 @@ fn manifest() -> ModuleManifest {
                 management_operation(user_profile::GET, ManagementOperationKind::Query,
                     "Read the shared user profile, scoped expertise and an opaque change token (profile renderers or Direct only)."),
                 management_operation(user_profile::SET, ManagementOperationKind::Mutate,
-                    "Set or clear one shared user profile field. Core, callosum and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt."),
+                    "Set or clear one shared user profile field. Core, callosum and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt."),
                 management_operation(
                     "resolve_remote",
                     ManagementOperationKind::Query,
@@ -3503,15 +3503,15 @@ fn manifest() -> ModuleManifest {
                     ManagementOperationKind::Query,
                     "Show the project a path belongs to and each root's identity and approval.",
                 ),
-                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new agent moves while the operator changes the hub; Direct only, with no prompt."),
+                management_operation(hub_move::ADMIT, ManagementOperationKind::Mutate, "Hold new Fonso moves while the operator changes the hub; Direct only, with no prompt."),
                 management_operation(hub_move::CANCEL, ManagementOperationKind::Mutate, "Clear this computer's hub move hold; Direct only, with no prompt."),
-                management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new agent moves are held."),
+                management_operation(hub_move::STATUS, ManagementOperationKind::Query, "Read the installed hub identity, seeding state and whether new Fonso moves are held."),
                 management_operation(hub_membership::METHOD, ManagementOperationKind::Query, "Read verified fleet member keys and removals from this computer's cache without contacting the hub; Direct or reserved:callosum."),
                 management_operation(hub_join::REPORT, ManagementOperationKind::Query, "Review how this computer's registry would be added to the selected fleet."),
-                management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's agents and projects to the selected fleet; Direct only."),
+                management_operation(hub_join::APPLY, ManagementOperationKind::Mutate, "Confirm a reviewed hub join and add this computer's Fonsos and projects to the selected fleet; Direct only."),
                 management_operation(hub_join::CANCEL, ManagementOperationKind::Mutate, "Withdraw a confirmed hub join that has not changed anything yet (checkpoint 0) and release the selected fleet's held keys; Direct only, presence prompt."),
-                management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and agent identifiers changed by the join."),
-                management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and agent identifier changes in join order."),
+                management_operation(hub_join::STATUS, ManagementOperationKind::Query, "Read the durable hub join state and the project and Fonso identifiers changed by the join."),
+                management_operation(hub_join::HISTORY, ManagementOperationKind::Query, "Read every completed hub join and its project and Fonso identifier changes in join order."),
                 management_operation(retired_chats::METHOD, ManagementOperationKind::Query, agent_operation_description(retired_chats::METHOD)),
             ].into_iter().chain(agent_reads::READ_METHODS.iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Query, agent_operation_description(method))
@@ -3523,13 +3523,13 @@ fn manifest() -> ModuleManifest {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain([
                 (watches::IDENTITY, "Watch process-local fleet identity changes until cancelled or drained."),
-                (watches::WHERE, "Watch process-local agent whereabouts changes until cancelled or drained."),
+                (watches::WHERE, "Watch process-local Fonso whereabouts changes until cancelled or drained."),
                 (watches::ARCHIVE, "Watch the current archive state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
                 (watches::RESTORE, "Watch the current restore state and subsequent changes until done or failed. Fast transitions such as cancelling can be coalesced."),
                 (watches::CATALOG, "Watch pinned catalog status and freshness changes until cancelled or drained."),
                 (watches::CATALOG_INSTALLED, "Watch for changes to the installed catalog inventory on this computer."),
                 (watches::PROJECT_COMPUTERS, "Watch for changes that may affect the computers listed for projects and workspaces, until cancelled or drained."),
-                (watches::SESSIONS, "Watch an agent's session binding changes, including runner moves, until cancelled or drained."),
+                (watches::SESSIONS, "Watch a Fonso's session binding changes, including runner moves, until cancelled or drained."),
                 (role_leases::WATCH, "Watch the local acting window for a role and become a candidate while the watch remains open."),
             ].into_iter().map(|(method, description)| {
                 management_operation(method, ManagementOperationKind::Query, description)
@@ -3550,7 +3550,7 @@ fn manifest() -> ModuleManifest {
             })).chain(std::iter::once(roles::TAKE).map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, "Take a role from Direct with operator confirmation and an idempotent request id.")
             })).chain(std::iter::once(hub_residence::TAKE).map(|method| {
-                management_operation(method, ManagementOperationKind::Mutate, "Take an agent held on a removed computer, with Direct operator confirmation.")
+                management_operation(method, ManagementOperationKind::Mutate, "Take a Fonso held on a removed computer, with Direct operator confirmation.")
             })).chain([move_admission::MOVE, archive_ops::ARCHIVE, archive_ops::RESTORE, archive_ops::ARCHIVE_CANCEL, archive_ops::RESTORE_CANCEL].into_iter().map(|method| {
                 management_operation(method, ManagementOperationKind::Mutate, agent_operation_description(method))
             })).chain(move_ops::READS.iter().chain([&archive_targets::METHOD, &archive_ops::ARCHIVE_STATUS, &archive_ops::RESTORE_STATUS]).map(|method| {
@@ -3642,12 +3642,12 @@ fn entorhinal_settings_schema() -> Value {
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
-        "title": "Agents and Projects",
+        "title": "Fonsos and Projects",
         "properties": {
             "agent_requests": {
                 "type": "string",
-                "title": "Agent requests",
-                "description": "Choose whether an agent creating a workspace, registering a project folder or installing a package asks with the computer's check, asks with an option to always allow, or proceeds without asking.",
+                "title": "Fonso requests",
+                "description": "Choose whether a Fonso creating a workspace, registering a project folder or installing a package asks with the computer's check, asks with an option to always allow, or proceeds without asking.",
                 "enum": agent_requests::VALUES,
                 "default": agent_requests::VALUES[0],
                 "x-ck-apply": "live",
@@ -3657,19 +3657,19 @@ fn entorhinal_settings_schema() -> Value {
                 "x-ck-safety": {
                     "open": {
                         "value": "no_question",
-                        "line": "Agents' project and package requests go ahead without asking",
+                        "line": "Fonsos' project and package requests go ahead without asking",
                     },
                     "balanced": {
                         "value": "ask_allow_always",
-                        "line": "Agents' project and package requests ask you, with Always allow",
+                        "line": "Fonsos' project and package requests ask you, with Always allow",
                     },
                     "careful": {
                         "value": "ask_allow_always",
-                        "line": "Agents' project and package requests ask you, with Always allow",
+                        "line": "Fonsos' project and package requests ask you, with Always allow",
                     },
                     "locked": {
                         "value": "ask_with_check",
-                        "line": "Agents' project and package requests ask you with the computer's check",
+                        "line": "Fonsos' project and package requests ask you with the computer's check",
                     },
                 },
             }
@@ -3764,49 +3764,49 @@ fn declared_provenance() -> Option<ManifestProvenance> {
 /// missing here fails the manifest test rather than shipping undescribed.
 fn agent_operation_description(method: &str) -> &'static str {
     match method {
-        "agent.preview_repair_workspaces" => "Preview stored agent workspaces and name claims that the operator correction would change, including any refusal.",
-        "agent.preview_avatar_manifest" => "Validate owner-minted avatar manifest entries and preview each agent's avatar change or seed-only skip without writing.",
-        "agent.apply_avatar_manifest" => "Apply an owner-minted avatar manifest with resumable per-agent writes, seed-only unless replace is set. Direct only, with one operator confirmation for the batch.",
-        "agent.repair_workspaces" => "Clear stored project-agent workspaces and align live name claims with project placement. Direct only, after cutover, with operator confirmation.",
-        "agent.resolve" => "Look up one agent by id, including retired and merged agents.",
-        "agent.resolve_name" => "Find an agent by name within a workspace or the global namespace.",
-        "agent.list" => "List agents, filtered by role, project or workspace and paged by agent id.",
+        "agent.preview_repair_workspaces" => "Preview stored Fonso workspaces and name claims that the operator correction would change, including any refusal.",
+        "agent.preview_avatar_manifest" => "Validate owner-minted avatar manifest entries and preview each Fonso's avatar change or seed-only skip without writing.",
+        "agent.apply_avatar_manifest" => "Apply an owner-minted avatar manifest with resumable per-Fonso writes, seed-only unless replace is set. Direct only, with one operator confirmation for the batch.",
+        "agent.repair_workspaces" => "Clear stored project-Fonso workspaces and align live name claims with project placement. Direct only, after cutover, with operator confirmation.",
+        "agent.resolve" => "Look up one Fonso by id, including retired and merged Fonsos.",
+        "agent.resolve_name" => "Find a Fonso by name within a workspace or the global namespace.",
+        "agent.list" => "List Fonsos, filtered by role, project or workspace and paged by Fonso id.",
         "agent.peer_roster" => "List a workspace's live heads: its workspace head and the heads of its projects.",
-        "agent.avatar_read" => "Read the avatars of up to 64 agents.",
-        "agent.github_identity" => "Read the GitHub identity bound to an agent; it names credentials and holds none.",
-        "agent.fleet_identity" => "List live agents with their project and workspace placement for the fleet view.",
-        "agent.snapshot" => "Read every agent and name claim at one generation, to seed a copy.",
+        "agent.avatar_read" => "Read the avatars of up to 64 Fonsos.",
+        "agent.github_identity" => "Read the GitHub identity bound to a Fonso; it names credentials and holds none.",
+        "agent.fleet_identity" => "List live Fonsos with their project and workspace placement for the fleet view.",
+        "agent.snapshot" => "Read every Fonso and name claim at one generation, to seed a copy.",
         "agent.changes" => "Read identity changes after a cursor, optionally waiting up to 25 s for the next one.",
-        "agent.create" => "Create an agent. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
-        "agent.rename" => "Rename an agent. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
-        "agent.update_tag" => "Change an agent's tag. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
-        "agent.set_labels" => "Replace an agent's labels. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
-        "agent.set_avatar" => "Set an agent's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and agent shells prompt.",
-        "agent.set_github_identity" => "Bind or clear an agent's GitHub identity from the executive. The Credential Vault can bind a GitHub App to a live agent without replacing a different identity.",
+        "agent.create" => "Create a Fonso. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt.",
+        "agent.rename" => "Rename a Fonso. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt.",
+        "agent.update_tag" => "Change a Fonso's tag. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt.",
+        "agent.set_labels" => "Replace a Fonso's labels. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt.",
+        "agent.set_avatar" => "Set a Fonso's avatar. The executive and trusted Alfonso Desktop need no prompt; the terminal and Fonso shells prompt.",
+        "agent.set_github_identity" => "Bind or clear a Fonso's GitHub identity from the executive. The Credential Vault can bind a GitHub App to a live Fonso without replacing a different identity.",
         "agent.set_supervisor" => "Set or clear a head's workspace supervisor. Direct callers require operator confirmation.",
-        "agent.dispose" => "Retire an agent; its id stays reserved. Executive or Direct with operator confirmation.",
-        "agent.dispose_many" => "Retire up to 50 agents with one operator confirmation. Direct only. Already retired or merged agents are reported without writing; live agents write separate agent.dispose entries.",
-        "agent.merge" => "Merge one agent into another and retire the source. Accepted only from the executive.",
-        "agent.import" => "Import the executive's agent registry once, at cutover. Accepted only from the executive.",
-        "agent.register_session" => "Bind an agent's session reference to its host session, optionally recording whether its agent can reach the network (yes, no or unknown). Accepted only from the provider of agent-orchestrator/v1 or agent-host/v1.",
-        "agent.set_session_network" => "Record whether a host session's agent can reach the network (yes, no or unknown), stamped at commit; the current value again writes nothing. Accepted only from the provider of agent-orchestrator/v1.",
+        "agent.dispose" => "Retire a Fonso; its id stays reserved. Executive or Direct with operator confirmation.",
+        "agent.dispose_many" => "Retire up to 50 Fonsos with one operator confirmation. Direct only. Already retired or merged Fonsos are reported without writing; live Fonsos write separate agent.dispose entries.",
+        "agent.merge" => "Merge one Fonso into another and retire the source. Accepted only from the executive.",
+        "agent.import" => "Import the executive's Fonso registry once, at cutover. Accepted only from the executive.",
+        "agent.register_session" => "Bind a Fonso's session reference to its host session, optionally recording whether its Fonso can reach the network (yes, no or unknown). Accepted only from the provider of agent-orchestrator/v1 or agent-host/v1.",
+        "agent.set_session_network" => "Record whether a host session's Fonso can reach the network (yes, no or unknown), stamped at commit; the current value again writes nothing. Accepted only from the provider of agent-orchestrator/v1.",
         "agent.end_session" => "Mark a host session's binding ended, idempotently; an unknown session answers found: false. Accepted only from the provider of agent-orchestrator/v1.",
-        "agent.sessions" => "List an agent's session bindings newest first, with runner, end time, liveness and current network access, paged by an opaque cursor.",
-        retired_chats::METHOD => "List this computer's chats of agents retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only.",
-        "agent.session_for_runner" => "Resolve a runner and session id to its agent binding, harness, project root and network access history. Sessions registered without a runner are not found; look those up with agent.for_session.",
-        "agent.session_residence" => "Read whether this machine holds a runner's session agent from one local cache snapshot.",
-        "agent.session_for_harness" => "Resolve a harness and session id to its agent binding, recorded runner, project root and network access history, including sessions registered without a runner.",
-        "agent.for_session" => "Find the agent and session reference bound to a host session.",
-        "agent.session_for_ref" => "Resolve a session reference to its registered agent, host session and project root.",
+        "agent.sessions" => "List a Fonso's session bindings newest first, with runner, end time, liveness and current network access, paged by an opaque cursor.",
+        retired_chats::METHOD => "List this computer's chats of Fonsos retired directly or through a merge chain, for Magic Context to delete; reserved:magic-context only.",
+        "agent.session_for_runner" => "Resolve a runner and session id to its Fonso binding, harness, project root and network access history. Sessions registered without a runner are not found; look those up with agent.for_session.",
+        "agent.session_residence" => "Read whether this machine holds a runner's session Fonso from one local cache snapshot.",
+        "agent.session_for_harness" => "Resolve a harness and session id to its Fonso binding, recorded runner, project root and network access history, including sessions registered without a runner.",
+        "agent.for_session" => "Find the Fonso and session reference bound to a host session.",
+        "agent.session_for_ref" => "Resolve a session reference to its registered Fonso, host session and project root.",
         "agent.session_liveness" => "Answer active, gone or unknown for up to 256 session references, in request order.",
-        "agent.where" => "Answer an agent's cached claim, including whether it is known and which device holds it.",
-        "agent.where_many" => "Answer cached claims for up to 64 agents in request order, omitting unknown ids.",
-        "agent.waiting_for" => "Check whether the calling participant's move data for an agent is waiting on this computer.",
+        "agent.where" => "Answer a Fonso's cached claim, including whether it is known and which device holds it.",
+        "agent.where_many" => "Answer cached claims for up to 64 Fonsos in request order, omitting unknown ids.",
+        "agent.waiting_for" => "Check whether the calling participant's move data for a Fonso is waiting on this computer.",
         "node.self" => "Read this machine's identity-log author, member name and sharing state.",
-        "agent.refresh_claims" => "Refresh live agents' claim records from engram without waiting for the shared-log writer.",
-        "agent.move" => "Admit an idle agent move to a named member, with Direct confirmation, an orchestrator relay or enabled lid-close moves.",
+        "agent.refresh_claims" => "Refresh live Fonsos' claim records from engram without waiting for the shared-log writer.",
+        "agent.move" => "Admit an idle Fonso move to a named member, with Direct confirmation, an orchestrator relay or enabled lid-close moves.",
         archive_ops::ARCHIVE => "Admit an archive with Direct confirmation or an orchestrator relay, waiting for a running turn to end.",
-        archive_ops::RESTORE => "Restore an archived agent with Direct confirmation or an orchestrator relay.",
+        archive_ops::RESTORE => "Restore an archived Fonso with Direct confirmation or an orchestrator relay.",
         archive_ops::ARCHIVE_STATUS => "Read the current state of a local archive cut.",
         archive_ops::RESTORE_STATUS => "Read the current state of a local restore cut.",
         archive_ops::ARCHIVE_CANCEL => "Cancel a local archive before its residence swap starts, with no confirmation prompt.",
@@ -3814,7 +3814,7 @@ fn agent_operation_description(method: &str) -> &'static str {
         "agent.move_status" => "Read a local move checkpoint, holds, warnings and diagnostics without calling a participant or engram.",
         "agent.move_refs" => "Read the frozen session references carried by a local move, excluding synthetic participant references.",
         "agent.moves" => "Read open local moves followed by the last 32 finished moves, including warnings and diagnostics.",
-        archive_targets::METHOD => "List each fleet computer, judged from cached participant records only, with whether it can take back an agent held here or archived by this computer, and why not.",
+        archive_targets::METHOD => "List each fleet computer, judged from cached participant records only, with whether it can take back a Fonso held here or archived by this computer, and why not.",
         "agent.move_abort" => "Request move cleanup before the irreversible boundary; Direct confirms, or the orchestrator relays. Only Direct can retry a stuck abort.",
         "agent.set_lid_close_moves" => "Enable or disable engram's lid-close moves on this machine, from Direct with operator confirmation.",
         "member.set_name" => "Set this identity-log member's display name (Direct only).",
@@ -6130,7 +6130,7 @@ mod tests {
         assert_eq!(during.status, HealthStatus::Degraded, "{during:?}");
         assert_eq!(
             during.summary.as_deref(),
-            Some("Waiting for the previous run to release the agents and projects store.")
+            Some("Waiting for the previous run to release the Fonsos and Projects store.")
         );
         assert!(
             during
@@ -6218,7 +6218,7 @@ mod tests {
         assert_eq!(after.status, HealthStatus::Failing, "{after:?}");
         assert_eq!(
             after.summary.as_deref(),
-            Some("The agents and projects store isn't open.")
+            Some("The Fonsos and Projects store isn't open.")
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -6233,7 +6233,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Degraded);
         assert_eq!(
             report.summary.as_deref(),
-            Some("Shared agent and project records aren't syncing with the hub.")
+            Some("Shared Fonso and project records aren't syncing with the hub.")
         );
     }
 
@@ -6247,7 +6247,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Degraded);
         assert_eq!(
             report.summary.as_deref(),
-            Some("An agent move between computers hit an error.")
+            Some("A Fonso move between computers hit an error.")
         );
     }
 
@@ -6341,7 +6341,7 @@ mod tests {
         let manifest = manifest();
         assert_eq!(
             manifest.display_name.as_deref(),
-            Some("Agents and Projects")
+            Some("Fonsos and Projects")
         );
         assert_eq!(manifest.module_name.as_deref(), Some("Entorhinal"));
         assert_eq!(manifest.icon.as_deref(), Some("folder-kanban"));

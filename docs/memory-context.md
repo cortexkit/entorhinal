@@ -1,5 +1,7 @@
 # Memory context v1
 
+A Fonso is your long-lived AI partner.
+
 Entorhinal stores opaque project domains. `resolve` and `enumerate` are
 unchanged. Use the dedicated reads below rather than extending the strict
 project-identity replies. Magic Context reads workspace policy from
@@ -27,7 +29,7 @@ Omission preserves an existing project's domain. Null means unset in storage.
 `project.set_domain {project_id, domain, request_key}` sets a domain or clears it
 with an explicit null. It is admitted from `reserved:prefrontal`, or Direct
 after operator confirmation; all flow-scoped writes refuse. A domain changes the default
-memory behavior of every agent in its project, so a local shell cannot silently
+memory behavior of every Fonso in its project, so a local shell cannot silently
 change it. Direct registration also prompts
 when its supplied domain would change (including a new project's domain), but
 not for omission or an unchanged value. A simultaneous name-claim carry and
@@ -66,7 +68,7 @@ root-record mode and worktree discovery. Its reply contains:
   order and joined by LF, with no trailing LF (hash of empty bytes for no members);
   this uses shared `project_workspace`, not machine-local `workspace_member`;
 - `project_pack`: the resolved project's pack record, including for projects
-  with no agent. Unregistered folders omit it.
+  with no Fonso. Unregistered folders omit it.
 - `stamp`: `{incarnation, generation, logPosition}`. Generation is this machine's
   journal sequence, logPosition its applied shared-log position (0 when disabled).
 
@@ -79,7 +81,7 @@ unplaced project. An unregistered folder has no invented project id.
 local generations), `pins` (memory-profile/persona only: kind, name, version,
 manifest_sha256, archive_sha256, publisher_fingerprint, status), `where` (the same
 cached answer as `agent.where`), and `stamp`. Unknown, gone and integrity-failed
-agents refuse just as `agent.where` does. Local superseded/installing generations
+Fonsos refuse just as `agent.where` does. Local superseded/installing generations
 and pins of unrelated manifest kinds are not exposed.
 
 Each pin's `status` is the registry status entorhinal holds for that exact
@@ -115,7 +117,7 @@ Each memory-profile or persona pin, `project_pack.pack`, and dependency carries
 `first_party` is `true` only if Entorhinal holds CortexKit certification for
 the exact name, version, digests and publisher fingerprint, using the same
 evidence as `catalog.installed`. Otherwise `first_party` is absent, never false.
-Agents without a project omit `project_pack` entirely. Samples are in
+Fonsos without a project omit `project_pack` entirely. Samples are in
 [`test-vectors/memory-pack-v1/`](../test-vectors/memory-pack-v1/).
 
 Served fixtures for consumers are in

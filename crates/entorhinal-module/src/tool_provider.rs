@@ -47,7 +47,7 @@ const TOOLS: &[AgentTool] = &[
         description: "Register a new project in an existing workspace, with user consent or a workspace grant.",
         fields: &["name", "dir", "workspace_id"] },
     AgentTool { name: "catalog_install", role: "*", writes: true,
-        description: "Propose installing a package for the fleet. For a catalog package give its name and, optionally, an exact version. For a GitHub skill give package as github:owner/repo#skill, the full commit, and content_sha256 instead of version. A new GitHub skill always needs the person's approval. Installing does not select the package for an Alfonso or project. If the reply says preparing or waiting for approval, call again with the same arguments later.",
+        description: "Propose installing a package for the fleet. For a catalog package give its name and, optionally, an exact version. For a GitHub skill give package as github:owner/repo#skill, the full commit, and content_sha256 instead of version. A new GitHub skill always needs the person's approval. Installing does not select the package for a Fonso or project. If the reply says preparing or waiting for approval, call again with the same arguments later.",
         fields: &["package"] },
 ];
 
@@ -169,7 +169,7 @@ fn capability_guides() -> BTreeMap<String, CapabilityGuide> {
             CATALOG_INSTALL_CAPABILITY_TAG.into(),
             CapabilityGuide::titled(
                 "Package installs",
-                "Prepare, check and install catalog packages for this Alfonso, with the person's approval.",
+                "Prepare, check and install catalog packages for this Fonso, with the person's approval.",
             ),
         ),
     ])
@@ -316,7 +316,7 @@ impl ProjectsHandler {
         }
         let admission = self.admission_for(key);
         let scope = admission.claim_scope().ok_or_else(|| {
-            HandlerError::new("caller_forbidden", "an agent scope stamp is required")
+            HandlerError::new("caller_forbidden", "a Fonso scope stamp is required")
         })?;
         if scope.attributes.federated.is_some()
             || !scope.owner_authorized
@@ -326,7 +326,7 @@ impl ProjectsHandler {
         {
             return Err(HandlerError::new(
                 "caller_forbidden",
-                "this scope cannot act as an agent",
+                "this scope cannot act as a Fonso",
             ));
         }
         let id = scope
@@ -335,21 +335,21 @@ impl ProjectsHandler {
             .as_deref()
             .filter(|id| !id.is_empty())
             .ok_or_else(|| {
-                HandlerError::new("caller_forbidden", "the daemon stamp has no agent")
+                HandlerError::new("caller_forbidden", "the daemon stamp has no Fonso")
             })?;
         let caller = self
             .with_store(|store| store.agent_row(id))?
-            .ok_or_else(|| HandlerError::new("unknown_agent", "the stamped agent is unknown"))?;
+            .ok_or_else(|| HandlerError::new("unknown_agent", "the stamped Fonso is unknown"))?;
         if caller.status != "live" {
             return Err(HandlerError::new(
                 "gone",
-                "the stamped agent is no longer live",
+                "the stamped Fonso is no longer live",
             ));
         }
         if tool.role != "*" && caller.role != tool.role {
             return Err(HandlerError::new(
                 "role_forbidden",
-                "the stored agent role cannot use this tool",
+                "the stored Fonso role cannot use this tool",
             ));
         }
         if let Some(residence) = self.residence() {
@@ -362,7 +362,7 @@ impl ProjectsHandler {
                             if error.code == "claim_integrity_failed" {
                                 HandlerError::new(
                                     "claim_integrity_failed",
-                                    "cached agent claim failed verification",
+                                    "cached Fonso claim failed verification",
                                 )
                             } else {
                                 error.into()
@@ -371,7 +371,7 @@ impl ProjectsHandler {
                 })
                 .await?;
             if location.archive_id.is_some() {
-                return Err(HandlerError::new("agent_archived", "the agent is archived"));
+                return Err(HandlerError::new("agent_archived", "the Fonso is archived"));
             }
             if location.known
                 && !location.stale
@@ -381,7 +381,7 @@ impl ProjectsHandler {
             {
                 return Err(HandlerError::new(
                     "held_elsewhere",
-                    "the stamped agent is held by another machine",
+                    "the stamped Fonso is held by another machine",
                 ));
             }
         }

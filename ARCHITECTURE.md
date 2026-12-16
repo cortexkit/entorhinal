@@ -1,29 +1,31 @@
 # Architecture
 
-entorhinal is CortexKit's registry of projects and agents. Other modules ask it "which project is this directory?", "who is this agent, and which machine holds it?" and "which session belongs to which agent?". It runs as one process per machine, `ck-entorhinal`, supervised by the subc daemon, with one SQLite store. Several machines that belong to one operator keep the shared part of that store in step through a signed, sealed log on the operator's NATS hub.
+A Fonso is your long-lived AI partner.
+
+entorhinal is CortexKit's registry of projects and Fonsos. Other modules ask it "which project is this directory?", "who is this Fonso, and which machine holds it?" and "which session belongs to which Fonso?". It runs as one process per machine, `ck-entorhinal`, supervised by the subc daemon, with one SQLite store. Several machines that belong to one operator keep the shared part of that store in step through a signed, sealed log on the operator's NATS hub.
 
 It owns:
 
 - **Projects and checkouts:** durable project ids (`pj-…`), the folders (roots) each project has on this machine, which physical checkout a root is, and whether the operator approved it.
-- **Workspaces:** named groups of projects. Agent names are unique within a workspace.
-- **Agent identity:** names, roles, tags, labels, avatars and placement. Agent identity moved here from prefrontal-core in a one-time import; core keeps a read replica fed from entorhinal.
-- **Residence:** which machine holds each agent or role, watched from the hub's `KV_residence` bucket. Agent claims are durable; roles are renewable leases. An idle agent moves only with its data.
-- **Sessions:** which agent each host session belongs to, which runner hosts it, when it ended, and its live state from prefrontal's session-liveness bus bucket.
-- **Agent tools and consent:** assistants can create workspaces and register projects with consent cards, standing grants for project registration and an audit. Prefrontal handles the head's hire list and proposals. After the person approves, hire creation uses `agent.create` and retirements use the operator's retirement path.
-- **Packages:** the CortexKit catalog (local registries and verified archives, agent pins, project packs, and shared computer-wide role and plugin pins) and publishing.
+- **Workspaces:** named groups of projects. Fonso names are unique within a workspace.
+- **Fonso identity:** names, roles, tags, labels, avatars and placement. Fonso identity moved here from prefrontal-core in a one-time import; core keeps a read replica fed from entorhinal.
+- **Residence:** which machine holds each Fonso or role, watched from the hub's `KV_residence` bucket. Fonso claims are durable; roles are renewable leases. An idle Fonso moves only with its data.
+- **Sessions:** which Fonso each host session belongs to, which runner hosts it, when it ended, and its live state from prefrontal's session-liveness bus bucket.
+- **Fonso tools and consent:** assistants can create workspaces and register projects with consent cards, standing grants for project registration and an audit. Prefrontal handles the head's hire list and proposals. After the person approves, hire creation uses `agent.create` and retirements use the operator's retirement path.
+- **Packages:** the CortexKit catalog (local registries and verified archives, Fonso pins, project packs, and shared computer-wide role and plugin pins) and publishing.
 - **The user profile:** the operator's name, form of address and expertise, shared to every machine.
 
 ## Who talks to it
 
 All traffic goes through daemon routes; entorhinal opens no network ports. The only network traffic it starts itself is HTTPS to package registries.
 
-- **prefrontal (the executive)** attaches worker containers, relays agent identity changes, reads `agent.changes` into its replica, registers and ends sessions as the `agent-orchestrator/v1` provider, and writes the session-liveness bus bucket entorhinal watches.
-- **Any module** reads project and agent identity. Magic Context keys memories on project ids and reads `context.*`; Plexus reads role claims; the apps read fleet identity and locations through Callosum.
+- **prefrontal (the executive)** attaches worker containers, relays Fonso identity changes, reads `agent.changes` into its replica, registers and ends sessions as the `agent-orchestrator/v1` provider, and writes the session-liveness bus bucket entorhinal watches.
+- **Any module** reads project and Fonso identity. Magic Context keys memories on project ids and reads `context.*`; Plexus reads role claims; the apps read fleet identity and locations through Callosum.
 - **The NATS hub** hosts `HUB_IDLOG` and `KV_residence`. Envelopes are signed using the vault and sealed under the fleet epoch key. Readers verify records before applying them locally.
 - **engram** carries move data through its session door (`session-door`: `cut.*`), separate from move coordination on the hub.
 - **Cingulate** shows consent cards on the operator's phone, reads and revokes standing grants through `permissions/v1`, and sends durable revokes on the account bus.
 - **The daemon** shows operator presence prompts (`operator.confirm`), and its `supervisor.list` and `catalog.list` tell entorhinal which modules take part in moves and consume packages.
-- **agent-data participants** (any module declaring `agent-data/v1`) hold per-agent data and take part in moves. entorhinal is one of them, for package files and session bindings.
+- **agent-data participants** (any module declaring `agent-data/v1`) hold per-Fonso data and take part in moves. entorhinal is one of them, for package files and session bindings.
 - **Catalog consumers** (modules declaring `ck-catalog-consumer-<kind>/v1`) check and prefetch packages before an install.
 - **The claustrum vault** signs package publications; entorhinal never holds a signing key. Entorhinal declares the `opaque:cortexkit-github` `installation_token` grant in its manifest, so GitHub clones mint short-lived tokens without a hand-made grant.
 
@@ -34,17 +36,17 @@ All traffic goes through daemon routes; entorhinal opens no network ports. The o
 - **Workspace head, head, hiree:** a workspace head leads a workspace and stores it. A head leads one project; a hiree works under a head. Heads and hirees store no workspace: theirs is their project's.
 - **Journal:** the append-only `registry_journal` table. Every change to a derived table is a journal row, and `verify` and `rebuild` replay the journal to reproduce those tables. **Generation:** the journal's highest sequence number. **Incarnation:** a random id per process; a cursor or token from another incarnation is not resumable.
 - **Shared entry:** the after-image of the shared tables a write changed, appended to the identity log. **Identity log:** the append-only log of shared entries, one per operator account. Sharing is off by default; a machine can bootstrap an empty hub or install an existing hub registry.
-- **Claim:** a verified record of which machine holds an agent or a role, served from a local watch. The hub keys are `residence.<agent>` and `role.<name>`. The served `epoch` is the claim generation, not the encryption epoch or the KV revision. Generation 0 means unclaimed.
-- **Move and cut:** a move transfers an agent's claim and data from one machine to another. Its data travels as a cut: a sealed set of streams in engram's session door.
-- **Session binding:** an agent's session reference (`ref_kind`, `ref`) mapped to the host session (`harness`, `session_id`) and the runner that hosts it.
-- **Pin:** an exact package version recorded for an agent. **Catalog generation:** one machine-local set of an agent's installed packages, prepared, then activated. Not the same as the journal generation.
+- **Claim:** a verified record of which machine holds a Fonso or a role, served from a local watch. The hub keys are `residence.<agent>` and `role.<name>`. The served `epoch` is the claim generation, not the encryption epoch or the KV revision. Generation 0 means unclaimed.
+- **Move and cut:** a move transfers a Fonso's claim and data from one machine to another. Its data travels as a cut: a sealed set of streams in engram's session door.
+- **Session binding:** a Fonso's session reference (`ref_kind`, `ref`) mapped to the host session (`harness`, `session_id`) and the runner that hosts it.
+- **Pin:** an exact package version recorded for a Fonso. **Catalog generation:** one machine-local set of a Fonso's installed packages, prepared, then activated. Not the same as the journal generation.
 
 ## Code map
 
 | Crate | Role |
 |---|---|
 | `crates/entorhinal-catalog` | Pure package-catalog verification: canonical JSON, archive reading, signature and key-chain checks, status records, versions and the deterministic resolver. No store, no I/O, no async. |
-| `crates/entorhinal-core` | The store and every domain rule: projects, roots, workspaces, agents, sessions, moves, consent, catalog state, the user profile, the journal, shared entries and applying remote ones. Synchronous; knows nothing about subc. |
+| `crates/entorhinal-core` | The store and every domain rule: projects, roots, workspaces, Fonsos, sessions, moves, consent, catalog state, the user profile, the journal, shared entries and applying remote ones. Synchronous; knows nothing about subc. |
 | `crates/entorhinal-module` | The `ck-entorhinal` binary: the supervised module (manifest, route admission, dispatch, health, background tasks, every client of another module) and the `ck projects`, `ck workspaces`, `ck agents`, `ck roles` and `ck packages` commands. |
 
 The binary picks its role from its own name: run as `ck-projects`, `ck-workspaces`, `ck-agents`, `ck-roles` or `ck-packages` (links the placement step creates from the `cli_faces` list `ck-entorhinal --manifest` prints), it is a command-line client that connects to the daemon. Run as itself with no arguments or only `--subc <file>`, it is the module.
@@ -54,14 +56,14 @@ The binary picks its role from its own name: run as `ck-projects`, `ck-workspace
 ## What the module declares
 
 - **Capabilities:** `project-identity/v1` and `agent-identity/v1` (modules that need identity declare these `required`), `bind-no-project/v1`, `permissions/v1`, `grant-revoke/v1`, `tool-provider/v1`, `agent-data/v1` and tool-provider call modes. It requires nothing: a `requires` entry on engram would make the daemon refuse every route here, reads included, while engram is down.
-- **Surfaces:** the management surface of module `entorhinal` (every operation in `docs/module-surface.md`), the tool-provider role (agent tools), and the `agent-data` internal service (its own move participant).
+- **Surfaces:** the management surface of module `entorhinal` (every operation in `docs/module-surface.md`), the tool-provider role (Fonso tools), and the `agent-data` internal service (its own move participant).
 - **Watches:** `agent.fleet_identity_watch`, `agent.where_watch`, `agent.sessions_watch` and `catalog.status_watch` are delivered as watches. One route holds at most 16, and at most 64 are open across all callers.
 
 ## State
 
 One SQLite store in the folder the daemon's storage descriptor names, opened behind a single-writer lease. Migrations (`MIGRATIONS` in `crates/entorhinal-core/src/lib.rs`) run at open, and a binary refuses a store whose schema is newer than its own. The store's state falls into three tiers:
 
-1. **Shared, journal-derived:** workspaces and documents, projects and placement, root keys, package pins, user profile and expertise, agents and their names, and machine identities and names. Their shared changes go to the hub log when sharing is enabled. The table list is in `shared_entry.rs`.
+1. **Shared, journal-derived:** workspaces and documents, projects and placement, root keys, package pins, user profile and expertise, Fonsos and their names, and machine identities and names. Their shared changes go to the hub log when sharing is enabled. The table list is in `shared_entry.rs`.
 2. **Machine-local, journal-derived:** roots, bindings, approvals, owned remotes, workspace members and workspace roots. They are journaled so `verify` holds, but never sent: paths and authority belong to one machine. `DERIVED_TABLES` in `mutations.rs` lists every journal-derived table. Workspace root approvals and plain project folder bindings record the canonical path, local file ID and, when available, the volume UUID (from macOS volume attributes or Linux's block-device UUID links). Once startup confirms the store's machine of origin, it journals a UUID backfill only after an exact file ID match, or refreshes a changed device number only if the stored path, UUID and inode all match. Reads use the same matching rule without writing and return the live file ID unchanged. A store identified as coming from another machine requires an exact file ID match until the operator adopts it. Git projects and worktrees still use the Git checkout token, and a plain folder that becomes a checkout needs a fresh binding and approval.
 3. **Machine-local, outside the journal:** session bindings and network history, local role enrollment and generation floors, hub write attempts, move checkpoints and settings, consent requests, grants and audit, catalog registries, statuses, plans and generations, and the store's origin. The journal cannot rebuild them and nothing replicates them.
 
@@ -86,8 +88,8 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `assign_workspace` | `Direct`, the local `reserved:prefrontal` relay, or paired Alfonso Desktop. Direct confirms when moving live name claims or clearing an existing placement; paired Alfonso Desktop confirms on the asking computer, including otherwise prompt-free assignments. |
 | `unapprove_root`, `unapprove_project`, `unapprove_workspace_root` | `Direct`, without a prompt |
 | Other project and workspace writes, including `attach_derived_parent` | Generally `Direct` (the `ck` commands) or `reserved:prefrontal`; see [the module surface](docs/module-surface.md#projects) for exceptions |
-| Agent identity writes | `reserved:prefrontal`, or `Direct` where admitted. Trusted Alfonso Desktop skips the prompt for `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and `agent.set_avatar`; `ck` and agent shells still prompt, as does retirement from any `Direct` route. |
-| `agent.set_github_identity` | `reserved:prefrontal`, or `reserved:claustrum` to bind a GitHub App on a live agent or update the binding for the same app ID. |
+| Fonso identity writes | `reserved:prefrontal`, or `Direct` where admitted. Trusted Alfonso Desktop skips the prompt for `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels` and `agent.set_avatar`; `ck` and Fonso shells still prompt, as does retirement from any `Direct` route. |
+| `agent.set_github_identity` | `reserved:prefrontal`, or `reserved:claustrum` to bind a GitHub App on a live Fonso or update the binding for the same app ID. |
 | Operator-only writes (enabling sharing, store adoption, splitting a root, registry and publisher trust, publishing, seeding, role takes) | `Direct`, most after a presence prompt |
 | `agent.move` | `Direct` or paired Alfonso Desktop after confirmation, the `agent-orchestrator/v1` provider (which relays moves the operator starts from the phone, with no prompt here), or `reserved:engram` for a lid-close move when the operator turned those on |
 | `agent.move_abort`, `agent.archive`, `agent.archive_cancel` | `Direct`, orchestrator, or paired Alfonso Desktop; paired desktops always confirm, on the asking computer. Only `Direct` can retry a stuck move abort. |
@@ -97,12 +99,12 @@ Package files live outside SQLite, in a content-addressed folder beside the stor
 | `agent.register_session` | the provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved from the daemon per route and cached |
 | `agent.end_session`, `agent.set_session_network` | the provider of `agent-orchestrator/v1` |
 | `user.get` | `reserved:prefrontal`, `reserved:callosum` or `Direct` |
-| `user.set` | `reserved:prefrontal`, `reserved:callosum`, or `Direct`; trusted Alfonso Desktop skips the prompt, while `ck` and agent shells still prompt |
+| `user.set` | `reserved:prefrontal`, `reserved:callosum`, or `Direct`; trusted Alfonso Desktop skips the prompt, while `ck` and Fonso shells still prompt |
 | `permissions.list`, `permissions.revoke` | `Direct` or `reserved:cingulate` |
 | `agent.audit_list` | `Direct` or `reserved:callosum` |
 | `catalog.read_blob` | a module that declares a catalog consumer capability |
 | `catalog.agent_generation`, `catalog.ack_activation` | `reserved:prefrontal` |
-| Agent tools | the agent the route's scope stamp attests, with that agent's role |
+| Fonso tools | the Fonso the route's scope stamp attests, with that Fonso's role |
 
 A route opened under a flow's scope refuses every write (`flow_scope_not_admitted`). These checks keep modules from changing the registry by mistake. They are not a security boundary against the operator's own processes, which can connect as `Direct` or open the store file.
 
@@ -112,17 +114,17 @@ A route opened under a flow's scope refuses every write (`flow_scope_not_admitte
 
 **A shared write** (sharing enabled) goes through `shared_write.rs`. The writer records the attempt and appends at the expected hub head. It applies only after the append is confirmed directly or settled from the log.
 
-**An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. The module asks the daemon to confirm with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what was approved. For the named folder operations and routine agent and profile edits above, the daemon can confirm without a prompt on a route it opened for a trusted Alfonso Desktop build. Other confirmations still prompt. One confirmation can be outstanding at a time.
+**An operator-confirmed write** is validated against a read snapshot first, so a write that would fail never prompts. The module asks the daemon to confirm with no lock held, and the write path validates again, refusing `operator_approval_stale` if the change differs from what was approved. For the named folder operations and routine Fonso and profile edits above, the daemon can confirm without a prompt on a route it opened for a trusted Alfonso Desktop build. Other confirmations still prompt. One confirmation can be outstanding at a time.
 
-**An agent tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp (the agent id and role the daemon attests for the route), not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
+**A Fonso tool call** (`tool_writes.rs`) gets its caller identity from the daemon's scope stamp (the Fonso id and role the daemon attests for the route), not the tool arguments. The write is validated, then authorized by a standing grant or a consent card answered on the phone through Cingulate. It is then validated again and committed with its audit row.
 
-**Session registration** binds a session reference to a host session for one agent. Registering an existing session again under a new reference, harness or runner updates the same row in place. A watch of prefrontal's session-liveness bucket updates an in-memory mirror; observed deletes from an authoritative mirror queue binding end stamps for a background task.
+**Session registration** binds a session reference to a host session for one Fonso. Registering an existing session again under a new reference, harness or runner updates the same row in place. A watch of prefrontal's session-liveness bucket updates an in-memory mirror; observed deletes from an authoritative mirror queue binding end stamps for a background task.
 
-**A move** is admitted in one transaction that records a checkpoint only if no new session started. On the source, the move driver has every participant freeze and export the agent's data, seals the cut in engram's session door, and publishes the move. The receiver sees the move on the hub watch and stages the cut through its participants. The source hands residence to the receiver, which then activates the staged data. Only after activation does the source release its copy. Each step is recorded before the next, is idempotent and survives a restart. `docs/agent-move-contract.md` defines every step and refusal.
+**A move** is admitted in one transaction that records a checkpoint only if no new session started. On the source, the move driver has every participant freeze and export the Fonso's data, seals the cut in engram's session door, and publishes the move. The receiver sees the move on the hub watch and stages the cut through its participants. The source hands residence to the receiver, which then activates the staged data. Only after activation does the source release its copy. Each step is recorded before the next, is idempotent and survives a restart. `docs/agent-move-contract.md` defines every step and refusal.
 
 **A hub join** starts when a new hub already has a different first identity-log entry. A common first entry followed by a mismatch is instead a fenced log breach. While a join awaits review, the tail does not install or seed the selected hub, and reads still use the old registry. The report replays the selected fleet into a separate leased store and compares the result with the local registry. The first log entry identifies the fleet even if its hub moves. Scoped preview keys never replace the old keys before confirmation.
 
-After presence confirmation and a fresh digest check, the join saves its plan before it adopts the selected fleet’s keys or resets the old log. Only the joining computer’s own agents travel: the review splits live agents by the old fleet’s last verified residence in the claim cache (the `agent.where` view), carrying those this computer holds or archived and listing the rest as staying in the old fleet; an unknown residence refuses the review, and the split is part of the report digest. That cache stays authoritative while the old hub is out of reach because a residence naming this computer changes only through this computer, and no move or archive can be open during a join. An agent id the selected fleet already knows is a returning agent, reconciled with the fleet’s row. Before adoption the join checks that the vault holds keys through the selected fleet’s current committed epoch. It replays the selected log, previews each saved record against the caught-up registry (renaming a newly taken name, or stopping on any other refusal) before publishing it as a shared write, restores local roots through a local journal row, and claims residence for the carried live agents, following an existing record for a returning agent. `pending_join` checkpoints let startup resume without rebuilding the plan; at checkpoint 0 the operator can still withdraw the join with `hub.join_cancel`. The machine-local result records id changes for consumers of `hub.join_status`. Startup deletes leftover `hub-join-*` preview copies from the store folder.
+After presence confirmation and a fresh digest check, the join saves its plan before it adopts the selected fleet’s keys or resets the old log. Only the joining computer’s own Fonsos travel: the review splits live Fonsos by the old fleet’s last verified residence in the claim cache (the `agent.where` view), carrying those this computer holds or archived and listing the rest as staying in the old fleet; an unknown residence refuses the review, and the split is part of the report digest. That cache stays authoritative while the old hub is out of reach because a residence naming this computer changes only through this computer, and no move or archive can be open during a join. A Fonso id the selected fleet already knows is a returning Fonso, reconciled with the fleet’s row. Before adoption the join checks that the vault holds keys through the selected fleet’s current committed epoch. It replays the selected log, previews each saved record against the caught-up registry (renaming a newly taken name, or stopping on any other refusal) before publishing it as a shared write, restores local roots through a local journal row, and claims residence for the carried live Fonsos, following an existing record for a returning Fonso. `pending_join` checkpoints let startup resume without rebuilding the plan; at checkpoint 0 the operator can still withdraw the join with `hub.join_cancel`. The machine-local result records id changes for consumers of `hub.join_status`. Startup deletes leftover `hub-join-*` preview copies from the store folder.
 
 **A package install** is two tool calls. `catalog_prepare` resolves, fetches and verifies the closure and asks each consumer module to check it, building a stored plan. `catalog_install` then shows the consent card and writes the pins, the catalog generation and any publisher grant in one transaction. Core activates the generation with `catalog.ack_activation`.
 
@@ -147,9 +149,9 @@ All start after HELLO_ACK. Each holds the store weakly and takes a handle only f
 3. **The journal is the truth for derived tables.** Anything `rebuild` would reproduce is written through a journal row carrying the exact values. Even a machine-local change that clears derived state is recorded as a journal op (`store.adopt`), so the journal alone still reproduces every derived table.
 4. **Paths and authority never travel.** Only the shared tables go to the identity log. Root paths, approvals, standing grants and catalog trust stay on their machine, and nothing received from another machine authorizes a write here.
 5. **Core decodes strictly.** prefrontal refuses an unknown identity op in `agent.changes` and an unknown `via` on `resolve`. Before entorhinal emits a new value core reads, core must already accept it, tested against a sample entorhinal publishes under `test-vectors/`. Release 0.1.28 broke every worker launch by emitting `via: "worktree"` too early.
-6. **`Direct` is not the operator.** Every local process connects as `Direct`, agent shells included. Operator-confirmed writes need a presence prompt unless the daemon opened the route for trusted Alfonso Desktop and the operation permits confirmation without a prompt. When a prompt is needed but the computer can't show one (for example Linux without the polkit action `ck setup` installs), the write refuses with `operator_presence_unavailable`.
+6. **`Direct` is not the operator.** Every local process connects as `Direct`, Fonso shells included. Operator-confirmed writes need a presence prompt unless the daemon opened the route for trusted Alfonso Desktop and the operation permits confirmation without a prompt. When a prompt is needed but the computer can't show one (for example Linux without the polkit action `ck setup` installs), the write refuses with `operator_presence_unavailable`.
 7. **A store from another machine is read-only.** The store records the daemon's machine id at first start. A store restored onto a different machine refuses every write (`store_from_another_machine`) and starts no background task acting as this machine until the operator adopts it with `ck projects adopt-store`.
-8. **Identity is not residence.** The identity log does not grant residence. Agent residence comes from its verified claim; role possession also needs a live lease notice. With sharing `disabled`, every live agent reads as unclaimed at epoch 0.
+8. **Identity is not residence.** The identity log does not grant residence. Fonso residence comes from its verified claim; role possession also needs a live lease notice. With sharing `disabled`, every live Fonso reads as unclaimed at epoch 0.
 9. **Session liveness is volatile.** It lives in memory and trusts only a live bucket watch with a finished initial replay and a valid `_reconciled` marker. Until all three hold, session keys answer `unknown`. Moves treat `unknown` as busy. Only an observed DEL in an authoritative mirror may queue an end stamp, never absence alone.
 10. **Absent is not zero.** Fields such as `lastErrorAt`, a workspace root or a session's `runner` are left out when unknown. A reader must not treat a missing value as 0 or "none".
 11. **Two reply shapes.** Module routes wrap success as `{"result": …}`. Tool routes answer bare `tool-provider/v1` bodies.
@@ -167,6 +169,6 @@ The first explicit local-bus connection failure sets `busUnreachableSinceMs` (Un
 
 - [Data model](docs/data-model.md): tables, journal, migrations.
 - [Module surface](docs/module-surface.md): every operation, its admission and reply.
-- Contracts: [hub log](docs/hub-log-contract.md), [agent moves](docs/agent-move-contract.md), [consent](docs/consent-contract.md), [session liveness](docs/session-liveness-contract.md), [memory context](docs/memory-context.md), [catalog](docs/catalog.md).
-- Guides: [projects and roots](docs/projects-and-roots.md), [agents](docs/agents.md), [sharing between machines](docs/sharing.md), [moving agents](docs/moves.md).
+- Contracts: [hub log](docs/hub-log-contract.md), [Fonso moves](docs/agent-move-contract.md), [consent](docs/consent-contract.md), [session liveness](docs/session-liveness-contract.md), [memory context](docs/memory-context.md), [catalog](docs/catalog.md).
+- Guides: [projects and roots](docs/projects-and-roots.md), [Fonsos](docs/agents.md), [sharing between machines](docs/sharing.md), [moving Fonsos](docs/moves.md).
 - `test-vectors/`: byte-exact sample replies other modules pin.

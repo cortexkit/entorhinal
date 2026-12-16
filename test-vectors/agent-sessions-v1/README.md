@@ -1,4 +1,6 @@
-# Served agent session and claim reads v1
+# Served Fonso session and claim reads v1
+
+A Fonso is your long-lived AI partner.
 
 The original records were captured through entorhinal **0.1.26**'s real `ProjectsHandler`
 request path. Successful replies contain the exact UTF-8 JSON bytes returned by
@@ -16,7 +18,7 @@ roles here, it is admitted as the orchestrator. Read calls use the reserved
 role. Claim records and machine display names are fixed in the scratch registry; no
 network or machine-local state is used.
 
-The original fixture imports seven live agents with fixed IDs, uses clock `700`
+The original fixture imports seven live Fonsos with fixed IDs, uses clock `700`
 and incarnation `0123456789abcdef`. Reference kinds and harnesses are open
 strings, not closed enums; familiar kinds include `pi-session`,
 `opencode-session`, `claude-code-session`, `broca-session`, and `agent` for core's
@@ -28,8 +30,9 @@ sample uses opaque fixed references for its new keys; entorhinal does not
 compute references from the project root or interpret their contents.
 
 The whereabouts samples no longer include replies that came only from
-the legacy agent claim cache. Hub samples use the live hub test rig; use
-the files below for confirmed holders, hub startup, and in-progress moves.
+the old machine-local cache of which computer held each Fonso. Hub samples use
+the live hub test rig; use the files below for confirmed holders, hub startup,
+and in-progress moves.
 
 ## Params schemas
 
@@ -44,14 +47,14 @@ objects deny unknown fields; a field outside the listed schema is an
   root keeps a stored root on re-registration or re-key; a new binding without
   one stores unknown, which reads as null in `agent.session_for_ref`,
   `agent.sessions` and `agent.session_for_runner`. The success records register an
-  unclaimed live agent as `orchestrator`, then register the same reference again
-  for that agent. A separate OpenCode registration uses `opencode-session` and
+  unclaimed live Fonso as `orchestrator`, then register the same reference again
+  for that Fonso. A separate OpenCode registration uses `opencode-session` and
   the `opencode` harness. Refusals cover `ref_bound_elsewhere`, a cached
   `held_elsewhere` claim with the other machine's name, a `caller_forbidden` request
   from `plexus`, and an unknown field.
-  A different reference for the same agent, reference kind and host session
+  A different reference for the same Fonso, reference kind and host session
   re-keys that binding in place, keeping its caller role
-  and network history, recording the required runner, and clearing its end time. A different agent still
+  and network history, recording the required runner, and clearing its end time. A different Fonso still
   refuses `session_bound_elsewhere`; an occupied re-key destination refuses
   `ref_bound_elsewhere`. Open moves and claim checks still apply.
 - `agent.for_session`: exactly `{harness, session_id}`. Harness is 1–32 bytes
@@ -86,7 +89,7 @@ objects deny unknown fields; a field outside the listed schema is an
   already-ended binding still repeats its first end time, and an unknown
   session still answers `{found: false}`.
 - `agent.register_session` may also carry an optional `network`: `yes`,
-  `no` or `unknown`, whether the session's agent can reach the network. It
+  `no` or `unknown`, whether the session's Fonso can reach the network. It
   is taken out before the strict decode like `runner`, `null` reads as
   absent, any other value is an `invalid_request` naming `network`, and it
   is never echoed in the reply. A value that differs from the binding's
@@ -97,7 +100,7 @@ objects deny unknown fields; a field outside the listed schema is an
   writing. Re-registration and re-keying update it in place. Binding replies
   and session-list/watch rows include `role` only for `delegated`, so all older
   samples remain byte-identical. Delegated refs and records stay on the origin
-  computer when the head agent moves.
+  computer when the head Fonso moves.
 - `agent.set_session_network`: exactly `{harness, session, network}`.
   Harness is 1–32 bytes, session 1–256 bytes, network as above. Accepted
   only from the sole provider of `agent-orchestrator/v1`. Replies
@@ -126,10 +129,10 @@ objects deny unknown fields; a field outside the listed schema is an
   `agent.for_session`. The reply carries `network`, the current value
   (`unknown` with no history), and `network_history`, every
   `{network, since_ms}` oldest first (empty with no history).
-- `agent.where_many`: exactly `{agentIds}`, with 1–64 unique valid agent IDs.
-  Results preserve request order and omit unknown and retired agents. Use
+- `agent.where_many`: exactly `{agentIds}`, with 1–64 unique valid Fonso IDs.
+  Results preserve request order and omit unknown and retired Fonsos. Use
   `agent.resolve` to discover retirement. A single `agent.where` still
-  refuses `gone` for a retired agent in hub mode.
+  refuses `gone` for a retired Fonso in hub mode.
 
 Moved finished sessions retain metadata on the receiving machine while their data
 stays on the source (or its recorded earlier holder). The three session reads
@@ -161,20 +164,20 @@ a backfill makes the data local.
   carries `runner: "broca"`), and a missing reference. Releases after 0.1.46
   added the Broca record; the other four records are byte-identical to
   before, but the file has a new hash, so consumers that pin it must re-pin.
-- **`where.json`**: before the hub residence watch is selected, a live agent
-  is unclaimed with `known: false`, and an unknown agent is refused.
+- **`where.json`**: before the hub residence watch is selected, a live Fonso
+  is unclaimed with `known: false`, and an unknown Fonso is refused.
 - **`node-self.json`**: this machine's identity-log author, own member name and
   sharing state: sharing disabled (null author and name), enabled with the name
   `Workshop machine`, and enabled with no name. The enabled cases include a
   differently named member so another machine's name cannot stand in for this
   machine's own record.
 - **`node-self-box.json`**: `node.self` with the daemon id supplied as `box_id`.
-- **`where-sharing-off.json`**: on a machine that has never turned sharing on, an
-  agent with no claim is a verified `unclaimed` (`known: true`), because no
+- **`where-sharing-off.json`**: on a machine that has never turned sharing on, a
+  Fonso with no claim is a verified `unclaimed` (`known: true`), because no
   other machine can hold it.
 - **`where-hub.json`**: two `held_elsewhere` replies, one with a daemon ID in
   `holder_box` and one with only an identity-log member key in `holder`.
-- **`where-many-hub.json`**: the same two remote agents in one batch.
+- **`where-many-hub.json`**: the same two remote Fonsos in one batch.
 - **`where-many-hub-mixed.json`**: one batch requests a confirmed local holder,
   a confirmed remote holder with `holder_box` and a display name in
   `holder_name`, then an unknown ID. Only the first two appear in the reply,
@@ -188,20 +191,20 @@ a backfill makes the data local.
 - **`where-many-archived.json`**: the same archived location, followed by
   confirmed `held_here` and `held_elsewhere` rows in request order.
 - **`where-many-retired.json`**: after a hub retirement and a watch `resync`,
-  a batch requests the retired agent first and a live agent second. Only the
-  live agent's confirmed `held_here` row appears in the reply.
-- **`session-residence-archived.json`**: the archived agent's previously bound
-  session returns the existing read-only `unknown` state with its agent ID,
+  a batch requests the retired Fonso first and a live Fonso second. Only the
+  live Fonso's confirmed `held_here` row appears in the reply.
+- **`session-residence-archived.json`**: the archived Fonso's previously bound
+  session returns the existing read-only `unknown` state with its Fonso ID,
   claim epoch and read time. It has no `held_on` or computer holder fields.
 - **`where-archived-cut.json`**: the archive is sealed by `cut_id`, which equals
   `archive_id`. The reader is not the writer. It resolves the writer's box ID
   in `archived_on` to `Workshop machine` in `archived_on_name`.
 - **`where-many-hub-startup.json`**: two reads while membership loading is
-  parked after restart. Before residence is installed, the local agent is
+  parked after restart. Before residence is installed, the local Fonso is
   `unclaimed` with `known: false`. Once residence knows its own box ID, the
-  same agent is `held_here`; the remote agent is `held_elsewhere` without
+  same Fonso is `held_here`; the remote Fonso is `held_elsewhere` without
   `holder_box`. All three rows have `stale: true`.
-- **`where-held-here-hub.json`**: one `agent.where` request for a live agent
+- **`where-held-here-hub.json`**: one `agent.where` request for a live Fonso
   this computer holds over the hub, with no move open. The reply is
   `status: "held_here"` with `holder` and `holder_box` set to this
   computer's box ID and `holder_name` set to its display name.
@@ -223,9 +226,9 @@ a backfill makes the data local.
   without one.
 - **`register-session-rekey.json`**: captured from the real handler on the
   unreleased session re-key implementation after 0.1.42, with a separate
-  two-agent fixture and the same fixed clock. Four records show the initial
-  binding, its same-agent re-key without a root and with the required runner,
-  another agent's refused re-key, and a new registration without `project_root`
+  two-Fonso fixture and the same fixed clock. Four records show the initial
+  binding, its same-Fonso re-key without a root and with the required runner,
+  another Fonso's refused re-key, and a new registration without `project_root`
   (null in the reply). Each reply keeps the bytes it had before `runner`
   became required; only the requests gained a runner.
 - **`end-session.json`**: ending a worker (`found: true` with the end time),
@@ -239,7 +242,7 @@ a backfill makes the data local.
   `invalid_params` refusal when `runner` is named as well (nothing written),
   an unknown session with the guard (`found: false`), and today's request
   without the guard, ending the guarded row (`found: true`).
-- **`sessions.json`**: one agent's two pages at `limit: 2`: a live Broca worker
+- **`sessions.json`**: one Fonso's two pages at `limit: 2`: a live Broca worker
   (`active` from the reconciled liveness bucket, network `no` after `yes`) and
   an ended worker (`gone`, network `unknown` with no history), then a Pi
   historical session inserted directly without a runner (`gone`: prefrontal's
@@ -258,7 +261,7 @@ a backfill makes the data local.
   `not_found` for an unknown session.
 - **`session-lookup-cases.json`**: nineteen additional session and fleet lookup
   records from real orchestrator registrations, without changing any older JSON
-  file. The fixture imports invented head agent `agent_0000000000000201`
+  file. The fixture imports invented head Fonso `agent_0000000000000201`
   (`Lookup Explorer`) with a versioned avatar, registers a rooted project through
   a Direct route, and uses the
   same fixed clock/incarnation, and registers three sessions. The populated
@@ -317,7 +320,7 @@ a backfill makes the data local.
 - **`register-session-head.json`**: Two OpenCode session registrations name
   their runners. Their reply shape is unchanged and does not echo the runner.
 - **`sessions-head-runners.json`**: Historical rows inserted directly for a
-  project's designated agent (its head) have two OpenCode sessions. The first
+  project's designated Fonso (its head) have two OpenCode sessions. The first
   `agent.sessions` read shows the core-plugin session with `runner: null`
   and the hosted session with `runner: "thalamus-harness"`. Re-registering the
   plugin session with the same harness/session ID, a new ref and that runner
@@ -335,7 +338,7 @@ a backfill makes the data local.
   `agent.session_for_harness`; every row includes `role: "delegated"`.
 - **`register-session-unknown-role.json`**: unknown role `worker` refuses
   `invalid_request`, leaving the binding and its network history unchanged.
-- **`sessions-open-roles.json`**: one agent's `agent.sessions` page with
+- **`sessions-open-roles.json`**: one Fonso's `agent.sessions` page with
   `open: true` holding a head session and a delegated session side by side.
 - **`sessions-watch-roles.json`**: the same pair behind
   `agent.sessions_watch` with `open: true`: the opening resync lists both
@@ -443,7 +446,7 @@ ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub
 archived; reread `agent.where_many` for the archived row. See the
 [archive watch recording](../fleet-watch-v1/where-watch-archived.json).
 
-To regenerate the batch sample that omits a retired agent:
+To regenerate the batch sample that omits a retired Fonso:
 
 ```sh
 ENTO_WRITE_SERVED_VECTORS=1 cargo test --workspace --all-targets --locked -- hub_residence_where_many_omits_retired_agent_after_watch_resync

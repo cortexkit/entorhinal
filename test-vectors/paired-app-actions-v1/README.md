@@ -1,6 +1,8 @@
 # Paired Alfonso Desktop actions
 
-These records are served by Agents and Projects on the holding computer over
+A Fonso is your long-lived AI partner.
+
+These records are served by Fonsos and Projects on the holding computer over
 a `reserved:callosum` route with a daemon-stamped federated `app` scope and a
 `fed-app:` bind harness. The harness is shown for context, not used as authority.
 The records cover moving

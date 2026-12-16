@@ -1,5 +1,7 @@
 # Fleet memory context
 
+A Fonso is your long-lived AI partner.
+
 `served.json` captures the real `context.project` and `context.session` handlers.
 The project fixture named `xurl` uses certified `@cortexkit/memory-swe` 1.2.0
 and its `memory-base` dependency. The test compares active and legacy replies
@@ -10,7 +12,7 @@ byte for byte at the same registry journal generation.
 `non-root-project-pack` and `non-root-persona` exclude sibling dependencies;
 `root-persona` uses a generation marked degraded, the state used after an
 active package is blocked. Context still reads that generation.
-`flows-without-persona` has flow pins and no persona or agent memory pins.
+`flows-without-persona` has flow pins and no persona or Fonso memory pins.
 The scratch checkout path is replaced with `<root>`.
 
 Historical captures stay unchanged:
@@ -26,9 +28,9 @@ Historical captures stay unchanged:
 - `memory-pack-v1/agent-part-via-persona.json` and
   `memory-pack-v1/project-pack-set-blocked.json`: the two replies in
   `legacy-project-with-agent-pins.json` keep the project pack but ignore legacy
-  agent pins. The fleet persona cases are in `served.json`.
+  Fonso pins. The fleet persona cases are in `served.json`.
 - `memory-pack-v1/project-pack-v1.4-third-party.json`:
-  `third-party-legacy-pack.json` replaces the reply that showed the legacy agent
+  `third-party-legacy-pack.json` replaces the reply that showed the legacy Fonso
   pin alongside a third-party project pack.
 - `catalog-packs-v1/context.json`: `flow-status.json` replaces the fresh and
   stale flow cases with flows drawn from the active install generation.
@@ -36,7 +38,7 @@ Historical captures stay unchanged:
 `pin-status-projection.json` replaces the legacy-pin setup in the executable
 `agent_identity_pin_status_projection_roundtrips` test. It shows the legacy pin
 being ignored, then tests known and unknown status values, a missing state, and
-invalid stored JSON through an agent memory profile in an active generation.
+invalid stored JSON through a Fonso memory profile in an active generation.
 
 Run `fleet_context_and_name_only_pack_wire` to compare with the handler. To
 regenerate the capture, set `ENTO_WRITE_SERVED_VECTORS=1` for the same test and

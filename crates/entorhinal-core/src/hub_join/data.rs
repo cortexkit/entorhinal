@@ -516,7 +516,7 @@ impl JoinPlan {
             return Err(domain(
                 "join_residence_unknown",
                 format!(
-                    "this computer has no verified record of where these agents run: {}; reconnect to the previous hub until they are known, then review the join again",
+                    "this computer has no verified record of where these Fonsos run: {}; reconnect to the previous hub until they are known, then review the join again",
                     unknown.join(", ")
                 ),
             ));
@@ -552,11 +552,11 @@ impl JoinPlan {
                 let holder_name = holder.as_deref().and_then(|h| computer_name(a, h));
                 summary.push(match &holder_name {
                     Some(computer) => format!(
-                        "Leave agent {} in the old fleet on {}",
+                        "Leave Fonso {} in the old fleet on {}",
                         plain(&row.name),
                         plain(computer)
                     ),
-                    None => format!("Leave agent {} in the old fleet", plain(&row.name)),
+                    None => format!("Leave Fonso {} in the old fleet", plain(&row.name)),
                 });
                 staying.push(json!({"agent_id":row.agent_id,"name":row.name,"holder":holder,"holder_name":holder_name}));
                 continue;
@@ -570,7 +570,7 @@ impl JoinPlan {
                         return Err(domain(
                             "join_agent_retired_in_fleet",
                             format!(
-                                "agent {} ({}) is {} in the selected fleet but live on this computer",
+                                "Fonso {} ({}) is {} in the selected fleet but live on this computer",
                                 plain(&row.name),
                                 row.agent_id,
                                 theirs.status
@@ -583,7 +583,7 @@ impl JoinPlan {
                     return Err(domain(
                         "join_agent_conflict",
                         format!(
-                            "agent {} ({}) is a {} in the selected fleet but a {} on this computer",
+                            "Fonso {} ({}) is a {} in the selected fleet but a {} on this computer",
                             plain(&row.name),
                             row.agent_id,
                             theirs.role,
@@ -593,19 +593,19 @@ impl JoinPlan {
                 }
                 if row.status != "live" {
                     summary.push(format!(
-                        "Keep the fleet's record of agent {}",
+                        "Keep the fleet's record of Fonso {}",
                         plain(&theirs.name)
                     ));
                     continue;
                 }
-                summary.push(format!("Return agent {}", plain(&theirs.name)));
+                summary.push(format!("Return Fonso {}", plain(&theirs.name)));
                 agents.push(json!({"agent_id":row.agent_id,"name":theirs.name,"workspace_id":theirs.workspace_id,"returning":true}));
                 claims.push(row.agent_id.clone());
                 continue;
             }
             if !kept.contains(&row.agent_id) {
                 summary.push(format!(
-                    "Leave {} agent {} in the old fleet",
+                    "Leave {} Fonso {} in the old fleet",
                     row.status,
                     plain(&row.name)
                 ));
@@ -617,7 +617,7 @@ impl JoinPlan {
                 .take_if(|s| !kept.contains(s) && !fleet_ids.contains(s.as_str()))
             {
                 summary.push(format!(
-                    "Agent {} joins without its supervisor {supervisor}, which stays in the old fleet",
+                    "Fonso {} joins without its supervisor {supervisor}, which stays in the old fleet",
                     plain(&row.name)
                 ));
             }
@@ -683,12 +683,12 @@ impl JoinPlan {
                     row.agent_generation += 1;
                     row.updated_at_ms = now;
                     summary.push(format!(
-                        "Rename agent {} to {}",
+                        "Rename Fonso {} to {}",
                         plain(&before),
                         plain(&row.name)
                     ));
                 } else {
-                    summary.push(format!("Add agent {}", plain(&before)));
+                    summary.push(format!("Add Fonso {}", plain(&before)));
                 }
                 named.insert(key(&claim.normalized_name));
                 claims.push(row.agent_id.clone());
@@ -699,7 +699,7 @@ impl JoinPlan {
                     plain(survivor)
                 ));
             } else {
-                summary.push(format!("Carry {} agent {}", row.status, plain(&before)));
+                summary.push(format!("Carry {} Fonso {}", row.status, plain(&before)));
             }
             agents.push(item);
             let op = match row.status.as_str() {
@@ -723,7 +723,7 @@ impl JoinPlan {
                 .ok_or_else(|| {
                     domain(
                         "join_agent_conflict",
-                        "saved agents have an unresolved merge target or supervisor",
+                        "saved Fonsos have an unresolved merge target or supervisor",
                     )
                 })?;
             let entry = carried.remove(index);
@@ -760,14 +760,14 @@ impl JoinPlan {
             [a, b, c, more @ ..] => format!("the fleet with {a}, {b}, {c} and {} more", more.len()),
         };
         let mut question = format!(
-            "Add this computer's {} agents and {} projects to {fleet_label}?",
+            "Add this computer's {} Fonsos and {} projects to {fleet_label}?",
             agents.len(),
             projects.len()
         );
         match staying.len() {
             0 => {}
-            1 => question.push_str(" 1 agent stays in the old fleet."),
-            n => question.push_str(&format!(" {n} agents stay in the old fleet.")),
+            1 => question.push_str(" 1 Fonso stays in the old fleet."),
+            n => question.push_str(&format!(" {n} Fonsos stay in the old fleet.")),
         }
         summary.insert(0, question);
         let mut report = json!({"hub_id":hub_id,"agents":agents,"projects":projects,"workspaces":workspaces,"profile_differs":profile_differs,"dropped_pins":[],"fleet_computers":fleet_computers,"staying":staying,"residence":residence_age});
@@ -828,7 +828,7 @@ pub(crate) fn renamed(
     }
     Err(domain(
         "join_agent_name_unavailable",
-        format!("no free name was found for agent {}", plain(before)),
+        format!("no free name was found for Fonso {}", plain(before)),
     ))
 }
 

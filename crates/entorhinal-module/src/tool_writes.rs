@@ -276,7 +276,7 @@ impl ProjectsHandler {
         } else {
             let caller_name = store
                 .agent_row(caller)?
-                .ok_or_else(|| consent_lost("requesting agent row disappeared before consent"))?
+                .ok_or_else(|| consent_lost("requesting Fonso row disappeared before consent"))?
                 .name;
             let context = CardContext {
                 caller_label: caller_name,

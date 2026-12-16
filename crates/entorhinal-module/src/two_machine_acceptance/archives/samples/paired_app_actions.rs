@@ -233,7 +233,7 @@ async fn archive_cases() -> Vec<u8> {
     assert_eq!(
         *confirm.0.lock().unwrap(),
         [format!(
-            "archive agent \"Archive me\" (\"{AGENT}\"); asked from ‹Asking desktop›"
+            "archive Fonso \"Archive me\" (\"{AGENT}\"); asked from ‹Asking desktop›"
         )]
     );
 
@@ -365,7 +365,7 @@ async fn move_cases() -> Vec<u8> {
     assert!(a.row(&cut).abort_requested.is_some());
     assert_eq!(
         confirm.0.lock().unwrap()[1],
-        format!("abort move \"{cut}\" for agent \"{AGENT}\"; asked from ‹Asking desktop›")
+        format!("abort move \"{cut}\" for Fonso \"{AGENT}\"; asked from ‹Asking desktop›")
     );
     ArchiveMachine::close_all([a, b]).await;
     records.bytes()

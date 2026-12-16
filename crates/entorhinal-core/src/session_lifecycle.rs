@@ -516,7 +516,7 @@ impl RegistryStore {
             if crate::agent::load_row(conn, agent_id)?.is_none() {
                 return Ok(Err(session_refusal(
                     "unknown_agent",
-                    format!("unknown agent {agent_id}"),
+                    format!("unknown Fonso {agent_id}"),
                     None,
                 )));
             }

@@ -1,9 +1,11 @@
 # Session liveness contract
 
-This contract covers how entorhinal learns which agent sessions are alive and
+A Fonso is your long-lived AI partner.
+
+This contract covers how entorhinal learns which Fonso sessions are alive and
 how it answers others. Two operations and a bus bucket take part:
 
-- `agent.register_session` binds an agent's session reference to the host
+- `agent.register_session` binds a Fonso's session reference to the host
   session running it.
 - `prefrontal.session-liveness` is the bus bucket entorhinal watches for
   session states.
@@ -22,9 +24,9 @@ binding row). Test names below are functions in those files' test modules.
 
 | Term | Meaning |
 |---|---|
-| session reference | `(ref_kind, ref)`: the name an agent's session has in the agent world. `ref_kind` is 1–64 bytes, `ref` 1–512 bytes. |
+| session reference | `(ref_kind, ref)`: the name a Fonso's session has in the Fonso world. `ref_kind` is 1–64 bytes, `ref` 1–512 bytes. |
 | session key | `(harness, session_id)`: the host session that runs it. `harness` is 1–32 bytes, `session_id` 1–256 bytes. The two parts are kept apart; the same `session_id` under two harnesses is two sessions. |
-| binding | One `session_binding` row: reference, agent, session key, project root (1–4096 bytes), the role that registered it and when. |
+| binding | One `session_binding` row: reference, Fonso, session key, project root (1–4096 bytes), the role that registered it and when. |
 | orchestrator | The sole provider of `agent-orchestrator/v1`, as the daemon resolves it. |
 | host | The sole provider of `agent-host/v1`, as the daemon resolves it. |
 | mirror | entorhinal's in-memory copy of the bucket's session states. |
@@ -50,14 +52,14 @@ The answer vocabulary of `agent.session_liveness` is closed: `active`, `gone`,
    refreshed once before refusing; a transport failure or timeout is never
    cached; closing the route or changing its principal drops the cache.
 4. The store then refuses, in this order, all inside the transaction that
-   writes the row: `authority_not_cut_over` (agent identity has not been
+   writes the row: `authority_not_cut_over` (Fonso identity has not been
    imported yet), `unknown_agent`, `gone` (retired or merged), `agent_moving`
-   (an open move fences the agent, or reserves this reference for an agent
+   (an open move fences the Fonso, or reserves this reference for a Fonso
    arriving from another machine; see
    [agent-move-contract.md](agent-move-contract.md)),
    `claim_integrity_failed`, `held_elsewhere` (a cached
    claim at epoch 1 or higher names another machine), `ref_bound_elsewhere` (the
-   reference belongs to another agent) and `session_bound_elsewhere` (the
+   reference belongs to another Fonso) and `session_bound_elsewhere` (the
    session key already binds another reference). A refused registration
    writes nothing.
 5. Registration requires `runner`, the llm-runner module hosting the session
@@ -170,9 +172,9 @@ Test: `enumerate_annotation_joins_liveness_by_project_id`.
 
 ## 6. Lookups
 
-- `agent.for_session {harness, session_id}` returns the agent and reference
+- `agent.for_session {harness, session_id}` returns the Fonso and reference
   bound to a session key, or `not_found`.
-- `agent.session_for_ref {ref_kind, ref}` returns the agent, session key and
+- `agent.session_for_ref {ref_kind, ref}` returns the Fonso, session key and
   project root bound to a reference, or `not_found`.
 
 Both are reads, open to every caller. Tests:

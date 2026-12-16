@@ -455,7 +455,7 @@ impl RegistryStore {
             if base != pin_digest(&[])? {
                 return Err(AgentMutationError::new(
                     "plan_stale",
-                    "uncreated agent has catalog pins",
+                    "uncreated Fonso has catalog pins",
                 ));
             }
             let receipt = consent.begin_request(&receipt)?;

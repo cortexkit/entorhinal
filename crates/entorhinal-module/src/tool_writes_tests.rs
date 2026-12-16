@@ -1461,7 +1461,7 @@ async fn memory_register_domain_is_visible_and_bound_to_tool_consent() {
     assert!(!card["prompt"]
         .as_str()
         .unwrap()
-        .contains("approved for agents"));
+        .contains("approved for Fonsos"));
     let context = store(&f)
         .context_project(path.to_str().unwrap(), "fixed")
         .unwrap();
@@ -1535,7 +1535,7 @@ async fn folder_presence_tool_register_approves_fresh_cards_but_not_standing_gra
         assert!(card.params["prompt"]
             .as_str()
             .unwrap()
-            .ends_with(" The folder will be approved for agents on this computer."));
+            .ends_with(" The folder will be approved for Fonsos on this computer."));
     }
     assert!(store.verify().unwrap().ok);
 }

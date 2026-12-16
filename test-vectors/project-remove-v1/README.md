@@ -1,10 +1,12 @@
 # Confirmed project and workspace removals
 
+A Fonso is your long-lived AI partner.
+
 These are real module handler responses. `standalone.json` records both
 previews and mutations, local/paired Desktop and paired phone, the removal feed,
 and recovery of a lost response by repeating the request key or enumerating.
 `refusals.json` records caller and parameter refusals, a removal made stale
-during the prompt, a live Alfonso, and running folder jobs. `shared.json`
+during the prompt, a live Fonso, and running folder jobs. `shared.json`
 records two computers: previewed folders on the peer, both removals and a merge
 through the hub, and the receiving computer's removal feed. The merge appears
 as `merged_into` in the feed. The CLI uses the same preview and removal request

@@ -1,6 +1,8 @@
-# Moving agents
+# Moving Fonsos
 
-How to move an idle agent to another of your machines, follow its progress, cancel
+A Fonso is your long-lived AI partner.
+
+How to move an idle Fonso to another of your machines, follow its progress, cancel
 it, and allow or deny moves when a machine's lid closes. The rules behind these
 commands are in [agent-move-contract.md](agent-move-contract.md).
 
@@ -9,33 +11,33 @@ commands are in [agent-move-contract.md](agent-move-contract.md).
 - Hub sharing is enabled on both machines, and the target machine has a display
   name ([sharing.md](sharing.md)). The hub coordinates the move; the session
   door carries the data.
-- Run `ck` on the computer that holds the agent (`ck agents where <agent>`).
+- Run `ck` on the computer that holds the Fonso (`ck agents where <agent>`).
   From a paired Alfonso Desktop, you can start and follow the move from another
   computer. The desktop sends it to the holder and asks you to confirm on the
   computer you are using. First register the asking desktop's approval key
   with the holder so it can verify your signed confirmation.
-- The agent is idle: none of its sessions is running, and every module that
+- The Fonso is idle: none of its sessions is running, and every module that
   keeps its data reports it idle.
-- Both machines run entorhinal and the modules that keep agent data.
-- Modules can keep data for the whole agent, not just its sessions. When an
-  available module declares the `agent` ref kind, the move sends the agent ID
+- Both machines run entorhinal and the modules that keep Fonso data.
+- Modules can keep data for the whole Fonso, not just its sessions. When an
+  available module declares the `agent` ref kind, the move sends the Fonso ID
   to every module declaring that kind, together with any session refs it
   handles. Those modules must also be present on the receiver; otherwise the
-  move stops rather than leaving agent data behind. A move back carries the
-  agent ref again. With no declarer, move plans and requests are unchanged.
-  The 256 live-ref limit counts only session refs, not the agent ref.
+  move stops rather than leaving Fonso data behind. A move back carries the
+  Fonso ref again. With no declarer, move plans and requests are unchanged.
+  The 256 live-ref limit counts only session refs, not the Fonso ref.
   Each module's routed set is also limited to 256 refs by the wire contract:
-  a module handling both kinds can take 255 session refs plus the agent ref.
+  a module handling both kinds can take 255 session refs plus the Fonso ref.
   A larger set refuses `live_ref_cap`, naming the module and its ref count,
   before busy checks or data transfer.
 - Both machines run an entorhinal release that carries session bindings before you
-  move an agent that has any session bindings. A machine on an older release
+  move a Fonso that has any session bindings. A machine on an older release
   refuses such a move (`receiver_precondition`, `participant_unavailable`
   naming `session-bindings`) without writing anything, but cannot finish
   cancelling it: its move stays open, retrying, until that machine is upgraded,
   after which it finishes aborting by itself.
 
-## Move an agent
+## Move a Fonso
 
 ```sh
 ck agents move Ada --to Studio
@@ -52,11 +54,11 @@ Common refusals, before anything is written:
 | Code | What to do |
 |---|---|
 | `agent_busy` | The detail lists each busy session or module and why (`session_active`, `liveness_unknown`, a module's reason). End the sessions and try again. |
-| `not_holder`, `claim_integrity_failed` | Run `ck agents where <agent> --refresh` and check which machine holds the agent. |
+| `not_holder`, `claim_integrity_failed` | Run `ck agents where <agent> --refresh` and check which machine holds the Fonso. |
 | `unknown_member` | No computer is named that here. The message names the computers it knows (`no computer is named "<to>" here; known computers: … (names from ck projects log name)`), and `detail` carries `{"to": "<given>", "known": [...]}` with every other member name, sorted. Use one of the known names, or the target's 32-hex member id. |
 | `invalid_request` | The target is this machine, or the arguments are malformed. |
-| `move_in_progress`, `move_cap` | The agent already has an open move, or this machine has four. |
-| `participant_unavailable` | A module that keeps agent data is missing or not ready. |
+| `move_in_progress`, `move_cap` | The Fonso already has an open move, or this machine has four. |
+| `participant_unavailable` | A module that keeps Fonso data is missing or not ready. |
 | `identity_log_disabled` | Enable the log first. |
 | `hub_not_ready` | Wait for the hub backend and residence watch, then try again. |
 
@@ -99,11 +101,11 @@ Things a move can report:
   reason is also retained in move status and `ck agents where`. No reason is
   shown when the participant did not provide one.
 - `release_not_enforced` warning: a module on the old machine cannot block writes
-  to the agent's data. Do not use the agent on the old machine; anything written
+  to the Fonso's data. Do not use the Fonso on the old machine; anything written
   there becomes a fork.
 - `abort_stuck`: a module refused to undo its part of the move. On the source,
-  the agent stays frozen. Repair the named module, then retry (below).
-- `held_as_fork`: the receiver could not activate the agent because both machines
+  the Fonso stays frozen. Repair the named module, then retry (below).
+- `held_as_fork`: the receiver could not activate the Fonso because both machines
   changed it. The move waits for you; entorhinal does not pick a side.
 - `contract_violation`: a module replied outside the agent-data contract and
   needs repair.
@@ -135,12 +137,12 @@ ck agents move-abort <cut_id>
 
 Approve at the presence prompt. Run it on the machine whose side can still stop:
 
-- On the **receiver**, until it starts activating the agent (steps up to
+- On the **receiver**, until it starts activating the Fonso (steps up to
   `claimed`).
 - On the **source**, until the handoff of residence starts. After that, the
   source's request is cleared and says the receiver must abort.
 
-Once the receiver has started activating the agent, the move always
+Once the receiver has started activating the Fonso, the move always
 completes; the command refuses
 `invalid_state` and changes nothing. Cancelling an already aborted move, or one
 whose cancellation is under way, just shows its status.
@@ -164,7 +166,7 @@ still refuses, the move holds again. Restarting entorhinal also retries once.
 
 ## Lid-close moves
 
-engram can move an idle agent off a machine when its lid closes, but only if you
+engram can move an idle Fonso off a machine when its lid closes, but only if you
 allow it on that machine:
 
 ```sh

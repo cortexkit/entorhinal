@@ -505,7 +505,7 @@ pub(super) fn package_pin(
 fn kind_refusal(name: &str, field: &str) -> HandlerError {
     HandlerError {
         code: "kind_not_allowed".into(),
-        message: "base and agent memory profiles can only be installed as dependencies".into(),
+        message: "base memory profiles and memory profiles for Fonsos can only be installed as dependencies".into(),
         detail: Some(json!({"field":field,"name":name})),
     }
 }

@@ -118,7 +118,7 @@ fn committed_reply(
         )),
         Some((_, saved_id, _)) if saved_id.as_deref() != Some(id) => Err(AgentMutationError::new(
             "request_key_conflict",
-            format!("request key names a different agent than {id}"),
+            format!("request key names a different Fonso than {id}"),
         )),
         Some((_, _, reply)) => Ok(reply.map(String::into_bytes)),
         None => Ok(None),
@@ -142,7 +142,7 @@ impl RetirementPlan {
             .map(|entry| entry.label.as_str())
             .collect();
         let gone = labels.len() - pending;
-        let noun = if pending == 1 { "agent" } else { "agents" };
+        let noun = if pending == 1 { "Fonso" } else { "Fonsos" };
         let prefix = format!("Retire {pending} {noun}: ");
         let suffix = if gone > 0 {
             format!(". {gone} already retired. Their ids stay reserved.")
@@ -233,7 +233,7 @@ impl RetirementPlan {
             {
                 return Err(AgentMutationError::new(
                     "operator_approval_stale",
-                    format!("agent {} changed after operator approval", entry.id),
+                    format!("Fonso {} changed after operator approval", entry.id),
                 ));
             }
         }
@@ -266,7 +266,7 @@ impl RegistryStore {
                 if !seen.insert(id) {
                     return Err(AgentMutationError::new(
                         "invalid_request",
-                        format!("duplicate agent id {id}"),
+                        format!("duplicate Fonso id {id}"),
                     ));
                 }
                 let key = format!("{batch_key}:{id}");
@@ -275,7 +275,7 @@ impl RegistryStore {
                     .map_err(|e| AgentMutationError::new("encode_failed", e.to_string()))?;
                 let digest = blake3::hash(&args).to_hex().to_string();
                 let row = load_row(conn, id)?.ok_or_else(|| {
-                    AgentMutationError::new("unknown_agent", format!("unknown agent {id}"))
+                    AgentMutationError::new("unknown_agent", format!("unknown Fonso {id}"))
                 })?;
                 let project_name = project_name(conn, &row)?;
                 let label = entry_label(&row, project_name.as_deref());
@@ -351,7 +351,7 @@ mod tests {
             let params =
                 json!({"agent_id":id,"request_key":format!("cleanup:{id}"),"actor":"ck-agents"});
             let single_approval = OperatorApproval::new(format!(
-                "retire agent {:?} ({id:?})",
+                "retire Fonso {:?} ({id:?})",
                 ["Ada", "Grace"][index]
             ));
             let single_reply = single
@@ -437,7 +437,7 @@ mod tests {
             .unwrap()
             .summary();
         assert!(summary.chars().count() <= OPERATOR_SUMMARY_LIMIT);
-        assert!(summary.starts_with("Retire 20 agents: "));
+        assert!(summary.starts_with("Retire 20 Fonsos: "));
         assert!(summary.contains("… ") && summary.contains(" more …"));
         assert!(summary.contains("Test Agent 19"));
         assert!(summary.ends_with("Their ids stay reserved."));

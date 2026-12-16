@@ -1,4 +1,6 @@
-# Served agent GitHub identity v1
+# Served Fonso GitHub identity v1
+
+A Fonso is your long-lived AI partner.
 
 `github-identity.json` pins the `agent.github_identity` replies that claustrum
 decodes. Every read comes from entorhinal's real `ProjectsHandler`, through an
@@ -12,8 +14,8 @@ The file is an ordered array of `{op, request, principal, reply}` records.
 `request` is the operation's params object. Successful `reply` values embed the
 handler's exact UTF-8 JSON bytes, including the `{"result":…}` envelope, without
 parsing and re-serializing them. Each success result has `github_identity`,
-`agent_generation`, `generation`, and `incarnation`. A project-bound agent also
-has the camel-case `projectId`; agents without a project omit it.
+`agent_generation`, `generation`, and `incarnation`. A project-bound Fonso also
+has the camel-case `projectId`; Fonsos without a project omit it.
 
 ## Read records, in order
 
@@ -33,12 +35,12 @@ has the camel-case `projectId`; agents without a project omit it.
 4. **Unset identity**: live assistant Sora (`agent_0000000000000602`) has
    `github_identity: null`. The whole identity is null, not an object with a
    null `kind` or an omitted `github_identity` member.
-5. **Unknown agent**: unseeded `agent_ffffffffffffffff` refuses with
+5. **Unknown Fonso**: unseeded `agent_ffffffffffffffff` refuses with
    `code: "unknown_agent"`, `message: "unknown agent agent_ffffffffffffffff"`,
    and `detail: null`.
-6. **Retired agent**: Ivo (`agent_0000000000000004`) refuses with `code: "gone"`,
+6. **Retired Fonso**: Ivo (`agent_0000000000000004`) refuses with `code: "gone"`,
    `message: "agent is gone"`, and `detail: {"reason":"deleted","at":700}`.
-7. **Merged agent**: Luma (`agent_0000000000000601`), merged into Sora, refuses
+7. **Merged Fonso**: Luma (`agent_0000000000000601`), merged into Sora, refuses
    with `code: "gone"`, `message: "agent is gone"`, and
    `detail: {"reason":"merged","at":700,"into_agent_id":"agent_0000000000000602"}`.
 
@@ -50,15 +52,15 @@ these samples are invented.
 
 Refusals are handler outcomes, not response bytes. They are recorded as
 `{code, message, detail}`, with `null` when no detail was supplied, and do not
-have a `result` envelope. In particular, an unknown or gone agent is a refusal,
+have a `result` envelope. In particular, an unknown or gone Fonso is a refusal,
 not a successful null-identity read.
 
 ## Fixture and decoder boundary
 
 Project registration uses an empty roots list, so the project has no filesystem
 root. Both registration and `agent.import` are real handler requests; the import
-transfers agent identity authority from the core snapshot to entorhinal's store.
-The snapshot supplies fixed live agent ids and timestamps (`10`);
+transfers Fonso identity authority from the core snapshot to entorhinal's store.
+The snapshot supplies fixed live Fonso ids and timestamps (`10`);
 it does not seed GitHub identities or terminal state. All three identities are
 set through `agent.set_github_identity` on the admitted
 `Reserved(prefrontal)` route. Retirement and merge also use real handler
@@ -80,7 +82,7 @@ change therefore requires an explicit update to the published decoder boundary.
 `vault-writes.json` records `agent.set_github_identity` through the same served
 path. It uses the same record format: exact success bytes and structured
 refusals. The Credential Vault (`reserved:claustrum`) can set an App on a live
-agent with no GitHub identity, or update the binding for the same App ID. A
+Fonso with no GitHub identity, or update the binding for the same App ID. A
 changed binding returns `changed: true`; an identical binding with a fresh
 request key returns `changed: false` without appending to the journal or hub.
 Reusing the key of a changed write replays its saved reply. A no-op is not
@@ -88,8 +90,8 @@ cached: it is evaluated again and carries the current registry `generation`.
 
 The recorded refusals cover a different App ID, a pre-existing user-token
 binding, attempts to submit a user token or clear a binding, retired and merged
-agents, and a call from `reserved:plexus`. `github_identity_conflict` identifies
-the agent and the existing identity kind; `current_app_id` appears only when the
+Fonsos, and a call from `reserved:plexus`. `github_identity_conflict` identifies
+the Fonso and the existing identity kind; `current_app_id` appears only when the
 stored identity is an App. The existing identity is left unchanged.
 
 ## Reproduce and verify

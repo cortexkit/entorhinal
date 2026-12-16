@@ -1,5 +1,7 @@
 # Module surface
 
+A Fonso is your long-lived AI partner.
+
 Every operation entorhinal serves through the subc daemon, grouped by topic,
 with the rule that decides who may call it. The manifest
 (`manifest()` in `crates/entorhinal-module/src/main.rs`) declares each one as
@@ -44,7 +46,7 @@ a query or a mutation; `ck-entorhinal --manifest` prints it.
 entorhinal provides `project-identity/v1`, `agent-identity/v1`,
 `permissions/v1`, `grant-revoke/v1` and `tool-provider/v1` (with the call-modes capability of the
 tool-provider role). It requires none. Shared registry state lives on the hub;
-reads use the local store and watches. Agent moves use engram's session door
+reads use the local store and watches. Fonso moves use engram's session door
 to carry data, not to coordinate the move.
 
 ## Settings
@@ -53,7 +55,7 @@ Entorhinal takes `/agent_requests` from the daemon's effective settings for
 this computer. Changes take effect for new requests without a restart; a
 missing or unreadable value uses `ask_with_check`.
 
-| Value (tightest first) | Agent tool requests |
+| Value (tightest first) | Fonso tool requests |
 |---|---|
 | `ask_with_check` (Locked, default) | Ask with the computer's check; do not offer or use standing grants. |
 | `ask_allow_always` (Careful, Balanced) | Ask unless covered; offer "Always allow" for eligible requests and use existing grants. |
@@ -167,14 +169,14 @@ answer or show the prompt, it refuses `operator_presence_unavailable`.
 The daemon chooses the prompt: Touch ID or the
 account password on macOS, Windows Hello on Windows, and a polkit password
 dialog on Linux once `ck setup` has installed its polkit action. Without that
-action, or without a running polkit agent, the mutation refuses that way.
+action, or without a running polkit agent to show the prompt, the mutation refuses that way.
 
 Principals in the tables:
 
 | Name | Meaning |
 |---|---|
-| Direct | A local client such as `ck`. Every local process, including an agent's shell, connects as Direct. |
-| executive | `reserved:prefrontal`, the module that attaches worker containers and relays the operator's agent changes. |
+| Direct | A local client such as `ck`. Every local process, including a Fonso's shell, connects as Direct. |
+| executive | `reserved:prefrontal`, the module that attaches worker containers and relays the operator's Fonso changes. |
 | orchestrator, host | The daemon's sole provider of `agent-orchestrator/v1` or `agent-host/v1`, resolved per route. |
 | any | Every caller. |
 
@@ -195,7 +197,7 @@ Tests: `writes_are_refused_unless_the_operator_or_the_executive_opened_the_route
 | `catalog.publish_release {request_key, release_dir, registry, scope, release_digest}` | Mutation | Same admission and Connected Devices grants as preview. Requires a matching digest and presence on the asking device before signing; trusted local Desktop also prompts. Returns an outcome for each package. |
 
 A paired route must be `reserved:callosum` with a daemon-stamped federated `app`
-or `phone` scope and no agent or flow claim. The publish prompt always includes
+or `phone` scope and no Fonso or flow claim. The publish prompt always includes
 the scope, package count, full release digest and any asking-device label. It
 shortens the package list to fit and refuses with `operator_summary_too_long`
 only if the heading, digest and label alone exceed the operator summary limit.
@@ -211,13 +213,13 @@ local executive. `attach_root`,
 `approve_root`, `approve_root_checked`, `approve_project`, `approve_projects`,
 `approve_workspace_root`, and `approve_workspace_root_checked` also admit paired
 phones. For these seven methods a paired route must be `reserved:callosum`
-with a daemon-stamped federated `app` or `phone` scope, without an agent or
+with a daemon-stamped federated `app` or `phone` scope, without a Fonso or
 flow claim. `unapprove_root`, `unapprove_project`, and
 `unapprove_workspace_root` are Direct-only. None of these methods are admitted
 from the executive.
 `attach_derived_parent` remains admitted from the executive without a prompt.
 A Direct `assign_workspace`, `upgrade_implicit` or `seed_import` that would
-move active agents' name claims into another workspace first asks for operator
+move active Fonsos' name claims into another workspace first asks for operator
 confirmation. Taking a placed project out of its workspace also asks for
 confirmation. Kind and pack changes have their own confirmation rules below.
 [projects-and-roots.md](projects-and-roots.md) covers the concepts.
@@ -383,7 +385,7 @@ computer without a trusted-desktop shortcut. Folder paths are interpreted on
 the holding computer.
 
 Project folder jobs are available only on unclaimed Direct and paired desktop
-routes, never on a flow, a paired phone, or an agent tool. Local Alfonso Desktop
+routes, never on a flow, a paired phone, or a Fonso tool. Local Alfonso Desktop
 can skip the prompt; other Direct callers confirm on this computer and paired
 desktops confirm on the asking computer. Folder add prompts once, naming the
 destination and source; registering and approving the checkout does not prompt
@@ -446,7 +448,7 @@ than moving the project. With sharing on, a fresh registration with an
 occupied derived ID refuses `project_id_occupied` and names the existing
 project. A rooted project of the same name can coexist under a different
 ID. Registering with an explicit project ID still uses the normal upsert
-rules. The separate `projects_register` agent tool still requires `dir`.
+rules. The separate `projects_register` Fonso tool still requires `dir`.
 
 `project.pack_change_preview` returns `project_id`, `current_pack` and
 `target_pack`. Both pack fields use the same identity as `project.get_pack`,
@@ -486,7 +488,7 @@ returns `{fromProjectId, projectId, name, root, rootKey, generation}` (plus the
 usual `noop: false`). The new project has no workspace and the root is not
 approved. Use `ck projects approve <dir>` and
 `ck workspaces assign <project-id> <workspace-id>` before creating the project's
-head agent (its lead agent).
+head Fonso (its lead Fonso).
 The source must retain at least one local root; rename a single-root project
 instead. A root outside the source project is refused, and `root_key_in_use`
 names another local root if it still carries the same key. Refusals leave the
@@ -496,7 +498,7 @@ null`).
 The journal reuses `remove_root`, `register` and `root_key.assign`. The key
 transfer adds `root_key.release` with payload
 `{project_id, kind, root_key}`. Like `root_key.assign`, it is visible in
-`journal_tail`, never in the agent identity feed. Sharing sends one project
+`journal_tail`, never in the Fonso identity feed. Sharing sends one project
 delta, not separate remove/register requests. A receiving machine keeps any
 checkout registered under the old project but clears its released key; it
 does not move that machine's folders to the new project. Ordinary `remove_root`
@@ -524,7 +526,7 @@ Test: `projects_enumerate_control_op_matches_routed_enumerate`.
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
 | `user.get` | query | Direct, `reserved:prefrontal`, `reserved:callosum` | Read the fleet profile, all scoped expertise, and optionally a project's effective expertise. |
-| `user.set` | mutate | Core, callosum and trusted Alfonso Desktop without a prompt; terminal and agent shells with operator confirmation | Set or clear one field, idempotently by request key. |
+| `user.set` | mutate | Core, callosum and trusted Alfonso Desktop without a prompt; terminal and Fonso shells with operator confirmation | Set or clear one field, idempotently by request key. |
 
 Both operations refuse flows and all other principals with `caller_forbidden`;
 request fields cannot grant access. Callosum excludes `user.set` from its simulator
@@ -599,36 +601,36 @@ the membership digest and fleet upgrade order.
 | `project.preview_kind_seed {}` | query | Direct only | List live projects with no kind and return a `plan_digest` for the displayed plan. |
 | `project.seed_kinds {request_key, domain, plan_digest}` | mutate | Direct with operator confirmation only | Refuse a stale preview before prompting. If there is work, ask for presence once, emit one ordinary `project.set_domain` write per eligible project, and report rows skipped because their kind was set in the meantime. Retrying the same request returns its recorded result. |
 | `context.project` | query | any | Resolve a folder and read its memory policy, membership digest and stamp in one snapshot. |
-| `context.session` | query | any | Read agent resolution, memory/persona pins, catalog generations, whereabouts and stamp in one snapshot. |
+| `context.session` | query | any | Read Fonso resolution, memory/persona pins, catalog generations, whereabouts and stamp in one snapshot. |
 | `catalog.defaults {}` | query | any | Read the held, verified `@cortexkit` defaults statement from the local read connection, without contacting the registry. Returns `{registry, seq, issued_at, defaults: [{domain, pack}]}` sorted by domain, or `{registry: null, defaults: []}` when no statement is held. |
 | `catalog.read_blob {sha256, offset, length}` | query | reserved catalog consumer | Read a chunk of a verified stored archive or manifest. Returns `{bytes, offset, total}` with standard-base64 bytes. |
 | `catalog.read_member {archive_sha256, path, offset?, length?}` | query | reserved catalog consumer | Read a chunk of an inventory-listed file from a verified stored archive. Same reply as `catalog.read_blob`; defaults to offset `0` and length `1,048,576`. |
 
 Direct `register` also asks for operator confirmation when a supplied domain differs from
 the stored value (including a new project's first domain). Omission or the same
-domain needs no domain confirmation. When registration also moves agents' name
+domain needs no domain confirmation. When registration also moves Fonsos' name
 claims between workspaces, one confirmation covers both changes, without a
 prompt on a trusted Alfonso Desktop route.
 
 A paired phone may set or clear the kind and pack through `project.set_domain`,
 `project.set_pack` and `project.clear_pack`. The route must be `reserved:callosum`
-with a daemon-stamped federated `phone` scope, without an agent or flow claim.
+with a daemon-stamped federated `phone` scope, without a Fonso or flow claim.
 Each change asks for confirmation with the same summary as on the computer.
 An already-committed request replays its receipt without prompting, and a
 verified pack no-op does not prompt.
 
-## Agents
+## Fonsos
 
-Agent identity begins in the executive and is imported once
+Fonso identity begins in the executive and is imported once
 (`agent.import`). Until then every identity write and session registration
 refuses `authority_not_cut_over`, before any prompt. After that:
 
 - `agent.create`, `agent.rename`, `agent.update_tag`, `agent.set_labels`,
   and `agent.set_avatar` are admitted from the executive and trusted Alfonso
-  Desktop without a prompt. The terminal (`ck`) and agent shells still prompt.
+  Desktop without a prompt. The terminal (`ck`) and Fonso shells still prompt.
   A Direct write that would fail anyway is refused before confirmation. The avatar
-  prompt reads `Change the avatar of "<name>" to <type>?` and uses the agent ID if
-  the name does not fit. If the agent changes while the prompt is open, the write
+  prompt reads `Change the avatar of "<name>" to <type>?` and uses the Fonso ID if
+  the name does not fit. If the Fonso changes while the prompt is open, the write
   refuses with `operator_approval_stale`; try again.
 - `agent.dispose` is admitted from the executive without a prompt, or from
   Direct with operator confirmation, including on trusted Alfonso Desktop.
@@ -648,26 +650,26 @@ refuses `authority_not_cut_over`, before any prompt. After that:
   operations, Direct gets
   `direct_identity_write_not_admitted`; others `write_not_permitted`.
 - `agent.dispose_many {request_key, agent_ids, actor?}` is Direct only, with one
-  operator confirmation for up to 50 agents. The batch refuses an empty list,
+  operator confirmation for up to 50 Fonsos. The batch refuses an empty list,
   unknown ids, or duplicate ids before prompting. It reports retired or merged
-  agents as `already retired`; if none are live, it does not prompt or write.
+  Fonsos as `already retired`; if none are live, it does not prompt or write.
   Each new retirement writes a standard `agent.dispose` entry with request key
-  `<batch key>:<agent_id>`. If an unfinished agent changes after approval, the
+  `<batch key>:<agent_id>`. If an unfinished Fonso changes after approval, the
   batch stops with `operator_approval_stale`. Rerun with a fresh key and the same
-  ids to confirm only the agents that are still live. A `has_reports` refusal
+  ids to confirm only the Fonsos that are still live. A `has_reports` refusal
   for a batch entry lists the reports in `detail.cause.reports`.
 - `agent.repair_workspaces` is Direct only, after operator confirmation
   (`direct_caller_required` otherwise).
 - `agent.apply_avatar_manifest` is also Direct only, with one operator confirmation for
   the batch. An all-skipped seed-only run succeeds without prompting or writing.
-  Request fields are `entries` (the owner's exact per-agent manifest objects),
+  Request fields are `entries` (the owner's exact per-Fonso manifest objects),
   `replace` (default false), `request_key`, and optional `actor`. The read-only
   `agent.preview_avatar_manifest` takes only `entries` and optional `replace`.
   All entries validate before approval, and the writer re-plans and checks the
   approved plan before applying anything. Each change uses its own transaction,
   standard `agent.set_avatar` shared entry, and `<batch key>:<agent_id>` request
   key, so replicas need no new identity entry type. Interrupted batches report
-  written and remaining agents; retries replay completed entries and confirm the
+  written and remaining Fonsos; retries replay completed entries and confirm the
   remaining writes once. Completed batches and all-skipped runs need no prompt.
 - Writes carry a request key. A retry with the same key returns the stored
   reply without prompting again.
@@ -676,30 +678,30 @@ refuses `authority_not_cut_over`, before any prompt. After that:
 
 | Operation | Kind | What it does |
 |---|---|---|
-| `agent.resolve` | query | One agent by id, including retired and merged agents. |
-| `agent.resolve_name` | query | An agent by name within a workspace or the global namespace. |
-| `agent.list` | query | Agents filtered by role, project or workspace, paged by agent id. |
+| `agent.resolve` | query | One Fonso by id, including retired and merged Fonsos. |
+| `agent.resolve_name` | query | A Fonso by name within a workspace or the global namespace. |
+| `agent.list` | query | Fonsos filtered by role, project or workspace, paged by Fonso id. |
 | `agent.peer_roster` | query | A workspace's live heads: its workspace head and its projects' heads. |
-| `agent.avatar_read` | query | The avatars of up to 64 agents. Each entry includes a `fingerprint` computed from the returned avatar; it equals `avatar.fingerprint` in `agent.fleet_identity` for the same stored avatar. |
-| `agent.github_identity` | query | The GitHub identity bound to an agent; it names credentials and holds none. |
-| `agent.fleet_identity` | query | Live agents with their project and workspace placement. |
-| `agent.snapshot` | query | Every agent and name claim at one generation, to seed a copy. |
+| `agent.avatar_read` | query | The avatars of up to 64 Fonsos. Each entry includes a `fingerprint` computed from the returned avatar; it equals `avatar.fingerprint` in `agent.fleet_identity` for the same stored avatar. |
+| `agent.github_identity` | query | The GitHub identity bound to a Fonso; it names credentials and holds none. |
+| `agent.fleet_identity` | query | Live Fonsos with their project and workspace placement. |
+| `agent.snapshot` | query | Every Fonso and name claim at one generation, to seed a copy. |
 | `agent.changes` | query | Identity changes after a cursor, optionally waiting up to 25 seconds for the next one. |
 | `agent.preview_repair_workspaces` | query | Preview what `agent.repair_workspaces` would change, including any refusal. |
-| `agent.preview_avatar_manifest` | query | Validate and preview an avatar manifest, whose genomes come from the avatar owner's export tool, listing each agent by name. Without `replace`, agents that already have an avatar are listed as skipped. |
-| `agent.create` | mutate | Create an agent. `reserved:prefrontal` can include `install: {review_id, review_digest, approval, selections?}` from `catalog.hire_prepare`. Use `approval: {ask_id}` for a hire ask or `approval: {app: true}` for app approval; legacy `install.ask_id` is accepted instead of `approval`. For a v2 review, use `install: {review_id, review_digest, selections?, requested_by?}` with no approval marker. Send `requested_by: {agent_id}` for a hire proposed by an agent; omit it when Prefrontal relays the person's own hire. The presence and value of `requested_by` must match the v2 review, and the same rechecks as `catalog.review_apply` run. A person's approval requires computer confirmation for picks or packages that are not root-certified. For either review version, an explicit `agent_id` must match the review, and the create must use the reviewed `project_id` or `role: "workspace_head"` with the reviewed `workspace_id` and no `project_id`. A mismatch refuses `invalid_request` with nothing written. Success adds `install: {state: "installed", package, version, generation}`. An identical retry resumes a failed install or prefetch; see the [hire error table](catalog.md#create-with-install-errors). A server configured to retire legacy reviews refuses the old `approval`/`ask_id` form with `review_required`. An `avatar` object must include `type` and `version`; a missing or null `version` refuses `invalid_request`, naming the field. |
-| `agent.rename` | mutate | Rename an agent. |
-| `agent.update_tag` | mutate | Change an agent's tag. |
-| `agent.set_labels` | mutate | Replace an agent's labels. |
-| `agent.set_avatar` | mutate | Set an agent's avatar. `version` is required: a missing or null `version` refuses `invalid_request`, naming the field. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). Avatars recorded before versions existed still replay and read back without a `version`. |
-| `agent.set_github_identity {agent_id, github_identity, request_key, actor?}` | mutate | The executive can bind or clear an agent's GitHub identity. The Credential Vault can only set a `kind: "app"` identity on a live agent, and only if the identity is unset or has the same `app_id`. `user_token` and `null` from the vault refuse `caller_forbidden`. Replacing a different identity refuses `github_identity_conflict` with `detail: {agent_id, current_kind, current_app_id?}`. Vault successes return `changed`; `false` means the binding was already identical and neither the journal nor the hub was written. |
+| `agent.preview_avatar_manifest` | query | Validate and preview an avatar manifest, whose genomes come from the avatar owner's export tool, listing each Fonso by name. Without `replace`, Fonsos that already have an avatar are listed as skipped. |
+| `agent.create` | mutate | Create a Fonso. `reserved:prefrontal` can include `install: {review_id, review_digest, approval, selections?}` from `catalog.hire_prepare`. Use `approval: {ask_id}` for a hire ask or `approval: {app: true}` for app approval; legacy `install.ask_id` is accepted instead of `approval`. For a v2 review, use `install: {review_id, review_digest, selections?, requested_by?}` with no approval marker. Send `requested_by: {agent_id}` for a hire proposed by a Fonso; omit it when Prefrontal relays the person's own hire. The presence and value of `requested_by` must match the v2 review, and the same rechecks as `catalog.review_apply` run. A person's approval requires computer confirmation for picks or packages that are not root-certified. For either review version, an explicit `agent_id` must match the review, and the create must use the reviewed `project_id` or `role: "workspace_head"` with the reviewed `workspace_id` and no `project_id`. A mismatch refuses `invalid_request` with nothing written. Success adds `install: {state: "installed", package, version, generation}`. An identical retry resumes a failed install or prefetch; see the [hire error table](catalog.md#create-with-install-errors). A server configured to retire legacy reviews refuses the old `approval`/`ask_id` form with `review_required`. An `avatar` object must include `type` and `version`; a missing or null `version` refuses `invalid_request`, naming the field. |
+| `agent.rename` | mutate | Rename a Fonso. |
+| `agent.update_tag` | mutate | Change a Fonso's tag. |
+| `agent.set_labels` | mutate | Replace a Fonso's labels. |
+| `agent.set_avatar` | mutate | Set a Fonso's avatar. `version` is required: a missing or null `version` refuses `invalid_request`, naming the field. Supported types are `creature.classic` and the wild family (`creature.wild`, `creature.wild-plus`, `creature.sprouts`, `creature.pixel-critters`, `creature.knitted-toys`, `creature.small-robots`, `creature.drawn-heads`). Avatars recorded before versions existed still replay and read back without a `version`. |
+| `agent.set_github_identity {agent_id, github_identity, request_key, actor?}` | mutate | The executive can bind or clear a Fonso's GitHub identity. The Credential Vault can only set a `kind: "app"` identity on a live Fonso, and only if the identity is unset or has the same `app_id`. `user_token` and `null` from the vault refuse `caller_forbidden`. Replacing a different identity refuses `github_identity_conflict` with `detail: {agent_id, current_kind, current_app_id?}`. Vault successes return `changed`; `false` means the binding was already identical and neither the journal nor the hub was written. |
 | `agent.set_supervisor {agent_id, supervisor_agent_id, request_key}` | mutate | Set or clear a head's supervisor; use explicit `null` to clear. The change feed records `agent.set_supervisor` with the full after-image. |
-| `agent.dispose` | mutate | Retire an agent; its id stays reserved. |
-| `agent.dispose_many` | mutate | Retire several live agents with one confirmation; report already-retired agents without writing. |
-| `agent.merge` | mutate | Merge one agent into another and retire the source. |
-| `agent.import` | mutate | Import the executive's agent registry once. |
+| `agent.dispose` | mutate | Retire a Fonso; its id stays reserved. |
+| `agent.dispose_many` | mutate | Retire several live Fonsos with one confirmation; report already-retired Fonsos without writing. |
+| `agent.merge` | mutate | Merge one Fonso into another and retire the source. |
+| `agent.import` | mutate | Import the executive's Fonso registry once. |
 | `agent.repair_workspaces` | mutate | Clear stored workspaces on heads and hirees and move their live name claims to their project's workspace. |
-| `agent.apply_avatar_manifest` | mutate | Seed or replace owner-minted avatars with one confirmation and resumable per-agent writes. Each entry must include `avatar_version`; a missing or null version refuses `invalid_request`. |
+| `agent.apply_avatar_manifest` | mutate | Seed or replace owner-minted avatars with one confirmation and resumable per-Fonso writes. Each entry must include `avatar_version`; a missing or null version refuses `invalid_request`. |
 
 Tests: `agent_principal_matrix_precedes_decode_keys_and_cached_replies_before_and_after_cutover`,
 `every_agent_mutation_is_flow_refused_for_every_principal_before_and_after_cutover`,
@@ -708,20 +710,20 @@ Tests: `agent_principal_matrix_precedes_decode_keys_and_cached_replies_before_an
 `prechecks_replay_and_domain_refusals_do_not_wait_for_writer_or_prompt`,
 `repair_preview_is_open_and_cutover_refusal_precedes_confirmation`.
 
-## Agent tools and permissions
+## Fonso tools and permissions
 
 The tools (`projects_create_workspace`, `projects_register` and
 `catalog_install`) are served through `tool-provider/v1`, with the caller
 taken from the daemon's scope stamp. Their rules are in
 [consent-contract.md](consent-contract.md).
 `tool.catalog` accepts `params.tools` to select enabled tools and `params.direct` to limit which of those tools are offered directly to the model.
-`catalog_install {package, version?}` is available to all live agent roles and
-installs only for the calling agent. It waits for preparation and consent within
+`catalog_install {package, version?}` is available to all live Fonso roles and
+installs only for the calling Fonso. It waits for preparation and consent within
 the call deadline; identical arguments resume the same plan and card.
-See [catalog.md](catalog.md#agent-tools-and-consumer-protocol)
+See [catalog.md](catalog.md#fonso-tools-and-consumer-protocol)
 for schemas, consumer kinds, refusals, idempotence and capability-token declarations.
 
-All agent tool replies use legacy JSON and are checked against the tool-provider
+All Fonso tool replies use legacy JSON and are checked against the tool-provider
 limit of 65,536 model-visible bytes before sending. Oversized replies refuse with
 `tool_result_too_large`; they are never silently shortened. Refusals' messages obey
 the same limit. Write inputs are bounded before consent and revalidated before
@@ -745,7 +747,7 @@ limit on replay; the safety guard and tool-naming warning also cover that path.
 |---|---|---|---|
 | `permissions.list {agent_id?}` | query | Direct, `reserved:cingulate` | List live grants on this machine. |
 | `permissions.revoke {id}` | mutate | Direct, `reserved:cingulate` | Revoke a grant without prompting. |
-| `agent.audit_list {since_ms?, limit?, cursor?}` | query | Direct, `reserved:callosum` | Page the local audit of agent tool writes. |
+| `agent.audit_list {since_ms?, limit?, cursor?}` | query | Direct, `reserved:callosum` | Page the local audit of Fonso tool writes. |
 | `catalog.agent_generation {agent_id}` | retired | — | Use `catalog.install_generation`. |
 | `catalog.ack_activation {agent_id, generation_id}` | retired | — | Use `catalog.ack_activation {target: "install", generation}`. |
 | `catalog.card_status {card_id}` | query | Reserved modules | Read the state, subject and per-consumer facts of a local install card or app, computer-install or hire review. Basal and Prefrontal retain access to all local proofs; other modules see `unknown` unless the proof includes their facts or picks. For a hire, send the review id, not the hire ask id. An unapproved review is `pending` until it expires. Approved and declined replies include the answer time. Only the consumer that supplied the picks sees the stored `picks_digest` in every state and, on approval, `selections` keyed by its module id. Basal does not receive picks. An unknown or foreign id returns only `state: "unknown"`. |
@@ -766,12 +768,12 @@ and [served confirmations](../test-vectors/grant-revoke-v1/) for the event bodie
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new agent moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
-| `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new agent moves. Replies `{cleared: bool}`. |
+| `hub.admit_move {request_key}` | mutate | Direct, no prompt | Hold new Fonso moves on this computer while the operator changes the hub. Replies `{admitted: true, hold_until_ms}`; retrying a request key replays the reply. Refuses `agent_move_open` with `detail.moves` listing open cut ids, or `backfill_incomplete` if the applied log or committed fleet epoch has not been retained locally. |
+| `hub.cancel_move {}` | mutate | Direct, no prompt | Clear this computer's hold on new Fonso moves. Replies `{cleared: bool}`. |
 | `hub.move_status {}` | query | any | Read `{installed_hub_id, state, moves_held, hold_until_ms?}` locally. State is `installed`, `seeding`, `fenced`, `backfill_incomplete`, or `join_pending`; `hold_until_ms` is omitted without a hold. |
 | `hub.members {}` | query | `reserved:callosum` or `Direct`; no flow scope | Read `{members, this_machine_id?, installed_hub_id?, verified_through?, stale}` from the local cache without contacting the hub or waiting for the writer. Members are sorted by `machine_id`; each has `key: {pub?, version?, history: [{pub, version}]}`, `writer_episode`, `removed`, and `on_roster`. |
-| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, agent and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only agents this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live agent is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. An agent id the selected fleet already knows is a returning agent (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no agents staying behind joins without review and reports `done`. |
-| `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for an agent renamed during apply because a fleet computer took its name after the review. |
+| `hub.join_report {}` | query | any | Preview the merge into a different fleet without replacing the live registry. Replies with a report digest, plain-text summary, computer names, Fonso and project mappings, workspace merges, the profile difference, dropped pins, `staying` and `residence`. Only Fonsos this computer holds, or that it archived, join: the split comes from the old fleet's last verified residence in the claim cache (the view behind `agent.where`). Every other live Fonso is listed in `staying: [{agent_id, name, holder, holder_name}]` and stays in the old fleet. `residence` is `{revision, read_at_ms}` for the newest verified residence record the split used, or null. A Fonso id the selected fleet already knows is a returning Fonso (`returning: true`): the fleet's row stands, and its residence is claimed again if this computer holds it. An empty registry with no Fonsos staying behind joins without review and reports `done`. |
+| `hub.join_apply {report_digest}` | mutate | Direct, presence prompt | Confirm a specific report, then re-check it and resume the durable join. Replies `{id_changes: [...]}`: `{kind: "project" \| "agent", old_id, new_id}` for mapped ids, and `{kind: "agent_name", agent_id, old_name, new_name}` for a Fonso renamed during apply because a fleet computer took its name after the review. |
 | `hub.join_cancel {}` | mutate | Direct, presence prompt | Withdraw a confirmed join that is still at checkpoint 0, before key adoption or any reset. The prompt uses computer names from the saved report. Releases the selected fleet's held keys and returns to `join_pending`. Replies `{cancelled: true, hub_id}`. |
 | `hub.join_status {}` | query | any | Read `{state, hub_id, id_changes, done_at_ms?}` locally. States: `none`, `join_pending`, `applying`, `done`. The completed result survives restart. |
 | `hub.join_history {}` | query | same as `hub.join_status` | Read `{joins: [{seq, hub_id, id_changes, done_at_ms}], incarnation}` locally. Includes every completed join, oldest first, even with no id changes. For pending joins, use `hub.join_status`. |
@@ -797,10 +799,10 @@ Join report refusals include `no_join_pending`, `join_keys_pending`, `hub_unavai
 `pending_writes` counts every write to the previous hub without an outcome (identity-log
 entries, residence, role preference and move records) and every open move, archive or
 restore. A review also refuses `join_residence_unknown` when the claim cache has no
-verified residence for a live agent (reconnect to the previous hub until it is known),
-`join_agent_retired_in_fleet` when a returning agent is retired or merged in the selected
-fleet but live here, and `join_agent_conflict` when a returning agent has a different
-role there, or a carried agent's merge target is neither carried nor in that fleet.
+verified residence for a live Fonso (reconnect to the previous hub until it is known),
+`join_agent_retired_in_fleet` when a returning Fonso is retired or merged in the selected
+fleet but live here, and `join_agent_conflict` when a returning Fonso has a different
+role there, or a carried Fonso's merge target is neither carried nor in that fleet.
 Apply additionally refuses `join_report_changed` (the report or saved target really
 changed), `operator_declined`, or `operator_presence_unavailable`. Declining leaves the
 old registry intact and drops the selected fleet's held keys. A
@@ -819,7 +821,7 @@ caught-up registry. A name taken since the review is renamed with the review's
 rule (`-{computer}`, the computer part shortened to fit, then `-2`, `-3`, ...) and
 reported in `id_changes`; any other refusal stops the join with
 `join_record_refused` rather than publishing a record every member would refuse.
-A residence claim for a returning agent follows the fleet's existing record with
+A residence claim for a returning Fonso follows the fleet's existing record with
 the next generation; `join_agent_held_in_fleet` stops the join if another current
 member of that fleet holds it. Before adopting the selected fleet, apply checks
 that the vault holds keys through the epoch that fleet has committed now, and
@@ -867,17 +869,17 @@ any other operation. Callosum's local routes and the phone and desktop app route
 their usual admission.
 
 The hold also clears when a different hub is installed or after 30 minutes.
-New agent moves refuse `hub_moving` during the hold, while the bus reports a
+New Fonso moves refuse `hub_moving` during the hold, while the bus reports a
 move, or when a different hub is being installed. While seeding, reads keep
 serving and shared writes refuse `hub_not_ready` with the message "hub is moving".
 
 ## Sessions, claims and roles
 
-Claims say which of the operator's machines holds an agent or a role, or
-which archive holds an agent. The hub's `KV_residence` watch maintains the
+Claims say which of the operator's machines holds a Fonso or a role, or
+which archive holds a Fonso. The hub's `KV_residence` watch maintains the
 local view; reads never wait on the hub. Callers must not treat a stale claim
 as authority to act. Without a
-selected hub, agent whereabouts report `unclaimed` at epoch 0: known on a
+selected hub, Fonso whereabouts report `unclaimed` at epoch 0: known on a
 local store with sharing disabled, otherwise unknown and stale. Role reads
 without a selected hub report an unobserved role: epoch 0, no holder or
 source, unknown and stale. The fence version is 0. Local role leases still
@@ -892,39 +894,39 @@ independent of `registered_by`, which records the admitting capability.
 Registration replies and binding rows in `agent.sessions`, `agent.sessions_watch`,
 `agent.session_for_ref`, `agent.session_for_runner` and `agent.session_for_harness`
 include `role` only for `delegated`; head replies omit it, preserving existing
-bytes. Head sessions move with the agent. Delegated sessions and their records
+bytes. Head sessions move with the Fonso. Delegated sessions and their records
 stay on the computer that launched them and do not block a move.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.register_session` | mutate | orchestrator or host | Bind an agent's session reference to its host session. Optional `project_root` is a 1–4096-byte string when sent (not null); omission keeps a stored root, or stores unknown for a new binding. Unknown roots read as null in `agent.session_for_ref`, `agent.sessions` and `agent.session_for_runner`. Required `runner` names the llm-runner module hosting it (1–64 bytes, no control characters); omission, null or an empty value refuses `invalid_request` before writing. Re-registration records the named runner, and any re-registration clears the end time. A runner and session id already bound to another binding refuse `session_bound_elsewhere`. Optional `network` (`yes`, `no` or `unknown`; `null` is absent, anything else refuses `invalid_request`) is appended to the binding's network history when it differs from the current value, stamped at commit; a full history refuses `network_history_full` and registers nothing. The reply never echoes `runner` or `network`. |
-| `agent.set_session_network {harness, session, network}` | mutate | orchestrator only | Record whether the agent behind a host session's binding can reach the network: `yes`, `no` or `unknown`. Replies `{network, since_ms}`. The current value again writes nothing and replies the current entry's `since_ms`. `since_ms` is the module's clock when the entry commits, raised to one past the previous entry's if the clock is not past it, so each binding's history is strictly increasing. An unknown session refuses `not_found`; a value outside the three `invalid_request`; a binding already holding 1,024 entries `network_history_full`, with nothing written. |
+| `agent.register_session` | mutate | orchestrator or host | Bind a Fonso's session reference to its host session. Optional `project_root` is a 1–4096-byte string when sent (not null); omission keeps a stored root, or stores unknown for a new binding. Unknown roots read as null in `agent.session_for_ref`, `agent.sessions` and `agent.session_for_runner`. Required `runner` names the llm-runner module hosting it (1–64 bytes, no control characters); omission, null or an empty value refuses `invalid_request` before writing. Re-registration records the named runner, and any re-registration clears the end time. A runner and session id already bound to another binding refuse `session_bound_elsewhere`. Optional `network` (`yes`, `no` or `unknown`; `null` is absent, anything else refuses `invalid_request`) is appended to the binding's network history when it differs from the current value, stamped at commit; a full history refuses `network_history_full` and registers nothing. The reply never echoes `runner` or `network`. |
+| `agent.set_session_network {harness, session, network}` | mutate | orchestrator only | Record whether the Fonso behind a host session's binding can reach the network: `yes`, `no` or `unknown`. Replies `{network, since_ms}`. The current value again writes nothing and replies the current entry's `since_ms`. `since_ms` is the module's clock when the entry commits, raised to one past the previous entry's if the clock is not past it, so each binding's history is strictly increasing. An unknown session refuses `not_found`; a value outside the three `invalid_request`; a binding already holding 1,024 entries `network_history_full`, with nothing written. |
 | `agent.end_session {harness, session, runner?, if_runnerless?}` | mutate | orchestrator only | Mark the binding of a host session ended at the module's clock. Replies `{found: true, ended_at_ms}`, the first end time again on a repeat (nothing written), or `{found: false}` for an unknown session. A runner different from the recorded one refuses `runner_mismatch`. With `if_runnerless: true`, only a binding with no recorded runner ends: a recorded runner refuses `runner_present` with `detail: {runner}`, and naming a runner as well refuses `invalid_params`; both write nothing. An already-ended binding still repeats its first end time, and an unknown session still answers `{found: false}`. |
-| `agent.sessions {agent_id, cursor?, limit?, open?}` | query | any | One agent's session bindings, newest registration first, ties by `(ref_kind, ref)`: `{sessions: [{runner, session, harness, ref_kind, ref, project_root, registered_at_ms, ended_at_ms, liveness, network}], next_cursor}`. `limit` defaults to 100, at most 500; `next_cursor` is opaque and null on the last page. `liveness` is `active`, `gone` or `unknown` as `agent.session_liveness` answers it, and `gone` when the mirror cannot vouch for a session whose binding has ended. `network` is the binding's current network value, `unknown` with no history. A retired agent still lists; an unknown id refuses `unknown_agent`. |
-| `agent.retired_chats {cursor?, limit?}` | query | `reserved:magic-context` only (`caller_forbidden` otherwise, `Direct` included) | This computer's chats of agents retired with reason `deleted`, directly or at the end of a merge chain: `{chats: [{retired_agent_id, agent_id, opened_here, harness, session, ref_kind, ref, role?, also_held_by: [{agent_id, harness}]}], next_cursor, caught_up, incarnation}`. Bindings carried in by a move and never opened here are listed with `opened_here: false` and null `harness` and `session`. `also_held_by` names other bindings holding the same session id under another harness whose agent is outside the chat's retired chain. Ordered and keyset-paged by `(retired_agent_id, ref_kind, ref)`; `limit` as `agent.sessions`. `caught_up` is true when the hub log tail has applied up to the hub head it read at its last connection, and always true off a hub. Samples and reader rules: `test-vectors/agent-retired-chats-v1/`. |
-| `agent.sessions_watch {agent_id, open?}` | watch | any | Session binding changes for one agent, with the same rows and ordering as `agent.sessions`. Opens with `{kind:"resync", sessions:[...]}` when all rows fit its default page; otherwise `{kind:"resync", truncated:true}` tells the client to read `agent.sessions`. Subsequent `{kind:"changes", sessions:[...], removed:[{harness,session}]}` notices report committed registrations, rekeys, runner/harness changes, ends, reopenings, network changes, move imports and pruning. `open:true` excludes ended bindings and reports an end as removed. Unknown fields refuse `invalid_request`; unknown agents refuse `unknown_agent`. Buffer lag or an oversized notice forces resync rather than losing changes. Legacy bindings without host keys appear only in resyncs. Shares the 16-watch cap, 192 KiB notice limit and 200 ms quiet / 1 s ceiling debounce; ends on cancellation or drain. |
-| `agent.session_for_runner {runner, session}` | query | any | The agent, harness, reference, project root and end time bound to a runner's session id, with `network` (the current value, `unknown` with no history) and `network_history: [{network, since_ms}]`, oldest first and empty with no history. Sessions registered without a runner are `not_found` here; look those up with `agent.session_for_harness {harness, session}`. |
-| `agent.session_residence {runner, session}` | query | any | Whether this machine holds a session's agent, from one local read snapshot of its binding, open move, cached claim and self identity. Replies `{state, agent_id?, held_on?, holder?, holder_name?, epoch?, cut_id?, read_at_ms?}` with absent fields omitted, never null. Unknown fields, an empty or over-64-byte runner, control characters in the runner, or an empty or over-256-byte session refuse `invalid_request`. |
+| `agent.sessions {agent_id, cursor?, limit?, open?}` | query | any | One Fonso's session bindings, newest registration first, ties by `(ref_kind, ref)`: `{sessions: [{runner, session, harness, ref_kind, ref, project_root, registered_at_ms, ended_at_ms, liveness, network}], next_cursor}`. `limit` defaults to 100, at most 500; `next_cursor` is opaque and null on the last page. `liveness` is `active`, `gone` or `unknown` as `agent.session_liveness` answers it, and `gone` when the mirror cannot vouch for a session whose binding has ended. `network` is the binding's current network value, `unknown` with no history. A retired Fonso still lists; an unknown id refuses `unknown_agent`. |
+| `agent.retired_chats {cursor?, limit?}` | query | `reserved:magic-context` only (`caller_forbidden` otherwise, `Direct` included) | This computer's chats of Fonsos retired with reason `deleted`, directly or at the end of a merge chain: `{chats: [{retired_agent_id, agent_id, opened_here, harness, session, ref_kind, ref, role?, also_held_by: [{agent_id, harness}]}], next_cursor, caught_up, incarnation}`. Bindings carried in by a move and never opened here are listed with `opened_here: false` and null `harness` and `session`. `also_held_by` names other bindings holding the same session id under another harness whose Fonso is outside the chat's retired chain. Ordered and keyset-paged by `(retired_agent_id, ref_kind, ref)`; `limit` as `agent.sessions`. `caught_up` is true when the hub log tail has applied up to the hub head it read at its last connection, and always true off a hub. Samples and reader rules: `test-vectors/agent-retired-chats-v1/`. |
+| `agent.sessions_watch {agent_id, open?}` | watch | any | Session binding changes for one Fonso, with the same rows and ordering as `agent.sessions`. Opens with `{kind:"resync", sessions:[...]}` when all rows fit its default page; otherwise `{kind:"resync", truncated:true}` tells the client to read `agent.sessions`. Subsequent `{kind:"changes", sessions:[...], removed:[{harness,session}]}` notices report committed registrations, rekeys, runner/harness changes, ends, reopenings, network changes, move imports and pruning. `open:true` excludes ended bindings and reports an end as removed. Unknown fields refuse `invalid_request`; unknown Fonsos refuse `unknown_agent`. Buffer lag or an oversized notice forces resync rather than losing changes. Legacy bindings without host keys appear only in resyncs. Shares the 16-watch cap, 192 KiB notice limit and 200 ms quiet / 1 s ceiling debounce; ends on cancellation or drain. |
+| `agent.session_for_runner {runner, session}` | query | any | The Fonso, harness, reference, project root and end time bound to a runner's session id, with `network` (the current value, `unknown` with no history) and `network_history: [{network, since_ms}]`, oldest first and empty with no history. Sessions registered without a runner are `not_found` here; look those up with `agent.session_for_harness {harness, session}`. |
+| `agent.session_residence {runner, session}` | query | any | Whether this machine holds a session's Fonso, from one local read snapshot of its binding, open move, cached claim and self identity. Replies `{state, agent_id?, held_on?, holder?, holder_name?, epoch?, cut_id?, read_at_ms?}` with absent fields omitted, never null. Unknown fields, an empty or over-64-byte runner, control characters in the runner, or an empty or over-256-byte session refuse `invalid_request`. |
 | `agent.session_for_harness {harness, session}` | query | any | Resolve a host session regardless of its runner, with exactly the same reply as `agent.session_for_runner`: `agent_id`, `runner` (null when unrecorded), `session`, `harness`, `ref_kind`, `ref`, `project_root`, `ended_at_ms`, `network`, `network_history` and `incarnation`, plus `heldOn` when data is on another machine. Requires a 1–32-byte harness and 1–256-byte session; unknown fields or malformed requests refuse `invalid_request`, and unknown sessions refuse `not_found`. |
-| `agent.for_session` | query | any | The agent and reference bound to a host session. |
-| `agent.session_for_ref` | query | any | The agent, host session and project root bound to a reference, with `runner` (the bare module id of the llm-runner hosting the session) only when the binding has one recorded; a binding without one omits the key rather than sending `null`. Re-registration must name a runner, including when the existing binding has none recorded. |
+| `agent.for_session` | query | any | The Fonso and reference bound to a host session. |
+| `agent.session_for_ref` | query | any | The Fonso, host session and project root bound to a reference, with `runner` (the bare module id of the llm-runner hosting the session) only when the binding has one recorded; a binding without one omits the key rather than sending `null`. Re-registration must name a runner, including when the existing binding has none recorded. |
 | `agent.session_liveness` | query | any | `active`, `gone` or `unknown` for up to 256 references, in order, from the trusted `prefrontal.session-liveness` bus mirror; `unknown` while the watch is unavailable or unreconciled. See [session-liveness-contract.md](session-liveness-contract.md). |
-| `agent.where` | query | any | Which machine or archive holds an agent, from the cached claim, plus any blocked move's participant and ref explanation. A `held_here` result includes `waiting_modules: [{module, since_ms, reason, detail?}]`, sorted by `module` and omitted when empty. Reasons are `not_installed`, `format_unreadable` (installed, but cannot read the stored format), and `import_failed` (with the participant's refusal as `detail: {code, message?}`). Only `import_failed` includes `detail`. An archived result can include the signed writer's box ID (`archived_on`) and member name (`archived_on_name`, null if unknown). |
-| `agent.where_many` | query | any | The same location fields as `agent.where` for 1–64 agent ids in request order; unknown agents are omitted. |
-| `agent.waiting_for {agent_id}` | query | `reserved:<module>` only | Read this computer's committed waiting row for the calling module. Replies `{agent_id, waiting, since_ms?, cut_id?}`; both optional fields are present when `waiting` is true. No row, including for an unknown agent, returns `waiting: false`. Other callers get `caller_forbidden`. |
+| `agent.where` | query | any | Which machine or archive holds a Fonso, from the cached claim, plus any blocked move's participant and ref explanation. A `held_here` result includes `waiting_modules: [{module, since_ms, reason, detail?}]`, sorted by `module` and omitted when empty. Reasons are `not_installed`, `format_unreadable` (installed, but cannot read the stored format), and `import_failed` (with the participant's refusal as `detail: {code, message?}`). Only `import_failed` includes `detail`. An archived result can include the signed writer's box ID (`archived_on`) and member name (`archived_on_name`, null if unknown). |
+| `agent.where_many` | query | any | The same location fields as `agent.where` for 1–64 Fonso ids in request order; unknown Fonsos are omitted. |
+| `agent.waiting_for {agent_id}` | query | `reserved:<module>` only | Read this computer's committed waiting row for the calling module. Replies `{agent_id, waiting, since_ms?, cut_id?}`; both optional fields are present when `waiting` is true. No row, including for an unknown Fonso, returns `waiting: false`. Other callers get `caller_forbidden`. |
 | `node.self {}` | query | any | This machine's identity-log identity: `{author: string or null, display_name: string or null, box_id?: string, sharing: "disabled" or "enabling" or "enabled"}` inside the usual `{result: ...}` envelope. Unknown params refuse `invalid_request`. |
 | `agent.fleet_identity_watch` | watch | any | Stream of changes to `agent.fleet_identity`. Opens with `{token?}` and sends `resync` or `changes` notices; on `resync`, read `agent.fleet_identity` once. |
 | `agent.where_watch` | watch | any | Stream of whereabouts invalidations. Opens with `{agentIds?, cursor?}` and sends cursor-only `resync` notices; on `resync`, read `agent.where_many` once for the location rows. |
 | `catalog.installed {}` | query | any | The fleet install lock plus packages still applied by this computer's active or degraded generation, sorted by name, version and kind. Each row gives `pinned` (in the fleet lock), `here` (`active`, `waiting`, `skipped`, or `unknown`), and `waiting_for` (on `waiting` rows only: sorted module IDs that still owe an acknowledgement). Pinned rows include `selected: true` for explicit roots and `required_by` when there are direct parents in the graph of a locally held, exactly matching generation. `approval_here: "needed"` appears on a selected third-party catalog release without local approval of its exact version and digests. An explicit catalog root can have `update: {version, approval_here?}` for the newest verified release the current lock can take. The nested approval marker applies to that exact newer release. Absent `update` does not mean up to date. `used_by: {agents, projects, computer}` lists sorted IDs per package name, not per version. Catalog rows have `publisher: {scope, first_party?}`; treat absent `first_party` as not first-party. GitHub skill rows have source fields instead of `publisher`. A memory-profile row has `memory_profile: {role, serves, default_for, summary?}` when the exact manifest verifies locally: `role` is `project`, `agent` or `base`, `serves` and `default_for` list domains in manifest order (`[]` for none), and `summary` is the manifest's summary, when present. An absent `memory_profile` means unknown. Reads the local store only. See [local readiness and available updates](catalog.md#computer-install-generations-and-acknowledgement). |
 | `catalog.installed_watch {}` | watch | any; the local app, a paired desktop (`app`) and a paired phone (`phone`), the same audience as `catalog.installed` | Sends an initial `{kind: "resync", cursor: {incarnation, seq}}`, then cursor-only notices of the same shape when the install marker or inventory changes, including `used_by`, `approval_here`, `selected`, `required_by`, `update` or the top-level `updates` status. Re-read `catalog.installed` after each notice. The cursor is scoped to the open stream; reconnect with `{}`. Uses the shared per-route and global watch limits. |
-| `catalog.check_updates {}` | query | Local Direct (including trusted local Desktop) or paired Desktop or phone without an agent or flow claim | Starts the hourly poll's update discovery without checking statuses or defaults, and returns immediately: `{state: "started"}`, `{state: "running", started_at_ms}`, or `{state: "recent", checked_at_ms}`. Checks never overlap and share a ten-minute floor after completion. Read the latest finished check as `updates: {checked_at_ms, complete, failed?}` in `catalog.installed`, absent before the first finished check. Failure entries are `{registry, reason}` with a registry URL and `unreachable`, `invalid`, or `bounded`, or `{scope, reason: "not_mapped"}` if the scope has no registry. Show "Up to date" only when `complete` is true and the row has no `update`. No confirmation. |
+| `catalog.check_updates {}` | query | Local Direct (including trusted local Desktop) or paired Desktop or phone without a Fonso or flow claim | Starts the hourly poll's update discovery without checking statuses or defaults, and returns immediately: `{state: "started"}`, `{state: "running", started_at_ms}`, or `{state: "recent", checked_at_ms}`. Checks never overlap and share a ten-minute floor after completion. Read the latest finished check as `updates: {checked_at_ms, complete, failed?}` in `catalog.installed`, absent before the first finished check. Failure entries are `{registry, reason}` with a registry URL and `unreachable`, `invalid`, or `bounded`, or `{scope, reason: "not_mapped"}` if the scope has no registry. Show "Up to date" only when `complete` is true and the row has no `update`. No confirmation. |
 | `catalog.remove_from_all_preview {package}` | query | Direct; the preview also admits reserved routes | Returns a removal plan `{uses, project_resets, leaving, plan_digest}` for an installed root. Refuses `not_a_root` for a non-root, `package_required` with `detail.required_by` when surviving roots require the package, and `package_in_use` with `detail.users` while the leaving packages are in use. |
 | `catalog.remove_from_all {package, plan_digest, request_key}` | mutate | Direct, with computer confirmation | Removes a root from the fleet install set after the computer confirms the previewed plan. Refuses `operator_approval_stale` if the plan changed. Removal is a replacement generation; consumers remove their old work and acknowledge even when the new closure is empty. |
 | `catalog.agent_remove_preview {agent_id, package}` | retired | — | Use `catalog.remove_from_all_preview`. |
 | `catalog.agent_remove {agent_id, package, digest, request_key}` | retired | — | Use `catalog.remove_from_all`. |
 | `catalog.app_install` | retired | — | Use `catalog.install_target_set`. |
-| `catalog.update_preview {package, version}` | query | Local Direct or paired phone without an agent or flow claim | Preview a verified installed root's update, including the file diff and package uses. Does not prompt or change the selection. |
-| `catalog.review_prepare {change, review: "v2", replaces?}` | query | Apps: unscoped local Direct (including the trusted desktop), or `reserved:callosum` with a daemon-stamped federated `app` or `phone` scope, without an agent or flow claim | Install review v2. `change` is `{add: {name, version?}}`, `{update: {name, version}}` (or `{name, commit, content_sha256}` for a GitHub skill), `{remove: {name}}`, or `{approve_here: {name, version}}`. Resolves, verifies and runs each consumer's `check` with `review: "compact/v2"`, then stores the review machine-locally and returns `{state: "review", review_id, review_digest, expires_at_ms, complete: true, change, requested_by?, subject, packages, sections, picks?, needs?, sources, update?}`. For `approve_here`, the release and dependencies are `present`, pending approvals are marked `approval_here: "needed"`, and `update`, `picks` and `needs` are absent. An unselected release or closure without pending approvals refuses `approval_not_needed` with `detail: {name, version}`. Never prompts and never writes the selection, a pin, a grant or a generation. `replaces` must name a current review of the same change: otherwise `review_replaced` (with `detail.review_id`) or `replace_mismatch`. See [catalog.md](catalog.md#install-review-v2). |
+| `catalog.update_preview {package, version}` | query | Local Direct or paired phone without a Fonso or flow claim | Preview a verified installed root's update, including the file diff and package uses. Does not prompt or change the selection. |
+| `catalog.review_prepare {change, review: "v2", replaces?}` | query | Apps: unscoped local Direct (including the trusted desktop), or `reserved:callosum` with a daemon-stamped federated `app` or `phone` scope, without a Fonso or flow claim | Install review v2. `change` is `{add: {name, version?}}`, `{update: {name, version}}` (or `{name, commit, content_sha256}` for a GitHub skill), `{remove: {name}}`, or `{approve_here: {name, version}}`. Resolves, verifies and runs each consumer's `check` with `review: "compact/v2"`, then stores the review machine-locally and returns `{state: "review", review_id, review_digest, expires_at_ms, complete: true, change, requested_by?, subject, packages, sections, picks?, needs?, sources, update?}`. For `approve_here`, the release and dependencies are `present`, pending approvals are marked `approval_here: "needed"`, and `update`, `picks` and `needs` are absent. An unselected release or closure without pending approvals refuses `approval_not_needed` with `detail: {name, version}`. Never prompts and never writes the selection, a pin, a grant or a generation. `replaces` must name a current review of the same change: otherwise `review_replaced` (with `detail.review_id`) or `replace_mismatch`. See [catalog.md](catalog.md#install-review-v2). |
 | `catalog.review_get {review_id}` | query | Same as `catalog.review_prepare` | The stored review, in the same shape, including a proposal's review (`requested_by`). `review_unknown` if this computer did not prepare it. |
 | `catalog.review_source {review_id, source_ref, offset?, length?}` | query | Same as `catalog.review_prepare` | `{bytes, offset, total, sha256, language, expires_at_ms}`: a chunk (at most 1,048,576 bytes, standard base64) of exactly the script the review names, from its verified archive, re-hashed on every read. Refuses `review_unknown`, `review_expired`, `source_unknown` and `source_mismatch`. |
 | `catalog.review_compare {review_id, package}` | query | Same as `catalog.review_prepare` | The `catalog.update_preview` file comparison, computed between the review's exact `from` and `to` archives for that package. `not_in_review` if the review does not update it. |
@@ -932,8 +934,8 @@ stay on the computer that launched them and do not block a move.
 | `catalog.review_status {request_key}` or `{review_id}` | query | Same as `catalog.review_prepare` | `{state: pending, applied, refused or unknown, generation?, code?}` for that one attempt (by review id, its latest attempt), kept 30 days. `unknown` means not seen here. |
 | `catalog.install_status {}` | query | Direct | Local diagnostics for `ck packages status --computer`: `{active, ready, pending_error?}`. Each generation summary has `generation_id`, `state`, and `skipped: [{name, version, reason}]`. |
 | `catalog.trust_publisher` | retired | — | No longer served. The current install flow does not use or create publisher grants. |
-| `catalog.hire_prepare {package, version?, project_id?, workspace_id?, request_key, agent_id?, review?, requested_by?}` | mutate | `reserved:prefrontal` | Check a persona and its closure for a not-yet-created agent. Send exactly one of `project_id` or `workspace_id` (else `invalid_request`). An unknown workspace refuses `not_found`. Returns the computer install review shape plus `agent_id`, without creating an agent or changing pins. Omit the id to draw one; an occupied id for a fresh request refuses `agent_id_taken`. An identical request replays the saved review. Both review formats bind the new agent's id and placement. With `review: "v2"`, send `requested_by: {agent_id}` to bind the review to the proposing agent. When Prefrontal relays the person's own hire, omit `requested_by` and the response omits it too. |
-| `catalog.install_target_set {request_key, add: [{name, version?}], remove: [name], approve?: {review_digest, selections?}}` | mutate | Unscoped Direct or `reserved:callosum` with a daemon-stamped federated `phone` scope without an agent or flow claim; paired phones confirm on the phone | Changes the shared computer-wide selection. If newly added packages supply card facts, picks, or connection needs, first returns `{state: "review", review_id, review_digest, subject, publisher, sections, picks?, needs?, presence}` for the first addition, without prompting or writing pins. Approve with the same edit and key. `review_changed` carries the updated review; `review_expired` requires a new key. Success returns `{generation, noop, pin_digest}`. Only project memory profiles may be added as memory profile roots; an ineligible root refuses `kind_not_allowed` with `detail.field`. Refuses `operator_approval_stale` if the confirmed selection, status or approval checks changed, and `peer_build_too_old` with `detail: {op, computers}` if a live hub computer does not advertise support. |
+| `catalog.hire_prepare {package, version?, project_id?, workspace_id?, request_key, agent_id?, review?, requested_by?}` | mutate | `reserved:prefrontal` | Check a persona and its closure for a not-yet-created Fonso. Send exactly one of `project_id` or `workspace_id` (else `invalid_request`). An unknown workspace refuses `not_found`. Returns the computer install review shape plus `agent_id`, without creating a Fonso or changing pins. Omit the id to draw one; an occupied id for a fresh request refuses `agent_id_taken`. An identical request replays the saved review. Both review formats bind the new Fonso's id and placement. With `review: "v2"`, send `requested_by: {agent_id}` to bind the review to the proposing Fonso. When Prefrontal relays the person's own hire, omit `requested_by` and the response omits it too. |
+| `catalog.install_target_set {request_key, add: [{name, version?}], remove: [name], approve?: {review_digest, selections?}}` | mutate | Unscoped Direct or `reserved:callosum` with a daemon-stamped federated `phone` scope without a Fonso or flow claim; paired phones confirm on the phone | Changes the shared computer-wide selection. If newly added packages supply card facts, picks, or connection needs, first returns `{state: "review", review_id, review_digest, subject, publisher, sections, picks?, needs?, presence}` for the first addition, without prompting or writing pins. Approve with the same edit and key. `review_changed` carries the updated review; `review_expired` requires a new key. Success returns `{generation, noop, pin_digest}`. Only project memory profiles may be added as memory profile roots; an ineligible root refuses `kind_not_allowed` with `detail.field`. Refuses `operator_approval_stale` if the confirmed selection, status or approval checks changed, and `peer_build_too_old` with `detail: {op, computers}` if a live hub computer does not advertise support. |
 | `catalog.install_generation {}` | query | reserved catalog consumer | `{active, ready}` using the install closure entry shape, filtered to each explicitly declared `ck-catalog-consumer-<kind>/v1` capability. A generation may have an empty closure after filtering. Each active or ready generation can include `consumers`, the sorted, unfiltered list of module IDs whose acknowledgement it required. An empty list means no module had to acknowledge; if the field is absent, the generation was built by an older version and the list is unknown. Root entries carry `installed_by` and, when there is a card, `card_id`; dependency entries include `dependency_of` with root names. An approved computer review adds a generation-level `card_id` to reads and ack replies. Prefetch includes it only for consumers that supplied facts or picks for the review. The ID and selections are local to the approving computer and absent on another computer reconciling the shared target. A locally blocked preparation can also report `pending_error.code`. |
 | `catalog.ack_activation {target: "install", generation}` | mutate | reserved catalog consumer | Returns `{generation}` filtered as above. The generation stays ready until every required consumer acknowledges, including previous consumers of packages that were removed. The agent-scoped form (with `agent_id` or `"target": "agent"`) is retired. |
 | `catalog.status_watch` | watch | any | Pinned package status invalidations. Opens with `{token?}`; `changes` lists `{name, version}` identities whose state, blocking judgement or stale marker changed. `resync` requires rereading generation or context status. Tokens bind the process incarnation and local status generation. Shares the 16-watch cap and 192 KiB notice limit. |
@@ -941,7 +943,7 @@ stay on the computer that launched them and do not block a move.
 | `role.read` | query | any | The current role view from the selected hub record or local lease state. `held_elsewhere` is true only when the hub view is fresh and another computer in its current membership episode has an unexpired lease. It is always false for local reads and never true alongside `held_here`. |
 | `role.fence` | query | any | Fence for curation; the version is the hub KV revision of `role.<name>` or, without a hub, the local generation. |
 | `role.take` | mutate | Direct, with operator confirmation | Take a role or request handback on the hub. Setting the preferred machine while another current member holds the role replies `{epoch, held_here: false, handback_requested: true}`; a retry replays that outcome, not current possession. Without a selected hub, refuses `identity_log_disabled` if sharing is not enabled or `hub_not_ready` if it is. |
-| `agent.take` | mutate | Direct, with operator confirmation | On a ready hub, take an agent whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims agents carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
+| `agent.take` | mutate | Direct, with operator confirmation | On a ready hub, take a Fonso whose holder can no longer serve it: a removed computer, a computer's earlier membership (it was removed and later paired again, so its old claims lapsed), or a legacy Engram author not mapped to a hub member (`engram:<author>`). It also claims Fonsos carried over from Engram that have no location record on the hub yet. Refuses `holder_is_member` for a current holder, `claim_pending` while the creator must write the first claim, `claim_integrity_failed` for a refused claim, `hub_not_ready` while the hub view catches up, and `caller_forbidden`, `operator_declined`, or `operator_presence_unavailable` when authorization or confirmation fails. |
 
 Install and hire reviews include `publisher.first_party: true` only for a
 signing key certified by the pinned CortexKit root; otherwise it is absent.
@@ -961,11 +963,11 @@ packages, agent_id?, connect_ref?}`. The review reference is 32 lowercase hex
 characters and is reused on approval rechecks and replacement reviews under the
 same request key. Non-review checks and prefetch omit it. A check reply can
 include `needs: [{provider, resource?}]`; see the
-[consumer protocol](catalog.md#agent-tools-and-consumer-protocol) for the
+[consumer protocol](catalog.md#fonso-tools-and-consumer-protocol) for the
 provider and resource validation rules.
 A consumer declaring `ck-catalog-consumer-flow/v1` can also include
 `flows: [{name, version, flow}]`; see the
-[consumer protocol](catalog.md#agent-tools-and-consumer-protocol) for the strict
+[consumer protocol](catalog.md#fonso-tools-and-consumer-protocol) for the strict
 flow shape and validation rules.
 
 GitHub skills also use `catalog.install_target_set`: add or update with
@@ -997,7 +999,7 @@ invalidates `agent.where_watch` just like a changed member name. With the hub
 backend selected, an observed claim for this computer's own box remains
 `held_here` but stale while membership loads.
 
-An archived agent is still a live identity, but no computer holds it. An
+An archived Fonso is still a live identity, but no computer holds it. An
 archived `agent.where` result and each archived `agent.where_many` row include
 `agent_id`, `known: true`, `status: "archived"`, `archive_id` (32 lowercase hex),
 `epoch` (the claim generation), and `stale`. The existing `cut_id` and
@@ -1010,8 +1012,8 @@ are omitted. Neither field appears on other locations. `agent.where_watch`
 signals the change with its existing `{kind: "resync", cursor}` notice;
 clients read `agent.where_many` for the row.
 
-For a confirmed archive, session registration, agent tools and `agent.take`
-refuse `agent_archived`; move admission refuses `not_holder`. Taking an agent
+For a confirmed archive, session registration, Fonso tools and `agent.take`
+refuse `agent_archived`; move admission refuses `not_holder`. Taking a Fonso
 does not restore its archive.
 
 Hub examples: [single location](../test-vectors/agent-sessions-v1/where-hub.json),
@@ -1020,8 +1022,8 @@ Hub examples: [single location](../test-vectors/agent-sessions-v1/where-hub.json
 See also [an archive with a named writer](../test-vectors/agent-sessions-v1/where-archived-cut.json),
 [a batch with an archive](../test-vectors/agent-sessions-v1/where-many-archived.json),
 and [the archive watch resync](../test-vectors/fleet-watch-v1/where-watch-archived.json).
-Fleet identity identifies agents, not holders; join it to the locations by
-agent id. Plexus and Magic Context can pin the hub
+Fleet identity identifies Fonsos, not holders; join it to the locations by
+Fonso id. Plexus and Magic Context can pin the hub
 [role read](../test-vectors/role-claims-v1/read-hub.json),
 [handback reply](../test-vectors/role-claims-v1/handback-requested.json), and
 [fence](../test-vectors/role-claims-v1/fence-hub.json) examples.
@@ -1047,7 +1049,7 @@ A candidate can acquire it without waiting for expiry or an operator take. A
 computer that sees the replacement before the removal holds it until it applies
 the removal or its own timer for the previous lease expires. A computer missing
 only from the local roster does not count as removed. Operator takes remain
-available; agent residence still requires a move or a forced take.
+available; Fonso residence still requires a move or a forced take.
 
 `agent.session_residence` is intended for restoring a session from backup before
 making it writable. Its precedence is:
@@ -1057,7 +1059,7 @@ making it writable. Its precedence is:
    stored. This is a store-origin machine ID, not an engram author. No name is
    given because there is no trustworthy join to the author-keyed `member_name`
    table. `holder`, `holder_name` and claim fields are omitted in this branch.
-3. The agent has a local open move, using the same definition as `agent.where`:
+3. The Fonso has a local open move, using the same definition as `agent.where`:
    `moving`, with `agent_id`. Wait before restoring writability.
 4. An unread claim when sharing is not disabled, an archived, stale or
    integrity-failed claim, or an epoch at least 1 without this machine's author
@@ -1083,10 +1085,10 @@ Its network history follows the new key, its `registered_by` stays unchanged,
 and its end time is cleared because registration means the session is live.
 The runner is kept unless one is supplied, and the registration time is updated.
 An occupied destination reference refuses `ref_bound_elsewhere`, even if it
-belongs to the same agent; another agent or reference kind on the host session
+belongs to the same Fonso; another Fonso or reference kind on the host session
 still refuses `session_bound_elsewhere` with the existing binding's detail.
 Open moves and cached claims fence re-keys exactly as other registrations.
-Re-registering the same reference for its agent may still move it to a different
+Re-registering the same reference for its Fonso may still move it to a different
 host session and record the new caller role, as before.
 
 `agent.sessions` accepts optional boolean `open`. True selects only bindings whose
@@ -1094,15 +1096,15 @@ host session and record the new caller role, as before.
 binding with unchanged reply and cursor bytes. Ordering and keyset pagination
 are unchanged. Open-only cursors carry an `open:` tag; using a cursor with the
 other filter refuses `invalid_request`. Migration 17 adds a partial ordered
-index for open-only paging, avoiding scans of an agent's finished backlog.
+index for open-only paging, avoiding scans of a Fonso's finished backlog.
 
-A moved agent's finished sessions are listed on the new machine, marked as held on
+A moved Fonso's finished sessions are listed on the new machine, marked as held on
 the source machine (or an earlier data-holding machine), and cannot be opened there
 until a backfill. The nullable `session_binding.held_on` column records that
 machine's store-origin ID, not its claim author. `agent.sessions`,
 `agent.session_for_runner`, `agent.session_for_harness` and `agent.session_for_ref` include `heldOn` only
 when non-null; local rows and returning data use null and omit the key.
-Registration and same-agent re-keying refuse held-elsewhere rows as
+Registration and same-Fonso re-keying refuse held-elsewhere rows as
 `session_on_other_machine`, detail `{machine_id}`, with nothing written.
 Moves carry only live-at-admission sessions as participant refs, fixed even if
 they end during the move; finished rows travel only as metadata and network
@@ -1116,12 +1118,12 @@ session in the authoritative bus mirror, never from missing keys or an
 unavailable watch. The mirror requires a live watch, a finished initial replay
 and a valid `_reconciled` marker. Delegated bindings that ended more than 365
 days ago are pruned shortly after startup and hourly after that, unless the
-agent has an open move. Head bindings (the default when no role is sent) and
+Fonso has an open move. Head bindings (the default when no role is sent) and
 bindings that never ended do not expire. Held-elsewhere rows follow the same
 rule; pruning removes only metadata and history, never calls a participant,
 and never deletes the data still held on another machine.
 
-Each binding keeps a history of whether its agent could reach the network,
+Each binding keeps a history of whether its Fonso could reach the network,
 written by the orchestrator, which knows it from the session's plan. The
 history is machine-local and never journaled like the binding, and it is
 deleted with the binding, by retention or any other path. Entorhinal stores
@@ -1130,10 +1132,10 @@ never `no`. Readers find the value in effect at a time from the last entry at
 or before it.
 
 The orchestrator writes in this order. It writes `no` before it removes the
-agent's network, and removes the network only after that write has landed.
+Fonso's network, and removes the network only after that write has landed.
 It writes `yes` only after network has been granted. Each entry is stamped
 when it commits, so with this order any lag between the real change and its
-entry errs toward `no`: an entry never says `yes` for a time the agent had no
+entry errs toward `no`: an entry never says `yes` for a time the Fonso had no
 network.
 
 Both watches are declared with watch delivery in the manifest. A notice is
@@ -1152,12 +1154,12 @@ Tests: `refresh_admission_empty_disabled_and_sync_seam_are_closed`,
 `role_take_refuses_before_hub_selection_without_prompting_or_writing`,
 `lease_handback_role_take_replays_preference_and_force_takes_removed_holder`.
 
-## Moving agents between machines
+## Moving Fonsos between machines
 
 Rules are in [agent-move-contract.md](agent-move-contract.md); the guide is
 [moves.md](moves.md).
 
-A paired desktop sends the operation to the computer holding the agent. Its
+A paired desktop sends the operation to the computer holding the Fonso. Its
 route binds as `reserved:callosum` with a daemon-stamped federated `app` scope.
 The bind harness does not grant access. This adds access to the move and archive
 operations listed here and the paired writes listed under [Projects](#projects),
@@ -1173,8 +1175,8 @@ withdrawn, or `timeout` when it went unanswered.
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.move {agent_id, to, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle agent to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
-| `agent.move_status {cut_id}` | query | any | One move's local checkpoint, including any optional participant explanation for a diverged block and the agent's current local `waiting_modules` when nonempty, in the same shape as `agent.where`. |
+| `agent.move {agent_id, to, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator; `reserved:engram` while lid-close moves are on | Start moving an idle Fonso to another computer. `to` is a member display name (`ck projects log name`) or the computer's 32-hex member id (`holder`). An unknown `to` refuses `unknown_member` with `detail: {to, known}` (every other member name, sorted) and a message like `no computer is named "<to>" here; known computers: … (names from ck projects log name)`. |
+| `agent.move_status {cut_id}` | query | any | One move's local checkpoint, including any optional participant explanation for a diverged block and the Fonso's current local `waiting_modules` when nonempty, in the same shape as `agent.where`. |
 | `agent.move_refs {cutId}` | query | any | Read `{cutId, agentId, refs: [{ref_kind, ref}]}` from the local move's frozen plan, on source or receiver. Refs are sorted, with synthetic `agent`, `package-closure` and `session-bindings` refs excluded. `cutId` is 32 lowercase hex characters; an unknown cut refuses `unknown_move`, and unknown request members refuse `invalid_request`. |
 | `agent.moves` | query | any | Open moves, then the 32 most recently finished, with the same fields as `agent.move_status`, including `waiting_modules` when nonempty. |
 | `agent.move_abort {cut_id, request_key}` | mutate | Direct or paired desktop with operator confirmation; orchestrator | Cancel a move before its boundary. Only Direct can retry a stuck abort. |
@@ -1186,9 +1188,9 @@ Rules are in [agent-move-contract.md](agent-move-contract.md#12-archive-and-rest
 
 | Operation | Kind | Who | What it does |
 |---|---|---|---|
-| `agent.archive {agent_id, request_key, protection?}` | mutate | Direct or paired desktop with operator confirmation; orchestrator outside a flow | Start writing the local agent to an engram archive. Returns `{cut_id}`. A paired desktop supplying a password ticket gets `protection_not_remote`. Before freezing anything, a ticketless request gets `archive_protection_unavailable` if the holder requires a password; if engram cannot tell, retry `unavailable`. Older engram versions that do not serve the check still decide protection at seal time. |
-| `agent.restore {agent_id, archive_id, request_key, protection?}` | mutate | Direct with operator confirmation; orchestrator outside a flow | Start restoring the agent's current archive on this computer. Returns `{cut_id}`. |
-| `agent.archive_targets {agent_id}` | query | any | Advise which current members can read the agent's archived ref kinds and formats, based on cached records. When known, `protection` is `account_keys` or `password_required` on this computer; it is omitted when engram cannot report it. This does not replace restore preflight. |
+| `agent.archive {agent_id, request_key, protection?}` | mutate | Direct or paired desktop with operator confirmation; orchestrator outside a flow | Start writing the local Fonso to an engram archive. Returns `{cut_id}`. A paired desktop supplying a password ticket gets `protection_not_remote`. Before freezing anything, a ticketless request gets `archive_protection_unavailable` if the holder requires a password; if engram cannot tell, retry `unavailable`. Older engram versions that do not serve the check still decide protection at seal time. |
+| `agent.restore {agent_id, archive_id, request_key, protection?}` | mutate | Direct with operator confirmation; orchestrator outside a flow | Start restoring the Fonso's current archive on this computer. Returns `{cut_id}`. |
+| `agent.archive_targets {agent_id}` | query | any | Advise which current members can read the Fonso's archived ref kinds and formats, based on cached records. When known, `protection` is `account_keys` or `password_required` on this computer; it is omitted when engram cannot report it. This does not replace restore preflight. |
 | `agent.archive_status {cut_id}`, `agent.restore_status {cut_id}` | query | any | Read `{cut_id, agent_id, state}` for a local cut of the named kind. A missing cut, move cut, or cut of the other kind refuses `unknown_cut`. |
 | `agent.archive_watch {cut_id}`, `agent.restore_watch {cut_id}` | watch | any | Send the current status first, then changed snapshots, and end after `done` or `failed`. Fast transitions such as `cancelling` can be coalesced; a terminal status is still sent, even when the watch starts after the cut finished. |
 | `agent.archive_cancel {cut_id, request_key}`, `agent.restore_cancel {cut_id, request_key}` | mutate | Direct or orchestrator outside a flow, without confirmation; paired desktop for archive cancel only, with confirmation | Return `{cut_id, state}`. Cancel before the residence swap starts or refuse `cancel_too_late`. An already cancelling or failed cut returns its current state, including when a competing residence write won the swap. A missing or wrong-kind cut refuses `unknown_cut`. `request_key` is required but replay uses the cut's state. |

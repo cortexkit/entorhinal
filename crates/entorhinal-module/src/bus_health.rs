@@ -226,7 +226,7 @@ mod tests {
         );
         assert_eq!(
             report.summary.as_deref(),
-            Some("Waiting for the previous run to release the agents and projects store.")
+            Some("Waiting for the previous run to release the Fonsos and Projects store.")
         );
         assert_eq!(report.metrics.unwrap()[metric], since);
         health.store_opening.store(false, Ordering::Relaxed);
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(report.status, HealthStatus::Failing);
         assert_eq!(
             report.summary.as_deref(),
-            Some("The agents and projects store isn't open."),
+            Some("The Fonsos and Projects store isn't open."),
             "the store failure takes precedence over the bus outage"
         );
         assert_eq!(

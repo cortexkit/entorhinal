@@ -49,7 +49,7 @@ impl ConsumerDiscovery for Consumers {
 
 fn check(section: &str) -> Value {
     json!({"ok":true,"card_section":section,"card_facts":{"plugin":PLUGIN},"card_picks":{
-        "sections":[{"key":"alfonsos","kind":"alfonso","label":"Which Alfonsos may use this plugin?",
+        "sections":[{"key":"alfonsos","kind":"alfonso","label":"Which Fonsos may use this plugin?",
             "min":0,"max":2,"options":[{"id":ADA,"label":"Ada"},{"id":"agent_a1f00002","label":"Grace"}]}]
     }})
 }
@@ -194,7 +194,7 @@ fn configure_ability(f: &mut Fixture, platform: &'static str) -> Arc<Confirm> {
     *f.consumers.capability.lock().unwrap() = catalog_consumer::ABILITY.into();
     *f.consumers.consumer.check_reply.lock().unwrap() = json!({
         "ok":true,"card_section":"Read calendar entries","card_picks":{
-            "sections":[{"key":"alfonsos","kind":"alfonso","label":"Which Alfonsos may use this ability?",
+            "sections":[{"key":"alfonsos","kind":"alfonso","label":"Which Fonsos may use this ability?",
                 "min":0,"max":1,"options":[{"id":ADA,"label":"Ada"}]}]
         }
     });

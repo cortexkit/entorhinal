@@ -344,7 +344,7 @@ async fn catalog_install_target_cli_update_approves_printed_review_and_returns_r
 #[tokio::test]
 async fn catalog_install_target_cli_update_choices_require_the_app_without_applying() {
     let (f, plugin, confirm) = installed_plugin().await;
-    *plugin.check_reply.lock().unwrap() = check("Pick which Alfonsos may use the update");
+    *plugin.check_reply.lock().unwrap() = check("Pick which Fonsos may use the update");
     let served = Served::new(&f);
     let mut output = Vec::new();
     let (exit, message) = served

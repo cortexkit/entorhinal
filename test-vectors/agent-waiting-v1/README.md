@@ -1,4 +1,6 @@
-# Served agent waiting v1
+# Served Fonso waiting v1
+
+A Fonso is your long-lived AI partner.
 
 The flat `waiting_modules` list was never emitted live and is replaced by [v2](../agent-waiting-v2/README.md), which the recorder now writes and verifies.
 
@@ -9,11 +11,11 @@ store's activation transaction; the move driver does not carry missing modules
 yet.
 
 - `waiting-for.json`: the owner finds its row and sees the cut and timestamp;
-  another module and an unknown agent get `waiting: false`; a Direct caller is
+  another module and an unknown Fonso get `waiting: false`; a Direct caller is
   refused; the owner gets `waiting: false` after removal.
 - `where.json` and `where-many.json`: two waiting modules, one, then none.
   Module IDs are sorted, and `waiting_modules` is omitted when empty. The batch
-  also shows the existing omission of unknown agents.
+  also shows the existing omission of unknown Fonsos.
 - `marker.json`: `agent.waiting` in `entorhinal.changes`, at startup, after adding
   two rows in one commit, and after each removal. The value is a revision hint,
   not a cursor or an event payload; re-read to get current state.

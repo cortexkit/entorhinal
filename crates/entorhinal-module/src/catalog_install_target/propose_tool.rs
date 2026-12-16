@@ -80,7 +80,7 @@ impl ProjectsHandler {
                         store.catalog_pending_proposal(&caller, &base_key)?,
                         store
                             .agent_row(&caller)?
-                            .ok_or_else(|| HandlerError::new("gone", "agent disappeared"))?
+                            .ok_or_else(|| HandlerError::new("gone", "Fonso disappeared"))?
                             .name,
                     ))
                 }

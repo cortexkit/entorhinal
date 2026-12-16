@@ -207,7 +207,7 @@ impl RegistryStore {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             let marker: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM registry_journal WHERE op='agent.cutover')", [], |r| r.get(0))?;
             Ok(if counts.2 > 0 && !marker {
-                Err(domain("authority_not_cut_over", "agents exist without agent.cutover"))
+                Err(domain("authority_not_cut_over", "Fonsos exist without agent.cutover"))
             } else if head > 0 && counts != (0, 0, 0) {
                 Err(domain("join_requires_empty_registry", format!("projects={}, workspaces={}, agents={}", counts.0, counts.1, counts.2)))
             } else { Ok(()) })
@@ -242,14 +242,14 @@ impl RegistryStore {
             if without_agents && (agents > 0 || marker) {
                 return Ok(Err(domain(
                     "invalid_request",
-                    "--without-agents requires no agents and no agent.cutover marker",
+                    "--without-agents requires no Fonsos and no agent.cutover marker",
                 )));
             }
             if agents == 0 && !marker && !without_agents {
                 return Ok(Err(domain(
                     "agents_not_imported",
-                    "run the agent import before enabling the log, or pass \
-                     --without-agents when the fleet has no agents to import",
+                    "run the Fonso import before enabling the log, or pass \
+                     --without-agents when the fleet has no Fonsos to import",
                 )));
             }
             Ok(Ok(()))

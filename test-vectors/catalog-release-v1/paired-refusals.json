@@ -71,7 +71,7 @@
   "reply": {
     "code": "caller_forbidden",
     "detail": null,
-    "message": "catalog.preview_release requires a route without an agent or flow claim"
+    "message": "catalog.preview_release requires a route without a Fonso or flow claim"
   },
   "request": {
     "release_dir": "/path/on/receiving-computer/release",
@@ -85,7 +85,7 @@
   "reply": {
     "code": "caller_forbidden",
     "detail": null,
-    "message": "catalog.publish_release requires a route without an agent or flow claim"
+    "message": "catalog.publish_release requires a route without a Fonso or flow claim"
   },
   "request": {
     "registry": "https://registry.example",
@@ -102,7 +102,7 @@
   "reply": {
     "code": "caller_forbidden",
     "detail": null,
-    "message": "catalog.preview_release requires a route without an agent or flow claim"
+    "message": "catalog.preview_release requires a route without a Fonso or flow claim"
   },
   "request": {
     "release_dir": "/path/on/receiving-computer/release",
@@ -116,7 +116,7 @@
   "reply": {
     "code": "caller_forbidden",
     "detail": null,
-    "message": "catalog.publish_release requires a route without an agent or flow claim"
+    "message": "catalog.publish_release requires a route without a Fonso or flow claim"
   },
   "request": {
     "registry": "https://registry.example",

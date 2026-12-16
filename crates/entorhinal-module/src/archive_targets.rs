@@ -231,7 +231,7 @@ fn archived_source(row: &AgentMove) -> Option<Vec<SourceModule>> {
 }
 
 fn claim_unavailable() -> HandlerError {
-    HandlerError::new("claim_unavailable", "the agent's claim is not current")
+    HandlerError::new("claim_unavailable", "the Fonso's claim is not current")
 }
 
 impl ProjectsHandler {
@@ -284,14 +284,14 @@ impl ProjectsHandler {
                     .ok_or_else(|| {
                         HandlerError::new(
                             "archive_label_unavailable",
-                            "this computer did not write the agent's current archive",
+                            "this computer did not write the Fonso's current archive",
                         )
                     })?,
             ),
             None if location.status != "held_here" => {
                 return Err(HandlerError {
                     code: "held_elsewhere".into(),
-                    message: "the agent is held by another computer".into(),
+                    message: "the Fonso is held by another computer".into(),
                     detail: Some(json!({
                         "holder":location.holder,"holder_name":location.holder_name,
                         "epoch":location.epoch
@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(
             f.refusal("agent_ffffffffffffffff"),
             "unknown_agent",
-            "an unknown agent, before any hub state"
+            "an unknown Fonso, before any hub state"
         );
         let agent = f.create().await;
         assert_eq!(f.refusal(&agent), "claim_unavailable", "no residence watch");
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(
             f.refusal("not-an-agent"),
             "invalid_request",
-            "an invalid agent id"
+            "an invalid Fonso id"
         );
     }
 }

@@ -61,7 +61,7 @@ pub(super) fn encode(
     if rows.len() as u64 > ROW_CAP {
         return Err(HandlerError::new(
             "not_exportable",
-            format!("the agent has more than {ROW_CAP} session bindings"),
+            format!("the Fonso has more than {ROW_CAP} session bindings"),
         ));
     }
     let mut file = File::create(path).map_err(io)?;
@@ -98,7 +98,7 @@ pub(super) fn encode(
     if length > STREAM_CAP {
         return Err(HandlerError::new(
             "not_exportable",
-            "the agent's session bindings exceed the stream cap",
+            "the Fonso's session bindings exceed the stream cap",
         ));
     }
     file.sync_all().map_err(io)?;
@@ -145,7 +145,7 @@ pub(super) fn decode(path: &Path, agent: &str) -> Result<Vec<CarriedBinding>, Ha
             serde_json::from_slice(&line).map_err(|e| invalid(format!("bad header: {e}")))
         })?;
     if header.agent_id != agent {
-        return Err(invalid("session bindings belong to another agent"));
+        return Err(invalid("session bindings belong to another Fonso"));
     }
     if header.count > ROW_CAP {
         return Err(invalid("session bindings count exceeds its cap"));
@@ -284,7 +284,7 @@ mod tests {
         refuses(
             other.into_bytes(),
             "digest_mismatch",
-            "session bindings belong to another agent",
+            "session bindings belong to another Fonso",
         );
         let unknown = String::from_utf8(golden())
             .unwrap()

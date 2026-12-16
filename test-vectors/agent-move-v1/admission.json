@@ -36,7 +36,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"agent.session_liveness\",\"reason\":null,\"reason_code\":\"liveness_unknown\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"agent.session_liveness\",\"reason\":null,\"reason_code\":\"liveness_unknown\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"Fonso is not idle\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"liveness-unknown\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
@@ -46,7 +46,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"agent.session_liveness\",\"reason\":null,\"reason_code\":\"session_active\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"agent.session_liveness\",\"reason\":null,\"reason_code\":\"session_active\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"Fonso is not idle\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"session-active\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
@@ -56,7 +56,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"detail\":{\"run_id\":\"synthetic-run\"},\"participant\":\"runner\",\"reason\":\"session has pending run_active\",\"reason_code\":\"run_active\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"detail\":{\"run_id\":\"synthetic-run\"},\"participant\":\"runner\",\"reason\":\"session has pending run_active\",\"reason_code\":\"run_active\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"Fonso is not idle\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"participant-run-active\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
@@ -66,7 +66,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"runner\",\"reason\":null,\"reason_code\":\"delegated_work_open\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"agent is not idle\"}",
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"runner\",\"reason\":null,\"reason_code\":\"delegated_work_open\",\"ref\":\"session-1\",\"ref_kind\":\"session\"}]},\"message\":\"Fonso is not idle\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"participant-custom-busy\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
@@ -106,7 +106,7 @@
     "principal": {
       "kind": "direct"
     },
-    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"runner\",\"reason\":null,\"reason_code\":\"delegated_work_open\",\"ref\":\"agent_0000000000000042\",\"ref_kind\":\"agent\"}]},\"message\":\"agent is not idle\"}",
+    "reply_bytes": "{\"code\":\"agent_busy\",\"detail\":{\"refs\":[{\"participant\":\"runner\",\"reason\":null,\"reason_code\":\"delegated_work_open\",\"ref\":\"agent_0000000000000042\",\"ref_kind\":\"agent\"}]},\"message\":\"Fonso is not idle\"}",
     "request_bytes": "{\"method\":\"agent.move\",\"params\":{\"agent_id\":\"agent_0000000000000042\",\"request_key\":\"busy-after-confirmation\",\"to\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}"
   },
   {
