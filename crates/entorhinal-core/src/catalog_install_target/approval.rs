@@ -337,6 +337,14 @@ impl RegistryStore {
         self.read(|conn| local_approval_needed(conn, pin, root_certified))
     }
 
+    /// Check a selected pin before this computer has verified its publisher.
+    pub fn catalog_selected_pin_needs_local_approval(
+        &self,
+        pin: &CatalogPin,
+    ) -> Result<bool, RegistryError> {
+        self.catalog_install_local_approval_needed(pin, selected_requires_root(pin))
+    }
+
     pub fn catalog_pending_install_card(&self) -> Result<Option<String>, RegistryError> {
         self.read(pending_card)
     }

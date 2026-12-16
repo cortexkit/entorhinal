@@ -44,12 +44,7 @@ impl InstallReadiness {
             if current.is_some_and(|(_, facts)| facts.skipped.contains_key(&pin.name)) {
                 continue;
             }
-            let scope = pin.name.split_once('/').map_or("", |(scope, _)| scope);
-            if !crate::catalog_trust::uses_cortexkit_root(
-                scope,
-                crate::catalog_trust::CORTEXKIT_ROOT,
-            ) && !store.catalog_install_has_local_approval(pin)?
-            {
+            if store.catalog_selected_pin_needs_local_approval(pin)? {
                 waiting.push(format!("{}@{}", pin.name, pin.version));
             }
         }
